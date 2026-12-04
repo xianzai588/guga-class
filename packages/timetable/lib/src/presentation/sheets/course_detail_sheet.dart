@@ -279,10 +279,8 @@ class CourseDetailSheet extends StatelessWidget {
                 if (course.courseCode.isNotEmpty &&
                     course.courseCode != 'CUSTOM')
                   _buildDetailRow(Icons.tag, '课程代码', course.courseCode, tokens),
-                if (course.teachingClassId != null &&
-                    course.teachingClassId!.isNotEmpty)
-                  _buildDetailRow(Icons.class_outlined, '教学班',
-                      course.teachingClassId!, tokens),
+                if (course.displayTeachingClassId case final id?)
+                  _buildDetailRow(Icons.class_outlined, '教学班', id, tokens),
                 if (course.note != null && course.note!.isNotEmpty)
                   _buildDetailRow(
                       Icons.note_outlined, '备注', course.note!, tokens),

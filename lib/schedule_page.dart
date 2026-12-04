@@ -273,12 +273,22 @@ class _SchedulePageState extends State<SchedulePage>
       selected = term.id;
       firstDay = term.start;
       week = currentWeek;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && pages.hasClients) pages.jumpToPage(week - 1);
-      });
     }
+    // 空表不画翻页视图，控制器这时没有挂上，跳页会落空；等导入后视图重新挂上，
+    // 它会按创建时的 initialPage 停在旧课表那一周。所以每次变更后都按 [week] 再对齐一次。
+    WidgetsBinding.instance.addPostFrameCallback((_) => alignPage());
     setState(() {});
     sync();
+  }
+
+  /// 翻页位置与标题周次 [week] 不一致时跳过去；用户正在拖动或动画进行中不打断。
+  void alignPage() {
+    if (!mounted || !pages.hasClients) return;
+    final position = pages.position;
+    if (position.isScrollingNotifier.value || !position.hasContentDimensions) {
+      return;
+    }
+    if ((pages.page ?? -1).round() != week - 1) pages.jumpToPage(week - 1);
   }
 
   void message(String value) => showDockToast(context, value);
