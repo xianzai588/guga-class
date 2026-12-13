@@ -253,7 +253,7 @@ class MemoryService {
           evidence: auto
               ? MemoryEvidence(
                   sessionId: sid,
-                  quote: text,
+                  quote: evidenceQuote(text, userText),
                   timestamp: clock.millisecondsSinceEpoch,
                 )
               : null,

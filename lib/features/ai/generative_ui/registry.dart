@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 import 'actions.dart';
 import 'protocol.dart';
 import 'state.dart';
+import 'schema.dart';
 
 typedef GugaChildRenderer = Widget Function(String nodeId);
 
@@ -20,14 +21,28 @@ class GugaRenderContext {
   final bool streaming;
 }
 
-typedef GugaComponentBuilder = Widget Function(
-  BuildContext context,
-  GugaUiNodeRecord node,
-  GugaRenderContext render,
-);
+typedef GugaComponentBuilder =
+    Widget Function(
+      BuildContext context,
+      GugaUiNodeRecord node,
+      GugaRenderContext render,
+    );
 
 /// 组件注册描述：声明组件类型名、容器能力、状态绑定、允许动作与原生 Flutter 渲染器。
 class GugaComponentSpec {
+  factory GugaComponentSpec.fromSchema(
+    String type,
+    GugaComponentBuilder builder,
+  ) {
+    final schema = gugaSchemas[type]!;
+    return GugaComponentSpec(
+      type: type,
+      builder: builder,
+      isContainer: schema.container,
+      boundStateKind: schema.binding,
+      allowedActions: type == 'button' ? gugaUiAllowedActions : const {},
+    );
+  }
   const GugaComponentSpec({
     required this.type,
     required this.isContainer,

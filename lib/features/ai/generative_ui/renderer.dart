@@ -27,115 +27,26 @@ const _tabularFigures = [FontFeature.tabularFigures()];
 
 /// 构建内置的默认 GugaComponentRegistry（含 12 个协议核心组件 + 7 个生产扩展组件）。
 GugaComponentRegistry createDefaultGugaComponentRegistry() {
-  return GugaComponentRegistry(const [
-    GugaComponentSpec(
-      type: 'card',
-      isContainer: true,
-      builder: _buildCard,
-    ),
-    GugaComponentSpec(
-      type: 'column',
-      isContainer: true,
-      builder: _buildColumn,
-    ),
-    GugaComponentSpec(
-      type: 'row',
-      isContainer: true,
-      builder: _buildRow,
-    ),
-    GugaComponentSpec(
-      type: 'grid',
-      isContainer: true,
-      defaults: {'columns': 2},
-      builder: _buildGrid,
-    ),
-    GugaComponentSpec(
-      type: 'tabs',
-      isContainer: true,
-      builder: _buildTabs,
-    ),
-    GugaComponentSpec(
-      type: 'divider',
-      isContainer: false,
-      builder: _buildDivider,
-    ),
-    GugaComponentSpec(
-      type: 'text',
-      isContainer: false,
-      defaults: {'style': 'body'},
-      builder: _buildText,
-    ),
-    GugaComponentSpec(
-      type: 'metric',
-      isContainer: false,
-      defaults: {'digits': 1, 'accent': false},
-      builder: _buildMetric,
-    ),
-    GugaComponentSpec(
-      type: 'progress',
-      isContainer: false,
-      defaults: {'digits': 0},
-      builder: _buildProgress,
-    ),
-    GugaComponentSpec(
-      type: 'callout',
-      isContainer: false,
-      defaults: {'tone': 'info'},
-      builder: _buildCallout,
-    ),
-    GugaComponentSpec(
-      type: 'table',
-      isContainer: false,
-      builder: _buildTable,
-    ),
-    GugaComponentSpec(
-      type: 'slider',
-      isContainer: false,
-      boundStateKind: GugaStateKind.number,
-      builder: _buildSlider,
-    ),
-    GugaComponentSpec(
-      type: 'segmented',
-      isContainer: false,
-      boundStateKind: GugaStateKind.string,
-      builder: _buildSegmented,
-    ),
-    GugaComponentSpec(
-      type: 'select',
-      isContainer: false,
-      boundStateKind: GugaStateKind.string,
-      builder: _buildSelect,
-    ),
-    GugaComponentSpec(
-      type: 'checkbox',
-      isContainer: false,
-      boundStateKind: GugaStateKind.boolean,
-      builder: _buildCheckbox,
-    ),
-    GugaComponentSpec(
-      type: 'donut_chart',
-      isContainer: false,
-      defaults: {'digits': 1},
-      builder: _buildDonutChart,
-    ),
-    GugaComponentSpec(
-      type: 'bar_chart',
-      isContainer: false,
-      defaults: {'digits': 1},
-      builder: _buildBarChart,
-    ),
-    GugaComponentSpec(
-      type: 'line_chart',
-      isContainer: false,
-      defaults: {'digits': 1},
-      builder: _buildLineChart,
-    ),
-    GugaComponentSpec(
-      type: 'button',
-      isContainer: false,
-      allowedActions: gugaUiAllowedActions,
-      builder: _buildButton,
-    ),
+  return GugaComponentRegistry([
+    GugaComponentSpec.fromSchema('card', _buildCard),
+    GugaComponentSpec.fromSchema('column', _buildColumn),
+    GugaComponentSpec.fromSchema('row', _buildRow),
+    GugaComponentSpec.fromSchema('grid', _buildGrid),
+    GugaComponentSpec.fromSchema('tabs', _buildTabs),
+    GugaComponentSpec.fromSchema('divider', _buildDivider),
+    GugaComponentSpec.fromSchema('text', _buildText),
+    GugaComponentSpec.fromSchema('metric', _buildMetric),
+    GugaComponentSpec.fromSchema('progress', _buildProgress),
+    GugaComponentSpec.fromSchema('callout', _buildCallout),
+    GugaComponentSpec.fromSchema('table', _buildTable),
+    GugaComponentSpec.fromSchema('slider', _buildSlider),
+    GugaComponentSpec.fromSchema('segmented', _buildSegmented),
+    GugaComponentSpec.fromSchema('select', _buildSelect),
+    GugaComponentSpec.fromSchema('checkbox', _buildCheckbox),
+    GugaComponentSpec.fromSchema('donut_chart', _buildDonutChart),
+    GugaComponentSpec.fromSchema('bar_chart', _buildBarChart),
+    GugaComponentSpec.fromSchema('line_chart', _buildLineChart),
+    GugaComponentSpec.fromSchema('button', _buildButton),
   ]);
 }
 
@@ -273,7 +184,9 @@ class GugaUiDocumentView extends StatelessWidget {
         Widget renderNode(String nodeId) {
           final node = doc.nodes[nodeId];
           if (node == null) {
-            return _GugaNodePlaceholder(key: ValueKey('guga-placeholder-$nodeId'));
+            return _GugaNodePlaceholder(
+              key: ValueKey('guga-placeholder-$nodeId'),
+            );
           }
           if (node.isDegraded) {
             return _GugaDegradedNode(node: node);
@@ -466,9 +379,7 @@ Widget _buildGrid(
   final children = node.children ?? const <String>[];
   return LayoutBuilder(
     builder: (context, constraints) {
-      final cols = constraints.maxWidth < 260
-          ? 1
-          : rawCols.clamp(1, 4);
+      final cols = constraints.maxWidth < 260 ? 1 : rawCols.clamp(1, 4);
       final rows = <Widget>[];
       for (var i = 0; i < children.length; i += cols) {
         final slice = children.skip(i).take(cols).toList();
@@ -544,7 +455,11 @@ class _GugaTabsWidgetState extends State<_GugaTabsWidget> {
             for (var i = 0; i < count; i++)
               i: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 10),
-                child: Text(widget.labels[i], maxLines: 1, overflow: TextOverflow.ellipsis),
+                child: Text(
+                  widget.labels[i],
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
           },
           onValueChanged: (v) {
@@ -589,11 +504,7 @@ Widget _buildText(
         children: [
           Padding(
             padding: const EdgeInsets.only(top: 2),
-            child: Icon(
-              Icons.calendar_today_outlined,
-              size: 21,
-              color: accent,
-            ),
+            child: Icon(Icons.calendar_today_outlined, size: 21, color: accent),
           ),
           const SizedBox(width: 9),
           Expanded(
@@ -718,7 +629,10 @@ Widget _buildProgress(
   final val = rawVal is num ? rawVal.toDouble() : 0.0;
   final maxV = rawMax is num && rawMax > 0 ? rawMax.toDouble() : 100.0;
   final ratio = (val / maxV).clamp(0.0, 1.0);
-  final barColor = gugaSeriesColor(node.props['color'] as String? ?? 'blue', dark: dark);
+  final barColor = gugaSeriesColor(
+    node.props['color'] as String? ?? 'blue',
+    dark: dark,
+  );
 
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -729,7 +643,10 @@ Widget _buildProgress(
           Expanded(
             child: Text(
               label,
-              style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500),
+              style: const TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w500,
+              ),
             ),
           ),
           Text(
@@ -766,9 +683,18 @@ Widget _buildCallout(
   final title = node.props['title'] as String?;
   final val = '${render.controller.evaluate(node.props['value'])}';
   final (color, icon) = switch (tone) {
-    'warning' => (gugaSeriesColor('orange', dark: dark), Icons.warning_amber_rounded),
-    'success' => (gugaSeriesColor('green', dark: dark), Icons.check_circle_outline_rounded),
-    'danger' => (gugaSeriesColor('red', dark: dark), Icons.error_outline_rounded),
+    'warning' => (
+      gugaSeriesColor('orange', dark: dark),
+      Icons.warning_amber_rounded,
+    ),
+    'success' => (
+      gugaSeriesColor('green', dark: dark),
+      Icons.check_circle_outline_rounded,
+    ),
+    'danger' => (
+      gugaSeriesColor('red', dark: dark),
+      Icons.error_outline_rounded,
+    ),
     _ => (gugaSeriesColor('blue', dark: dark), Icons.info_outline_rounded),
   };
 
@@ -921,7 +847,10 @@ Widget _buildSlider(
           Flexible(
             child: Text(
               label,
-              style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
+              style: const TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
           Text(
@@ -945,7 +874,10 @@ Widget _buildSlider(
             activeTrackColor: ios.fill,
             inactiveTrackColor: ios.fill,
             thumbColor: dark ? const Color(0xFFF5F6F8) : Colors.white,
-            overlayColor: gugaSeriesColor('blue', dark: dark).withValues(alpha: .16),
+            overlayColor: gugaSeriesColor(
+              'blue',
+              dark: dark,
+            ).withValues(alpha: .16),
             thumbShape: const RoundSliderThumbShape(
               enabledThumbRadius: 11,
               elevation: 2.5,
@@ -1033,7 +965,9 @@ Widget _buildSegmented(
                         optLabel,
                         style: TextStyle(
                           fontSize: 14.5,
-                          fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                          fontWeight: selected
+                              ? FontWeight.w600
+                              : FontWeight.w400,
                           color: selected ? ink : ios.secondary,
                         ),
                       ),
@@ -1062,7 +996,10 @@ Widget _buildSelect(
   return Row(
     children: [
       Expanded(
-        child: Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
+        child: Text(
+          label,
+          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+        ),
       ),
       Container(
         padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -1334,7 +1271,13 @@ Widget _buildBarChart(
   final digits = (node.props['digits'] as num?)?.toInt() ?? 1;
   final unit = node.props['unit'] as String? ?? '';
   final rows = <({String label, double value, Color color})>[];
-  var maxVal = 0.0;
+  final limit = node.props.containsKey('max')
+      ? render.controller.evaluate(node.props['max'])
+      : null;
+  if (limit != null && (limit is! num || !limit.isFinite || limit <= 0)) {
+    throw const GugaUiProtocolException('量程必须为正数');
+  }
+  var maxVal = (limit as num?)?.toDouble() ?? 0.0;
   for (final raw in node.props['series'] as List) {
     final s = raw as Map;
     final v = render.controller.evaluate(s['value']);
@@ -1342,6 +1285,9 @@ Widget _buildBarChart(
       throw const GugaUiProtocolException('bar_chart 值必须为非负有限数字');
     }
     final d = v.toDouble();
+    if (limit != null && d > maxVal) {
+      throw const GugaUiProtocolException('数据超过固定量程');
+    }
     if (d > maxVal) maxVal = d;
     rows.add((
       label: s['label'] as String,
@@ -1364,42 +1310,53 @@ Widget _buildBarChart(
         ),
       for (final (i, r) in rows.indexed) ...[
         if (i > 0) const SizedBox(height: 10),
-        Row(
-          children: [
-            SizedBox(
-              width: 72,
-              child: Text(
-                r.label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(fontSize: 13.5),
+        Semantics(
+          label:
+              '${r.label} ${formatGugaNumber(r.value, digits: digits)} $unit，量程 $maxVal',
+          excludeSemantics: true,
+          child: Row(
+            children: [
+              SizedBox(
+                width: 72,
+                child: Text(
+                  r.label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 13.5),
+                ),
               ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: Container(
-                  height: 10,
-                  color: ios.fill,
-                  alignment: Alignment.centerLeft,
-                  child: FractionallySizedBox(
-                    widthFactor: maxVal <= 0 ? 0 : (r.value / maxVal).clamp(0.0, 1.0),
-                    child: Container(color: r.color),
+              const SizedBox(width: 8),
+              Expanded(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(6),
+                  child: Container(
+                    height: 10,
+                    color: ios.fill,
+                    alignment: Alignment.centerLeft,
+                    child: AnimatedFractionallySizedBox(
+                      duration: MediaQuery.disableAnimationsOf(context)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 150),
+                      alignment: Alignment.centerLeft,
+                      widthFactor: maxVal <= 0
+                          ? 0
+                          : (r.value / maxVal).clamp(0.0, 1.0),
+                      child: Container(color: r.color),
+                    ),
                   ),
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-            Text(
-              '${formatGugaNumber(r.value, digits: digits)}${unit.isEmpty ? '' : ' $unit'}',
-              style: TextStyle(
-                fontSize: 13,
-                color: ios.secondary,
-                fontFeatures: _tabularFigures,
+              const SizedBox(width: 8),
+              Text(
+                '${formatGugaNumber(r.value, digits: digits)}${unit.isEmpty ? '' : ' $unit'}',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: ios.secondary,
+                  fontFeatures: _tabularFigures,
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ],
     ],
@@ -1416,7 +1373,10 @@ Widget _buildLineChart(
   final title = node.props['title'] as String?;
   final digits = (node.props['digits'] as num?)?.toInt() ?? 1;
   final unit = node.props['unit'] as String? ?? '';
-  final color = gugaSeriesColor(node.props['color'] as String? ?? 'blue', dark: dark);
+  final color = gugaSeriesColor(
+    node.props['color'] as String? ?? 'blue',
+    dark: dark,
+  );
   final points = <({String label, double value})>[];
   for (final raw in node.props['points'] as List) {
     final p = raw as Map;

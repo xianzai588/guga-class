@@ -11,6 +11,7 @@ import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
 import 'package:guga_schedule/features/ai/generative_ui/protocol.dart';
 import 'package:guga_schedule/features/ai/generative_ui/registry.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
+import 'package:guga_schedule/features/ai/generative_ui/repair.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 
 void expectNear(Object actual, double expected, {double tol = 1e-8}) {
@@ -193,7 +194,9 @@ void main() {
           expectNear(liveCtrl.get('hours'), 5.0);
         }
       }
-      liveCtrl!.mergeStreamingDocument(parseGugaUiJsonl(gugaUiExampleStudyPlanner));
+      liveCtrl!.mergeStreamingDocument(
+        parseGugaUiJsonl(gugaUiExampleStudyPlanner),
+      );
       expect(liveCtrl.ended, isTrue);
       expectNear(liveCtrl.get('hours'), 5.0);
       expectNear(liveCtrl.get('total'), 35.0);
@@ -244,11 +247,17 @@ void main() {
 
       // 3. 未知操作符、未知引用、保留标识符、表达式环、除零
       for (final expr in [
-        {'op': 'eval', 'args': [1]},
+        {
+          'op': 'eval',
+          'args': [1],
+        },
         {'ref': 'missing'},
         {'ref': 'constructor'},
         {'ref': 'total'},
-        {'op': 'div', 'args': [1, 0]},
+        {
+          'op': 'div',
+          'args': [1, 0],
+        },
       ]) {
         final start = Map<String, dynamic>.from(jsonDecode(base.first) as Map);
         final computed = Map<String, dynamic>.from(start['computed'] as Map);
@@ -262,13 +271,27 @@ void main() {
       }
 
       // 4. 重复节点 ID、树循环、缺失子节点、不完整文档、end 后尾随记录
-      final dupNode = [...base.take(base.length - 1), base[1], base.last].join('\n');
-      expect(() => parseGugaUiJsonl(dupNode), throwsA(isA<GugaUiProtocolException>()));
+      final dupNode = [
+        ...base.take(base.length - 1),
+        base[1],
+        base.last,
+      ].join('\n');
+      expect(
+        () => parseGugaUiJsonl(dupNode),
+        throwsA(isA<GugaUiProtocolException>()),
+      );
 
       final rootObj = Map<String, dynamic>.from(jsonDecode(base[1]) as Map);
       rootObj['children'] = [...(rootObj['children'] as List), 'root'];
-      final cycleDoc = [base[0], jsonEncode(rootObj), ...base.skip(2)].join('\n');
-      expect(() => parseGugaUiJsonl(cycleDoc), throwsA(isA<GugaUiProtocolException>()));
+      final cycleDoc = [
+        base[0],
+        jsonEncode(rootObj),
+        ...base.skip(2),
+      ].join('\n');
+      expect(
+        () => parseGugaUiJsonl(cycleDoc),
+        throwsA(isA<GugaUiProtocolException>()),
+      );
 
       expect(
         () => parseGugaUiJsonl(base.take(base.length - 1).join('\n')),
@@ -369,7 +392,10 @@ void main() {
       final blockedPartial = await dispatcher.dispatch(
         context: null,
         controller: partialCtrl,
-        action: const {'type': 'copy', 'fields': ['days']},
+        action: const {
+          'type': 'copy',
+          'fields': ['days'],
+        },
         userTriggered: true,
       );
       expect(blockedPartial.ok, isFalse);
@@ -380,7 +406,10 @@ void main() {
       final blockedAuto = await dispatcher.dispatch(
         context: null,
         controller: completeCtrl,
-        action: const {'type': 'copy', 'fields': ['days']},
+        action: const {
+          'type': 'copy',
+          'fields': ['days'],
+        },
         userTriggered: false,
       );
       expect(blockedAuto.ok, isFalse);
@@ -435,14 +464,22 @@ void main() {
 
         if (brightness == Brightness.light) {
           // 切换到「专业课优先」
-          await tester.tap(find.byKey(const ValueKey('guga-seg-strategy-major')));
+          await tester.tap(
+            find.byKey(const ValueKey('guga-seg-strategy-major')),
+          );
           await tester.pumpAndSettle();
-          expect(find.text('14.3 h'), findsOneWidget); // 22.05 * 0.65 = 14.3325 -> 14.3
+          expect(
+            find.text('14.3 h'),
+            findsOneWidget,
+          ); // 22.05 * 0.65 = 14.3325 -> 14.3
 
           // 取消勾选「预留 10% 的休息时间」
           await tester.tap(find.byKey(const ValueKey('guga-checkbox-rest')));
           await tester.pumpAndSettle();
-          expect(find.text('15.9 h'), findsOneWidget); // 24.5 * 0.65 = 15.925 -> 15.9
+          expect(
+            find.text('15.9 h'),
+            findsOneWidget,
+          ); // 24.5 * 0.65 = 15.925 -> 15.9
 
           // 点击复制按钮导出受控字段
           final copyBtn = find.byKey(const ValueKey('guga-button-copy'));
@@ -493,6 +530,217 @@ void main() {
       expect(
         find.byKey(const ValueKey('guga-placeholder-pendingNode')),
         findsOneWidget,
+      );
+    });
+  });
+
+  group('AI 3.0.2：统一 Schema、动态提示词、自动修复与柱状图固定量程', () {
+    test('统一 Schema 与注册表、提示词规则保持同源一致', () {
+      final registry = createDefaultGugaComponentRegistry();
+      expect(gugaUiKnownTypes, gugaSchemas.keys.toSet());
+      expect(gugaUiKnownTypes.length, 19);
+      for (final entry in gugaSchemas.entries) {
+        final spec = registry.lookup(entry.key);
+        expect(spec, isNotNull);
+        expect(spec!.isContainer, entry.value.container);
+        expect(spec.boundStateKind, entry.value.binding);
+        expect(
+          GugaUiPromptBuilder.rules,
+          contains(entry.value.describe(entry.key)),
+        );
+      }
+      expect(GugaUiPromptBuilder.rules, contains('绝非函数'));
+      expect(GugaUiPromptBuilder.brief, contains('不可将它当作工具调用'));
+    });
+
+    test('GugaUiPromptBuilder 按场景动态注入，普通聊天不注入完整协议', () {
+      final chatPrompt = GugaUiPromptBuilder.build('你好，今天终于放假了，陪我聊两句吧。');
+      expect(chatPrompt, GugaUiPromptBuilder.brief);
+      expect(chatPrompt, isNot(contains('"kind":"start"')));
+
+      final gpaPrompt = GugaUiPromptBuilder.build('帮我做一个交互式绩点计算器');
+      expect(gpaPrompt, contains(GugaUiPromptBuilder.rules));
+      expect(gpaPrompt, contains('绩点模拟器'));
+
+      final reviewPrompt = GugaUiPromptBuilder.build('做一个可调滑块的复习规划器');
+      expect(reviewPrompt, contains('个性化复习规划器'));
+
+      final unseenPrompt = GugaUiPromptBuilder.build('做二次函数交互可视化');
+      expect(unseenPrompt, contains(GugaUiPromptBuilder.minimal.trim()));
+
+      final compactPrompt = GugaUiPromptBuilder.build(
+        '做一个交互式复习规划器',
+        compact: true,
+      );
+      expect(compactPrompt, contains(GugaUiPromptBuilder.minimal.trim()));
+      expect(compactPrompt, isNot(contains('个性化复习规划器')));
+    });
+
+    test('解析器提供结构化错误码与节点定位', () {
+      const badRootProp = '''
+{"kind":"start","version":1,"root":"root","state":{},"computed":{}}
+{"kind":"node","id":"root","type":"card","props":{"title":"不该有标题"},"children":[]}
+{"kind":"end"}
+''';
+      expect(
+        () => parseGugaUiJsonl(badRootProp),
+        throwsA(
+          isA<GugaUiProtocolException>()
+              .having((e) => e.code, 'code', 'unknown_prop')
+              .having((e) => e.nodeId, 'nodeId', 'root')
+              .having((e) => e.toJson()['node'], 'toJson.node', 'root'),
+        ),
+      );
+    });
+
+    test('normalizeUiAnswer 兼容无围栏严格 JSONL，支持单次安全修复与降级', () async {
+      // 1. 合法但缺少围栏的原始 JSONL 自动包回围栏
+      final wrapped = await normalizeUiAnswer(GugaUiPromptBuilder.minimal);
+      expect(wrapped, startsWith('```guga-ui\n'));
+      expect(parseGugaUiJsonl(uiBody(wrapped)!).isComplete, isTrue);
+
+      // 2. 非法属性触发单次修复并成功恢复
+      const broken = '''下面是交互卡片：
+```guga-ui
+{"kind":"start","version":1,"root":"box","state":{"x":{"type":"number","initial":2,"min":1,"max":8,"step":1}},"computed":{"y":{"op":"mul","args":[{"ref":"x"},2]}}}
+{"kind":"node","id":"box","type":"card","props":{"title":"非法标题"},"children":["s","m"]}
+{"kind":"node","id":"s","type":"slider","props":{"label":"数量","bind":"x"}}
+{"kind":"node","id":"m","type":"metric","props":{"label":"结果","value":{"ref":"y"}}}
+{"kind":"end"}
+```''';
+      var calls = 0;
+      final repaired = await normalizeUiAnswer(
+        broken,
+        repair: (prompt) async {
+          calls++;
+          expect(prompt, contains('unknown_prop'));
+          return GugaUiPromptBuilder.wrap(GugaUiPromptBuilder.minimal);
+        },
+      );
+      expect(calls, 1);
+      expect(repaired, contains('下面是交互卡片：'));
+      expect(parseGugaUiJsonl(uiBody(repaired)!).isComplete, isTrue);
+
+      // 3. 修复结果尝试注入非 copy 业务动作时拒绝并降级
+      const unsafeActionDoc = '''
+{"kind":"start","version":1,"root":"box","state":{"x":{"type":"number","initial":2,"min":1,"max":8,"step":1}},"computed":{}}
+{"kind":"node","id":"box","type":"card","props":{},"children":["btn"]}
+{"kind":"node","id":"btn","type":"button","props":{"label":"发送","action":{"type":"send_prompt","template":"执行操作"}}}
+{"kind":"end"}
+''';
+      final blockedAction = await normalizeUiAnswer(
+        broken,
+        repair: (_) async => GugaUiPromptBuilder.wrap(unsafeActionDoc),
+      );
+      expect(blockedAction, contains(uiFallback));
+      expect(blockedAction, contains('下面是交互卡片：'));
+
+      // 4. 请求已取消（active == false）或包含敏感协议字段时禁止发起修复
+      var skippedCalls = 0;
+      final cancelled = await normalizeUiAnswer(
+        broken,
+        active: () => false,
+        repair: (_) async {
+          skippedCalls++;
+          return GugaUiPromptBuilder.wrap(GugaUiPromptBuilder.minimal);
+        },
+      );
+      expect(skippedCalls, 0);
+      expect(cancelled, contains(uiFallback));
+
+      const tainted = '''```guga-ui
+{"kind":"start","version":1,"root":"box","state":{},"computed":{}}
+{"kind":"node","id":"box","type":"card","props":{"memory_candidates":[]},"children":[]}
+{"kind":"end"}
+```''';
+      final blockedTainted = await normalizeUiAnswer(
+        tainted,
+        repair: (_) async {
+          skippedCalls++;
+          return GugaUiPromptBuilder.wrap(GugaUiPromptBuilder.minimal);
+        },
+      );
+      expect(skippedCalls, 0);
+      expect(blockedTainted, uiFallback);
+    });
+
+    testWidgets('bar_chart 固定量程柱长随滑块变化、相对量程保持比例并校验异常量程', (tester) async {
+      const fixedDocJson = '''
+{"kind":"start","version":1,"root":"root","state":{"hours":{"type":"number","initial":2,"min":1,"max":8,"step":1}},"computed":{"each":{"op":"mul","args":[{"ref":"hours"},30]}}}
+{"kind":"node","id":"root","type":"card","props":{},"children":["s","bars"]}
+{"kind":"node","id":"s","type":"slider","props":{"label":"总复习时长","bind":"hours","unit":"小时"}}
+{"kind":"node","id":"bars","type":"bar_chart","props":{"title":"学习投入分布","scale":"fixed","max":480,"unit":"分钟","digits":0,"series":[{"label":"数学","value":{"ref":"each"},"color":"blue"},{"label":"英语","value":{"ref":"each"},"color":"teal"}]}}
+{"kind":"end"}
+''';
+      final doc = parseGugaUiJsonl(fixedDocJson);
+      final ctrl = GugaUiController(doc);
+      addTearDown(ctrl.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: GugaUiDocumentView(controller: ctrl)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      List<double?> factors() => tester
+          .widgetList<AnimatedFractionallySizedBox>(
+            find.byType(AnimatedFractionallySizedBox),
+          )
+          .map((w) => w.widthFactor)
+          .toList();
+
+      // 2 小时 -> 各 60 分钟 -> 60 / 480 = 0.125
+      expect(factors(), [0.125, 0.125]);
+      expect(find.bySemanticsLabel(RegExp('数学 60 分钟，量程 480')), findsOneWidget);
+
+      // 调整到 7 小时 -> 各 210 分钟 -> 210 / 480 = 0.4375
+      ctrl.set('hours', 7.0);
+      await tester.pumpAndSettle();
+      expect(factors(), [210 / 480, 210 / 480]);
+
+      // 相对量程保持两科等长（widthFactor == 1.0）
+      final relativeDoc = parseGugaUiJsonl(
+        fixedDocJson.replaceFirst(
+          '"scale":"fixed","max":480,',
+          '"scale":"relative",',
+        ),
+      );
+      final relCtrl = GugaUiController(relativeDoc);
+      addTearDown(relCtrl.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: GugaUiDocumentView(controller: relCtrl)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(factors(), [1.0, 1.0]);
+
+      // 非法量程组合与越界校验
+      expect(
+        () => parseGugaUiJsonl(fixedDocJson.replaceFirst('"max":480,', '')),
+        throwsA(isA<GugaUiProtocolException>()),
+      );
+      expect(
+        () => parseGugaUiJsonl(
+          fixedDocJson.replaceFirst('"scale":"fixed",', '"scale":"relative",'),
+        ),
+        throwsA(isA<GugaUiProtocolException>()),
+      );
+      expect(
+        () => parseGugaUiJsonl(
+          fixedDocJson.replaceFirst('"max":480', '"max":30'),
+        ),
+        throwsA(
+          isA<GugaUiProtocolException>().having((e) => e.code, 'code', 'range'),
+        ),
+      );
+      expect(
+        () =>
+            parseGugaUiJsonl(fixedDocJson.replaceFirst('"max":480', '"max":0')),
+        throwsA(
+          isA<GugaUiProtocolException>().having((e) => e.code, 'code', 'range'),
+        ),
       );
     });
   });

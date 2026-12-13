@@ -3,52 +3,8 @@ import 'dart:convert';
 import 'expression.dart';
 import 'protocol.dart';
 
-const Set<String> gugaUiContainerTypes = {'card', 'column', 'row', 'grid', 'tabs'};
-
-const Set<String> gugaUiKnownTypes = {
-  // 12 个原型核心组件
-  'card',
-  'column',
-  'row',
-  'grid',
-  'divider',
-  'text',
-  'metric',
-  'slider',
-  'segmented',
-  'checkbox',
-  'donut_chart',
-  'button',
-  // 实施计划 5.2 生产扩展组件
-  'tabs',
-  'progress',
-  'table',
-  'bar_chart',
-  'line_chart',
-  'callout',
-  'select',
-};
-
-const Set<String> gugaUiAllowedColors = {
-  'blue',
-  'teal',
-  'purple',
-  'orange',
-  'gray',
-  'green',
-  'red',
-};
-
-const Set<String> gugaUiAllowedActions = {
-  'copy',
-  'set_state',
-  'reset_state',
-  'send_prompt',
-  'open_schedule',
-  'open_exam',
-  'preview_plan',
-  'save_plan',
-};
+import 'schema.dart';
+export 'schema.dart';
 
 /// 完整解析一段 JSONL 文本（严格校验单行重复键、Schema、表达式、引用、树环与资源上限）。
 GugaUiDocument parseGugaUiJsonl(
@@ -164,7 +120,10 @@ class GugaUiStreamParser {
     try {
       decoded = jsonDecode(rawLine);
     } on FormatException {
-      throw const GugaUiProtocolException('JSONL 单行解析失败');
+      throw GugaUiProtocolException(
+        '第 $_recordCount 行 JSON 解析失败',
+        code: 'json',
+      );
     }
     if (decoded is! Map) {
       throw const GugaUiProtocolException('JSONL 每行必须是 JSON 对象');
@@ -195,7 +154,16 @@ class GugaUiStreamParser {
       if (_nodes.length >= GugaUiLimits.maxNodes) {
         throw const GugaUiProtocolException('节点总数超过上限（128）');
       }
-      final node = _parseNode(record, _header!);
+      late GugaUiNodeRecord node;
+      try {
+        node = _parseNode(record, _header!);
+      } on GugaUiProtocolException catch (e) {
+        throw GugaUiProtocolException(
+          e.message,
+          code: e.code == 'protocol' ? 'node' : e.code,
+          nodeId: record['id'] is String ? record['id'] : null,
+        );
+      }
       if (_nodes.containsKey(node.id)) {
         throw GugaUiProtocolException('节点 ID 重复：${node.id}');
       }
@@ -317,6 +285,8 @@ class GugaUiStreamParser {
     }
 
     try {
+      final schema = gugaSchemas[type]!;
+      schema.check(props);
       _validateNodeProps(id, type, props, header);
     } on GugaUiProtocolException catch (e) {
       if (lenientNodes) {
@@ -329,7 +299,7 @@ class GugaUiStreamParser {
           degradedReason: e.message,
         );
       }
-      rethrow;
+      throw GugaUiProtocolException(e.message, code: e.code, nodeId: id);
     }
 
     return GugaUiNodeRecord(
@@ -381,9 +351,7 @@ class GugaUiStreamParser {
     }
 
     void checkSeries(Object? raw) {
-      if (raw is! List ||
-          raw.isEmpty ||
-          raw.length > GugaUiLimits.maxSeries) {
+      if (raw is! List || raw.isEmpty || raw.length > GugaUiLimits.maxSeries) {
         throw GugaUiProtocolException('节点 $id 的 series 数量非法');
       }
       for (final item in raw) {
@@ -430,9 +398,12 @@ class GugaUiStreamParser {
         }
         validateGugaExpr(props['value'], knownIdentifiers: knownIds);
         if (props.containsKey('style') &&
-            !const {'heading', 'section', 'caption', 'body'}.contains(
-              props['style'],
-            )) {
+            !const {
+              'heading',
+              'section',
+              'caption',
+              'body',
+            }.contains(props['style'])) {
           throw GugaUiProtocolException('text 节点 $id 的 style 非法');
         }
         checkStr('subtitle');
@@ -465,9 +436,12 @@ class GugaUiStreamParser {
         }
         validateGugaExpr(props['value'], knownIdentifiers: knownIds);
         if (props.containsKey('tone') &&
-            !const {'info', 'warning', 'success', 'danger'}.contains(
-              props['tone'],
-            )) {
+            !const {
+              'info',
+              'warning',
+              'success',
+              'danger',
+            }.contains(props['tone'])) {
           throw GugaUiProtocolException('callout 节点 $id 的 tone 非法');
         }
       case 'table':
@@ -495,12 +469,12 @@ class GugaUiStreamParser {
         checkStr('caption');
       case 'slider':
         checkStr('label', required: true);
-        checkBind(GugaStateKind.number);
+        checkBind(gugaSchemas[type]!.binding!);
         checkStr('unit');
       case 'segmented':
       case 'select':
         checkStr('label', required: true);
-        checkBind(GugaStateKind.string);
+        checkBind(gugaSchemas[type]!.binding!);
         final stateDef = header.state[props['bind']]!;
         final rawOpts = props['options'];
         if (rawOpts is! List ||
@@ -519,7 +493,7 @@ class GugaUiStreamParser {
         }
       case 'checkbox':
         checkStr('label', required: true);
-        checkBind(GugaStateKind.boolean);
+        checkBind(gugaSchemas[type]!.binding!);
       case 'donut_chart':
         if (!props.containsKey('center')) {
           throw GugaUiProtocolException('donut_chart 节点 $id 缺少 center');
@@ -530,6 +504,13 @@ class GugaUiStreamParser {
         checkStr('unit');
         checkSeries(props['series']);
       case 'bar_chart':
+        if (props.containsKey('max')) {
+          validateGugaExpr(props['max'], knownIdentifiers: knownIds);
+        }
+        if (props['scale'] == 'fixed' && !props.containsKey('max') ||
+            props['scale'] == 'relative' && props.containsKey('max')) {
+          throw const GugaUiProtocolException('固定量程必须提供 max，相对量程不可带 max');
+        }
         checkStr('title');
         checkDigits();
         checkStr('unit');
@@ -641,11 +622,22 @@ class GugaUiStreamParser {
       throw const GugaUiProtocolException('存在未挂载到根树的孤立节点');
     }
 
-    return GugaUiDocument(
+    final document = GugaUiDocument(
       header: header,
       nodes: Map.unmodifiable(_nodes),
       ended: _ended,
       warnings: List.unmodifiable(_warnings),
     );
+    if (!partial && !lenientNodes) {
+      final evaluator = GugaExprEvaluator(
+        stateValues: {
+          for (final e in header.state.entries) e.key: e.value.initial,
+        },
+        computedDefs: header.computed,
+      );
+      evaluator.evaluateAll();
+      validateBarRanges(document, evaluator);
+    }
+    return document;
   }
 }

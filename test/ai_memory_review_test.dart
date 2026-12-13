@@ -413,4 +413,110 @@ void main() {
       );
     });
   }
+
+  test('evidenceQuote 分离原文证据与归纳事实，并拒绝假设与否定句', () {
+    expect(evidenceQuote('喜欢用番茄钟学习', '今天很忙。我喜欢用番茄钟学习！'), '我喜欢用番茄钟学习');
+    expect(evidenceQuote('喜欢用番茄钟学习', '同学说我喜欢用番茄钟学习。'), isNull);
+    expect(evidenceQuote('喜欢用番茄钟学习', '不要记，我喜欢用番茄钟学习。'), isNull);
+    expect(evidenceQuote('喜欢用番茄钟学习', '我喜欢用番茄钟学习吗？'), isNull);
+  });
+
+  test('周期整理命中提示词预算时前向推进游标，不跳过未处理消息', () async {
+    final longSession = ChatSession('A')
+      ..messages = [
+        for (int i = 0; i < 6; i++) ...[
+          {
+            'role': 'user',
+            'reviewOrigin': 'https://example.org',
+            'content': '第$i批偏长学习记录，包含足够字符用来触发周期整理提示词预算限制测试数据。$fact。',
+          },
+          {'role': 'assistant', 'content': '好的'},
+        ],
+      ];
+    final batches = <String>[];
+    final reviewer = PeriodicMemoryReviewer(
+      store: store,
+      maxPromptTokens: 280,
+      askModel: (_, _, prompt) async {
+        batches.add(prompt);
+        return '{"memory_candidates":[]}';
+      },
+    );
+    final first = await reviewer.runIfDue(
+      session: longSession,
+      endpoint: endpoint,
+      policy: policy(sid: longSession.id),
+      currentPolicy: () => policy(sid: longSession.id),
+    );
+    expect(first.executed, isTrue);
+    expect(longSession.reviewedMessages, greaterThan(0));
+    expect(longSession.reviewedMessages, lessThan(longSession.messages.length));
+    expect(batches.first, contains('第0批'));
+    expect(batches.first, isNot(contains('第5批')));
+
+    // 放宽预算后继续整理剩余未审查区间，不会跳过中间消息
+    final nextReviewer = PeriodicMemoryReviewer(
+      store: store,
+      maxPromptTokens: 2000,
+      askModel: (_, _, prompt) async {
+        batches.add(prompt);
+        return '{"memory_candidates":[]}';
+      },
+    );
+    final remainingPolicy = MemoryPolicy(
+      builtinEnabled: true,
+      memoryEnabled: true,
+      autoMemory: true,
+      incognito: false,
+      periodicReviewTurns: 1,
+      providerUrl: endpoint.url,
+      activeSessionId: longSession.id,
+      activeWorkspaceId: 'A',
+      consents: consents,
+    );
+    final second = await nextReviewer.runIfDue(
+      session: longSession,
+      endpoint: endpoint,
+      policy: remainingPolicy,
+      currentPolicy: () => remainingPolicy,
+    );
+    expect(second.executed, isTrue);
+    expect(batches.last, contains('第5批'));
+    expect(longSession.reviewedMessages, longSession.messages.length);
+  });
+
+  test('空正文兜底严格反映真实保存、待确认与未保存结果', () {
+    expect(
+      emptyReplyFallback(
+        savedCount: 1,
+        pendingConfirmations: 0,
+        hadMemoryPayload: true,
+      ),
+      '已保存 1 条记忆。',
+    );
+    expect(
+      emptyReplyFallback(
+        savedCount: 0,
+        pendingConfirmations: 2,
+        hadMemoryPayload: true,
+      ),
+      '请确认下方的记忆变更。',
+    );
+    expect(
+      emptyReplyFallback(
+        savedCount: 0,
+        pendingConfirmations: 0,
+        hadMemoryPayload: true,
+      ),
+      '这条信息没有保存到长期记忆。',
+    );
+    expect(
+      emptyReplyFallback(
+        savedCount: 0,
+        pendingConfirmations: 0,
+        hadMemoryPayload: false,
+      ),
+      '这次没有可显示的回复。',
+    );
+  });
 }

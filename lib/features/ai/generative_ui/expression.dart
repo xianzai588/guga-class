@@ -71,7 +71,9 @@ void validateGugaExpr(
     }
     return;
   }
-  if (expr.length != 2 || !expr.containsKey('op') || !expr.containsKey('args')) {
+  if (expr.length != 2 ||
+      !expr.containsKey('op') ||
+      !expr.containsKey('args')) {
     throw const GugaUiProtocolException('非法表达式操作符结构');
   }
   final op = expr['op'];
@@ -97,18 +99,12 @@ class _EvalBudget {
 /// - `if` / `and` / `or` 短路求值；
 /// - 检测除零、NaN/Infinity、循环依赖、深度上限（24）和步数上限（4096）。
 class GugaExprEvaluator {
-  GugaExprEvaluator({
-    required this.stateValues,
-    required this.computedDefs,
-  });
+  GugaExprEvaluator({required this.stateValues, required this.computedDefs});
 
   final Map<String, Object> stateValues;
   final Map<String, Object?> computedDefs;
 
-  Object evaluate(
-    Object? expr, {
-    Map<String, Object>? cache,
-  }) {
+  Object evaluate(Object? expr, {Map<String, Object>? cache}) {
     final c = cache ?? <String, Object>{};
     final active = <String>{};
     final budget = _EvalBudget(GugaUiLimits.maxEvalSteps);
@@ -287,5 +283,32 @@ class GugaExprEvaluator {
       throw const GugaUiProtocolException('表达式求值结果为非有限数或超长字符串');
     }
     return result;
+  }
+}
+
+void validateBarRanges(GugaUiDocument doc, GugaExprEvaluator evaluator) {
+  for (final node in doc.nodes.values) {
+    if (node.type != 'bar_chart' || node.isDegraded) continue;
+    final props = node.props;
+    final max = props.containsKey('max')
+        ? evaluator.evaluate(props['max'])
+        : null;
+    if (max != null && (max is! num || !max.isFinite || max <= 0)) {
+      throw GugaUiProtocolException(
+        'max 必须为正数',
+        code: 'range',
+        nodeId: node.id,
+      );
+    }
+    for (final entry in props['series'] as List) {
+      final n = evaluator.evaluate(entry['value']);
+      if (n is! num || !n.isFinite || n < 0 || (max is num && n > max)) {
+        throw GugaUiProtocolException(
+          '柱状图数据超出量程',
+          code: 'range',
+          nodeId: node.id,
+        );
+      }
+    }
   }
 }

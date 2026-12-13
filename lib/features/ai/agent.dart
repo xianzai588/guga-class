@@ -266,9 +266,10 @@ Future<void> runAgent(
             throw AiEndpointException('${skill.title}是只读技能，未生成变更。');
           }
           try {
-            if (!parseAiReply(raw, term).every(
-              (c) => capabilities.allowsChange(skill, c),
-            )) {
+            if (!parseAiReply(
+              raw,
+              term,
+            ).every((c) => capabilities.allowsChange(skill, c))) {
               throw AiEndpointException('变更超出${skill.title}的范围，请分开提出请求。');
             }
           } on FormatException catch (e) {
@@ -349,4 +350,44 @@ Future<void> runAgent(
     }
   }
   throw const AiEndpointException('已达到连续查询上限，请缩小范围');
+}
+
+/// 单独请求，不携带原对话、工具、记忆或附件。
+Future<String> repairUiCompletion(
+  HttpClient client,
+  AiEndpoint endpoint,
+  String prompt,
+  bool Function() active,
+) async {
+  if (!active()) return '';
+  final request = await client.postUrl(chatCompletionsUri(endpoint.url));
+  if (!active()) {
+    request.abort();
+    return '';
+  }
+  request.followRedirects = false;
+  request.headers.contentType = ContentType.json;
+  request.headers.set(
+    HttpHeaders.authorizationHeader,
+    'Bearer ${endpoint.key}',
+  );
+  request.add(
+    utf8.encode(
+      jsonEncode({
+        'model': endpoint.model,
+        'stream': true,
+        'max_tokens': 4096,
+        'messages': [
+          {'role': 'user', 'content': prompt},
+        ],
+      }),
+    ),
+  );
+  final response = await request.close().timeout(const Duration(seconds: 45));
+  if (response.statusCode != 200 || !active()) {
+    await response.drain<void>();
+    return '';
+  }
+  final answer = await readCompletion(response, (_) {});
+  return active() && answer.calls.isEmpty ? answer.text : '';
 }

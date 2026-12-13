@@ -41,7 +41,18 @@ bool isValidGugaScalar(Object? value) =>
     (value is String && value.length <= GugaUiLimits.maxStringLength);
 
 class GugaUiProtocolException implements Exception {
-  const GugaUiProtocolException(this.message);
+  const GugaUiProtocolException(
+    this.message, {
+    this.code = 'protocol',
+    this.nodeId,
+  });
+  final String code;
+  final String? nodeId;
+  Map<String, Object> toJson() => {
+    'code': code,
+    if (nodeId != null) 'node': nodeId!,
+    'message': message,
+  };
   final String message;
 
   @override
@@ -175,13 +186,11 @@ class GugaStateDef {
   }) : kind = GugaStateKind.number,
        options = const [];
 
-  const GugaStateDef.string({
-    required this.initial,
-    required this.options,
-  }) : kind = GugaStateKind.string,
-       min = null,
-       max = null,
-       step = null;
+  const GugaStateDef.string({required this.initial, required this.options})
+    : kind = GugaStateKind.string,
+      min = null,
+      max = null,
+      step = null;
 
   const GugaStateDef.boolean({required this.initial})
     : kind = GugaStateKind.boolean,

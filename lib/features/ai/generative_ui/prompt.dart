@@ -1,15 +1,46 @@
-/// 附在完整版系统提示中的 Guga UI v1 协议指引，与 guga-card / html / Markdown 协同共存。
-const String gugaUiProtocolPrompt =
-    '原生生成式交互组件（guga-ui）：当用户需要交互式计算、参数调节、方案对比或可视化模拟（如复习时长分配器、绩点模拟器、复习优先级规划、空闲时间筛选、方案对比表、任务进度面板）时，可输出一个 ```guga-ui 围栏代码块，内部为严格 JSONL（每行一个 JSON 对象）：'
-    '第 1 行：{"kind":"start","version":1,"root":"root","state":{...},"computed":{...}}；'
-    '中间若干行：{"kind":"node","id":"...","type":"...","props":{...},"children":[...]}（容器类型 card/column/row/grid/tabs 必须带 children，叶子类型 divider/text/metric/progress/callout/table/slider/segmented/select/checkbox/donut_chart/bar_chart/line_chart/button 禁止带 children）；'
-    '最后 1 行：{"kind":"end"}。'
-    'state 仅支持 number(initial/min/max/step)、string(initial/options)、boolean(initial)；computed 仅支持安全表达式 {"ref":"x"} 与 {"op":"add|sub|mul|div|eq|lt|lte|gt|gte|and|or|not|if|round|min|max|clamp|sum","args":[...]}；button 的 action 仅支持 copy/set_state/reset_state/send_prompt/open_schedule/open_exam/preview_plan/save_plan。'
-    'save_plan 和 preview_plan 必须包含 plan 对象 {"title":"期末复习","days":7,"tasks":[{"subject":"高数","title":"积分练习","minutes":45}]}。days 为 1 到 90 的整数，任务限 1 到 32 项，minutes 为 5 到 720 的整数或求值为该范围整数的表达式。'
-    '资源上限：单块 ≤256 KiB、≤128 节点、状态+计算变量 ≤64、深度 ≤24、字符串 ≤500 字。'
-    '真实课表/考试倒计时/空闲时段必须先调用本地工具或使用 guga-card，严禁把模拟数据伪装成真实教务结果，绩点模拟须注明所用公式。';
+import 'schema.dart';
+import 'expression.dart';
 
-/// 内置 6 个标准交付场景的协议 JSONL（均由同一套通用 Guga UI 引擎解析渲染，绝非硬编码页面）。
+class GugaUiPromptBuilder {
+  static const brief = '一般聊天只用自然语言。用户明确要求交互时可用正文 guga-ui 围栏，不可将它当作工具调用。';
+  static bool interactive(String text) => RegExp(
+    r'交互|拖动|滑块|模拟器|计算器|规划器|可调|图表|可视化|对比表|guga-ui',
+    caseSensitive: false,
+  ).hasMatch(text);
+  static String example(String text) {
+    if (RegExp('绩点|GPA', caseSensitive: false).hasMatch(text)) {
+      return gugaUiExampleGpa;
+    }
+    if (RegExp('优先级|备考顺序').hasMatch(text)) return gugaUiExampleExamPriority;
+    if (RegExp('空闲|空档').hasMatch(text)) return gugaUiExampleFreeTimeFilter;
+    if (RegExp('比较|对比').hasMatch(text)) return gugaUiExamplePlanComparison;
+    if (RegExp('进度|完成率').hasMatch(text)) return gugaUiExampleTaskProgress;
+    if (RegExp('复习|学习计划').hasMatch(text)) return gugaUiExampleStudyPlanner;
+    return minimal;
+  }
+
+  static String build(String text, {bool compact = false}) => !interactive(text)
+      ? brief
+      : '$rules\n以下仅示范结构，按实际任务重新设计，不照搬业务。\n${wrap(compact ? minimal : example(text))}';
+  static String wrap(String doc) => '```guga-ui\n${doc.trim()}\n```';
+  static String get rules => [
+    '只在正文输出一个 ```guga-ui 围栏，绝非函数。内为严格 JSONL，每条记录一行，无注释。先 start(version=1,root,state,computed)，再 node(id,type,props)，最后 {"kind":"end"}。id 英文字母开头，仅英文数字下划线，唯一，所有节点从 root 可达。仅 +children 容器在 props 外列子节点 ID，叶子严禁 children。card/column/row 的 props 必须是 {}，标题另用 text。',
+    '状态示例 {"x":{"type":"number","initial":2,"min":1,"max":8,"step":1},"mode":{"type":"string","initial":"a","options":["a","b"]},"rest":{"type":"boolean","initial":true}}。bind 是状态名字符串。computed 为名称到 expr 的映射。expr 仅标量、{"ref":"x"} 或 {"op":"mul","args":[{"ref":"x"},2]}。操作 ${allowedGugaOps.join(",")}，if/clamp 三参，round/not 一参，sum/min/max 多参，其余二参。禁用 JS 和公式字符串。',
+    'props 仅允许如下字段，? 表示选填。series=[{"label":"时间","value":{"ref":"x"},"color":"blue"}]，color 仅 ${gugaUiAllowedColors.join(",")}。',
+    for (final e in gugaSchemas.entries) e.value.describe(e.key),
+    '动作 action.type 仅 ${gugaUiAllowedActions.join(",")}。copy 需 fields，set_state 需 bind,value，send_prompt 需 template，open_schedule 可给 date，open_exam 可给 examId，计划需 plan={"title":"复习","days":7,"tasks":[{"subject":"高数","title":"练习","minutes":45}]}。',
+    '选择可改变结果的控件，首屏突出关键指标，单位一致，避免小屏横向堆叠。时长变化用 scale=fixed 且 max 为覆盖所有可达值的正数，比较比例用 relative 不带 max。实际教务数据必须先查询。最多128节点、64变量、深度24。',
+  ].join('\n');
+  static const minimal = '''
+{"kind":"start","version":1,"root":"box","state":{"x":{"type":"number","initial":2,"min":1,"max":8,"step":1}},"computed":{"y":{"op":"mul","args":[{"ref":"x"},2]}}}
+{"kind":"node","id":"box","type":"card","props":{},"children":["s","m","b"]}
+{"kind":"node","id":"s","type":"slider","props":{"label":"数量","bind":"x"}}
+{"kind":"node","id":"m","type":"metric","props":{"label":"结果","value":{"ref":"y"}}}
+{"kind":"node","id":"b","type":"bar_chart","props":{"scale":"fixed","max":16,"series":[{"label":"结果","value":{"ref":"y"},"color":"blue"}]}}
+{"kind":"end"}
+''';
+}
+
 const String gugaUiExampleStudyPlanner = '''
 {"kind":"start","version":1,"root":"root","state":{"days":{"type":"number","initial":7,"min":1,"max":30,"step":1},"hours":{"type":"number","initial":3.5,"min":0.5,"max":8,"step":0.5},"strategy":{"type":"string","initial":"balanced","options":["balanced","major","english"]},"rest":{"type":"boolean","initial":true}},"computed":{"total":{"op":"mul","args":[{"ref":"days"},{"ref":"hours"}]},"effective":{"op":"mul","args":[{"ref":"total"},{"op":"if","args":[{"ref":"rest"},0.9,1]}]},"majorShare":{"op":"if","args":[{"op":"eq","args":[{"ref":"strategy"},"major"]},0.65,{"op":"if","args":[{"op":"eq","args":[{"ref":"strategy"},"english"]},0.3,0.45]}]},"englishShare":{"op":"if","args":[{"op":"eq","args":[{"ref":"strategy"},"english"]},0.55,{"op":"if","args":[{"op":"eq","args":[{"ref":"strategy"},"major"]},0.2,0.35]}]},"otherShare":{"op":"sub","args":[1,{"op":"add","args":[{"ref":"majorShare"},{"ref":"englishShare"}]}]},"majorHours":{"op":"mul","args":[{"ref":"effective"},{"ref":"majorShare"}]},"englishHours":{"op":"mul","args":[{"ref":"effective"},{"ref":"englishShare"}]},"otherHours":{"op":"mul","args":[{"ref":"effective"},{"ref":"otherShare"}]}}}
 {"kind":"node","id":"root","type":"card","props":{},"children":["heading","metrics","d1","period","daily","strategy","rest","d2","distribution","ring","copy","foot"]}

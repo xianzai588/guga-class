@@ -26,6 +26,7 @@ import 'components/cards.dart';
 import 'components/renderer.dart';
 import 'generative_ui/actions.dart';
 import 'generative_ui/prompt.dart';
+import 'generative_ui/repair.dart';
 import 'generative_ui/renderer.dart';
 import 'generative_ui/state.dart';
 import 'mascot.dart';
@@ -185,8 +186,9 @@ class _AssistantState extends State<AssistantPage>
 
   late final storage = widget.storage ?? ChatStorage();
   MemoryStore? _memory;
-  MemoryStore? get memory =>
-      aiBuiltinEnabled ? (_memory ??= widget.memoryStore ?? MemoryStore()) : null;
+  MemoryStore? get memory => aiBuiltinEnabled
+      ? (_memory ??= widget.memoryStore ?? MemoryStore())
+      : null;
   MemoryService? _memoryService;
   MemoryService? get memoryService => aiBuiltinEnabled
       ? (_memoryService ??= MemoryService(store: memory!))
@@ -359,7 +361,8 @@ class _AssistantState extends State<AssistantPage>
           disabledSkills = AiSkill.parseDisabled(p['disabled_skills']);
           memoryEnabled = p['memory_enabled'] != false;
           autoMemory = p['auto_memory'] == true;
-          periodicReviewTurns = (p['periodic_review_turns'] as num?)?.toInt() ?? 0;
+          periodicReviewTurns =
+              (p['periodic_review_turns'] as num?)?.toInt() ?? 0;
           capabilityPolicy = AiCapabilityPolicy(
             disabled: AiCapability.parseDisabled(p['disabled_capabilities']),
           );
@@ -937,8 +940,7 @@ class _AssistantState extends State<AssistantPage>
         endpoint == e;
     final proposed = <PendingMemoryConfirmation>[];
     final normalizedOrigin = normalizeApiOrigin(e.url);
-    if (session.provider != normalizedOrigin &&
-        session.context.isNotEmpty) {
+    if (session.provider != normalizedOrigin && session.context.isNotEmpty) {
       if (!await confirm(
             '更换服务商',
             '历史对话和摘要将发送到 ${Uri.parse(e.url).host}。也可以先清空上下文。',
@@ -953,7 +955,9 @@ class _AssistantState extends State<AssistantPage>
         memoryEnabled &&
         capabilityPolicy.allows(AiCapability.readMemory)) {
       final prePolicy = _buildMemoryPolicy(providerUrl: e.url);
-      if (prePolicy.evaluate(MemoryOperation.autoRecall).requiresProviderConsent) {
+      if (prePolicy
+          .evaluate(MemoryOperation.autoRecall)
+          .requiresProviderConsent) {
         final loadedMemories = await memory!.load();
         if (!active()) return;
         final hasVisible = loadedMemories.any(
@@ -1102,7 +1106,10 @@ class _AssistantState extends State<AssistantPage>
         memorySection: memorySection,
         memoryProtocol: memoryProtocol,
         cardProtocol: gugaCardProtocolPrompt,
-        generativeUiProtocol: gugaUiProtocolPrompt,
+        generativeUiProtocol: GugaUiPromptBuilder.build(
+          userText,
+          compact: profiles.limit < 8000,
+        ),
         memoryService: memoryService,
         userText: userText,
         stillActive: () => active() && !stopped,
@@ -1141,7 +1148,25 @@ class _AssistantState extends State<AssistantPage>
               workspaceId: termId,
             )
           : (manual: const <MemoryDraft>[], auto: const <MemoryDraft>[]);
-      final cleanedContent = withoutMemoryPayload(a.text);
+      final strippedContent = withoutMemoryPayload(a.text);
+      final hadMemoryPayload = strippedContent.trim() != a.text.trim();
+      final cleanedContent = await normalizeUiAnswer(
+        strippedContent,
+        active: () => active() && !stopped && http == client,
+        repair: (prompt) async {
+          if (estimateTokens(prompt) + 512 > profiles.limit) return '';
+          return repairUiCompletion(
+            client,
+            e,
+            prompt,
+            () => active() && !stopped && http == client,
+          );
+        },
+      );
+      if (!active() || stopped || http != client) {
+        throw const AiEndpointException('已停止');
+      }
+      var savedCount = 0;
       record('assistant', cleanedContent);
       final message = session.messages.last;
       message['tools'] = trace;
@@ -1164,40 +1189,57 @@ class _AssistantState extends State<AssistantPage>
       for (final action in proposed) {
         _queueConfirmation(message, action);
       }
-      if (allowExplicitWrite && !incognito) {
+      if ((allowExplicitWrite || allowAutoWrite) && !incognito) {
         try {
-          final notices = <SavedMemoryNotice>[];
-          for (final d in drafts.manual) {
-            final res = await memory!.upsertWithOptions(
-              d,
-              sessionId: session.id,
-              canCommit: () => active() && !stopped,
-            );
-            if (res.saved != null) {
-              _memoryById[res.saved!.id] = res.saved!;
-              notices.add(
-                SavedMemoryNotice(
-                  item: res.saved!,
-                  previous: res.previous,
-                  updatedExisting: res.updatedExisting,
-                ),
-              );
-            }
-          }
-          if (notices.isNotEmpty) savedMemories[message] = notices;
-          if (allowAutoWrite) {
-            for (final d in drafts.auto) {
+          if (allowExplicitWrite) {
+            final notices = <SavedMemoryNotice>[];
+            for (final d in drafts.manual) {
               final res = await memory!.upsertWithOptions(
-                groundedDraft(d, session.id),
+                d,
                 sessionId: session.id,
                 canCommit: () => active() && !stopped,
               );
-              if (res.saved != null) _memoryById[res.saved!.id] = res.saved!;
+              if (res.saved != null) {
+                savedCount++;
+                _memoryById[res.saved!.id] = res.saved!;
+                notices.add(
+                  SavedMemoryNotice(
+                    item: res.saved!,
+                    previous: res.previous,
+                    updatedExisting: res.updatedExisting,
+                  ),
+                );
+              }
+            }
+            if (notices.isNotEmpty) savedMemories[message] = notices;
+          }
+          if (allowAutoWrite) {
+            for (final d in drafts.auto) {
+              final res = await memory!.upsertWithOptions(
+                groundedDraft(
+                  d,
+                  session.id,
+                  quote: evidenceQuote(d.text, userText),
+                ),
+                sessionId: session.id,
+                canCommit: () => active() && !stopped,
+              );
+              if (res.saved != null) {
+                savedCount++;
+                _memoryById[res.saved!.id] = res.saved!;
+              }
             }
           }
         } catch (_) {
           // 记忆解析或存储失败绝不影响正常 AI 回复
         }
+      }
+      if (cleanedContent.trim().isEmpty) {
+        message['content'] = emptyReplyFallback(
+          savedCount: savedCount,
+          pendingConfirmations: proposed.length,
+          hadMemoryPayload: hadMemoryPayload,
+        );
       }
       if (a.reasoning.isNotEmpty) {
         message['reasoning'] = withoutMemoryPayload(a.reasoning);
@@ -1328,11 +1370,7 @@ class _AssistantState extends State<AssistantPage>
       return;
     }
     if (kind == PetInteraction.combo) {
-      const combos = [
-        '呜喵～再摸要睡着啦',
-        '被你摸精神了，今天想查什么课？',
-        '咕噜噜…好舒服呀',
-      ];
+      const combos = ['呜喵～再摸要睡着啦', '被你摸精神了，今天想查什么课？', '咕噜噜…好舒服呀'];
       showPetSpeech(PetSpeech(combos[petTapCount++ % combos.length]));
       return;
     }
@@ -1356,10 +1394,13 @@ class _AssistantState extends State<AssistantPage>
                 if (next != null) PetSpeech('下节 $next，记得提前出发哦'),
                 if (exam != null) PetSpeech('$exam，加油复习呀'),
                 if (remainingToday() == 0) const PetSpeech('今天没课啦，摸会儿鱼吧～'),
-                PetSpeech('要复制课表提示词给外部 AI 吗？', onTap: () {
-                  dismissPetSpeech();
-                  copyPrompt();
-                }),
+                PetSpeech(
+                  '要复制课表提示词给外部 AI 吗？',
+                  onTap: () {
+                    dismissPetSpeech();
+                    copyPrompt();
+                  },
+                ),
                 const PetSpeech('呼…被戳醒了！左右拖我可以散步哦'),
               ]
             : <PetSpeech>[

@@ -11,8 +11,7 @@ import 'memory_store.dart';
 /// 周期性对话审查间隔选项（0 = 关闭，仅用户前台使用 AI 时触发，不启后台服务）。
 const periodicReviewOptions = <int>[0, 5, 10, 20];
 
-String periodicReviewLabel(int turns) =>
-    turns <= 0 ? '关闭' : '每 $turns 轮有效对话';
+String periodicReviewLabel(int turns) => turns <= 0 ? '关闭' : '每 $turns 轮有效对话';
 
 class PeriodicReviewResult {
   const PeriodicReviewResult({
@@ -65,7 +64,8 @@ class PeriodicMemoryReviewer {
     if (!decision.isAllowed) return false;
     final interval = policy.periodicReviewTurns;
     if (interval <= 0) return false;
-    final unreviewedMessages = session.messages.length - session.reviewedMessages;
+    final unreviewedMessages =
+        session.messages.length - session.reviewedMessages;
     if (unreviewedMessages < interval * 2) return false;
     final unreviewedValidUsers = session.messages
         .skip(session.reviewedMessages.clamp(0, session.messages.length))
@@ -117,7 +117,7 @@ class PeriodicMemoryReviewer {
         0,
         session.messages.length,
       );
-      final endCursor = session.messages.length;
+      var endCursor = session.messages.length;
       final recentSlice = <Map<String, String>>[];
       final previews = <String>[];
       String prompt() => [
@@ -127,17 +127,18 @@ class PeriodicMemoryReviewer {
         '用户对话：${jsonEncode(recentSlice)}',
       ].join('\n');
       // 仅提取未审查区间的近期非失败对话，严格受 maxPromptTokens 限制
-      for (var i = endCursor - 1; i >= startCursor; i--) {
+      for (var i = startCursor; i < session.messages.length; i++) {
         final m = session.messages[i];
         if (m['failed'] == true) continue;
         final role = '${m['role'] ?? ''}';
         if (!_eligible(m, policy)) continue;
         final content = '${m['content'] ?? ''}'.trim();
         if (content.isEmpty) continue;
-        if (content.length > 400) continue;
-        recentSlice.insert(0, {'role': role, 'content': content});
+        recentSlice.add({'role': role, 'content': content});
         if (estimateTokens(prompt()) > maxPromptTokens) {
-          recentSlice.removeAt(0);
+          recentSlice.removeLast();
+          if (recentSlice.isEmpty) continue;
+          endCursor = i;
           break;
         }
       }
@@ -165,11 +166,13 @@ class PeriodicMemoryReviewer {
       var saved = 0;
       for (final d in parsed.auto) {
         if (!valid()) return cancelled;
-        if (!recentSlice.any((m) => supportedByUser(d.text, m['content']!))) {
-          continue;
-        }
+        final quote = recentSlice
+            .map((m) => evidenceQuote(d.text, m['content']!))
+            .whereType<String>()
+            .firstOrNull;
+        if (quote == null) continue;
         final res = await store.upsertWithOptions(
-          groundedDraft(d, session.id, periodic: true, now: now),
+          groundedDraft(d, session.id, quote: quote, periodic: true, now: now),
           sessionId: session.id,
           now: now,
           canCommit: valid,

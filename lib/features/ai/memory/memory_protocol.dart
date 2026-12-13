@@ -18,7 +18,7 @@ String memoryProtocolPrompt({
     '记忆工具：必要时可调用 search_memories、get_memory、list_memory_paths、read_memory_path 检索历史记忆；当用户明确说「记住…」「以后…」或纠正偏好时，优先调用 update_memory 或 forget_memory。工具不可用时使用以下兼容协议，工具已执行时不要重复输出。',
   '记忆规则：当用户明确说「记住…」「以后…」要求记住长期偏好、作息、目标、个人背景、学科主题或临时任务时（严禁记住课表/考试安排及密码、API Key、学号、身份证号、手机号、具体住址），在回答末尾单独输出一个 json 围栏块：{"memory":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"简短客观陈述","days":7}]}（category 可选 profile/preference/routine/goal/task/topic/event/project；scope 可选 global/workspace/session；仅 task/event 或短期记忆可带 days；若是在纠正旧记忆可附 "replaces":"旧关键词"）。',
   if (autoMemory)
-    '自动记忆已开启：text 必须逐字摘录用户原文中的完整陈述句，仅当用户在自然对话中明确表达稳定的个人背景、学习偏好、作息习惯、目标或阶段进展（排除模型推测、假设场景、第三方人物、文章引用与敏感信息）时，可在回答末尾附 {"memory_candidates":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"简短客观陈述","confidence":0.85}]}，本地会严格筛选与去重。',
+    '自动记忆已开启：先正常回应用户，再附内部协议，不要只回复 JSON。text 必须逐字摘录用户原文中的完整陈述句，仅当用户在自然对话中明确表达稳定的个人背景、学习偏好、作息习惯、目标或阶段进展（排除模型推测、假设场景、第三方人物、文章引用与敏感信息）时，可在回答末尾附 {"memory_candidates":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"简短客观陈述","confidence":0.85}]}，本地会严格筛选与去重。',
 ].join('\n');
 
 bool _isMemoryJsonBlock(String body) {
@@ -154,7 +154,9 @@ class MemoryProtocolParseResult {
       final rawDays = item['days'];
       if (rawDays is int) {
         days = rawDays;
-      } else if (rawDays is num && rawDays.isFinite && rawDays == rawDays.truncate()) {
+      } else if (rawDays is num &&
+          rawDays.isFinite &&
+          rawDays == rawDays.truncate()) {
         days = rawDays.toInt();
       } else if (rawDays is String) {
         days = int.tryParse(rawDays.trim());
@@ -292,7 +294,9 @@ String withoutMemoryPayload(String text) {
             ..remove('memory_candidates');
           final replacement = '```json\n${jsonEncode(cleaned)}\n```';
           result =
-              result.substring(0, m.start) + replacement + result.substring(m.end);
+              result.substring(0, m.start) +
+              replacement +
+              result.substring(m.end);
           continue;
         }
       } on FormatException {
@@ -339,8 +343,9 @@ String stripStreamingMemoryProtocol(String text) {
       final looksLikeMemory =
           RegExp(r'"(?:memory|memory_candidates)"\s*:').hasMatch(trimmedTail) ||
           RegExp(r'^\{\s*"memory(?:_candidates)?').hasMatch(trimmedTail);
-      final looksLikeSchedule =
-          RegExp(r'"(?:courses|exams)"\s*:').hasMatch(trimmedTail);
+      final looksLikeSchedule = RegExp(
+        r'"(?:courses|exams)"\s*:',
+      ).hasMatch(trimmedTail);
       if (looksLikeMemory && !looksLikeSchedule) {
         return stripped.substring(0, openFence.start).trimRight();
       }
@@ -356,24 +361,28 @@ bool explicitMemoryIntent(String text) =>
     !RegExp(r'[?？]|不要记|别记|不用记|记住了吗|记住了什么|记住的').hasMatch(text);
 
 /// 只接收用户亲口陈述的完整分句，不能通过截去否定词改变原意。
-bool supportedByUser(String candidate, String userText) {
+bool supportedByUser(String candidate, String userText) =>
+    evidenceQuote(candidate, userText) != null;
+String? evidenceQuote(String candidate, String userText) {
   if (RegExp(
     r'假如|如果|假设|例如|比如|据说|同学说|他说|她说|引用|小说|不要记|别记|不用记|[“”「」"？?]',
   ).hasMatch(userText)) {
-    return false;
+    return null;
   }
   String clean(String s) => s.trim().replaceAll(RegExp(r'[。！!，,；;]+$'), '');
   final fact = clean(candidate);
-  return fact.length >= 4 &&
-      userText.split(RegExp(r'[。！!；;\n]')).any((part) {
-        final statement = clean(part);
-        return statement == fact || statement == '我$fact';
-      });
+  if (fact.length < 4) return null;
+  for (final part in userText.split(RegExp(r'[。！!；;\n]'))) {
+    final statement = clean(part);
+    if (statement == fact || statement == '我$fact') return part.trim();
+  }
+  return null;
 }
 
 MemoryDraft groundedDraft(
   MemoryDraft d,
   String sessionId, {
+  String? quote,
   bool periodic = false,
   DateTime? now,
 }) => MemoryDraft(
@@ -388,7 +397,7 @@ MemoryDraft groundedDraft(
   evidence: MemoryEvidence(
     sessionId: sessionId,
     timestamp: (now ?? DateTime.now()).millisecondsSinceEpoch,
-    quote: d.text,
+    quote: quote ?? d.text,
   ),
 );
 
@@ -410,4 +419,15 @@ MemoryDraft groundedDraft(
         : const <MemoryDraft>[],
     auto: parsed.auto.where((d) => supportedByUser(d.text, userText)).toList(),
   );
+}
+
+String emptyReplyFallback({
+  required int savedCount,
+  required int pendingConfirmations,
+  required bool hadMemoryPayload,
+}) {
+  if (savedCount > 0) return '已保存 $savedCount 条记忆。';
+  if (pendingConfirmations > 0) return '请确认下方的记忆变更。';
+  if (hadMemoryPayload) return '这条信息没有保存到长期记忆。';
+  return '这次没有可显示的回复。';
 }

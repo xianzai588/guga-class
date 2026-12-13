@@ -5,10 +5,7 @@ import 'expression.dart';
 import 'protocol.dart';
 
 class _UndoSnapshot {
-  const _UndoSnapshot({
-    required this.document,
-    required this.values,
-  });
+  const _UndoSnapshot({required this.document, required this.values});
 
   final GugaUiDocument document;
   final Map<String, Object> values;
@@ -69,6 +66,7 @@ class GugaUiController extends ChangeNotifier {
       stateValues: _values,
       computedDefs: _document.header.computed,
     );
+    validateBarRanges(_document, evaluator);
     _snapshot = evaluator.evaluateAll();
     _syncNotifiers();
   }
@@ -146,6 +144,7 @@ class GugaUiController extends ChangeNotifier {
     );
     final nextSnap = evaluator.evaluateAll();
 
+    validateBarRanges(next, evaluator);
     _document = next;
     _values
       ..clear()
@@ -239,10 +238,7 @@ class GugaUiController extends ChangeNotifier {
     );
     final nextSnap = evaluator.evaluateAll();
 
-    _undoStack.add(_UndoSnapshot(document: prevDoc, values: prevValues));
-    if (_undoStack.length > 10) _undoStack.removeAt(0);
-
-    _document = GugaUiDocument(
+    final patched = GugaUiDocument(
       header: GugaUiStartRecord(
         version: prevDoc.header.version,
         root: nextRoot,
@@ -253,6 +249,11 @@ class GugaUiController extends ChangeNotifier {
       ended: prevDoc.ended,
       warnings: prevDoc.warnings,
     );
+    validateBarRanges(patched, evaluator);
+    _undoStack.add(_UndoSnapshot(document: prevDoc, values: prevValues));
+    if (_undoStack.length > 10) _undoStack.removeAt(0);
+
+    _document = patched;
     _values
       ..clear()
       ..addAll(nextValues);
