@@ -1,0 +1,291 @@
+import 'dart:math' as math;
+
+import 'protocol.dart';
+
+const Set<String> allowedGugaOps = {
+  'add',
+  'sub',
+  'mul',
+  'div',
+  'eq',
+  'lt',
+  'lte',
+  'gt',
+  'gte',
+  'and',
+  'or',
+  'not',
+  'if',
+  'round',
+  'min',
+  'max',
+  'clamp',
+  'sum',
+};
+
+/// 跨语言统一展示舍入规则：运算阶段始终保留原始双精度浮点数，仅在展示时做四舍五入（远离零半入）。
+String formatGugaNumber(double value, {int digits = 1}) {
+  if (!value.isFinite) {
+    throw const GugaUiProtocolException('非有限数值无法格式化');
+  }
+  final d = digits.clamp(0, 6);
+  if (d == 0) {
+    final rounded = value >= 0
+        ? (value + 0.5 + 1e-12).floor()
+        : (value - 0.5 - 1e-12).ceil();
+    return rounded == 0 ? '0' : '$rounded';
+  }
+  final factor = math.pow(10, d).toDouble();
+  final scaled = value * factor;
+  final roundedInt = scaled >= 0
+      ? (scaled + 0.5 + 1e-12).floor()
+      : (scaled - 0.5 - 1e-12).ceil();
+  final sign = roundedInt < 0 ? '-' : '';
+  final absInt = roundedInt.abs();
+  final div = factor.round();
+  final whole = absInt ~/ div;
+  final frac = (absInt % div).toString().padLeft(d, '0');
+  return '$sign$whole.$frac';
+}
+
+/// 静态校验受限表达式 AST 结构与深度（拒绝未知操作符、非法引用、超深嵌套）。
+void validateGugaExpr(
+  Object? expr, {
+  required Set<String> knownIdentifiers,
+  int depth = 0,
+}) {
+  if (depth > GugaUiLimits.maxDepth) {
+    throw const GugaUiProtocolException('表达式嵌套深度超过上限（24）');
+  }
+  if (isValidGugaScalar(expr)) return;
+  if (expr is! Map) {
+    throw const GugaUiProtocolException('非法表达式节点');
+  }
+  if (expr.containsKey('ref')) {
+    if (expr.length != 1 || !isSafeGugaId(expr['ref'])) {
+      throw const GugaUiProtocolException('非法变量引用格式');
+    }
+    final key = expr['ref'] as String;
+    if (!knownIdentifiers.contains(key)) {
+      throw GugaUiProtocolException('引用了未声明的状态或计算变量：$key');
+    }
+    return;
+  }
+  if (expr.length != 2 || !expr.containsKey('op') || !expr.containsKey('args')) {
+    throw const GugaUiProtocolException('非法表达式操作符结构');
+  }
+  final op = expr['op'];
+  final args = expr['args'];
+  if (op is! String || !allowedGugaOps.contains(op)) {
+    throw GugaUiProtocolException('不支持的表达式操作符：$op');
+  }
+  if (args is! List || args.isEmpty || args.length > GugaUiLimits.maxOpArgs) {
+    throw const GugaUiProtocolException('表达式参数列表长度非法');
+  }
+  for (final arg in args) {
+    validateGugaExpr(arg, knownIdentifiers: knownIdentifiers, depth: depth + 1);
+  }
+}
+
+class _EvalBudget {
+  _EvalBudget(this.left);
+  int left;
+}
+
+/// 受限表达式安全求值器：
+/// - 无 eval、无任意代码执行、无文件/网络/反射能力；
+/// - `if` / `and` / `or` 短路求值；
+/// - 检测除零、NaN/Infinity、循环依赖、深度上限（24）和步数上限（4096）。
+class GugaExprEvaluator {
+  GugaExprEvaluator({
+    required this.stateValues,
+    required this.computedDefs,
+  });
+
+  final Map<String, Object> stateValues;
+  final Map<String, Object?> computedDefs;
+
+  Object evaluate(
+    Object? expr, {
+    Map<String, Object>? cache,
+  }) {
+    final c = cache ?? <String, Object>{};
+    final active = <String>{};
+    final budget = _EvalBudget(GugaUiLimits.maxEvalSteps);
+    return _eval(expr, c, active, budget, 0);
+  }
+
+  Map<String, Object> evaluateAll() {
+    final cache = <String, Object>{};
+    final budget = _EvalBudget(GugaUiLimits.maxEvalSteps);
+    final out = <String, Object>{...stateValues};
+    for (final k in computedDefs.keys) {
+      out[k] = _eval({'ref': k}, cache, <String>{}, budget, 0);
+    }
+    return out;
+  }
+
+  Object _eval(
+    Object? expr,
+    Map<String, Object> cache,
+    Set<String> active,
+    _EvalBudget budget,
+    int depth,
+  ) {
+    if (--budget.left < 0 || depth > GugaUiLimits.maxDepth) {
+      throw const GugaUiProtocolException('表达式求值超出步数或深度上限');
+    }
+    if (isValidGugaScalar(expr)) {
+      if (expr is num) return expr.toDouble();
+      return expr!;
+    }
+    if (expr is! Map) {
+      throw const GugaUiProtocolException('非法表达式类型');
+    }
+
+    Object ev(Object? sub) => _eval(sub, cache, active, budget, depth + 1);
+
+    if (expr.containsKey('ref')) {
+      final k = expr['ref'];
+      if (expr.length != 1 || !isSafeGugaId(k)) {
+        throw const GugaUiProtocolException('非法变量引用');
+      }
+      final key = k as String;
+      if (stateValues.containsKey(key)) {
+        final v = stateValues[key]!;
+        return v is num ? v.toDouble() : v;
+      }
+      if (cache.containsKey(key)) return cache[key]!;
+      if (!computedDefs.containsKey(key)) {
+        throw GugaUiProtocolException('未知变量引用：$key');
+      }
+      if (!active.add(key)) {
+        throw GugaUiProtocolException('检测到计算变量循环依赖：$key');
+      }
+      final value = ev(computedDefs[key]);
+      active.remove(key);
+      cache[key] = value;
+      return value;
+    }
+
+    if (expr.length != 2 ||
+        expr['op'] is! String ||
+        expr['args'] is! List ||
+        (expr['args'] as List).length > GugaUiLimits.maxOpArgs) {
+      throw const GugaUiProtocolException('非法操作符节点');
+    }
+
+    final op = expr['op'] as String;
+    final args = expr['args'] as List;
+
+    void arity(int n) {
+      if (args.length != n) {
+        throw GugaUiProtocolException('操作符 $op 参数个数错误：需要 $n，收到 ${args.length}');
+      }
+    }
+
+    double numArg(Object? raw) {
+      final v = ev(raw);
+      if (v is! num || !v.isFinite) {
+        throw GugaUiProtocolException('操作符 $op 需要有限数字');
+      }
+      return v.toDouble();
+    }
+
+    bool boolArg(Object? raw) {
+      final v = ev(raw);
+      if (v is! bool) {
+        throw GugaUiProtocolException('操作符 $op 需要布尔值');
+      }
+      return v;
+    }
+
+    List<double> numList() => [for (final x in args) numArg(x)];
+
+    Object result;
+    switch (op) {
+      case 'if':
+        arity(3);
+        result = ev(boolArg(args[0]) ? args[1] : args[2]);
+      case 'and':
+        arity(2);
+        result = boolArg(args[0]) && boolArg(args[1]);
+      case 'or':
+        arity(2);
+        result = boolArg(args[0]) || boolArg(args[1]);
+      case 'not':
+        arity(1);
+        result = !boolArg(args[0]);
+      case 'eq':
+        arity(2);
+        final left = ev(args[0]);
+        final right = ev(args[1]);
+        if (left is num && right is num) {
+          result = (left.toDouble() - right.toDouble()).abs() < 1e-12;
+        } else {
+          result = left == right;
+        }
+      case 'add':
+        arity(2);
+        result = numArg(args[0]) + numArg(args[1]);
+      case 'sub':
+        arity(2);
+        result = numArg(args[0]) - numArg(args[1]);
+      case 'mul':
+        arity(2);
+        result = numArg(args[0]) * numArg(args[1]);
+      case 'div':
+        arity(2);
+        final x = numArg(args[0]);
+        final y = numArg(args[1]);
+        if (y == 0) {
+          throw const GugaUiProtocolException('表达式出现除零错误');
+        }
+        result = x / y;
+      case 'lt':
+        arity(2);
+        result = numArg(args[0]) < numArg(args[1]);
+      case 'lte':
+        arity(2);
+        result = numArg(args[0]) <= numArg(args[1]);
+      case 'gt':
+        arity(2);
+        result = numArg(args[0]) > numArg(args[1]);
+      case 'gte':
+        arity(2);
+        result = numArg(args[0]) >= numArg(args[1]);
+      case 'round':
+        arity(1);
+        final v = numArg(args[0]);
+        result = (v >= 0 ? (v + 0.5).floor() : (v - 0.5).ceil()).toDouble();
+      case 'clamp':
+        arity(3);
+        final x = numArg(args[0]);
+        final lo = numArg(args[1]);
+        final hi = numArg(args[2]);
+        if (lo > hi) {
+          throw const GugaUiProtocolException('clamp 上下限无效');
+        }
+        result = math.min(hi, math.max(lo, x));
+      case 'min':
+        if (args.isEmpty) throw const GugaUiProtocolException('min 参数不能为空');
+        final list = numList();
+        result = list.reduce(math.min);
+      case 'max':
+        if (args.isEmpty) throw const GugaUiProtocolException('max 参数不能为空');
+        final list = numList();
+        result = list.reduce(math.max);
+      case 'sum':
+        if (args.isEmpty) throw const GugaUiProtocolException('sum 参数不能为空');
+        final list = numList();
+        result = list.fold<double>(0.0, (a, b) => a + b);
+      default:
+        throw GugaUiProtocolException('未知表达式操作符：$op');
+    }
+
+    if (!isValidGugaScalar(result)) {
+      throw const GugaUiProtocolException('表达式求值结果为非有限数或超长字符串');
+    }
+    return result;
+  }
+}

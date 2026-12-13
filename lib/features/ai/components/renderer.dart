@@ -27,6 +27,9 @@ class GugaCardRenderer extends StatelessWidget {
     this.actions = const GugaCardActions(),
     required this.fallback,
     this.streaming = false,
+    this.workspaceId,
+    this.sessionId,
+    this.messageId,
   });
 
   final String raw;
@@ -35,6 +38,9 @@ class GugaCardRenderer extends StatelessWidget {
   final GugaCardActions actions;
   final WidgetBuilder fallback;
   final bool streaming;
+  final String? workspaceId;
+  final String? sessionId;
+  final String? messageId;
 
   @override
   Widget build(BuildContext context) {
@@ -44,8 +50,21 @@ class GugaCardRenderer extends StatelessWidget {
       FreeTimeCardSpec s => FreeTimeCard(s, actions: actions),
       ExamCountdownCardSpec s => ExamCountdownCard(s, actions: actions),
       ScheduleCardSpec s => ScheduleCard(s, actions: actions),
-      StudyPlanCardSpec s => StudyPlanCard(s, state: state, actions: actions),
-      ChecklistCardSpec s => ChecklistCard(s, state: state),
+      StudyPlanCardSpec s => StudyPlanCard(
+        s,
+        state: state,
+        actions: actions,
+        workspaceId: workspaceId,
+        sessionId: sessionId,
+        messageId: messageId,
+      ),
+      ChecklistCardSpec s => ChecklistCard(
+        s,
+        state: state,
+        workspaceId: workspaceId,
+        sessionId: sessionId,
+        messageId: messageId,
+      ),
       ChartCardSpec s => ChartCard(s),
     };
   }

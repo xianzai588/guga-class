@@ -444,11 +444,17 @@ class StudyPlanCard extends StatefulWidget {
     super.key,
     required this.state,
     this.actions = const GugaCardActions(),
+    this.workspaceId,
+    this.sessionId,
+    this.messageId,
   });
 
   final StudyPlanCardSpec spec;
   final CardStateStore state;
   final GugaCardActions actions;
+  final String? workspaceId;
+  final String? sessionId;
+  final String? messageId;
 
   @override
   State<StudyPlanCard> createState() => _StudyPlanCardState();
@@ -469,7 +475,15 @@ class _StudyPlanCardState extends State<StudyPlanCard> {
       listenable: widget.state,
       builder: (context, _) {
         final done = widget.spec.items
-            .where((it) => widget.state.isChecked(widget.spec.cardKey, it.id))
+            .where(
+              (it) => widget.state.isCheckedScoped(
+                widget.spec.cardKey,
+                it.id,
+                workspaceId: widget.workspaceId,
+                sessionId: widget.sessionId,
+                messageId: widget.messageId,
+              ),
+            )
             .length;
         return _CardShell(
           icon: Icons.menu_book_outlined,
@@ -485,9 +499,12 @@ class _StudyPlanCardState extends State<StudyPlanCard> {
                 if (i > 0) Divider(height: .5, thickness: .5, color: ios.separator),
                 Builder(
                   builder: (_) {
-                    final checked = widget.state.isChecked(
+                    final checked = widget.state.isCheckedScoped(
                       widget.spec.cardKey,
                       item.id,
+                      workspaceId: widget.workspaceId,
+                      sessionId: widget.sessionId,
+                      messageId: widget.messageId,
                     );
                     final timeText = [
                       if (item.date != null) _shortDate(item.date!),
@@ -497,7 +514,13 @@ class _StudyPlanCardState extends State<StudyPlanCard> {
                     ].join(' · ');
                     return InkWell(
                       borderRadius: BorderRadius.circular(10),
-                      onTap: () => widget.state.toggle(widget.spec.cardKey, item.id),
+                      onTap: () => widget.state.toggleScoped(
+                        widget.spec.cardKey,
+                        item.id,
+                        workspaceId: widget.workspaceId,
+                        sessionId: widget.sessionId,
+                        messageId: widget.messageId,
+                      ),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 9),
                         child: Row(
@@ -621,10 +644,20 @@ class _StudyPlanCardState extends State<StudyPlanCard> {
 }
 
 class ChecklistCard extends StatelessWidget {
-  const ChecklistCard(this.spec, {super.key, required this.state});
+  const ChecklistCard(
+    this.spec, {
+    super.key,
+    required this.state,
+    this.workspaceId,
+    this.sessionId,
+    this.messageId,
+  });
 
   final ChecklistCardSpec spec;
   final CardStateStore state;
+  final String? workspaceId;
+  final String? sessionId;
+  final String? messageId;
 
   @override
   Widget build(BuildContext context) {
@@ -635,7 +668,15 @@ class ChecklistCard extends StatelessWidget {
       listenable: state,
       builder: (context, _) {
         final done = spec.items
-            .where((it) => state.isChecked(spec.cardKey, it.id))
+            .where(
+              (it) => state.isCheckedScoped(
+                spec.cardKey,
+                it.id,
+                workspaceId: workspaceId,
+                sessionId: sessionId,
+                messageId: messageId,
+              ),
+            )
             .length;
         final ratio = spec.items.isEmpty ? 0.0 : done / spec.items.length;
         return _CardShell(
@@ -662,10 +703,22 @@ class ChecklistCard extends StatelessWidget {
                 if (i > 0) Divider(height: .5, thickness: .5, color: ios.separator),
                 Builder(
                   builder: (_) {
-                    final checked = state.isChecked(spec.cardKey, item.id);
+                    final checked = state.isCheckedScoped(
+                      spec.cardKey,
+                      item.id,
+                      workspaceId: workspaceId,
+                      sessionId: sessionId,
+                      messageId: messageId,
+                    );
                     return InkWell(
                       borderRadius: BorderRadius.circular(10),
-                      onTap: () => state.toggle(spec.cardKey, item.id),
+                      onTap: () => state.toggleScoped(
+                        spec.cardKey,
+                        item.id,
+                        workspaceId: workspaceId,
+                        sessionId: sessionId,
+                        messageId: messageId,
+                      ),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 9),
                         child: Row(

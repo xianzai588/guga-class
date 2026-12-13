@@ -4,17 +4,53 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+/// 构造按课表/会话/消息/卡片作用域隔离的卡片状态键，防止不同会话同名卡片串联。
+String scopedCardStateKey({
+  required String cardKey,
+  String? workspaceId,
+  String? sessionId,
+  String? messageId,
+}) {
+  final parts = <String>[
+    if (workspaceId != null && workspaceId.isNotEmpty) 'w:$workspaceId',
+    if (sessionId != null && sessionId.isNotEmpty) 's:$sessionId',
+    if (messageId != null && messageId.isNotEmpty) 'm:$messageId',
+    cardKey,
+  ];
+  return parts.join('|');
+}
+
 /// 原生卡片的勾选状态本地持久化（study_plan、checklist），独立于课表备份。
+/// 支持 [CardStateStore.ephemeral] 纯内存模式用于临时对话，绝不写入磁盘。
 class CardStateStore extends ChangeNotifier {
-  CardStateStore({this.root});
+  CardStateStore({this.root, this.ephemeral = false});
+
+  factory CardStateStore.ephemeral() => CardStateStore(ephemeral: true);
 
   final Directory? root;
+  final bool ephemeral;
   final Map<String, bool> _checked = {};
   Future<void> _tail = Future.value();
   bool _loaded = false;
 
   bool isChecked(String cardKey, String itemId) =>
       _checked['$cardKey::$itemId'] == true;
+
+  bool isCheckedScoped(
+    String cardKey,
+    String itemId, {
+    String? workspaceId,
+    String? sessionId,
+    String? messageId,
+  }) {
+    final scoped = scopedCardStateKey(
+      cardKey: cardKey,
+      workspaceId: workspaceId,
+      sessionId: sessionId,
+      messageId: messageId,
+    );
+    return isChecked(scoped, itemId);
+  }
 
   Future<File> _file() async {
     final dir =
@@ -24,7 +60,10 @@ class CardStateStore extends ChangeNotifier {
   }
 
   Future<void> load() async {
-    if (_loaded) return;
+    if (_loaded || ephemeral) {
+      _loaded = true;
+      return;
+    }
     _loaded = true;
     try {
       final f = await _file();
@@ -44,6 +83,22 @@ class CardStateStore extends ChangeNotifier {
   Future<void> toggle(String cardKey, String itemId) =>
       setChecked(cardKey, itemId, !isChecked(cardKey, itemId));
 
+  Future<void> toggleScoped(
+    String cardKey,
+    String itemId, {
+    String? workspaceId,
+    String? sessionId,
+    String? messageId,
+  }) {
+    final scoped = scopedCardStateKey(
+      cardKey: cardKey,
+      workspaceId: workspaceId,
+      sessionId: sessionId,
+      messageId: messageId,
+    );
+    return toggle(scoped, itemId);
+  }
+
   Future<void> setChecked(String cardKey, String itemId, bool value) {
     final fullKey = '$cardKey::$itemId';
     if (value) {
@@ -52,6 +107,7 @@ class CardStateStore extends ChangeNotifier {
       _checked.remove(fullKey);
     }
     notifyListeners();
+    if (ephemeral) return Future.value();
     final snapshot = jsonEncode(_checked);
     final task = _tail.then((_) async {
       final f = await _file();
@@ -62,5 +118,12 @@ class CardStateStore extends ChangeNotifier {
     });
     _tail = task.catchError((_) {});
     return task;
+  }
+
+  /// 退出临时对话时清理全部内存状态。
+  void clearEphemeral() {
+    if (!ephemeral) return;
+    _checked.clear();
+    notifyListeners();
   }
 }

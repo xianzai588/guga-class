@@ -319,7 +319,14 @@
         progressEl.style.transform = `scaleX(${docProgress.toFixed(4)})`;
       }
 
-      const isDesktop = window.innerWidth > 900;
+      const isDesktop = window.matchMedia('(min-width: 64.001rem) and (min-aspect-ratio: 3/4)').matches;
+      if (!isDesktop) {
+        [heroTop, heroVisual, theaterCol, theaterPanel, bentoLeft, bentoRight, downloadHub].forEach((el) => {
+          if (!el) return;
+          el.style.removeProperty('transform');
+          el.style.removeProperty('opacity');
+        });
+      }
 
       // 1) Hero exit depth motion
       if (heroSection && isDesktop) {
@@ -395,7 +402,7 @@
       glide = null;
     };
     const settle = () => {
-      if (touching || glide != null) return;
+      if (touching || glide != null || !window.matchMedia('(min-width: 64.001rem) and (min-aspect-ratio: 3/4) and (hover: hover) and (pointer: fine)').matches) return;
       const vh = window.innerHeight || 800;
       const y = window.scrollY;
       const max = document.documentElement.scrollHeight - vh;

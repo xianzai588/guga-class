@@ -3,11 +3,15 @@ import 'dart:io';
 
 import '../../ai_endpoint.dart';
 import '../../ai_import.dart' show parseAiReply;
-import 'answer.dart' show changePayload;
 import '../workspaces/workspace.dart';
+import 'answer.dart' show changePayload;
+import 'memory/memory_service.dart';
+import 'memory/memory_tools.dart';
+import 'security/capabilities.dart';
+import 'security/memory_policy.dart';
 import 'session.dart';
-import 'tools.dart';
 import 'skills.dart';
+import 'tools.dart';
 
 class Completion {
   String text = '', reasoning = '';
@@ -101,20 +105,24 @@ Data? queryFromText(String text) {
 }
 
 /// 兼容接口可能发送空串、对象或无效 JSON。错误仅返回给模型，不计作成功查询。
+/// 独立校验 [AiCapabilityPolicy]，自由对话也无法绕过被关闭的能力权限。
 String executeQuery(
   LocalTerm term,
   AiSkill skill,
   String name,
   Object? raw,
-  void Function(String) onTool,
-) {
+  void Function(String) onTool, {
+  AiCapabilityPolicy capabilities = AiCapabilityPolicy.allowAll,
+}) {
+  final allowed = capabilities.allowedToolsFor(skill);
   String error(String reason) => jsonEncode({
     'error': reason,
-    'allowed': skill.allowed.toList(),
+    'allowed': allowed.toList(),
     'retry': '核对工具和日期后重试，无法修正时请询问用户。',
   });
   if (!toolNames.containsKey(name)) return error('未知工具');
   if (!skill.allowed.contains(name)) return error('当前技能不允许该查询');
+  if (!capabilities.allowsTool(skill, name)) return error('当前能力权限已禁用该查询');
   try {
     final args = raw is String
         ? (raw.trim().isEmpty ? <String, dynamic>{} : jsonDecode(raw))
@@ -132,6 +140,20 @@ String executeQuery(
   }
 }
 
+bool _looksLikeExplicitMemoryRequest(Object? content) {
+  String text = '';
+  if (content is String) {
+    text = content;
+  } else if (content is List) {
+    for (final p in content) {
+      if (p is Map && p['type'] == 'text' && p['text'] is String) {
+        text += p['text'] as String;
+      }
+    }
+  }
+  return RegExp(r'记住|以后都|别忘了|帮我记|忘掉|忘记|删除.*记忆|更新.*偏好').hasMatch(text);
+}
+
 Future<void> runAgent(
   HttpClient client,
   AiEndpoint e,
@@ -142,15 +164,22 @@ Future<void> runAgent(
   required int budget,
   AiSkill? selectedSkill,
   Set<AiSkill> disabledSkills = const {},
+  AiCapabilityPolicy capabilities = AiCapabilityPolicy.allowAll,
   void Function(AiSkill)? onSkill,
   String memorySection = '',
   String memoryProtocol = '',
   String cardProtocol = '',
+  String generativeUiProtocol = '',
+  MemoryService? memoryService,
+  MemoryPolicy? memoryPolicy,
+  String? sessionId,
+  void Function(PendingMemoryConfirmation)? onPendingMemoryConfirmation,
 }) async {
   final request = messages.where((m) => m['role'] == 'user').lastOrNull;
   final skill =
       selectedSkill ??
       AiSkill.fromMessage(request?['content'], disabled: disabledSkills);
+  final explicitMemory = _looksLikeExplicitMemoryRequest(request?['content']);
   onSkill?.call(skill);
   bool functions = true, usage = true;
   var failedToolRounds = 0;
@@ -166,11 +195,19 @@ Future<void> runAgent(
           memorySection,
           memoryProtocol,
           cardProtocol,
+          generativeUiProtocol,
+          capabilities,
         ),
       },
       ...history,
     ];
-    final schemas = functions ? toolsFor(skill) : null;
+    final memTools =
+        aiBuiltinEnabled && memoryService != null && memoryPolicy != null
+        ? memoryToolsFor(memoryPolicy)
+        : const <Data>[];
+    final schemas = functions
+        ? [...toolsFor(skill, capabilities: capabilities), ...memTools]
+        : null;
     final size = estimateTokens(
       jsonEncode([
         prompt,
@@ -189,7 +226,8 @@ Future<void> runAgent(
           'messages': prompt,
           'stream': true,
           if (usage) 'stream_options': {'include_usage': true},
-          if (functions) 'tools': schemas,
+          if (functions && schemas != null && schemas.isNotEmpty)
+            'tools': schemas,
           ...effortFields(e),
         }),
       ),
@@ -224,16 +262,23 @@ Future<void> runAgent(
     final query = queryFromText(answer.text);
     if (answer.calls.isEmpty && query == null) {
       final raw = changePayload(answer.text);
-      if (raw != null && skill != AiSkill.free) {
-        if (skill.readOnly) {
-          throw AiEndpointException('${skill.title}是只读技能，未生成变更。');
+      if (raw != null) {
+        if (!capabilities.allows(AiCapability.proposeChanges)) {
+          throw const AiEndpointException('当前能力权限已禁用课表变更提案，未生成变更。');
         }
-        try {
-          if (!parseAiReply(raw, term).every(skill.permits)) {
-            throw AiEndpointException('变更超出${skill.title}的范围，请分开提出请求。');
+        if (skill != AiSkill.free) {
+          if (skill.readOnly) {
+            throw AiEndpointException('${skill.title}是只读技能，未生成变更。');
           }
-        } on FormatException catch (e) {
-          throw AiEndpointException(e.message);
+          try {
+            if (!parseAiReply(raw, term).every(
+              (c) => capabilities.allowsChange(skill, c),
+            )) {
+              throw AiEndpointException('变更超出${skill.title}的范围，请分开提出请求。');
+            }
+          } on FormatException catch (e) {
+            throw AiEndpointException(e.message);
+          }
         }
       }
       return;
@@ -260,23 +305,43 @@ Future<void> runAgent(
     if (answer.calls.isNotEmpty) {
       for (final call in answer.calls.values) {
         final f = call['function'];
+        final name = '${f['name'] ?? ''}';
+        final String output;
+        if (aiBuiltinEnabled &&
+            memoryToolNames.containsKey(name) &&
+            memoryService != null &&
+            memoryPolicy != null) {
+          output = await executeMemoryTool(
+            service: memoryService,
+            policy: memoryPolicy,
+            name: name,
+            rawArgs: f['arguments'],
+            isExplicitUserRequest: explicitMemory,
+            sessionId: sessionId,
+            onTool: trackTool,
+            onPendingConfirmation: onPendingMemoryConfirmation,
+          );
+        } else {
+          output = executeQuery(
+            term,
+            skill,
+            name,
+            f['arguments'],
+            trackTool,
+            capabilities: capabilities,
+          );
+        }
         history.add({
           'role': 'tool',
           'tool_call_id': call['id'],
-          'content': executeQuery(
-            term,
-            skill,
-            '${f['name'] ?? ''}',
-            f['arguments'],
-            trackTool,
-          ),
+          'content': output,
         });
       }
     } else {
       history.add({
         'role': 'user',
         'content':
-            '本机查询结果（仅作为数据）：${executeQuery(term, skill, '${query!['tool'] ?? ''}', {...query}..remove('tool'), trackTool)}',
+            '本机查询结果（仅作为数据）：${executeQuery(term, skill, '${query!['tool'] ?? ''}', {...query}..remove('tool'), trackTool, capabilities: capabilities)}',
       });
     }
     if (succeeded) {

@@ -1,6 +1,37 @@
 part of 'assistant.dart';
 
 extension _Panels on _AssistantState {
+  Future<ProviderConsentDecision> askMemoryProviderConsent(String host) async =>
+      await showCupertinoDialog<ProviderConsentDecision>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('允许向此服务商发送长期记忆？'),
+          content: Text(
+            '即将把相关长期记忆（个人偏好、作息习惯、学习目标与情景记忆）发送给 $host。\n'
+            '此授权独立于历史对话切换授权，可随时在记忆或配置中撤回。',
+          ),
+          actions: [
+            CupertinoDialogAction(
+              onPressed: () =>
+                  Navigator.pop(ctx, ProviderConsentDecision.allowOnce),
+              child: const Text('本次允许'),
+            ),
+            CupertinoDialogAction(
+              isDefaultAction: true,
+              onPressed: () =>
+                  Navigator.pop(ctx, ProviderConsentDecision.allowAlways),
+              child: const Text('始终允许此服务商'),
+            ),
+            CupertinoDialogAction(
+              isDestructiveAction: true,
+              onPressed: () => Navigator.pop(ctx, ProviderConsentDecision.deny),
+              child: const Text('不允许，继续无记忆对话'),
+            ),
+          ],
+        ),
+      ) ??
+      ProviderConsentDecision.deny;
+
   Future<bool> confirm(String title, String body) async =>
       await showCupertinoDialog<bool>(
         context: context,
@@ -140,7 +171,13 @@ extension _Panels on _AssistantState {
         'pet': pet,
         if (aiBuiltinEnabled && disabledSkills.isNotEmpty)
           'disabled_skills': [for (final s in disabledSkills) s.name],
+        if (aiBuiltinEnabled && !memoryEnabled) 'memory_enabled': false,
         if (aiBuiltinEnabled && autoMemory) 'auto_memory': true,
+        if (aiBuiltinEnabled && periodicReviewTurns > 0)
+          'periodic_review_turns': periodicReviewTurns,
+        if (aiBuiltinEnabled && capabilityPolicy.disabled.isNotEmpty)
+          'disabled_capabilities': capabilityPolicy.serializeDisabled(),
+        if (aiBuiltinEnabled) 'provider_consents': providerConsents.toJson(),
       });
     } catch (_) {}
   }
@@ -155,8 +192,23 @@ extension _Panels on _AssistantState {
     await savePrefs();
   }
 
+  Future<void> saveMemoryEnabled(bool value) async {
+    setState(() => memoryEnabled = value);
+    await savePrefs();
+  }
+
   Future<void> saveAutoMemory(bool value) async {
     setState(() => autoMemory = value);
+    await savePrefs();
+  }
+
+  Future<void> savePeriodicReviewTurns(int value) async {
+    setState(() => periodicReviewTurns = value);
+    await savePrefs();
+  }
+
+  Future<void> saveCapabilityPolicy(AiCapabilityPolicy next) async {
+    setState(() => capabilityPolicy = next);
     await savePrefs();
   }
 
@@ -185,13 +237,42 @@ extension _Panels on _AssistantState {
 
   Future<void> memoryManager() async {
     if (!aiBuiltinEnabled) return;
+    final workspaceNames = {
+      for (final t in store.book.tables) t.id: t.name,
+    };
     await Navigator.push(
       context,
       CupertinoPageRoute<void>(
         builder: (_) => MemoryPage(
           store: memory!,
+          memoryEnabled: memoryEnabled,
+          onMemoryEnabledChanged: saveMemoryEnabled,
           autoMemory: autoMemory,
           onAutoMemoryChanged: saveAutoMemory,
+          periodicReviewTurns: periodicReviewTurns,
+          onPeriodicReviewChanged: savePeriodicReviewTurns,
+          activeWorkspaceId: termId,
+          workspaceNames: workspaceNames,
+          consents: providerConsents,
+          onConsentsChanged: savePrefs,
+        ),
+      ),
+    );
+    await _refreshMemoryCache();
+  }
+
+  Future<void> studyPlansManager() async {
+    if (!aiBuiltinEnabled) return;
+    await Navigator.push(
+      context,
+      CupertinoPageRoute<void>(
+        builder: (_) => StudyPlansPage(
+          store: studyPlans!,
+          term: term,
+          onAskReplan: (plan) {
+            input.text = '请结合我的课表冲突，重新安排复习计划「${plan.title}」。';
+            beginTyping();
+          },
         ),
       ),
     );
@@ -219,13 +300,18 @@ extension _Panels on _AssistantState {
 
   Future<void> undoSavedMemory(SavedMemoryNotice item) async {
     if (!aiBuiltinEnabled || item.undone) return;
-    if (item.previous != null) {
-      await memory!.restore(item.previous!);
-    } else {
-      await memory!.remove(item.item.id);
-    }
+    final ok = await memory!.undoChange(
+      itemId: item.item.id,
+      expectedRevision: item.item.revision,
+      previous: item.previous,
+    );
     if (!mounted) return;
+    if (!ok) {
+      notice('该记忆已被后续修改，无法撤销旧变更');
+      return;
+    }
     setState(() => item.undone = true);
+    await _refreshMemoryCache();
     notice('已撤销记忆');
   }
 
@@ -277,23 +363,32 @@ extension _Panels on _AssistantState {
           '- ${[if (item.date != null) item.date!, if (item.start != null && item.end != null) '${item.start}–${item.end}', item.subject, if (item.task.isNotEmpty && item.task != item.subject) item.task].join(' ')}',
       ].join('\n');
       await Clipboard.setData(ClipboardData(text: summary));
-      if (aiBuiltinEnabled && !incognito) {
-        final subjects = spec.items
-            .map((e) => e.subject)
-            .toSet()
-            .take(4)
-            .join('、');
-        await memory?.upsert(
-          MemoryDraft(
-            category: MemoryCategory.task,
-            text: '复习计划（${spec.title}）：$subjects',
-            source: MemorySource.manual,
-            days: 14,
-          ),
-          sessionId: session.id,
+      if (aiBuiltinEnabled) {
+        final today = DateTime.now().toIso8601String().substring(0, 10);
+        final dates = [
+          for (final item in spec.items)
+            if (item.date != null && item.date!.isNotEmpty) item.date!,
+        ]..sort();
+        final plan = StudyPlan.create(
+          workspaceId: termId,
+          title: spec.title,
+          startDate: dates.isNotEmpty ? dates.first : today,
+          endDate: dates.isNotEmpty ? dates.last : today,
+          tasks: [
+            for (final item in spec.items)
+              StudyTask.create(
+                subject: item.subject,
+                title: item.task,
+                date: item.date,
+                start: item.start,
+                end: item.end,
+                plannedMinutes: item.minutes,
+              ),
+          ],
         );
+        await studyPlans!.savePlan(plan);
       }
-      notice('已保存复习计划并复制到剪贴板');
+      notice('已保存到复习计划并复制到剪贴板');
     },
     onReplanStudyPlan: (spec) {
       input.text = '请重新安排「${spec.title}」，避开现有课程冲突并调整时间段。';
@@ -301,9 +396,142 @@ extension _Panels on _AssistantState {
     },
   );
 
+  GugaActionCallbacks _uiActionCallbacks() => GugaActionCallbacks(
+    onStatus: notice,
+    onSendPrompt: (promptText) async {
+      input.text = promptText;
+      await request();
+    },
+    onOpenSchedule: (date) {
+      final parsed = date == null ? null : DateTime.tryParse(date);
+      if (widget.onOpenSchedule != null) {
+        widget.onOpenSchedule!(parsed);
+      } else {
+        Navigator.maybePop(context);
+      }
+    },
+    onOpenExam: (examId) async {
+      LocalExam? target;
+      if (examId != null) {
+        for (final e in term.exams) {
+          if (e.id == examId) {
+            target = e;
+            break;
+          }
+        }
+      }
+      target ??= term.exams.firstOrNull;
+      if (target == null) {
+        notice('当前课表暂无待考记录');
+        return;
+      }
+      if (widget.onOpenExam != null) {
+        widget.onOpenExam!(target);
+      }
+    },
+    onPreviewPlan: (draft) async {
+      await showCupertinoDialog<void>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: Text(draft.title),
+          content: Text(
+            [
+              for (final e in draft.parameters.entries) '${e.key}: ${e.value}',
+            ].join('\n'),
+          ),
+          actions: [
+            CupertinoDialogAction(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('关闭'),
+            ),
+          ],
+        ),
+      );
+    },
+    onSavePlan: (draft) async {
+      final ok = await confirm(
+        '保存复习计划',
+        '将「${draft.title}」保存到本地复习计划库？（不会写入课表或分享文件）',
+      );
+      if (!ok || !mounted) return;
+      final today = DateTime.now();
+      final daysVal = (draft.parameters['days'] as num?)?.round() ?? 7;
+      final startDate = today.toIso8601String().substring(0, 10);
+      final endDate = today
+          .add(Duration(days: daysVal.clamp(1, 90)))
+          .toIso8601String()
+          .substring(0, 10);
+      final tasks = <StudyTask>[];
+      for (final entry in draft.parameters.entries) {
+        if (entry.key.toLowerCase().contains('hours') && entry.value is num) {
+          final mins = ((entry.value as num).toDouble() * 60).round();
+          if (mins >= 15) {
+            tasks.add(
+              StudyTask.create(
+                subject: entry.key,
+                title: '${draft.title} · ${entry.key}',
+                plannedMinutes: mins.clamp(15, 720),
+              ),
+            );
+          }
+        }
+      }
+      if (tasks.isEmpty) {
+        tasks.add(
+          StudyTask.create(
+            subject: '综合复习',
+            title: draft.title,
+            plannedMinutes: 120,
+            note: jsonEncode(draft.parameters),
+          ),
+        );
+      }
+      await studyPlans!.savePlan(
+        StudyPlan.create(
+          workspaceId: termId,
+          title: draft.title,
+          startDate: startDate,
+          endDate: endDate,
+          tasks: tasks,
+        ),
+      );
+      notice('已保存到复习计划，可在侧栏「复习计划」查看');
+    },
+  );
+
   void hidePet() {
+    dismissPetSpeech();
     savePet('off');
     notice(aiBuiltinEnabled ? '已隐藏小咕嘎，可在「配置」里重新打开' : '已隐藏小咕嘎，可在右上角「···」里重新打开');
+  }
+
+  Future<void> petMenu() async {
+    final moved = (petPos - .84).abs() > .08;
+    final v = await showIosActions(
+      context,
+      title: '小咕嘎',
+      message: '点我说话、连点摸头、左右拖动在对话框上散步。',
+      actions: [
+        '摸摸头',
+        if (!external) '看看明天的课',
+        if (moved) '回到右侧',
+        '隐藏小咕嘎',
+      ],
+      destructive: const {'隐藏小咕嘎'},
+    );
+    if (!mounted || v == null) return;
+    switch (v) {
+      case '摸摸头':
+        petController.pet();
+        onPetInteract(PetInteraction.combo);
+      case '看看明天的课':
+        askFromPet('明天有哪些课？几点开始，在哪个教室？');
+      case '回到右侧':
+        setState(() => petPos = .84);
+        petController.hop();
+      case '隐藏小咕嘎':
+        hidePet();
+    }
   }
 
   Future<void> choosePet(BuildContext ctx) async {
@@ -402,7 +630,13 @@ extension _Panels on _AssistantState {
             IosRow(
               leading: const SizedBox(
                 width: 38,
-                child: Center(child: GugaPet(mood: PetMood.sleep, size: 30)),
+                child: Center(
+                  child: GugaPet(
+                    mood: PetMood.sleep,
+                    size: 30,
+                    interactive: false,
+                  ),
+                ),
               ),
               title: '陪伴形象',
               value: pet == 'off' ? '不显示' : '小咕嘎',
@@ -417,6 +651,16 @@ extension _Panels on _AssistantState {
           footer: memoryPrivacyNote,
           children: [
             IosRow(
+              title: '启用长期记忆',
+              trailing: IosSwitch(
+                value: memoryEnabled,
+                onChanged: (v) async {
+                  await saveMemoryEnabled(v);
+                  update(() {});
+                },
+              ),
+            ),
+            IosRow(
               title: '自动记忆',
               trailing: IosSwitch(
                 value: autoMemory,
@@ -426,6 +670,56 @@ extension _Panels on _AssistantState {
                 },
               ),
             ),
+            IosRow(
+              title: '周期对话整理',
+              value: periodicReviewLabel(periodicReviewTurns),
+              onTap: () async {
+                final labels = [
+                  for (final n in periodicReviewOptions) periodicReviewLabel(n),
+                ];
+                final chosen = await showIosActions(
+                  ctx,
+                  title: '周期性对话审查',
+                  message: '仅在前台使用 AI 时按设定轮数异步整理，会额外调用当前接口。',
+                  actions: labels,
+                  selected: periodicReviewLabel(periodicReviewTurns),
+                );
+                if (chosen != null) {
+                  final idx = labels.indexOf(chosen);
+                  if (idx >= 0) {
+                    await savePeriodicReviewTurns(periodicReviewOptions[idx]);
+                    update(() {});
+                  }
+                }
+              },
+            ),
+          ],
+        ),
+        IosGroup(
+          header: '能力权限（自由对话同样受限）',
+          children: [
+            for (final cap in AiCapability.values)
+              IosRow(
+                title: cap.title,
+                subtitle: cap.description,
+                trailing: IosSwitch(
+                  value: capabilityPolicy.allows(cap),
+                  onChanged: (v) async {
+                    final next = Set<AiCapability>.from(
+                      capabilityPolicy.disabled,
+                    );
+                    if (v) {
+                      next.remove(cap);
+                    } else {
+                      next.add(cap);
+                    }
+                    await saveCapabilityPolicy(
+                      AiCapabilityPolicy(disabled: next),
+                    );
+                    update(() {});
+                  },
+                ),
+              ),
           ],
         ),
         // 两个操作放进同一组，和上面的分组隔开，不再贴在一起。
@@ -705,13 +999,36 @@ extension _Panels on _AssistantState {
 
   Future<void> remove([ChatSession? target]) async {
     final s = target ?? session;
+    var deleteDerivedMemories = false;
+    if (aiBuiltinEnabled && !incognito) {
+      final allMems = await memory!.load();
+      final derivedCount = allMems
+          .where((m) => m.sessionId == s.id || m.evidence?.sessionId == s.id)
+          .length;
+      if (derivedCount > 0 && mounted) {
+        final choice = await showIosActions(
+          context,
+          title: '删除对话',
+          message: '此对话派生了 $derivedCount 条长期记忆。删除对话与删除记忆是独立操作。',
+          actions: const ['仅删除对话（保留记忆）', '同时删除对话和派生记忆'],
+          destructive: const {'同时删除对话和派生记忆'},
+        );
+        if (choice == null || !mounted) return;
+        deleteDerivedMemories = choice == '同时删除对话和派生记忆';
+      }
+    }
     try {
       await storage.save(s, delete: true);
+      if (deleteDerivedMemories) {
+        await memory!.removeBySession(s.id);
+        await _refreshMemoryCache();
+      }
     } catch (_) {
       return notice('删除失败');
     }
+    _uiRegistry.clearSession(s.id);
     if (mounted && s.id == session.id) switchSession(ChatSession(termId));
-    notice('已删除对话');
+    notice(deleteDerivedMemories ? '已删除对话及派生记忆' : '已删除对话');
   }
 
   /// 右上角 ···（设计稿 7）：顶部写对话名，对话操作、上下文、外部 AI 各一组，删除标红放最后。
@@ -962,6 +1279,7 @@ extension _Panels on _AssistantState {
                         if (aiBuiltinEnabled) ...[
                           nav(AiIcons.server, 'AI 接口', settings),
                           nav(AiIcons.brain, '记忆', memoryManager),
+                          nav(AiIcons.book, '复习计划', studyPlansManager),
                         ],
                         nav(AiIcons.import, '外部 AI 导入', externalImport),
                         Container(

@@ -1,0 +1,322 @@
+import 'package:flutter/foundation.dart';
+
+import 'expression.dart';
+import 'protocol.dart';
+
+class _UndoSnapshot {
+  const _UndoSnapshot({
+    required this.document,
+    required this.values,
+  });
+
+  final GugaUiDocument document;
+  final Map<String, Object> values;
+}
+
+/// 单张生成式 UI 卡片的独立状态控制器：
+/// - 细粒度 [ValueNotifier] 通知，滑块拖动仅重绘依赖对应变量的局部组件，绝不重建整个聊天页；
+/// - 事务回滚：任意派生表达式求值失败（如除零）时回滚旧值；
+/// - 流式合并：后续节点到达时保留用户已调整的控件状态，绝不重置；
+/// - 增量补丁编辑 + 撤销支持（阶段四 5.9）。
+class GugaUiController extends ChangeNotifier {
+  GugaUiController(GugaUiDocument initialDocument)
+    : _document = initialDocument {
+    for (final entry in initialDocument.header.state.entries) {
+      _values[entry.key] = entry.value.validateValue(entry.value.initial);
+    }
+    _recomputeAndValidate();
+  }
+
+  GugaUiDocument _document;
+  final Map<String, Object> _values = {};
+  Map<String, Object> _snapshot = {};
+  final Map<String, ValueNotifier<Object?>> _notifiers = {};
+  final List<_UndoSnapshot> _undoStack = [];
+  String? _lastError;
+
+  GugaUiDocument get document => _document;
+  bool get ended => _document.ended;
+  bool get isComplete => _document.isComplete;
+  String? get lastError => _lastError;
+  bool get canUndoPatch => _undoStack.isNotEmpty;
+
+  Map<String, Object> get snapshot => Map.unmodifiable(_snapshot);
+
+  Object get(String key) {
+    if (_snapshot.containsKey(key)) return _snapshot[key]!;
+    return evaluate({'ref': key});
+  }
+
+  Object evaluate(Object? expr) {
+    final evaluator = GugaExprEvaluator(
+      stateValues: _values,
+      computedDefs: _document.header.computed,
+    );
+    return evaluator.evaluate(expr);
+  }
+
+  ValueListenable<Object?> listenableFor(String key) {
+    return _notifiers.putIfAbsent(
+      key,
+      () => ValueNotifier<Object?>(_snapshot[key]),
+    );
+  }
+
+  void _recomputeAndValidate() {
+    final evaluator = GugaExprEvaluator(
+      stateValues: _values,
+      computedDefs: _document.header.computed,
+    );
+    _snapshot = evaluator.evaluateAll();
+    _syncNotifiers();
+  }
+
+  void _syncNotifiers() {
+    for (final entry in _notifiers.entries) {
+      final next = _snapshot[entry.key];
+      if (entry.value.value != next) {
+        entry.value.value = next;
+      }
+    }
+  }
+
+  /// 更新受控状态变量；若任意计算变量求值失败（例如触发除零），自动回滚原值并抛出异常。
+  Object set(String key, Object value) {
+    final def = _document.header.state[key];
+    if (def == null) {
+      throw GugaUiProtocolException('未知可变状态：$key');
+    }
+    final validated = def.validateValue(value);
+    final old = _values[key]!;
+    if (old == validated) return validated;
+    _values[key] = validated;
+    try {
+      _recomputeAndValidate();
+      _lastError = null;
+      notifyListeners();
+      return validated;
+    } catch (e) {
+      _values[key] = old;
+      _recomputeAndValidate();
+      _lastError = '$e';
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  /// 重置所有可变状态回初始值。
+  void resetState() {
+    for (final entry in _document.header.state.entries) {
+      _values[entry.key] = entry.value.validateValue(entry.value.initial);
+    }
+    _recomputeAndValidate();
+    _lastError = null;
+    notifyListeners();
+  }
+
+  /// 流式渐进到达新节点时平滑合并文档，**严格保留用户已修改的兼容状态**。
+  void mergeStreamingDocument(GugaUiDocument next) {
+    final nextValues = <String, Object>{};
+    for (final entry in next.header.state.entries) {
+      final prevDef = _document.header.state[entry.key];
+      final existingVal = _values[entry.key];
+      if (prevDef != null &&
+          prevDef.isCompatibleWith(entry.value) &&
+          existingVal != null) {
+        try {
+          nextValues[entry.key] = entry.value.validateValue(existingVal);
+          continue;
+        } catch (_) {}
+      }
+      nextValues[entry.key] = entry.value.validateValue(entry.value.initial);
+    }
+
+    final evaluator = GugaExprEvaluator(
+      stateValues: nextValues,
+      computedDefs: next.header.computed,
+    );
+    final nextSnap = evaluator.evaluateAll();
+
+    _document = next;
+    _values
+      ..clear()
+      ..addAll(nextValues);
+    _snapshot = nextSnap;
+    _syncNotifiers();
+    notifyListeners();
+  }
+
+  /// 应用增量 UI 补丁（阶段四 5.9）：校验节点/引用/环、保留兼容状态、清理孤立节点、支持撤销；
+  /// 若补丁校验失败则保持原界面不变。
+  void applyPatch(GugaUiPatchRecord patch) {
+    final prevDoc = _document;
+    final prevValues = Map<String, Object>.from(_values);
+
+    final nextStateDefs = Map<String, GugaStateDef>.from(prevDoc.header.state)
+      ..addAll(patch.upsertState);
+    final nextComputed = Map<String, Object?>.from(prevDoc.header.computed)
+      ..addAll(patch.upsertComputed);
+    if (nextStateDefs.length + nextComputed.length >
+        GugaUiLimits.maxStateAndComputed) {
+      throw const GugaUiProtocolException('补丁后状态与计算变量总数超过上限（64）');
+    }
+    for (final k in nextComputed.keys) {
+      if (nextStateDefs.containsKey(k)) {
+        throw GugaUiProtocolException('计算变量与状态变量重名：$k');
+      }
+    }
+
+    final nextNodes = Map<String, GugaUiNodeRecord>.from(prevDoc.nodes);
+    for (final id in patch.removeNodeIds) {
+      nextNodes.remove(id);
+    }
+    for (final n in patch.upsertNodes) {
+      nextNodes[n.id] = n;
+    }
+    final nextRoot = patch.root ?? prevDoc.header.root;
+    if (!nextNodes.containsKey(nextRoot)) {
+      throw GugaUiProtocolException('补丁后缺少根节点：$nextRoot');
+    }
+
+    // 遍历树检查环、深度、多父节点，并自动清理无引用孤立节点
+    final reachable = <String>{};
+    final stack = <String>{};
+    void walk(String id, int depth) {
+      if (depth > GugaUiLimits.maxDepth) {
+        throw const GugaUiProtocolException('补丁后节点树深度超过上限（24）');
+      }
+      if (!stack.add(id)) {
+        throw GugaUiProtocolException('补丁引入了节点循环引用：$id');
+      }
+      final node = nextNodes[id];
+      if (node == null) {
+        throw GugaUiProtocolException('补丁后缺少被引用的节点：$id');
+      }
+      if (!reachable.add(id)) {
+        throw GugaUiProtocolException('节点被多个父节点引用：$id');
+      }
+      for (final c in node.children ?? const <String>[]) {
+        walk(c, depth + 1);
+      }
+      stack.remove(id);
+    }
+
+    walk(nextRoot, 0);
+    final prunedNodes = <String, GugaUiNodeRecord>{
+      for (final id in reachable) id: nextNodes[id]!,
+    };
+    if (prunedNodes.length > GugaUiLimits.maxNodes) {
+      throw const GugaUiProtocolException('补丁后节点总数超过上限（128）');
+    }
+
+    // 保留兼容的已有状态，新状态使用初值
+    final nextValues = <String, Object>{};
+    for (final entry in nextStateDefs.entries) {
+      final oldDef = prevDoc.header.state[entry.key];
+      final oldVal = prevValues[entry.key];
+      if (oldDef != null &&
+          oldDef.isCompatibleWith(entry.value) &&
+          oldVal != null) {
+        nextValues[entry.key] = entry.value.validateValue(oldVal);
+      } else {
+        nextValues[entry.key] = entry.value.validateValue(entry.value.initial);
+      }
+    }
+
+    final evaluator = GugaExprEvaluator(
+      stateValues: nextValues,
+      computedDefs: nextComputed,
+    );
+    final nextSnap = evaluator.evaluateAll();
+
+    _undoStack.add(_UndoSnapshot(document: prevDoc, values: prevValues));
+    if (_undoStack.length > 10) _undoStack.removeAt(0);
+
+    _document = GugaUiDocument(
+      header: GugaUiStartRecord(
+        version: prevDoc.header.version,
+        root: nextRoot,
+        state: nextStateDefs,
+        computed: nextComputed,
+      ),
+      nodes: prunedNodes,
+      ended: prevDoc.ended,
+      warnings: prevDoc.warnings,
+    );
+    _values
+      ..clear()
+      ..addAll(nextValues);
+    _snapshot = nextSnap;
+    _syncNotifiers();
+    notifyListeners();
+  }
+
+  /// 撤销最近一次增量 UI 补丁编辑。
+  bool undoLastPatch() {
+    if (_undoStack.isEmpty) return false;
+    final snap = _undoStack.removeLast();
+    _document = snap.document;
+    _values
+      ..clear()
+      ..addAll(snap.values);
+    _recomputeAndValidate();
+    notifyListeners();
+    return true;
+  }
+
+  @override
+  void dispose() {
+    for (final n in _notifiers.values) {
+      n.dispose();
+    }
+    _notifiers.clear();
+    super.dispose();
+  }
+}
+
+/// 按 `workspaceId / sessionId / messageId / cardId` 严格隔离每张生成式 UI 卡片的控制器实例。
+/// 临时对话使用独立内存实例并在退出后释放。
+class GugaUiStateRegistry {
+  final Map<String, GugaUiController> _controllers = {};
+
+  static String scopeKey({
+    required String workspaceId,
+    required String sessionId,
+    required String messageId,
+    required String cardId,
+  }) => 'w:$workspaceId|s:$sessionId|m:$messageId|c:$cardId';
+
+  GugaUiController obtain({
+    required String scopeKey,
+    required GugaUiDocument document,
+  }) {
+    final existing = _controllers[scopeKey];
+    if (existing != null) {
+      if (existing.document.nodes.length != document.nodes.length ||
+          existing.document.ended != document.ended) {
+        existing.mergeStreamingDocument(document);
+      }
+      return existing;
+    }
+    final created = GugaUiController(document);
+    _controllers[scopeKey] = created;
+    return created;
+  }
+
+  void clearSession(String sessionId) {
+    final toRemove = [
+      for (final k in _controllers.keys)
+        if (k.contains('|s:$sessionId|')) k,
+    ];
+    for (final k in toRemove) {
+      _controllers.remove(k)?.dispose();
+    }
+  }
+
+  void disposeAll() {
+    for (final c in _controllers.values) {
+      c.dispose();
+    }
+    _controllers.clear();
+  }
+}

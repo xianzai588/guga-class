@@ -1,0 +1,1634 @@
+import 'dart:math' as math;
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../../../ios.dart';
+import 'actions.dart';
+import 'expression.dart';
+import 'parser.dart';
+import 'protocol.dart';
+import 'registry.dart';
+import 'state.dart';
+
+/// 调色板对齐 guga-ui-preview.html 与咕嘎 iOS/液态玻璃深浅色主题。
+Color gugaSeriesColor(String? token, {required bool dark}) => switch (token) {
+  'blue' => dark ? const Color(0xFF7EB0F7) : const Color(0xFF5488D5),
+  'teal' => dark ? const Color(0xFF4CC4AC) : const Color(0xFF36A18C),
+  'purple' => dark ? const Color(0xFFC2AEE3) : const Color(0xFFAE95D3),
+  'orange' => dark ? const Color(0xFFEBA85A) : const Color(0xFFDB923E),
+  'green' => dark ? const Color(0xFF4CD964) : const Color(0xFF28A745),
+  'red' => dark ? const Color(0xFFFF6961) : const Color(0xFFD70015),
+  _ => dark ? const Color(0xFFA7ADBA) : const Color(0xFF9299A6),
+};
+
+const _tabularFigures = [FontFeature.tabularFigures()];
+
+/// 构建内置的默认 GugaComponentRegistry（含 12 个协议核心组件 + 7 个生产扩展组件）。
+GugaComponentRegistry createDefaultGugaComponentRegistry() {
+  return GugaComponentRegistry(const [
+    GugaComponentSpec(
+      type: 'card',
+      isContainer: true,
+      builder: _buildCard,
+    ),
+    GugaComponentSpec(
+      type: 'column',
+      isContainer: true,
+      builder: _buildColumn,
+    ),
+    GugaComponentSpec(
+      type: 'row',
+      isContainer: true,
+      builder: _buildRow,
+    ),
+    GugaComponentSpec(
+      type: 'grid',
+      isContainer: true,
+      defaults: {'columns': 2},
+      builder: _buildGrid,
+    ),
+    GugaComponentSpec(
+      type: 'tabs',
+      isContainer: true,
+      builder: _buildTabs,
+    ),
+    GugaComponentSpec(
+      type: 'divider',
+      isContainer: false,
+      builder: _buildDivider,
+    ),
+    GugaComponentSpec(
+      type: 'text',
+      isContainer: false,
+      defaults: {'style': 'body'},
+      builder: _buildText,
+    ),
+    GugaComponentSpec(
+      type: 'metric',
+      isContainer: false,
+      defaults: {'digits': 1, 'accent': false},
+      builder: _buildMetric,
+    ),
+    GugaComponentSpec(
+      type: 'progress',
+      isContainer: false,
+      defaults: {'digits': 0},
+      builder: _buildProgress,
+    ),
+    GugaComponentSpec(
+      type: 'callout',
+      isContainer: false,
+      defaults: {'tone': 'info'},
+      builder: _buildCallout,
+    ),
+    GugaComponentSpec(
+      type: 'table',
+      isContainer: false,
+      builder: _buildTable,
+    ),
+    GugaComponentSpec(
+      type: 'slider',
+      isContainer: false,
+      boundStateKind: GugaStateKind.number,
+      builder: _buildSlider,
+    ),
+    GugaComponentSpec(
+      type: 'segmented',
+      isContainer: false,
+      boundStateKind: GugaStateKind.string,
+      builder: _buildSegmented,
+    ),
+    GugaComponentSpec(
+      type: 'select',
+      isContainer: false,
+      boundStateKind: GugaStateKind.string,
+      builder: _buildSelect,
+    ),
+    GugaComponentSpec(
+      type: 'checkbox',
+      isContainer: false,
+      boundStateKind: GugaStateKind.boolean,
+      builder: _buildCheckbox,
+    ),
+    GugaComponentSpec(
+      type: 'donut_chart',
+      isContainer: false,
+      defaults: {'digits': 1},
+      builder: _buildDonutChart,
+    ),
+    GugaComponentSpec(
+      type: 'bar_chart',
+      isContainer: false,
+      defaults: {'digits': 1},
+      builder: _buildBarChart,
+    ),
+    GugaComponentSpec(
+      type: 'line_chart',
+      isContainer: false,
+      defaults: {'digits': 1},
+      builder: _buildLineChart,
+    ),
+    GugaComponentSpec(
+      type: 'button',
+      isContainer: false,
+      allowedActions: gugaUiAllowedActions,
+      builder: _buildButton,
+    ),
+  ]);
+}
+
+final GugaComponentRegistry defaultGugaComponentRegistry =
+    createDefaultGugaComponentRegistry();
+
+/// 对外主入口 Widget：解析或接入 `GugaUiController`，渐进渲染 `guga-ui` 围栏块。
+/// 任何解析或节点错误均安全降级，绝不影响正常 Markdown 回复。
+class GugaUiRenderer extends StatefulWidget {
+  const GugaUiRenderer({
+    super.key,
+    required this.raw,
+    required this.scopeKey,
+    this.stateRegistry,
+    this.registry,
+    this.actionCallbacks = const GugaActionCallbacks(),
+    required this.fallback,
+    this.streaming = false,
+  });
+
+  final String raw;
+  final String scopeKey;
+  final GugaUiStateRegistry? stateRegistry;
+  final GugaComponentRegistry? registry;
+  final GugaActionCallbacks actionCallbacks;
+  final WidgetBuilder fallback;
+  final bool streaming;
+
+  @override
+  State<GugaUiRenderer> createState() => _GugaUiRendererState();
+}
+
+class _GugaUiRendererState extends State<GugaUiRenderer> {
+  GugaUiController? _ownedController;
+  GugaUiController? _activeController;
+  String? _parseError;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncDocument();
+  }
+
+  @override
+  void didUpdateWidget(GugaUiRenderer old) {
+    super.didUpdateWidget(old);
+    if (old.raw != widget.raw ||
+        old.streaming != widget.streaming ||
+        old.scopeKey != widget.scopeKey) {
+      _syncDocument();
+    }
+  }
+
+  void _syncDocument() {
+    try {
+      final doc = parseGugaUiJsonl(
+        widget.raw,
+        partial: widget.streaming,
+        lenientNodes: true,
+      );
+      _parseError = null;
+      if (widget.stateRegistry != null) {
+        _activeController = widget.stateRegistry!.obtain(
+          scopeKey: widget.scopeKey,
+          document: doc,
+        );
+      } else if (_ownedController != null) {
+        _ownedController!.mergeStreamingDocument(doc);
+        _activeController = _ownedController;
+      } else {
+        _ownedController = GugaUiController(doc);
+        _activeController = _ownedController;
+      }
+    } on GugaUiProtocolException catch (e) {
+      // 流式中间态第一行尚未收完时保留占位；若流已结束且无可用节点则记录错误退回 fallback
+      if (_activeController == null) {
+        _parseError = e.message;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _ownedController?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = _activeController;
+    if (controller == null) {
+      if (widget.streaming) {
+        return const _GugaStreamingSkeletonCard();
+      }
+      return widget.fallback(context);
+    }
+
+    final registry = widget.registry ?? defaultGugaComponentRegistry;
+    final dispatcher = GugaActionDispatcher(callbacks: widget.actionCallbacks);
+
+    return GugaUiDocumentView(
+      controller: controller,
+      registry: registry,
+      dispatcher: dispatcher,
+      streaming: widget.streaming,
+      bannerNotice: _parseError,
+    );
+  }
+}
+
+/// 已持有 [GugaUiController] 时的纯原生渲染视图（便于独立 Widget 测试、预览和增量补丁）。
+class GugaUiDocumentView extends StatelessWidget {
+  const GugaUiDocumentView({
+    super.key,
+    required this.controller,
+    this.registry,
+    this.dispatcher = const GugaActionDispatcher(),
+    this.streaming = false,
+    this.bannerNotice,
+  });
+
+  final GugaUiController controller;
+  final GugaComponentRegistry? registry;
+  final GugaActionDispatcher dispatcher;
+  final bool streaming;
+  final String? bannerNotice;
+
+  @override
+  Widget build(BuildContext context) {
+    final reg = registry ?? defaultGugaComponentRegistry;
+    return ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) {
+        final doc = controller.document;
+        Widget renderNode(String nodeId) {
+          final node = doc.nodes[nodeId];
+          if (node == null) {
+            return _GugaNodePlaceholder(key: ValueKey('guga-placeholder-$nodeId'));
+          }
+          if (node.isDegraded) {
+            return _GugaDegradedNode(node: node);
+          }
+          final spec = reg.lookup(node.type);
+          if (spec == null) {
+            return _GugaDegradedNode(
+              node: GugaUiNodeRecord(
+                id: node.id,
+                type: node.type,
+                props: node.props,
+                degradedReason: '未注册的组件类型：${node.type}',
+              ),
+            );
+          }
+          try {
+            return KeyedSubtree(
+              key: ValueKey('guga-node-${node.id}'),
+              child: spec.builder(
+                context,
+                node,
+                GugaRenderContext(
+                  controller: controller,
+                  dispatcher: dispatcher,
+                  renderChild: renderNode,
+                  streaming: streaming || !doc.ended,
+                ),
+              ),
+            );
+          } catch (e) {
+            return _GugaDegradedNode(
+              node: GugaUiNodeRecord(
+                id: node.id,
+                type: node.type,
+                props: node.props,
+                degradedReason: '组件渲染异常：$e',
+              ),
+            );
+          }
+        }
+
+        final warnings = [
+          ...doc.warnings,
+          if (bannerNotice != null) bannerNotice!,
+          if (controller.lastError != null) controller.lastError!,
+        ];
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            renderNode(doc.header.root),
+            if (warnings.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6, left: 4),
+                child: Text(
+                  warnings.join(' · '),
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: IosColors.of(context).secondary,
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+// ───────────────────────── 布局组件 ─────────────────────────
+
+Widget _buildCard(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final ios = IosColors.of(context);
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  final compact = MediaQuery.sizeOf(context).width < 380;
+  final children = node.children ?? const <String>[];
+  return Container(
+    padding: EdgeInsets.all(compact ? 15 : 20),
+    decoration: BoxDecoration(
+      color: dark ? ios.cell : Colors.white,
+      borderRadius: BorderRadius.circular(18),
+      border: Border.all(color: ios.separator, width: .8),
+      boxShadow: dark
+          ? null
+          : const [
+              BoxShadow(
+                color: Color(0x0A000000),
+                blurRadius: 12,
+                offset: Offset(0, 3),
+              ),
+            ],
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final (i, childId) in children.indexed) ...[
+          if (i > 0) SizedBox(height: compact ? 14 : 16),
+          render.renderChild(childId),
+        ],
+      ],
+    ),
+  );
+}
+
+Widget _buildColumn(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final children = node.children ?? const <String>[];
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      for (final (i, id) in children.indexed) ...[
+        if (i > 0) const SizedBox(height: 12),
+        render.renderChild(id),
+      ],
+    ],
+  );
+}
+
+Widget _buildRow(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final children = node.children ?? const <String>[];
+  return LayoutBuilder(
+    builder: (context, constraints) {
+      if (constraints.maxWidth < 320 && children.length > 2) {
+        return Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [for (final id in children) render.renderChild(id)],
+        );
+      }
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          for (final (i, id) in children.indexed) ...[
+            if (i > 0) const SizedBox(width: 14),
+            Expanded(child: render.renderChild(id)),
+          ],
+        ],
+      );
+    },
+  );
+}
+
+Widget _buildGrid(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final rawCols = (node.props['columns'] as num?)?.toInt() ?? 2;
+  final children = node.children ?? const <String>[];
+  return LayoutBuilder(
+    builder: (context, constraints) {
+      final cols = constraints.maxWidth < 260
+          ? 1
+          : rawCols.clamp(1, 4);
+      final rows = <Widget>[];
+      for (var i = 0; i < children.length; i += cols) {
+        final slice = children.skip(i).take(cols).toList();
+        rows.add(
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var j = 0; j < cols; j++) ...[
+                if (j > 0) const SizedBox(width: 16),
+                Expanded(
+                  child: j < slice.length
+                      ? render.renderChild(slice[j])
+                      : const SizedBox.shrink(),
+                ),
+              ],
+            ],
+          ),
+        );
+      }
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final (i, r) in rows.indexed) ...[
+            if (i > 0) const SizedBox(height: 14),
+            r,
+          ],
+        ],
+      );
+    },
+  );
+}
+
+Widget _buildTabs(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final labels = [
+    for (final l in (node.props['labels'] as List? ?? const [])) '$l',
+  ];
+  final children = node.children ?? const <String>[];
+  return _GugaTabsWidget(
+    labels: labels,
+    children: [for (final id in children) render.renderChild(id)],
+  );
+}
+
+class _GugaTabsWidget extends StatefulWidget {
+  const _GugaTabsWidget({required this.labels, required this.children});
+  final List<String> labels;
+  final List<Widget> children;
+
+  @override
+  State<_GugaTabsWidget> createState() => _GugaTabsWidgetState();
+}
+
+class _GugaTabsWidgetState extends State<_GugaTabsWidget> {
+  int _index = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    final count = math.min(widget.labels.length, widget.children.length);
+    if (count == 0) return const SizedBox.shrink();
+    final safeIndex = _index.clamp(0, count - 1);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        CupertinoSlidingSegmentedControl<int>(
+          groupValue: safeIndex,
+          children: {
+            for (var i = 0; i < count; i++)
+              i: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                child: Text(widget.labels[i], maxLines: 1, overflow: TextOverflow.ellipsis),
+              ),
+          },
+          onValueChanged: (v) {
+            if (v != null) setState(() => _index = v);
+          },
+        ),
+        const SizedBox(height: 12),
+        widget.children[safeIndex],
+      ],
+    );
+  }
+}
+
+Widget _buildDivider(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) => Divider(height: 1, thickness: .7, color: IosColors.of(context).separator);
+
+// ───────────────────────── 展示组件 ─────────────────────────
+
+Widget _buildText(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final ios = IosColors.of(context);
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  final style = node.props['style'] as String? ?? 'body';
+  final subtitle = node.props['subtitle'] as String?;
+  final raw = render.controller.evaluate(node.props['value']);
+  final text = raw is double && raw == raw.truncateToDouble()
+      ? '${raw.toInt()}'
+      : '$raw';
+
+  if (style == 'heading') {
+    final accent = gugaSeriesColor('blue', dark: dark);
+    return Semantics(
+      header: true,
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Icon(
+              Icons.calendar_today_outlined,
+              size: 21,
+              color: accent,
+            ),
+          ),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  text,
+                  style: const TextStyle(
+                    fontSize: 19,
+                    fontWeight: FontWeight.w700,
+                    height: 1.25,
+                    letterSpacing: -.2,
+                  ),
+                ),
+                if (subtitle != null && subtitle.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 2),
+                    child: Text(
+                      subtitle,
+                      style: TextStyle(fontSize: 13.5, color: ios.secondary),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  if (style == 'section') {
+    return Semantics(
+      header: true,
+      child: Text(
+        text,
+        style: const TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
+      ),
+    );
+  }
+  if (style == 'caption') {
+    return Text(
+      text,
+      style: TextStyle(fontSize: 12.5, height: 1.45, color: ios.secondary),
+    );
+  }
+  return Text(text, style: const TextStyle(fontSize: 15, height: 1.5));
+}
+
+Widget _buildMetric(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final ios = IosColors.of(context);
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  final label = node.props['label'] as String;
+  final digits = (node.props['digits'] as num?)?.toInt() ?? 1;
+  final unit = node.props['unit'] as String?;
+  final accent = node.props['accent'] == true;
+  final val = render.controller.evaluate(node.props['value']);
+  final formatted = val is num
+      ? formatGugaNumber(val.toDouble(), digits: digits)
+      : '$val';
+  final compact = MediaQuery.sizeOf(context).width < 380;
+  final valueColor = accent
+      ? gugaSeriesColor('blue', dark: dark)
+      : Theme.of(context).colorScheme.onSurface;
+
+  return Semantics(
+    label: '$label $formatted${unit != null ? ' $unit' : ''}',
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label, style: TextStyle(fontSize: 13.5, color: ios.secondary)),
+        const SizedBox(height: 2),
+        Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                text: formatted,
+                style: TextStyle(
+                  fontSize: compact ? 25 : 29,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -.6,
+                  color: valueColor,
+                  fontFeatures: _tabularFigures,
+                ),
+              ),
+              if (unit != null && unit.isNotEmpty)
+                TextSpan(
+                  text: ' $unit',
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: valueColor,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+Widget _buildProgress(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final ios = IosColors.of(context);
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  final label = node.props['label'] as String;
+  final unit = node.props['unit'] as String? ?? '';
+  final digits = (node.props['digits'] as num?)?.toInt() ?? 0;
+  final rawVal = render.controller.evaluate(node.props['value']);
+  final rawMax = node.props.containsKey('max')
+      ? render.controller.evaluate(node.props['max'])
+      : 100.0;
+  final val = rawVal is num ? rawVal.toDouble() : 0.0;
+  final maxV = rawMax is num && rawMax > 0 ? rawMax.toDouble() : 100.0;
+  final ratio = (val / maxV).clamp(0.0, 1.0);
+  final barColor = gugaSeriesColor(node.props['color'] as String? ?? 'blue', dark: dark);
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w500),
+            ),
+          ),
+          Text(
+            '${formatGugaNumber(val, digits: digits)}${unit.isEmpty ? '' : ' $unit'} / ${formatGugaNumber(maxV, digits: digits)}${unit.isEmpty ? '' : ' $unit'}',
+            style: TextStyle(
+              fontSize: 13.5,
+              color: ios.secondary,
+              fontFeatures: _tabularFigures,
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 6),
+      ClipRRect(
+        borderRadius: BorderRadius.circular(5),
+        child: LinearProgressIndicator(
+          value: ratio,
+          minHeight: 8,
+          backgroundColor: ios.fill,
+          color: barColor,
+        ),
+      ),
+    ],
+  );
+}
+
+Widget _buildCallout(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  final tone = node.props['tone'] as String? ?? 'info';
+  final title = node.props['title'] as String?;
+  final val = '${render.controller.evaluate(node.props['value'])}';
+  final (color, icon) = switch (tone) {
+    'warning' => (gugaSeriesColor('orange', dark: dark), Icons.warning_amber_rounded),
+    'success' => (gugaSeriesColor('green', dark: dark), Icons.check_circle_outline_rounded),
+    'danger' => (gugaSeriesColor('red', dark: dark), Icons.error_outline_rounded),
+    _ => (gugaSeriesColor('blue', dark: dark), Icons.info_outline_rounded),
+  };
+
+  return Container(
+    padding: const EdgeInsets.all(12),
+    decoration: BoxDecoration(
+      color: color.withValues(alpha: dark ? .16 : .1),
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: color.withValues(alpha: .3)),
+    ),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, size: 18, color: color),
+        const SizedBox(width: 9),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (title != null && title.isNotEmpty)
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: color,
+                  ),
+                ),
+              Text(val, style: const TextStyle(fontSize: 13.5, height: 1.4)),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+Widget _buildTable(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final ios = IosColors.of(context);
+  final columns = [for (final c in (node.props['columns'] as List)) '$c'];
+  final rows = node.props['rows'] as List;
+  final caption = node.props['caption'] as String?;
+
+  String formatCell(Object? expr) {
+    final v = render.controller.evaluate(expr);
+    if (v is double) {
+      return v == v.truncateToDouble()
+          ? '${v.toInt()}'
+          : formatGugaNumber(v, digits: 1);
+    }
+    return '$v';
+  }
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (caption != null && caption.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Text(
+            caption,
+            style: TextStyle(fontSize: 13, color: ios.secondary),
+          ),
+        ),
+      SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: DataTable(
+          headingRowHeight: 38,
+          dataRowMinHeight: 36,
+          dataRowMaxHeight: 46,
+          horizontalMargin: 10,
+          columnSpacing: 18,
+          border: TableBorder(
+            horizontalInside: BorderSide(color: ios.separator, width: .6),
+            bottom: BorderSide(color: ios.separator, width: .6),
+          ),
+          columns: [
+            for (final col in columns)
+              DataColumn(
+                label: Text(
+                  col,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+          ],
+          rows: [
+            for (final row in rows)
+              DataRow(
+                cells: [
+                  for (final cell in row as List)
+                    DataCell(
+                      Text(
+                        formatCell(cell),
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontFeatures: _tabularFigures,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+          ],
+        ),
+      ),
+    ],
+  );
+}
+
+// ───────────────────────── 交互组件 ─────────────────────────
+
+Widget _buildSlider(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final ios = IosColors.of(context);
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  final label = node.props['label'] as String;
+  final bind = node.props['bind'] as String;
+  final unit = node.props['unit'] as String?;
+  final def = render.controller.document.header.state[bind]!;
+  final minV = def.min!;
+  final maxV = def.max!;
+  final step = def.step!;
+  final divisions = ((maxV - minV) / step).round();
+  final current = (render.controller.get(bind) as num).toDouble();
+
+  String displayVal(double v) {
+    final s = (v - v.roundToDouble()).abs() < 1e-9
+        ? '${v.round()}'
+        : formatGugaNumber(v, digits: step < 0.1 ? 2 : 1);
+    return unit != null && unit.isNotEmpty ? '$s $unit' : s;
+  }
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Flexible(
+            child: Text(
+              label,
+              style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
+            ),
+          ),
+          Text(
+            displayVal(current),
+            style: TextStyle(
+              fontSize: 15,
+              color: Theme.of(context).colorScheme.onSurface,
+              fontFeatures: _tabularFigures,
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 2),
+      Semantics(
+        slider: true,
+        label: label,
+        value: displayVal(current),
+        child: SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 10,
+            activeTrackColor: ios.fill,
+            inactiveTrackColor: ios.fill,
+            thumbColor: dark ? const Color(0xFFF5F6F8) : Colors.white,
+            overlayColor: gugaSeriesColor('blue', dark: dark).withValues(alpha: .16),
+            thumbShape: const RoundSliderThumbShape(
+              enabledThumbRadius: 11,
+              elevation: 2.5,
+            ),
+            tickMarkShape: SliderTickMarkShape.noTickMark,
+          ),
+          child: Slider(
+            key: ValueKey('guga-slider-$bind'),
+            value: current.clamp(minV, maxV),
+            min: minV,
+            max: maxV,
+            divisions: divisions > 0 && divisions <= 500 ? divisions : null,
+            onChanged: (raw) {
+              final snapped = (minV + ((raw - minV) / step).round() * step)
+                  .clamp(minV, maxV);
+              if ((snapped - current).abs() > 1e-9) {
+                HapticFeedback.selectionClick();
+                try {
+                  render.controller.set(bind, snapped);
+                } catch (_) {}
+              }
+            },
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+Widget _buildSegmented(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final ios = IosColors.of(context);
+  final ink = Theme.of(context).colorScheme.onSurface;
+  final label = node.props['label'] as String;
+  final bind = node.props['bind'] as String;
+  final options = node.props['options'] as List;
+  final current = render.controller.get(bind) as String;
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Text(label, style: TextStyle(fontSize: 13.5, color: ios.secondary)),
+      const SizedBox(height: 8),
+      Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        children: [
+          for (final raw in options)
+            Builder(
+              builder: (_) {
+                final opt = raw as Map;
+                final optLabel = opt['label'] as String;
+                final optValue = opt['value'] as String;
+                final selected = current == optValue;
+                return Semantics(
+                  button: true,
+                  selected: selected,
+                  label: '$label $optLabel',
+                  child: InkWell(
+                    key: ValueKey('guga-seg-$bind-$optValue'),
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: () {
+                      if (!selected) {
+                        HapticFeedback.selectionClick();
+                        try {
+                          render.controller.set(bind, optValue);
+                        } catch (_) {}
+                      }
+                    },
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 13,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: selected ? ios.fill : Colors.transparent,
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        optLabel,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                          color: selected ? ink : ios.secondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            ),
+        ],
+      ),
+    ],
+  );
+}
+
+Widget _buildSelect(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final ios = IosColors.of(context);
+  final label = node.props['label'] as String;
+  final bind = node.props['bind'] as String;
+  final options = node.props['options'] as List;
+  final current = render.controller.get(bind) as String;
+
+  return Row(
+    children: [
+      Expanded(
+        child: Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500)),
+      ),
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: ios.fill,
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: DropdownButtonHideUnderline(
+          child: DropdownButton<String>(
+            key: ValueKey('guga-select-$bind'),
+            value: current,
+            borderRadius: BorderRadius.circular(14),
+            items: [
+              for (final raw in options)
+                DropdownMenuItem<String>(
+                  value: (raw as Map)['value'] as String,
+                  child: Text(raw['label'] as String),
+                ),
+            ],
+            onChanged: (v) {
+              if (v != null) {
+                HapticFeedback.selectionClick();
+                try {
+                  render.controller.set(bind, v);
+                } catch (_) {}
+              }
+            },
+          ),
+        ),
+      ),
+    ],
+  );
+}
+
+Widget _buildCheckbox(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final ios = IosColors.of(context);
+  final ink = Theme.of(context).colorScheme.onSurface;
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  final label = node.props['label'] as String;
+  final bind = node.props['bind'] as String;
+  final checked = render.controller.get(bind) as bool;
+
+  return Semantics(
+    checked: checked,
+    label: label,
+    child: InkWell(
+      key: ValueKey('guga-checkbox-$bind'),
+      borderRadius: BorderRadius.circular(12),
+      onTap: () {
+        HapticFeedback.selectionClick();
+        try {
+          render.controller.set(bind, !checked);
+        } catch (_) {}
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Row(
+          children: [
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: checked ? ink : Colors.transparent,
+                border: Border.all(
+                  color: checked ? ink : ios.secondary,
+                  width: 1.6,
+                ),
+              ),
+              child: checked
+                  ? Icon(
+                      Icons.check_rounded,
+                      size: 15,
+                      color: dark ? ios.page : Colors.white,
+                    )
+                  : null,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(label, style: const TextStyle(fontSize: 15.5)),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+// ───────────────────────── 图表组件 ─────────────────────────
+
+Widget _buildDonutChart(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final ios = IosColors.of(context);
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  final digits = (node.props['digits'] as num?)?.toInt() ?? 1;
+  final unit = node.props['unit'] as String?;
+  final centerLabel = node.props['centerLabel'] as String? ?? '';
+  final centerRaw = render.controller.evaluate(node.props['center']);
+  if (centerRaw is! num || !centerRaw.isFinite) {
+    throw const GugaUiProtocolException('donut_chart 中心值必须为有限数字');
+  }
+  final centerText = formatGugaNumber(centerRaw.toDouble(), digits: digits);
+
+  final series = <({String label, double value, Color color})>[];
+  for (final raw in node.props['series'] as List) {
+    final s = raw as Map;
+    final v = render.controller.evaluate(s['value']);
+    if (v is! num || !v.isFinite || v < 0) {
+      throw const GugaUiProtocolException('donut_chart 系列值必须为非负有限数字');
+    }
+    series.add((
+      label: s['label'] as String,
+      value: v.toDouble(),
+      color: gugaSeriesColor(s['color'] as String?, dark: dark),
+    ));
+  }
+
+  final compact = MediaQuery.sizeOf(context).width < 380;
+  final chartSize = compact ? 104.0 : 124.0;
+
+  return Semantics(
+    label: '环形图 $centerLabel $centerText',
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        SizedBox(
+          width: chartSize,
+          height: chartSize,
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              CustomPaint(
+                size: Size.square(chartSize),
+                painter: _DonutChartPainter(
+                  values: [for (final s in series) (s.value, s.color)],
+                  trackColor: ios.fill,
+                  strokeWidth: compact ? 15 : 18,
+                ),
+              ),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    centerText,
+                    style: TextStyle(
+                      fontSize: compact ? 18 : 21,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: _tabularFigures,
+                    ),
+                  ),
+                  if (centerLabel.isNotEmpty)
+                    Text(
+                      centerLabel,
+                      style: TextStyle(fontSize: 10.5, color: ios.secondary),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        SizedBox(width: compact ? 14 : 22),
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final (i, s) in series.indexed) ...[
+                if (i > 0) const SizedBox(height: 11),
+                Row(
+                  children: [
+                    Container(
+                      width: 10,
+                      height: 10,
+                      decoration: BoxDecoration(
+                        color: s.color,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        s.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 14.5),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '${formatGugaNumber(s.value, digits: digits)}${unit != null && unit.isNotEmpty ? ' $unit' : ''}',
+                      style: const TextStyle(
+                        fontSize: 14.5,
+                        fontFeatures: _tabularFigures,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+class _DonutChartPainter extends CustomPainter {
+  const _DonutChartPainter({
+    required this.values,
+    required this.trackColor,
+    required this.strokeWidth,
+  });
+
+  final List<(double, Color)> values;
+  final Color trackColor;
+  final double strokeWidth;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = (math.min(size.width, size.height) - strokeWidth) / 2;
+    final rect = Rect.fromCircle(center: center, radius: radius);
+
+    final trackPaint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = strokeWidth
+      ..color = trackColor;
+    canvas.drawCircle(center, radius, trackPaint);
+
+    final total = values.fold<double>(0.0, (sum, e) => sum + e.$1);
+    if (total <= 0) return;
+
+    var startAngle = -math.pi / 2;
+    for (final (v, color) in values) {
+      if (v <= 0) continue;
+      final sweep = (v / total) * math.pi * 2;
+      final paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = strokeWidth
+        ..strokeCap = StrokeCap.butt
+        ..color = color;
+      canvas.drawArc(rect, startAngle, sweep, false, paint);
+      startAngle += sweep;
+    }
+  }
+
+  @override
+  bool shouldRepaint(_DonutChartPainter old) =>
+      old.values != values ||
+      old.trackColor != trackColor ||
+      old.strokeWidth != strokeWidth;
+}
+
+Widget _buildBarChart(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final ios = IosColors.of(context);
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  final title = node.props['title'] as String?;
+  final digits = (node.props['digits'] as num?)?.toInt() ?? 1;
+  final unit = node.props['unit'] as String? ?? '';
+  final rows = <({String label, double value, Color color})>[];
+  var maxVal = 0.0;
+  for (final raw in node.props['series'] as List) {
+    final s = raw as Map;
+    final v = render.controller.evaluate(s['value']);
+    if (v is! num || !v.isFinite || v < 0) {
+      throw const GugaUiProtocolException('bar_chart 值必须为非负有限数字');
+    }
+    final d = v.toDouble();
+    if (d > maxVal) maxVal = d;
+    rows.add((
+      label: s['label'] as String,
+      value: d,
+      color: gugaSeriesColor(s['color'] as String?, dark: dark),
+    ));
+  }
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (title != null && title.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Text(
+            title,
+            style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
+          ),
+        ),
+      for (final (i, r) in rows.indexed) ...[
+        if (i > 0) const SizedBox(height: 10),
+        Row(
+          children: [
+            SizedBox(
+              width: 72,
+              child: Text(
+                r.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13.5),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: Container(
+                  height: 10,
+                  color: ios.fill,
+                  alignment: Alignment.centerLeft,
+                  child: FractionallySizedBox(
+                    widthFactor: maxVal <= 0 ? 0 : (r.value / maxVal).clamp(0.0, 1.0),
+                    child: Container(color: r.color),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(
+              '${formatGugaNumber(r.value, digits: digits)}${unit.isEmpty ? '' : ' $unit'}',
+              style: TextStyle(
+                fontSize: 13,
+                color: ios.secondary,
+                fontFeatures: _tabularFigures,
+              ),
+            ),
+          ],
+        ),
+      ],
+    ],
+  );
+}
+
+Widget _buildLineChart(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final ios = IosColors.of(context);
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  final title = node.props['title'] as String?;
+  final digits = (node.props['digits'] as num?)?.toInt() ?? 1;
+  final unit = node.props['unit'] as String? ?? '';
+  final color = gugaSeriesColor(node.props['color'] as String? ?? 'blue', dark: dark);
+  final points = <({String label, double value})>[];
+  for (final raw in node.props['points'] as List) {
+    final p = raw as Map;
+    final v = render.controller.evaluate(p['value']);
+    if (v is! num || !v.isFinite) {
+      throw const GugaUiProtocolException('line_chart 点位必须为有限数字');
+    }
+    points.add((label: p['label'] as String, value: v.toDouble()));
+  }
+
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (title != null && title.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 8),
+          child: Text(
+            title,
+            style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
+          ),
+        ),
+      SizedBox(
+        height: 110,
+        child: CustomPaint(
+          painter: _LineChartPainter(
+            values: [for (final p in points) p.value],
+            lineColor: color,
+            gridColor: ios.separator,
+          ),
+        ),
+      ),
+      const SizedBox(height: 6),
+      Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          for (final p in points)
+            Flexible(
+              child: Text(
+                '${p.label}\n${formatGugaNumber(p.value, digits: digits)}$unit',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: ios.secondary,
+                  fontFeatures: _tabularFigures,
+                ),
+              ),
+            ),
+        ],
+      ),
+    ],
+  );
+}
+
+class _LineChartPainter extends CustomPainter {
+  const _LineChartPainter({
+    required this.values,
+    required this.lineColor,
+    required this.gridColor,
+  });
+
+  final List<double> values;
+  final Color lineColor;
+  final Color gridColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (values.isEmpty) return;
+    final gridPaint = Paint()
+      ..color = gridColor
+      ..strokeWidth = .6;
+    for (var i = 0; i <= 2; i++) {
+      final y = size.height * i / 2;
+      canvas.drawLine(Offset(0, y), Offset(size.width, y), gridPaint);
+    }
+
+    final minV = values.reduce(math.min);
+    final maxV = values.reduce(math.max);
+    final span = (maxV - minV).abs() < 1e-9 ? 1.0 : (maxV - minV);
+    const padY = 10.0;
+    final usableH = math.max(1.0, size.height - padY * 2);
+
+    final pts = <Offset>[];
+    for (var i = 0; i < values.length; i++) {
+      final x = values.length == 1
+          ? size.width / 2
+          : (size.width - 16) * i / (values.length - 1) + 8;
+      final norm = (values[i] - minV) / span;
+      final y = size.height - padY - norm * usableH;
+      pts.add(Offset(x, y));
+    }
+
+    final path = Path()..moveTo(pts.first.dx, pts.first.dy);
+    for (var i = 1; i < pts.length; i++) {
+      path.lineTo(pts[i].dx, pts[i].dy);
+    }
+    canvas.drawPath(
+      path,
+      Paint()
+        ..color = lineColor
+        ..strokeWidth = 2.4
+        ..style = PaintingStyle.stroke
+        ..strokeJoin = StrokeJoin.round,
+    );
+
+    final dotPaint = Paint()..color = lineColor;
+    for (final pt in pts) {
+      canvas.drawCircle(pt, 4, dotPaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LineChartPainter old) =>
+      old.values != values || old.lineColor != lineColor;
+}
+
+// ───────────────────────── 动作按钮 ─────────────────────────
+
+Widget _buildButton(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final ios = IosColors.of(context);
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  final ink = Theme.of(context).colorScheme.onSurface;
+  final label = node.props['label'] as String;
+  final action = Map<String, dynamic>.from(node.props['action'] as Map);
+  final isLocalOnly =
+      action['type'] == 'set_state' || action['type'] == 'reset_state';
+  final enabled = !render.streaming || isLocalOnly;
+
+  return SizedBox(
+    height: 46,
+    child: FilledButton(
+      key: ValueKey('guga-button-${node.id}'),
+      style: FilledButton.styleFrom(
+        backgroundColor: ink,
+        foregroundColor: dark ? ios.page : Colors.white,
+        disabledBackgroundColor: ios.fill,
+        disabledForegroundColor: ios.secondary,
+        shape: const StadiumBorder(),
+        textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+      ),
+      onPressed: enabled
+          ? () {
+              HapticFeedback.lightImpact();
+              render.dispatcher.dispatch(
+                context: context,
+                controller: render.controller,
+                action: action,
+                userTriggered: true,
+              );
+            }
+          : null,
+      child: Text(label),
+    ),
+  );
+}
+
+// ───────────────────────── 流式占位与降级组件 ─────────────────────────
+
+class _GugaNodePlaceholder extends StatelessWidget {
+  const _GugaNodePlaceholder({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final ios = IosColors.of(context);
+    return Container(
+      height: 28,
+      decoration: BoxDecoration(
+        color: ios.fill,
+        borderRadius: BorderRadius.circular(10),
+      ),
+    );
+  }
+}
+
+class _GugaStreamingSkeletonCard extends StatelessWidget {
+  const _GugaStreamingSkeletonCard();
+
+  @override
+  Widget build(BuildContext context) {
+    final ios = IosColors.of(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: dark ? ios.cell : Colors.white,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: ios.separator, width: .8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const CupertinoActivityIndicator(radius: 8),
+              const SizedBox(width: 8),
+              Text(
+                '正在构建交互组件…',
+                style: TextStyle(fontSize: 13.5, color: ios.secondary),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          const _GugaNodePlaceholder(),
+          const SizedBox(height: 10),
+          const _GugaNodePlaceholder(),
+        ],
+      ),
+    );
+  }
+}
+
+class _GugaDegradedNode extends StatelessWidget {
+  const _GugaDegradedNode({required this.node});
+  final GugaUiNodeRecord node;
+
+  @override
+  Widget build(BuildContext context) {
+    final ios = IosColors.of(context);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: ios.fill.withValues(alpha: .65),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.info_outline_rounded, size: 16, color: ios.secondary),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              '组件已降级（${node.type}）：${node.degradedReason ?? '参数不合法'}',
+              style: TextStyle(fontSize: 12.5, color: ios.secondary),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -519,7 +519,7 @@ html.js-ready .header-orb-btn:not(.is-visible) {
   position: relative;
   padding-top: 112px;
   padding-bottom: var(--space-2xl);
-  min-height: 100svh;
+  min-height: min(100svh, 1000px);
   display: flex;
   align-items: center;
   overflow: clip;
@@ -723,6 +723,77 @@ html.js-ready .header-orb-btn:not(.is-visible) {
   color: var(--color-muted);
 }
 
+/* 宽屏放大：1600px 以下保持原样；1600～2560px 之间各尺寸随窗口宽度线性长大，到 2560px 封顶。
+ * 每项写成 clamp(原值, 原值 + (100vw - 1600px) × 斜率, 上限)，1600px 处与原值严丝合缝，不会跳。 */
+@media (min-width: 1600px) {
+  .hero .container {
+    max-width: clamp(1360px, calc(1360px + (100vw - 1600px) * 0.1667), 1520px);
+  }
+
+  .hero-top h1 {
+    font-size: clamp(4.25rem, calc(4.25rem + (100vw - 1600px) * 0.01667), 5.25rem);
+  }
+
+  .hero-app-icon {
+    width: clamp(112px, calc(112px + (100vw - 1600px) * 0.025), 136px);
+    height: clamp(112px, calc(112px + (100vw - 1600px) * 0.025), 136px);
+    border-radius: clamp(28px, calc(28px + (100vw - 1600px) * 0.00625), 34px);
+  }
+
+  .hero-tagline {
+    font-size: clamp(1.95rem, calc(1.95rem + (100vw - 1600px) * 0.00667), 2.35rem);
+  }
+
+  .hero-lead {
+    font-size: clamp(1.3rem, calc(1.3rem + (100vw - 1600px) * 0.00333), 1.5rem);
+  }
+
+  .hero-actions .btn,
+  .hero-actions .hero-secondary-link {
+    min-height: clamp(54px, calc(54px + (100vw - 1600px) * 0.00833), 62px);
+    padding: 0 clamp(28px, calc(28px + (100vw - 1600px) * 0.00625), 34px);
+    font-size: clamp(1rem, calc(1rem + (100vw - 1600px) * 0.00208), 1.125rem);
+  }
+
+  .hero-fan {
+    width: min(clamp(560px, calc(560px + (100vw - 1600px) * 0.1042), 660px), 100%);
+    height: clamp(610px, calc(610px + (100vw - 1600px) * 0.1146), 720px);
+  }
+
+  .phone-card {
+    width: min(clamp(304px, calc(304px + (100vw - 1600px) * 0.0583), 360px), 60%);
+  }
+
+  .phone-card img {
+    border-radius: clamp(36px, calc(36px + (100vw - 1600px) * 0.00625), 42px);
+  }
+
+  /* 两台手机的左右错位改按卡片宽度的百分比（原来 304px 宽时的 76/104/116/142/168px），卡片变大时一起散开。 */
+  .phone-card.is-front {
+    transform: translate3d(-75%, 0, 0) scale(1) rotate(-0.8deg);
+  }
+
+  .phone-card.is-back {
+    transform: translate3d(-15.79%, -14px, 0) scale(0.9) rotate(2.4deg);
+  }
+
+  .phone-card.is-front:hover {
+    transform: translate3d(-75%, -8px, 0) scale(1.01) rotate(-0.4deg);
+  }
+
+  .phone-card.is-back:hover {
+    transform: translate3d(-11.84%, -22px, 0) scale(0.92) rotate(3.2deg);
+  }
+
+  .phone-card.is-arc-left {
+    transform: translate3d(-96.71%, -16px, 0) scale(0.96) rotate(-5deg);
+  }
+
+  .phone-card.is-arc-right {
+    transform: translate3d(5.26%, -24px, 0) scale(0.94) rotate(5.5deg);
+  }
+}
+
 /* --------------------------------------------------------------------------
  * Section 2: Interactive Liquid Glass App Theater (Deep Obsidian Canvas)
  * -------------------------------------------------------------------------- */
@@ -730,7 +801,7 @@ html.js-ready .header-orb-btn:not(.is-visible) {
   position: relative;
   padding-top: 108px;
   padding-bottom: var(--section-gap);
-  min-height: 100svh;
+  min-height: min(100svh, 1000px);
   display: flex;
   align-items: center;
   background: var(--color-dark-bg);
@@ -2848,6 +2919,29 @@ html.js-ready .phone-settings-view:not(.is-active) {
 /* --------------------------------------------------------------------------
  * Responsive Breakpoints
  * -------------------------------------------------------------------------- */
+/* 竖长视口也使用上下布局，避免仅按宽度命中桌面双栏。 */
+@media (min-width: 64.001rem) and (max-aspect-ratio: 3/4) {
+  .hero {
+    min-height: auto;
+  }
+
+  .hero-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-xl);
+  }
+
+  .hero-top {
+    align-items: center;
+    text-align: center;
+    margin-inline: auto;
+  }
+
+  .hero-actions,
+  .hero-meta-line {
+    justify-content: center;
+  }
+}
+
 @media (max-width: 64rem) {
   .section-rail {
     display: none;
@@ -2932,8 +3026,78 @@ html.js-ready .phone-settings-view:not(.is-active) {
 }
 
 @media (max-width: 46rem) {
+  .hero {
+    padding-block: 108px 40px;
+  }
+
+  .hero-grid {
+    gap: 32px;
+  }
+
+  .hero-top {
+    gap: 16px;
+  }
+
+  .hero-icon-stage {
+    flex-direction: row;
+    gap: 12px;
+    text-align: left;
+  }
+
+  .hero-app-icon {
+    width: 64px;
+    height: 64px;
+    border-radius: 18px;
+  }
+
+  .hero-top h1 {
+    font-size: clamp(1.75rem, 7.5vw, 2.5rem);
+  }
+
+  .hero-icon-tag {
+    font-size: 0.75rem;
+  }
+
+  .hero-lead {
+    font-size: 1rem;
+  }
+
+  .hero-actions {
+    gap: 12px;
+  }
+
+  .hero-actions .btn,
+  .hero-actions .hero-secondary-link {
+    min-height: 48px;
+    padding-inline: 18px;
+  }
+
+  .hero-meta-line {
+    gap: 8px;
+    font-size: 0.75rem;
+  }
+
   .site-header {
-    padding-inline: var(--space-md);
+    top: 12px;
+    padding-inline: 12px;
+  }
+
+  .header-pill {
+    min-height: 56px;
+    gap: 8px;
+    padding-left: 12px;
+  }
+
+  .brand {
+    gap: 8px;
+  }
+
+  .brand-name {
+    font-size: 0.9375rem;
+  }
+
+  .header-actions .icon-link {
+    display: none;
   }
 
   .nav-links {
@@ -2945,20 +3109,52 @@ html.js-ready .phone-settings-view:not(.is-active) {
   }
 
   .hero-fan {
-    height: 520px;
-    max-width: 300px;
+    width: min(320px, 100%);
+    height: clamp(390px, 112vw, 440px);
   }
 
   .phone-card {
-    width: 248px;
+    width: 64%;
   }
 
-  .phone-card.is-front {
-    transform: translate3d(-50%, 0, 0) scale(1);
+  .phone-card.is-front,
+  .phone-card.is-front:hover {
+    transform: translate3d(-66%, 0, 0) scale(1) rotate(-1deg);
   }
 
-  .phone-card.is-back {
-    transform: translate3d(calc(-50% + 26px), -14px, 0) scale(0.92);
+  .phone-card.is-back,
+  .phone-card.is-back:hover {
+    transform: translate3d(-24%, -14px, 0) scale(0.92) rotate(3deg);
+  }
+
+  .phone-card.is-arc-left {
+    transform: translate3d(-76%, -16px, 0) scale(0.96) rotate(-5deg);
+  }
+
+  .phone-card.is-arc-right {
+    transform: translate3d(-12%, -24px, 0) scale(0.94) rotate(5.5deg);
+  }
+
+  .phone-card img {
+    border-radius: 24px;
+  }
+
+  .hero-swap-hint {
+    text-align: center;
+  }
+
+  .theater {
+    min-height: auto;
+    padding-block: 64px;
+  }
+
+  .theater-head {
+    margin-bottom: 32px;
+    gap: 16px;
+  }
+
+  .theater-head h2 {
+    margin-bottom: 16px;
   }
 
   .bento-stack {

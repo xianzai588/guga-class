@@ -230,17 +230,25 @@ class _HtmlSheetState extends State<_HtmlSheet> {
   }
 }
 
-/// 一条回复：Markdown 正文、浅色代码卡、原生卡片、HTML 交付卡。
+/// 一条回复：Markdown 正文、浅色代码卡、原生业务卡（guga-card）、生成式交互组件（guga-ui）、HTML 交付卡。
 class Answer extends StatelessWidget {
   const Answer(
     this.text, {
     super.key,
     this.streaming = false,
     this.cardBuilder,
+    this.uiBuilder,
   });
   final bool streaming;
   final String text;
   final Widget Function(String body, WidgetBuilder fallback)? cardBuilder;
+  final Widget Function(
+    String body,
+    int blockIndex,
+    bool blockStreaming,
+    WidgetBuilder fallback,
+  )?
+  uiBuilder;
 
   MarkdownStyleSheet sheet(BuildContext context) {
     final ios = IosColors.of(context);
@@ -321,14 +329,22 @@ class Answer extends StatelessWidget {
       );
     }
 
-    void code(String lang, String body) {
+    var uiBlockIndex = 0;
+    void code(String lang, String body, {bool blockStreaming = false}) {
+      if (lang == 'guga-ui' && uiBuilder != null) {
+        final idx = uiBlockIndex++;
+        children.add(
+          uiBuilder!(body, idx, blockStreaming, (_) => CodeCard(lang, body)),
+        );
+        return;
+      }
       if (lang == 'guga-card' && cardBuilder != null) {
         children.add(cardBuilder!(body, (_) => CodeCard(lang, body)));
         return;
       }
       children.add(
         lang == 'html'
-            ? PageCard(body, streaming: streaming)
+            ? PageCard(body, streaming: streaming || blockStreaming)
             : CodeCard(lang, body),
       );
     }
@@ -345,7 +361,21 @@ class Answer extends StatelessWidget {
         code(match[1]!.trim().toLowerCase(), match[2]!);
         start = match.end;
       }
-      markdown(text.substring(start));
+      final tail = text.substring(start);
+      if (streaming && uiBuilder != null) {
+        final openUi = RegExp(
+          r'^```guga-ui[ \t]*\r?\n([\s\S]*)$',
+          multiLine: true,
+        ).firstMatch(tail);
+        if (openUi != null) {
+          markdown(tail.substring(0, openUi.start));
+          code('guga-ui', openUi[1]!, blockStreaming: true);
+        } else {
+          markdown(tail);
+        }
+      } else {
+        markdown(tail);
+      }
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,

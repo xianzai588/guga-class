@@ -24,14 +24,25 @@ import 'answer.dart';
 import 'components/card_state.dart';
 import 'components/cards.dart';
 import 'components/renderer.dart';
+import 'generative_ui/actions.dart';
+import 'generative_ui/prompt.dart';
+import 'generative_ui/renderer.dart';
+import 'generative_ui/state.dart';
 import 'mascot.dart';
 import 'memory/memory_card.dart';
 import 'memory/memory_model.dart';
 import 'memory/memory_page.dart';
 import 'memory/memory_protocol.dart';
 import 'memory/memory_recall.dart';
+import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
+import 'memory/periodic_review.dart';
 import 'model_picker.dart';
+import 'plans/study_plan_model.dart';
+import 'plans/study_plan_page.dart';
+import 'plans/study_plan_store.dart';
+import 'security/capabilities.dart';
+import 'security/memory_policy.dart';
 import 'session.dart';
 import 'skill_manager.dart';
 import 'skills.dart';
@@ -131,6 +142,7 @@ class AssistantPage extends StatefulWidget {
     this.storage,
     this.memoryStore,
     this.cardStateStore,
+    this.studyPlanStore,
     this.onOpenSchedule,
     this.onOpenExam,
     this.dock,
@@ -141,6 +153,7 @@ class AssistantPage extends StatefulWidget {
   final ChatStorage? storage;
   final MemoryStore? memoryStore;
   final CardStateStore? cardStateStore;
+  final StudyPlanStore? studyPlanStore;
   final void Function(DateTime? day)? onOpenSchedule;
   final void Function(LocalExam exam)? onOpenExam;
   final WorkspaceStore store;
@@ -174,10 +187,33 @@ class _AssistantState extends State<AssistantPage>
   MemoryStore? _memory;
   MemoryStore? get memory =>
       aiBuiltinEnabled ? (_memory ??= widget.memoryStore ?? MemoryStore()) : null;
-  CardStateStore? _cardState;
-  CardStateStore? get cardState => aiBuiltinEnabled
-      ? (_cardState ??= (widget.cardStateStore ?? CardStateStore())..load())
+  MemoryService? _memoryService;
+  MemoryService? get memoryService => aiBuiltinEnabled
+      ? (_memoryService ??= MemoryService(store: memory!))
       : null;
+  PeriodicMemoryReviewer? _periodicReviewer;
+  PeriodicMemoryReviewer? get periodicReviewer => aiBuiltinEnabled
+      ? (_periodicReviewer ??= PeriodicMemoryReviewer(store: memory!))
+      : null;
+  StudyPlanStore? _studyPlans;
+  StudyPlanStore? get studyPlans => aiBuiltinEnabled
+      ? (_studyPlans ??= (widget.studyPlanStore ?? StudyPlanStore())..load())
+      : null;
+  CardStateStore? _cardState;
+  CardStateStore? _incognitoCardState;
+  CardStateStore? get cardState {
+    if (!aiBuiltinEnabled) return null;
+    if (incognito) {
+      return _incognitoCardState ??= CardStateStore.ephemeral();
+    }
+    return _cardState ??= (widget.cardStateStore ?? CardStateStore())..load();
+  }
+
+  final GugaUiStateRegistry _uiRegistry = GugaUiStateRegistry();
+  GugaUiStateRegistry? _incognitoUiRegistry;
+  GugaUiStateRegistry get activeUiRegistry => incognito
+      ? (_incognitoUiRegistry ??= GugaUiStateRegistry())
+      : _uiRegistry;
   final input = TextEditingController();
   final focus = FocusNode();
   final scroll = ScrollController();
@@ -215,8 +251,22 @@ class _AssistantState extends State<AssistantPage>
 
   /// 陪伴形象：guga 小咕嘎，off 不显示。
   String pet = 'guga';
+
+  /// 小咕嘎沿对话框上沿的归一化位置（0 最左 ～ 1 最右），默认靠右坐。
+  double petPos = .84;
+  final petController = PetController();
+  PetSpeech? petSpeech;
+  Timer? petSpeechTimer;
+  int petTapCount = 0;
+
   Set<AiSkill> disabledSkills = const {};
+  bool memoryEnabled = true;
   bool autoMemory = false;
+  int periodicReviewTurns = 0;
+  AiCapabilityPolicy capabilityPolicy = AiCapabilityPolicy.allowAll;
+  ProviderConsentStore providerConsents = ProviderConsentStore();
+  final Map<String, MemoryItem> _memoryById = {};
+  final Map<String, int> _injectedMemoryRevisions = {};
   bool incognito = false;
   bool cheering = false;
   Timer? cheer;
@@ -229,7 +279,10 @@ class _AssistantState extends State<AssistantPage>
     widget.dock?._bar = compactBar;
     focus.addListener(() {
       if (!focus.hasFocus && typing && docked && !effortOpen) {
+        sawKeyboard = false;
         setState(() => typing = false);
+      } else if (mounted) {
+        setState(() {});
       }
     });
     input.addListener(() => widget.dock?.refresh());
@@ -240,11 +293,53 @@ class _AssistantState extends State<AssistantPage>
         if (p['pet'] is String) pet = p['pet'];
         if (aiBuiltinEnabled) {
           disabledSkills = AiSkill.parseDisabled(p['disabled_skills']);
+          memoryEnabled = p['memory_enabled'] != false;
           autoMemory = p['auto_memory'] == true;
+          periodicReviewTurns = (p['periodic_review_turns'] as num?)?.toInt() ?? 0;
+          capabilityPolicy = AiCapabilityPolicy(
+            disabled: AiCapability.parseDisabled(p['disabled_capabilities']),
+          );
+          providerConsents = ProviderConsentStore.fromJson(
+            p['provider_consents'],
+          );
         }
       });
     });
+    if (aiBuiltinEnabled) {
+      _refreshMemoryCache();
+    }
+    // 异步迁移旧版明文会话文件（剥离历史记忆协议与引用正文并加密落盘）
+    storage.migrateLegacySessions(
+      stripInternalProtocol: aiBuiltinEnabled ? withoutMemoryPayload : null,
+    );
   }
+
+  Future<void> _refreshMemoryCache() async {
+    if (!aiBuiltinEnabled) return;
+    try {
+      final list = await memory!.load();
+      if (!mounted) return;
+      setState(() {
+        _memoryById
+          ..clear()
+          ..addAll({for (final m in list) m.id: m});
+      });
+    } catch (_) {}
+  }
+
+  MemoryPolicy _buildMemoryPolicy({String? providerUrl}) => MemoryPolicy(
+    builtinEnabled: aiBuiltinEnabled,
+    incognito: incognito,
+    memoryEnabled: memoryEnabled,
+    autoMemory: autoMemory,
+    periodicReviewTurns: periodicReviewTurns,
+    providerUrl: providerUrl ?? endpoint?.url,
+    consents: providerConsents,
+    capabilities: capabilityPolicy,
+    activeWorkspaceId: termId,
+    activeSessionId: session.id,
+    storeReadOnlyProtected: memory?.readOnlyProtected ?? false,
+  );
 
   @override
   void setState(VoidCallback fn) {
@@ -267,6 +362,8 @@ class _AssistantState extends State<AssistantPage>
       focus.unfocus();
       typing = false;
       effortOpen = false;
+      petSpeechTimer?.cancel();
+      petSpeech = null;
       widget.dock?.typing = false;
     }
   }
@@ -295,9 +392,15 @@ class _AssistantState extends State<AssistantPage>
     ownSink.dispose();
     ticker?.cancel();
     cheer?.cancel();
+    petSpeechTimer?.cancel();
     http?.close(force: true);
     http = null;
     if (widget.cardStateStore == null) _cardState?.dispose();
+    _incognitoCardState?.clearEphemeral();
+    _incognitoCardState?.dispose();
+    if (widget.studyPlanStore == null) _studyPlans?.dispose();
+    _uiRegistry.disposeAll();
+    _incognitoUiRegistry?.disposeAll();
     live.dispose();
     input.dispose();
     focus.dispose();
@@ -323,6 +426,9 @@ class _AssistantState extends State<AssistantPage>
   Future<void> persist() async {
     if (incognito) return;
     try {
+      session.sanitize(
+        stripInternalProtocol: aiBuiltinEnabled ? withoutMemoryPayload : null,
+      );
       await storage.save(session);
     } catch (_) {
       notice('会话保存失败，请检查可用空间');
@@ -330,6 +436,8 @@ class _AssistantState extends State<AssistantPage>
   }
 
   void resetContext() {
+    providerConsents.clearOnce();
+    _injectedMemoryRevisions.clear();
     setState(() {
       session.reset();
       usage = null;
@@ -341,6 +449,16 @@ class _AssistantState extends State<AssistantPage>
 
   void switchSession(ChatSession next, {bool temporary = false}) {
     if (busy) return;
+    final leavingIncognito = incognito && !(aiBuiltinEnabled && temporary);
+    if (leavingIncognito) {
+      _incognitoCardState?.clearEphemeral();
+      _incognitoCardState?.dispose();
+      _incognitoCardState = null;
+      _incognitoUiRegistry?.disposeAll();
+      _incognitoUiRegistry = null;
+    }
+    providerConsents.clearOnce();
+    _injectedMemoryRevisions.clear();
     setState(() {
       session = next;
       incognito = aiBuiltinEnabled && temporary;
@@ -359,16 +477,29 @@ class _AssistantState extends State<AssistantPage>
 
   void beginTyping() {
     if (docked && !widget.active) return;
+    dismissPetSpeech();
+    sawKeyboard = false;
     setState(() => typing = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) focus.requestFocus();
+      if (mounted && typing) focus.requestFocus();
     });
+  }
+
+  void endTyping() {
+    sawKeyboard = false;
+    if (focus.hasFocus) focus.unfocus();
+    if (typing && docked && !effortOpen) {
+      setState(() => typing = false);
+    }
   }
 
   void closeEffort() {
     setState(() {
       effortOpen = false;
-      if (docked && !focus.hasFocus) typing = false;
+      if (docked && !focus.hasFocus) {
+        sawKeyboard = false;
+        typing = false;
+      }
     });
   }
 
@@ -703,7 +834,8 @@ class _AssistantState extends State<AssistantPage>
       return;
     }
     if (!aiBuiltinEnabled) return;
-    if (session.provider != Uri.parse(e.url).origin &&
+    final normalizedOrigin = normalizeApiOrigin(e.url);
+    if (session.provider != normalizedOrigin &&
         session.context.isNotEmpty) {
       if (!await confirm(
             '更换服务商',
@@ -711,6 +843,25 @@ class _AssistantState extends State<AssistantPage>
           ) ||
           !mounted) {
         return;
+      }
+      providerConsents.clearOnce();
+    }
+    // 独立的服务商长期记忆发送授权（与历史对话切换授权分开处理）
+    if (!incognito &&
+        memoryEnabled &&
+        capabilityPolicy.allows(AiCapability.readMemory)) {
+      final prePolicy = _buildMemoryPolicy(providerUrl: e.url);
+      if (prePolicy.evaluate(MemoryOperation.autoRecall).requiresProviderConsent) {
+        final loadedMemories = await memory!.load();
+        if (loadedMemories.isNotEmpty && mounted) {
+          final decision = await askMemoryProviderConsent(Uri.parse(e.url).host);
+          if (!mounted) return;
+          providerConsents.record(e.url, decision);
+          if (decision == ProviderConsentDecision.allowAlways ||
+              decision == ProviderConsentDecision.deny) {
+            await savePrefs();
+          }
+        }
       }
     }
     final client = HttpClient()
@@ -728,10 +879,15 @@ class _AssistantState extends State<AssistantPage>
     live.value = '正在准备…';
     void refresh() {
       if (!mounted || client != http) return;
+      final visibleAnswer = answer?.text.isNotEmpty == true
+          ? (aiBuiltinEnabled
+                ? stripStreamingMemoryProtocol(answer!.text)
+                : answer!.text)
+          : '';
       live.value = [
         ...trace,
-        if (answer?.text.isNotEmpty == true)
-          answer!.text
+        if (visibleAnswer.isNotEmpty)
+          visibleAnswer
         else if (answer?.reasoning.isNotEmpty == true)
           '思考中…'
         else
@@ -754,7 +910,7 @@ class _AssistantState extends State<AssistantPage>
           if (f.image != null)
             'data:image/${f.mime};base64,${base64Encode(f.image!)}',
       ];
-      session.provider = Uri.parse(e.url).origin;
+      session.provider = normalizedOrigin;
       record('user', text);
       sent = true;
       final history = session.context;
@@ -777,18 +933,41 @@ class _AssistantState extends State<AssistantPage>
         history.last['content'],
         disabled: disabledSkills,
       );
+      final policy = _buildMemoryPolicy(providerUrl: e.url);
       var recalled = const <MemoryItem>[];
       var memorySection = '';
       var memoryProtocol = '';
-      if (!incognito) {
-        final allMemories = await memory!.load();
-        recalled = recallMemories(
-          allMemories,
+      if (policy.evaluate(MemoryOperation.autoRecall).isAllowed) {
+        final loadRes = await memory!.loadDetailed();
+        if (loadRes.readOnlyProtected) {
+          notice('记忆库处于只读保护态，已暂停记忆写入');
+        }
+        final recentTexts = [
+          for (final m in session.messages.reversed.take(4))
+            if (m['failed'] != true && m['content'] is String)
+              m['content'] as String,
+        ];
+        final recallRes = recallMemoriesHierarchical(
+          loadRes.items,
           skill: resolvedSkill,
           query: text,
+          recentContext: recentTexts,
+          workspaceId: termId,
+          sessionId: session.id,
+          alreadyInjectedRevisions: _injectedMemoryRevisions,
         );
+        recalled = recallRes.all;
+        for (final r in recalled) {
+          _memoryById[r.id] = r;
+          _injectedMemoryRevisions[r.id] = r.revision;
+        }
         memorySection = formatMemorySection(recalled);
-        memoryProtocol = memoryProtocolPrompt(autoMemory: autoMemory);
+      }
+      if (policy.evaluate(MemoryOperation.explicitWrite).isAllowed) {
+        memoryProtocol = memoryProtocolPrompt(
+          autoMemory: policy.evaluate(MemoryOperation.autoWrite).isAllowed,
+          nativeMemoryTools: true,
+        );
       }
       await runAgent(
         client,
@@ -798,9 +977,17 @@ class _AssistantState extends State<AssistantPage>
         budget: profiles.limit,
         selectedSkill: resolvedSkill,
         disabledSkills: disabledSkills,
+        capabilities: capabilityPolicy,
         memorySection: memorySection,
         memoryProtocol: memoryProtocol,
         cardProtocol: gugaCardProtocolPrompt,
+        generativeUiProtocol: gugaUiProtocolPrompt,
+        memoryService: memoryService,
+        memoryPolicy: policy,
+        sessionId: session.id,
+        onPendingMemoryConfirmation: (pendingConfirm) {
+          notice('${pendingConfirm.summary}，请前往「记忆」确认管理');
+        },
         onSkill: (s) => usedSkill = s,
         onTool: (label) {
           trace.add('✓ $label');
@@ -818,40 +1005,83 @@ class _AssistantState extends State<AssistantPage>
         throw const AiEndpointException('已停止');
       }
       final a = answer!;
-      record('assistant', a.text);
+      // 保存回复前先解析并彻底剥离内部记忆协议，避免明文残留到聊天记录
+      final allowAutoWrite =
+          policy.evaluate(MemoryOperation.autoWrite).isAllowed;
+      final allowExplicitWrite =
+          policy.evaluate(MemoryOperation.explicitWrite).isAllowed;
+      final drafts = allowExplicitWrite
+          ? parseMemoryPayloads(
+              a.text,
+              allowAuto: allowAutoWrite,
+              workspaceId: termId,
+            )
+          : (manual: const <MemoryDraft>[], auto: const <MemoryDraft>[]);
+      final cleanedContent = withoutMemoryPayload(a.text);
+      record('assistant', cleanedContent);
       final message = session.messages.last;
       message['tools'] = trace;
       if (usedSkill != null) message['skill'] = usedSkill!.name;
+      // 记忆引用仅持久化 ID 与非敏感元信息，绝不持久化记忆正文
       if (recalled.isNotEmpty) {
         message['memories'] = [
           for (final r in recalled)
-            {'id': r.id, 'category': r.category.title, 'text': r.text},
+            {
+              'id': r.id,
+              'category': r.category.title,
+              'type': r.type.name,
+              'scope': r.scope.name,
+            },
         ];
-      }
-      if (!incognito) {
-        final drafts = parseMemoryPayloads(a.text, allowAuto: autoMemory);
-        final notices = <SavedMemoryNotice>[];
-        for (final d in drafts.manual) {
-          final res = await memory!.upsert(d, sessionId: session.id);
-          if (res.saved != null) {
-            notices.add(
-              SavedMemoryNotice(
-                item: res.saved!,
-                previous: res.previous,
-                updatedExisting: res.updatedExisting,
-              ),
-            );
-          }
+        if (!incognito) {
+          unawaited(memory!.recordUsage([for (final r in recalled) r.id]));
         }
-        if (notices.isNotEmpty) savedMemories[message] = notices;
-        for (final d in drafts.auto) {
-          await memory!.upsert(d, sessionId: session.id);
+      }
+      if (allowExplicitWrite && !incognito) {
+        try {
+          final notices = <SavedMemoryNotice>[];
+          for (final d in drafts.manual) {
+            final res = await memory!.upsert(d, sessionId: session.id);
+            if (res.saved != null) {
+              _memoryById[res.saved!.id] = res.saved!;
+              notices.add(
+                SavedMemoryNotice(
+                  item: res.saved!,
+                  previous: res.previous,
+                  updatedExisting: res.updatedExisting,
+                ),
+              );
+            }
+          }
+          if (notices.isNotEmpty) savedMemories[message] = notices;
+          if (allowAutoWrite) {
+            for (final d in drafts.auto) {
+              final res = await memory!.upsert(d, sessionId: session.id);
+              if (res.saved != null) _memoryById[res.saved!.id] = res.saved!;
+            }
+          }
+        } catch (_) {
+          // 记忆解析或存储失败绝不影响正常 AI 回复
         }
       }
       if (a.reasoning.isNotEmpty) message['reasoning'] = a.reasoning;
       usage = a.usage;
       parse(message, revision);
       ok = true;
+      // 机制 B：满足周期审查轮数时在前台异步整理（失败静默降级，绝不影响聊天）
+      if (!incognito &&
+          policy.evaluate(MemoryOperation.periodicReview).isAllowed) {
+        unawaited(
+          periodicReviewer!
+              .runIfDue(session: session, endpoint: e, policy: policy)
+              .then((res) {
+                if (res.executed && res.savedCount > 0) {
+                  _refreshMemoryCache();
+                  persist();
+                }
+              }),
+        );
+      }
     } catch (error) {
       final reason = stopped || client != http
           ? '已停止'
@@ -902,8 +1132,122 @@ class _AssistantState extends State<AssistantPage>
         pending.containsKey(session.messages.last)) {
       return PetMood.wait;
     }
-    return cheering ? PetMood.done : PetMood.sleep;
+    if (cheering) return PetMood.done;
+    if (typing || focus.hasFocus || input.text.trim().isNotEmpty) {
+      return PetMood.listen;
+    }
+    return PetMood.sleep;
   }
+
+  void showPetSpeech(
+    PetSpeech speech, {
+    Duration duration = const Duration(milliseconds: 3200),
+  }) {
+    petSpeechTimer?.cancel();
+    setState(() => petSpeech = speech);
+    petSpeechTimer = Timer(duration, () {
+      if (mounted) setState(() => petSpeech = null);
+    });
+  }
+
+  void dismissPetSpeech() {
+    petSpeechTimer?.cancel();
+    if (petSpeech != null) setState(() => petSpeech = null);
+  }
+
+  void askFromPet(String prompt) {
+    dismissPetSpeech();
+    input.text = prompt;
+    beginTyping();
+  }
+
+  void onPetInteract(PetInteraction kind) {
+    if (kind == PetInteraction.dragEnd) {
+      showPetSpeech(
+        PetSpeech(
+          petPos < .25
+              ? '挪到左边坐好啦～'
+              : petPos > .75
+              ? '回到右边啦，随时叫我'
+              : '这里视野真不错～',
+        ),
+        duration: const Duration(milliseconds: 2000),
+      );
+      return;
+    }
+    if (kind == PetInteraction.combo) {
+      const combos = [
+        '呜喵～再摸要睡着啦',
+        '被你摸精神了，今天想查什么课？',
+        '咕噜噜…好舒服呀',
+      ];
+      showPetSpeech(PetSpeech(combos[petTapCount++ % combos.length]));
+      return;
+    }
+    final step = petTapCount++;
+    switch (mood) {
+      case PetMood.work:
+        const lines = ['正在帮你翻课表，马上就好～', '努力思考中，别急别急'];
+        showPetSpeech(PetSpeech(lines[step % lines.length]));
+      case PetMood.wait:
+        showPetSpeech(const PetSpeech('上面有课表变动等你确认哦'));
+      case PetMood.done:
+        showPetSpeech(const PetSpeech('搞定啦！还需要调整什么吗？'));
+      case PetMood.listen:
+        const lines = ['我在听，写完发给我就行～', '慢慢写，我帮你看着课表'];
+        showPetSpeech(PetSpeech(lines[step % lines.length]));
+      case PetMood.sleep:
+        final next = nextClass();
+        final exam = examLine();
+        final pool = external
+            ? <PetSpeech>[
+                if (next != null) PetSpeech('下节 $next，记得提前出发哦'),
+                if (exam != null) PetSpeech('$exam，加油复习呀'),
+                if (remainingToday() == 0) const PetSpeech('今天没课啦，摸会儿鱼吧～'),
+                PetSpeech('要复制课表提示词给外部 AI 吗？', onTap: () {
+                  dismissPetSpeech();
+                  copyPrompt();
+                }),
+                const PetSpeech('呼…被戳醒了！左右拖我可以散步哦'),
+              ]
+            : <PetSpeech>[
+                if (next != null)
+                  PetSpeech(
+                    '下节 $next，要看看安排吗？',
+                    onTap: () => askFromPet('今天剩下的课程和空闲时间怎么安排比较合适？'),
+                  ),
+                if (exam != null)
+                  PetSpeech(
+                    '$exam，要排复习计划吗？',
+                    onTap: () => askFromPet('查询未来两周的考试和空闲时间，生成一份复习计划。'),
+                  ),
+                if (remainingToday() == 0)
+                  PetSpeech(
+                    '今天没课啦，看看明天有什么课？',
+                    onTap: () => askFromPet('明天有哪些课？几点开始，在哪个教室？'),
+                  ),
+                const PetSpeech('呼…被戳醒了！左右拖我可以散步哦'),
+                PetSpeech(
+                  '喵～要帮你找下周空闲时间吗？',
+                  onTap: () => askFromPet('下周有哪些至少连续两小时的空闲时间？'),
+                ),
+              ];
+        showPetSpeech(pool[step % pool.length]);
+    }
+  }
+
+  Widget buildPetRail({required bool visible}) => GugaPetRail(
+    visible: visible,
+    mood: mood,
+    size: 56,
+    position: petPos,
+    onPositionChanged: (v) => setState(() => petPos = v),
+    speech: petSpeech,
+    controller: petController,
+    onInteract: onPetInteract,
+    onDismissSpeech: dismissPetSpeech,
+    onLongPress: petMenu,
+  );
 
   Widget glassButton(
     AiIcons icon,
@@ -1143,6 +1487,9 @@ class _AssistantState extends State<AssistantPage>
                 focusNode: focus,
                 minLines: 1,
                 maxLines: small ? 2 : 5,
+                onTapOutside: (_) {
+                  if (!effortOpen) endTyping();
+                },
                 style: TextStyle(fontSize: 16, color: ink),
                 decoration: InputDecoration.collapsed(
                   hintText: external ? '粘贴 AI 回复…' : '问问课表，或粘贴一条通知…',
@@ -1481,9 +1828,26 @@ class _AssistantState extends State<AssistantPage>
                 for (final t in tools) Text('$t', style: style),
                 for (final mem in memories)
                   if (mem is Map)
-                    Text(
-                      '记忆 · [${mem['category'] ?? ''}] ${mem['text'] ?? ''}',
-                      style: style,
+                    Builder(
+                      builder: (_) {
+                        final id = mem['id'] is String
+                            ? mem['id'] as String
+                            : '';
+                        final liveMem = _memoryById[id];
+                        final cat =
+                            liveMem?.category.title ??
+                            (mem['category'] is String
+                                ? mem['category'] as String
+                                : '记忆');
+                        // 优先按 ID 从加密记忆库读取；已删除或无原文时显示「已删除的记忆」
+                        final body = liveMem != null
+                            ? liveMem.text
+                            : (mem['text'] is String &&
+                                      (mem['text'] as String).isNotEmpty
+                                  ? mem['text'] as String
+                                  : '已删除的记忆');
+                        return Text('记忆 · [$cat] $body', style: style);
+                      },
                     ),
                 if (thought != null) SelectableText(thought, style: style),
               ],
@@ -1530,9 +1894,28 @@ class _AssistantState extends State<AssistantPage>
                     raw: body,
                     term: term,
                     state: cardState!,
+                    workspaceId: termId,
+                    sessionId: session.id,
+                    messageId: 'm$i',
                     actions: _cardActions(),
                     fallback: fallback,
                   )
+                : null,
+            uiBuilder: aiBuiltinEnabled
+                ? (body, blockIndex, blockStreaming, fallback) =>
+                      GugaUiRenderer(
+                        raw: body,
+                        scopeKey: GugaUiStateRegistry.scopeKey(
+                          workspaceId: termId,
+                          sessionId: session.id,
+                          messageId: 'm$i',
+                          cardId: 'ui$blockIndex',
+                        ),
+                        stateRegistry: activeUiRegistry,
+                        actionCallbacks: _uiActionCallbacks(),
+                        fallback: fallback,
+                        streaming: blockStreaming,
+                      )
                 : null,
           ),
           if (aiBuiltinEnabled)
@@ -1669,7 +2052,26 @@ class _AssistantState extends State<AssistantPage>
                     padding: EdgeInsets.symmetric(vertical: 6),
                     child: AiShimmerLabel('正在回复', size: 13),
                   ),
-                  Answer(s, streaming: true),
+                  Answer(
+                    body,
+                    streaming: true,
+                    uiBuilder: aiBuiltinEnabled
+                        ? (rawUi, blockIndex, blockStreaming, fallback) =>
+                              GugaUiRenderer(
+                                raw: rawUi,
+                                scopeKey: GugaUiStateRegistry.scopeKey(
+                                  workspaceId: termId,
+                                  sessionId: session.id,
+                                  messageId: 'm${session.messages.length}',
+                                  cardId: 'ui$blockIndex',
+                                ),
+                                stateRegistry: activeUiRegistry,
+                                actionCallbacks: _uiActionCallbacks(),
+                                fallback: fallback,
+                                streaming: true,
+                              )
+                        : null,
+                  ),
                 ],
               ),
       );
@@ -1911,28 +2313,34 @@ class _AssistantState extends State<AssistantPage>
     final media = MediaQuery.of(context);
     final top = media.padding.top;
     final keyboard = media.viewInsets.bottom;
-    // 系统返回键收起了键盘但输入框还聚焦着：也当作打完字。
+    // 系统返回键收起了键盘但输入框还聚焦着（或已失焦）：一律收起输入卡回底栏。
     if (typing && keyboard > 0) sawKeyboard = true;
-    if (typing && sawKeyboard && keyboard == 0 && docked) {
+    if (typing && sawKeyboard && keyboard == 0 && docked && !effortOpen) {
       sawKeyboard = false;
-      WidgetsBinding.instance.addPostFrameCallback((_) => focus.unfocus());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) endTyping();
+      });
     }
     final withComposer = !docked || typing;
     final base = docked ? widget.bottomInset : media.padding.bottom;
     final lift = (withComposer && keyboard > 0 ? keyboard : base) + 8;
-    final listBottom = lift + (withComposer ? 120 : 52);
     final showPet =
-        docked &&
         pet != 'off' &&
         !effortOpen &&
         widget.active &&
-        (widget.fieldShown || typing);
+        (!docked || widget.fieldShown || typing);
+    final listBottom = lift + (withComposer ? (showPet ? 168 : 120) : 52);
     final empty = session.messages.isEmpty && http == null;
     final pad = EdgeInsets.fromLTRB(18, top + 64, 18, listBottom);
     return PopScope(
-      canPop: !saving && !effortOpen,
+      canPop: !saving && !effortOpen && !(docked && typing),
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && effortOpen) closeEffort();
+        if (didPop) return;
+        if (effortOpen) {
+          closeEffort();
+        } else if (docked && typing) {
+          endTyping();
+        }
       },
       child: Scaffold(
         resizeToAvoidBottomInset: false,
@@ -1940,19 +2348,25 @@ class _AssistantState extends State<AssistantPage>
         body: Stack(
           children: [
             Positioned.fill(
-              child: empty
-                  ? welcome(pad)
-                  : ListView.builder(
-                      controller: scroll,
-                      padding: pad,
-                      keyboardDismissBehavior:
-                          ScrollViewKeyboardDismissBehavior.onDrag,
-                      itemCount:
-                          session.messages.length + (http == null ? 0 : 1),
-                      itemBuilder: (_, i) => i < session.messages.length
-                          ? message(i)
-                          : streaming(),
-                    ),
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () {
+                  if ((typing || focus.hasFocus) && !effortOpen) endTyping();
+                },
+                child: empty
+                    ? welcome(pad)
+                    : ListView.builder(
+                        controller: scroll,
+                        padding: pad,
+                        keyboardDismissBehavior:
+                            ScrollViewKeyboardDismissBehavior.onDrag,
+                        itemCount:
+                            session.messages.length + (http == null ? 0 : 1),
+                        itemBuilder: (_, i) => i < session.messages.length
+                            ? message(i)
+                            : streaming(),
+                      ),
+              ),
             ),
             // 顶部渐隐，内容滑到玻璃按钮底下时不和标题打架。
             Positioned(
@@ -2040,10 +2454,19 @@ class _AssistantState extends State<AssistantPage>
                   ),
                 ),
               ),
+            // 收起态（底栏拉长成输入框）：小咕嘎严丝合缝坐在底栏输入框上沿，
+            // 底部 3dp 压进液态玻璃边缘后面，彻底消除浮空缝隙。
+            if (!withComposer)
+              Positioned(
+                left: 16 + GugaDock.height + 8 + 14,
+                right: 16 + 14,
+                bottom: base - 3,
+                child: buildPetRail(visible: showPet),
+              ),
             Positioned(
               left: docked ? 16 : 12,
               right: docked ? 16 : 12,
-              bottom: lift,
+              bottom: !withComposer && showPet ? base + 56 : lift,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2079,20 +2502,6 @@ class _AssistantState extends State<AssistantPage>
                         ),
                       ),
                     ),
-                  // 收起时缩回输入框后面再移除，出现时从同一处弹出来。
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: Padding(
-                      padding: const EdgeInsets.only(right: 54),
-                      child: PetPresence(
-                        visible: showPet,
-                        child: Transform.translate(
-                          offset: const Offset(0, 12),
-                          child: GugaPet(mood: mood, size: 52, onHide: hidePet),
-                        ),
-                      ),
-                    ),
-                  ),
                   if (effortOpen && endpoint != null)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
@@ -2112,7 +2521,23 @@ class _AssistantState extends State<AssistantPage>
                         ),
                       ),
                     ),
-                  if (withComposer) composer(),
+                  if (withComposer)
+                    TextFieldTapRegion(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 18),
+                            child: Transform.translate(
+                              offset: const Offset(0, 3),
+                              child: buildPetRail(visible: showPet),
+                            ),
+                          ),
+                          composer(),
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),
