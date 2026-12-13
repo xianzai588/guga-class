@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'expression.dart';
@@ -27,6 +28,7 @@ class GugaUiController extends ChangeNotifier {
     _recomputeAndValidate();
   }
 
+  final structure = ValueNotifier<int>(0);
   GugaUiDocument _document;
   final Map<String, Object> _values = {};
   Map<String, Object> _snapshot = {};
@@ -92,13 +94,17 @@ class GugaUiController extends ChangeNotifier {
     _values[key] = validated;
     try {
       _recomputeAndValidate();
-      _lastError = null;
+      if (_lastError != null) {
+        _lastError = null;
+        structure.value++;
+      }
       notifyListeners();
       return validated;
     } catch (e) {
       _values[key] = old;
       _recomputeAndValidate();
       _lastError = '$e';
+      structure.value++;
       notifyListeners();
       rethrow;
     }
@@ -110,7 +116,10 @@ class GugaUiController extends ChangeNotifier {
       _values[entry.key] = entry.value.validateValue(entry.value.initial);
     }
     _recomputeAndValidate();
-    _lastError = null;
+    if (_lastError != null) {
+      _lastError = null;
+      structure.value++;
+    }
     notifyListeners();
   }
 
@@ -143,6 +152,7 @@ class GugaUiController extends ChangeNotifier {
       ..addAll(nextValues);
     _snapshot = nextSnap;
     _syncNotifiers();
+    structure.value++;
     notifyListeners();
   }
 
@@ -248,6 +258,7 @@ class GugaUiController extends ChangeNotifier {
       ..addAll(nextValues);
     _snapshot = nextSnap;
     _syncNotifiers();
+    structure.value++;
     notifyListeners();
   }
 
@@ -260,6 +271,7 @@ class GugaUiController extends ChangeNotifier {
       ..clear()
       ..addAll(snap.values);
     _recomputeAndValidate();
+    structure.value++;
     notifyListeners();
     return true;
   }
@@ -269,6 +281,7 @@ class GugaUiController extends ChangeNotifier {
     for (final n in _notifiers.values) {
       n.dispose();
     }
+    structure.dispose();
     _notifiers.clear();
     super.dispose();
   }
@@ -278,6 +291,26 @@ class GugaUiController extends ChangeNotifier {
 /// 临时对话使用独立内存实例并在退出后释放。
 class GugaUiStateRegistry {
   final Map<String, GugaUiController> _controllers = {};
+  final _source = <String, String>{};
+  String _content(GugaUiDocument doc) => jsonEncode([
+    doc.ended,
+    doc.warnings,
+    doc.header.root,
+    doc.header.version,
+    doc.header.computed,
+    for (final e in doc.header.state.entries)
+      [
+        e.key,
+        e.value.kind.name,
+        e.value.initial,
+        e.value.min,
+        e.value.max,
+        e.value.step,
+        e.value.options,
+      ],
+    for (final n in doc.nodes.values)
+      [n.id, n.type, n.props, n.children, n.degradedReason],
+  ]);
 
   static String scopeKey({
     required String workspaceId,
@@ -291,14 +324,16 @@ class GugaUiStateRegistry {
     required GugaUiDocument document,
   }) {
     final existing = _controllers[scopeKey];
+    final content = _content(document);
     if (existing != null) {
-      if (existing.document.nodes.length != document.nodes.length ||
-          existing.document.ended != document.ended) {
+      if (_source[scopeKey] != content) {
         existing.mergeStreamingDocument(document);
+        _source[scopeKey] = content;
       }
       return existing;
     }
     final created = GugaUiController(document);
+    _source[scopeKey] = content;
     _controllers[scopeKey] = created;
     return created;
   }
@@ -309,6 +344,7 @@ class GugaUiStateRegistry {
         if (k.contains('|s:$sessionId|')) k,
     ];
     for (final k in toRemove) {
+      _source.remove(k);
       _controllers.remove(k)?.dispose();
     }
   }
@@ -318,5 +354,6 @@ class GugaUiStateRegistry {
       c.dispose();
     }
     _controllers.clear();
+    _source.clear();
   }
 }

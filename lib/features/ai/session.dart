@@ -43,6 +43,15 @@ bool sanitizeSessionMessage(
       changed = true;
     }
   }
+  if (message['role'] == 'assistant' &&
+      stripInternalProtocol != null &&
+      message['reasoning'] is String) {
+    final clean = stripInternalProtocol(message['reasoning']);
+    if (clean != message['reasoning']) {
+      message['reasoning'] = clean;
+      changed = true;
+    }
+  }
   if (message['memories'] is List) {
     final rawList = message['memories'] as List;
     final sanitized = <Data>[];
@@ -136,6 +145,7 @@ class ChatSession {
   }
 
   void reset() {
+    reviewedMessages = messages.length;
     boundary = messages.length;
     summary = '';
     provider = null;
@@ -143,6 +153,13 @@ class ChatSession {
 
   bool sanitize({String Function(String)? stripInternalProtocol}) {
     var changed = false;
+    if (stripInternalProtocol != null) {
+      final clean = stripInternalProtocol(summary);
+      if (clean != summary) {
+        summary = clean;
+        changed = true;
+      }
+    }
     for (final m in messages) {
       if (sanitizeSessionMessage(
         m,

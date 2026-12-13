@@ -1,0 +1,416 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/ai_endpoint.dart';
+import 'package:guga_schedule/features/ai/agent.dart';
+import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
+import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
+import 'package:guga_schedule/features/workspaces/workspace.dart';
+import 'package:guga_schedule/features/ai/memory/memory_model.dart';
+import 'package:guga_schedule/features/ai/memory/memory_protocol.dart';
+import 'package:guga_schedule/features/ai/memory/memory_recall.dart';
+import 'package:guga_schedule/features/ai/memory/memory_service.dart';
+import 'package:guga_schedule/features/ai/memory/memory_store.dart';
+import 'package:guga_schedule/features/ai/memory/memory_tools.dart';
+import 'package:guga_schedule/features/ai/memory/periodic_review.dart';
+import 'package:guga_schedule/features/ai/security/memory_policy.dart';
+import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/skills.dart';
+
+const endpoint = (
+  url: 'https://example.org/v1',
+  key: 'test',
+  model: 'test',
+  effort: null,
+);
+const fact = '我喜欢用番茄钟学习';
+const reply =
+    '{"memory_candidates":[{"category":"preference","scope":"workspace","text":"我喜欢用番茄钟学习","confidence":0.9},{"category":"goal","text":"我想去国外读研"}]}';
+
+class _Loopback extends HttpOverrides {}
+
+void main() {
+  late MemoryStore store;
+  late ChatSession session;
+  late ProviderConsentStore consents;
+  MemoryPolicy policy({
+    bool incognito = false,
+    String workspace = 'A',
+    String? sid,
+    bool enabled = true,
+    String? provider,
+  }) => MemoryPolicy(
+    builtinEnabled: true,
+    memoryEnabled: enabled,
+    autoMemory: true,
+    incognito: incognito,
+    periodicReviewTurns: 5,
+    providerUrl: provider ?? endpoint.url,
+    activeSessionId: sid ?? session.id,
+    activeWorkspaceId: workspace,
+    consents: consents,
+  );
+  setUp(() async {
+    final dir = await Directory.systemTemp.createTemp('memory-review-');
+    addTearDown(() => dir.delete(recursive: true));
+    store = MemoryStore(root: dir, keyProvider: () async => List.filled(32, 4));
+    consents = ProviderConsentStore()
+      ..record(endpoint.url, ProviderConsentDecision.allowAlways);
+    session = ChatSession('A')
+      ..messages = [
+        {'role': 'user', 'content': '未授权旧消息'},
+        for (int i = 0; i < 5; i++) ...[
+          {
+            'role': 'user',
+            'reviewOrigin': 'https://example.org',
+            'content': '第 $i 次。$fact。',
+          },
+          {'role': 'assistant', 'content': '模型推测'},
+        ],
+      ];
+  });
+  Future<MemoryItem> add(
+    String text, {
+    String workspace = 'A',
+    String? sid,
+  }) async => (await store.upsert(
+    MemoryDraft(
+      category: MemoryCategory.preference,
+      text: text,
+      source: MemorySource.manual,
+      scope: sid == null ? MemoryScope.workspace : MemoryScope.session,
+      workspaceId: sid == null ? workspace : null,
+    ),
+    sessionId: sid ?? session.id,
+  )).saved!;
+  test('周期整理只发送当前范围内相关信息，完整提示限额，拒绝无证据事实', () async {
+    await add('番茄钟学习当前课表');
+    await add('番茄钟学习外部课表', workspace: 'B');
+    await add('番茄钟学习历史会话', sid: 'other');
+    String? sent;
+    final reviewer = PeriodicMemoryReviewer(
+      store: store,
+      maxPromptTokens: 420,
+      askModel: (_, _, prompt) async {
+        sent = prompt;
+        return reply;
+      },
+    );
+    final result = await reviewer.runIfDue(
+      session: session,
+      endpoint: endpoint,
+      policy: policy(),
+      currentPolicy: () => policy(),
+    );
+    expect(result.executed, isTrue);
+    expect(estimateTokens(sent!), lessThanOrEqualTo(420));
+    expect(sent, contains('当前课表'));
+    for (final hidden in ['外部课表', '历史会话', '模型推测', '未授权旧消息']) {
+      expect(sent, isNot(contains(hidden)));
+    }
+    expect(result.savedCount, 1);
+    expect(
+      (await store.load()).where((e) => e.evidence?.quote == fact),
+      hasLength(1),
+    );
+    expect(session.reviewedMessages, session.messages.length);
+  });
+  test('权限、课表、会话、接口变化及主动取消均丢弃在途结果', () async {
+    for (final updated in [
+      policy(incognito: true),
+      policy(enabled: false),
+      policy(workspace: 'B'),
+      policy(sid: 'other'),
+      policy(provider: 'https://other.org'),
+      null,
+    ]) {
+      var live = policy();
+      late PeriodicMemoryReviewer reviewer;
+      reviewer = PeriodicMemoryReviewer(
+        store: store,
+        askModel: (_, _, _) async {
+          if (updated == null) {
+            reviewer.cancel();
+          } else {
+            live = updated;
+          }
+          return reply;
+        },
+      );
+      final result = await reviewer.runIfDue(
+        session: session,
+        endpoint: endpoint,
+        policy: policy(),
+        currentPolicy: () => live,
+      );
+      expect(result.executed, isFalse);
+      expect(session.reviewedMessages, 0);
+      expect(await store.load(), isEmpty);
+    }
+  });
+  test('仅一次授权允许本轮读取，禁止额外整理，清除后重新询问', () {
+    consents.revokeAll();
+    consents.record(endpoint.url, ProviderConsentDecision.allowOnce);
+    final p = policy();
+    expect(p.evaluate(MemoryOperation.autoRecall).isAllowed, isTrue);
+    expect(p.evaluate(MemoryOperation.periodicReview).isAllowed, isFalse);
+    consents.clearOnce();
+    expect(
+      p.evaluate(MemoryOperation.activeSearch).requiresProviderConsent,
+      isTrue,
+    );
+  });
+  test('自动记忆、手动协议和失败恢复使用本地证据', () {
+    const manual = '{"memory":[{"category":"preference","text":"我喜欢用番茄钟学习"}]}';
+    for (final s in ['你好', '别记住这个', '我想知道你记住了吗？', '他说请记住这个']) {
+      expect(
+        authorizedMemoryPayloads(
+          manual,
+          userText: s,
+          allowAuto: false,
+          workspaceId: 'A',
+        ).manual,
+        isEmpty,
+      );
+    }
+    expect(
+      authorizedMemoryPayloads(
+        manual,
+        userText: '请记住$fact',
+        allowAuto: false,
+        workspaceId: 'A',
+      ).manual,
+      hasLength(1),
+    );
+    const partial = '已回答\n\x60\x60\x60json\n{"memory":[{"text":"私密';
+    session.messages.add({
+      'role': 'assistant',
+      'failed': true,
+      'content': partial,
+      'reasoning': manual,
+    });
+    session.sanitize(stripInternalProtocol: withoutMemoryPayload);
+    expect(session.messages.last['content'], '已回答');
+    expect(session.messages.last['reasoning'], isEmpty);
+    expect(stripStreamingMemoryProtocol(partial), '已回答');
+  });
+  test('确认变更仅生效一次，拒绝、超时、跨作用域及版本冲突均失败', () async {
+    final a = await add('喜欢高等数学');
+    final b = await add('英语阅读训练', workspace: 'B');
+    final service = MemoryService(store: store);
+    final bad = await service.applyToolOperations(
+      policy: policy(),
+      operations: [
+        {
+          'op': 'merge',
+          'ids': [a.id, b.id],
+          'text': '合并测试',
+        },
+      ],
+      isExplicitUserRequest: true,
+    );
+    expect(bad.ok, isFalse);
+    expect(bad.pendingConfirmation, isNull);
+    Future<PendingMemoryConfirmation> propose() async => (await service.forget(
+      policy: policy(),
+      id: a.id,
+      isExplicitUserRequest: true,
+    )).pendingConfirmation!;
+    final rejected = await propose()
+      ..reject();
+    expect((await service.confirm(rejected, policy: policy())).ok, isFalse);
+    final expired = await propose();
+    expect(
+      (await service.confirm(
+        expired,
+        policy: policy(),
+        now: expired.expires,
+      )).ok,
+      isFalse,
+    );
+    final stale = await propose();
+    await store.updateItem(a.copyWith(text: '更喜欢微积分', locked: true));
+    expect((await service.confirm(stale, policy: policy())).ok, isFalse);
+    final allowed = await propose();
+    expect((await service.confirm(allowed, policy: policy())).ok, isTrue);
+    expect((await service.confirm(allowed, policy: policy())).ok, isFalse);
+    expect((await store.load()).single.id, b.id);
+  });
+  test('工具共享结果预算，按会话隔离相同内容', () async {
+    final item = await add(fact, sid: session.id);
+    final other = await add(fact, sid: 'other');
+    expect(other.id, isNot(item.id));
+    final quota = MemoryToolBudget();
+    final service = MemoryService(store: store);
+    Future<Data> read(String id) async => jsonDecode(
+      await executeMemoryTool(
+        service: service,
+        policy: policy(),
+        name: 'get_memory',
+        rawArgs: {'id': id},
+        isExplicitUserRequest: false,
+        budget: quota,
+      ),
+    );
+    expect((await read(other.id))['found'], isFalse);
+    expect((await read(item.id))['found'], isTrue);
+    for (int i = 0; i < 11; i++) {
+      await read(item.id);
+    }
+    expect((await read(item.id))['error'], isNotNull);
+  });
+  test('60 轮合成评测覆盖提取、连续召回、偏好纠正、跨课表隔离与遗忘', () async {
+    var positives = 0;
+    for (int i = 0; i < 60; i++) {
+      final text = [
+        fact,
+        '如果$fact',
+        '我不喜欢用番茄钟学习',
+        '他说$fact',
+        '请问今天的安排？',
+      ][i % 5];
+      final parsed = authorizedMemoryPayloads(
+        reply,
+        userText: '练习第 $i 轮。$text',
+        allowAuto: true,
+        workspaceId: 'A',
+      );
+      expect(parsed.auto.length, i % 5 == 0 ? 1 : 0);
+      positives += parsed.auto.length;
+      if (i == 0) {
+        final saved = await store.upsert(
+          groundedDraft(parsed.auto.single, 's0'),
+        );
+        expect(saved.saved?.evidence?.quote, fact);
+      }
+      if (i == 20) {
+        await store.upsert(
+          const MemoryDraft(
+            category: MemoryCategory.preference,
+            scope: MemoryScope.workspace,
+            workspaceId: 'A',
+            text: '我改用思维导图学习',
+            replaces: '番茄钟',
+            source: MemorySource.explicit,
+          ),
+          sessionId: 's2',
+        );
+      }
+      if (i == 40) {
+        final item = (await store.load()).single;
+        await store.remove(item.id);
+        final replay = await store.upsert(
+          MemoryDraft(
+            category: item.category,
+            text: item.text,
+            scope: item.scope,
+            workspaceId: item.workspaceId,
+            source: MemorySource.periodic,
+          ),
+        );
+        expect(replay.blockedByTombstone, isTrue);
+      }
+      final recalled = recallMemoriesHierarchical(
+        await store.load(),
+        skill: AiSkill.free,
+        query: '学习',
+        workspaceId: i.isOdd ? 'B' : 'A',
+        sessionId: 's${i ~/ 8}',
+      ).all;
+      if (i.isOdd || i >= 40) {
+        expect(recalled, isEmpty);
+      } else {
+        expect(recalled.single.text, i < 20 ? fact : '我改用思维导图学习');
+      }
+    }
+    expect(positives, 12);
+  });
+
+  if (aiBuiltinEnabled) {
+    test('本机 HTTP 多轮 SSE 串联记忆工具、结构化组件和兼容 JSON 提案', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final client = HttpOverrides.runWithHttpOverrides(
+        HttpClient.new,
+        _Loopback(),
+      );
+      addTearDown(() async {
+        client.close(force: true);
+        await server.close(force: true);
+      });
+      final url = 'http://127.0.0.1:${server.port}';
+      consents.record(url, ProviderConsentDecision.allowOnce);
+      await add('番茄钟学习当前课表');
+      await add('番茄钟学习别的课表', workspace: 'B');
+      final requests = <Data>[];
+      server.listen((req) async {
+        requests.add(jsonDecode(await utf8.decoder.bind(req).join()));
+        req.response.headers.contentType = ContentType(
+          'text',
+          'event-stream',
+          charset: 'utf-8',
+        );
+        void event(Data delta) {
+          final body = jsonEncode({
+            'choices': [
+              {'delta': delta},
+            ],
+          });
+          req.response.write('data: $body\n\n');
+        }
+
+        if (requests.length == 1) {
+          event({
+            'tool_calls': [
+              {
+                'index': 0,
+                'id': 'one',
+                'function': {
+                  'name': 'search_memories',
+                  'arguments': '{"query":"番茄钟"}',
+                },
+              },
+            ],
+          });
+        } else {
+          for (final line in gugaUiExampleExamPriority.trim().split('\n')) {
+            event({'content': '$line\n'});
+          }
+          event({'content': '\x60\x60\x60json\n$reply\n\x60\x60\x60'});
+        }
+        req.response.write('data: [DONE]\n\n');
+        await req.response.close();
+      });
+      var output = '';
+      await runAgent(
+        client,
+        (url: url, key: 'test', model: 'loopback', effort: null),
+        LocalTerm.create('模拟课表'),
+        [
+          {'role': 'user', 'content': fact},
+        ],
+        userText: fact,
+        memoryPolicy: policy(provider: url),
+        memoryService: MemoryService(store: store),
+        sessionId: session.id,
+        update: (value) => output = value.text,
+        onTool: (_) {},
+        budget: 32000,
+      );
+      expect(requests, hasLength(2));
+      final toolOutput = requests.last['messages'].last['content'] as String;
+      expect(toolOutput, contains('当前课表'));
+      expect(toolOutput, isNot(contains('别的课表')));
+      expect(parseGugaUiJsonl(withoutMemoryPayload(output)).isComplete, isTrue);
+      expect(
+        authorizedMemoryPayloads(
+          output,
+          userText: fact,
+          allowAuto: true,
+          workspaceId: 'A',
+        ).auto.single.text,
+        fact,
+      );
+    });
+  }
+}

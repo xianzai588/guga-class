@@ -422,6 +422,10 @@ MemoryConsolidationResult consolidateMemory(
   var bestSim = 0.0;
   for (var i = 0; i < active.length; i++) {
     final existing = active[i];
+    if (existing.scope == MemoryScope.session &&
+        existing.sessionId != sessionId) {
+      continue;
+    }
     if (!_sameScope(existing, normalizedDraft)) continue;
     final existingSlots = extractMemorySlots(
       existing.text,
@@ -490,6 +494,10 @@ MemoryConsolidationResult consolidateMemory(
   // 2. 同作用域下按语义键与限定条件查矛盾/纠正项
   for (var i = 0; i < active.length; i++) {
     final existing = active[i];
+    if (existing.scope == MemoryScope.session &&
+        existing.sessionId != sessionId) {
+      continue;
+    }
     final existingSlots = extractMemorySlots(
       existing.text,
       explicitSubject: existing.subject,

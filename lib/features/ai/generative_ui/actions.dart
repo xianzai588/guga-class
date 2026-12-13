@@ -9,16 +9,60 @@ import '../../../ios.dart';
 import 'protocol.dart';
 import 'state.dart';
 
-class GugaPlanDraftPayload {
-  const GugaPlanDraftPayload({
-    required this.title,
-    required this.parameters,
-    this.notes,
-  });
-
+class StudyPlanDraft {
+  const StudyPlanDraft(this.title, this.days, this.tasks);
   final String title;
-  final Map<String, Object> parameters;
-  final String? notes;
+  final int days;
+  final List<({String subject, String title, int minutes})> tasks;
+  String get preview => [
+    '$days 天',
+    for (final task in tasks)
+      '${task.subject} · ${task.title} · ${task.minutes} 分钟',
+  ].join('\n');
+
+  factory StudyPlanDraft.parse(Object? data, GugaUiController controller) {
+    const bad = FormatException('复习计划格式错误，请明确列出科目、任务和分钟数');
+    String label(Object? v) {
+      if (v is! String || v.trim().isEmpty || v.length > 80) throw bad;
+      return v.trim();
+    }
+
+    if (data is! Map || data.length != 3) throw bad;
+    final days = data['days'], tasks = data['tasks'];
+    if (days is! int ||
+        days < 1 ||
+        days > 90 ||
+        tasks is! List ||
+        tasks.isEmpty ||
+        tasks.length > 32) {
+      throw bad;
+    }
+    final parsed = <({String subject, String title, int minutes})>[];
+    for (final entry in tasks) {
+      if (entry is! Map || entry.length != 3 || !entry.containsKey('minutes')) {
+        throw bad;
+      }
+      final raw = entry['minutes'];
+      final value = raw is Map ? controller.evaluate(raw) : raw;
+      if (value is! num ||
+          !value.isFinite ||
+          value < 5 ||
+          value > 720 ||
+          value != value.round()) {
+        throw bad;
+      }
+      parsed.add((
+        subject: label(entry['subject']),
+        title: label(entry['title']),
+        minutes: value.round(),
+      ));
+    }
+    return StudyPlanDraft(
+      label(data['title']),
+      days,
+      List.unmodifiable(parsed),
+    );
+  }
 }
 
 /// 白名单受控动作回调集合：所有副作用动作均需真实用户交互触发，
@@ -34,11 +78,11 @@ class GugaActionCallbacks {
     this.onStatus,
   });
 
-  final Future<void> Function(String prompt)? onSendPrompt;
-  final void Function(String? date)? onOpenSchedule;
-  final void Function(String? examId)? onOpenExam;
-  final Future<void> Function(GugaPlanDraftPayload draft)? onPreviewPlan;
-  final Future<void> Function(GugaPlanDraftPayload draft)? onSavePlan;
+  final Future<bool> Function(String prompt)? onSendPrompt;
+  final Future<bool> Function(String? date)? onOpenSchedule;
+  final Future<bool> Function(String? examId)? onOpenExam;
+  final Future<void> Function(StudyPlanDraft draft)? onPreviewPlan;
+  final Future<bool> Function(StudyPlanDraft draft)? onSavePlan;
   final Future<void> Function(String formattedText)? onCopyOverride;
   final void Function(String message)? onStatus;
 }
@@ -60,6 +104,33 @@ class GugaActionDispatcher {
     required Map<String, dynamic> action,
     bool userTriggered = true,
   }) async {
+    GugaActionResult result;
+    try {
+      result = await _execute(context, controller, action, userTriggered);
+    } on FormatException {
+      result = const GugaActionResult(
+        ok: false,
+        message: '计划格式无效，请列出科目、任务和分钟数',
+      );
+    } catch (_) {
+      result = const GugaActionResult(ok: false, message: '动作执行失败，请重试');
+    }
+    if (!result.ok) {
+      if (context == null) {
+        callbacks.onStatus?.call(result.message);
+      } else if (context.mounted) {
+        _notify(context, result.message);
+      }
+    }
+    return result;
+  }
+
+  Future<GugaActionResult> _execute(
+    BuildContext? context,
+    GugaUiController controller,
+    Map<String, dynamic> action,
+    bool userTriggered,
+  ) async {
     if (!userTriggered) {
       return const GugaActionResult(ok: false, message: '动作只能由真实用户交互触发');
     }
@@ -130,7 +201,7 @@ class GugaActionDispatcher {
           if (context != null && context.mounted) {
             await _showManualCopySheet(context, formatted);
           }
-          return const GugaActionResult(ok: true, message: '请手动复制参数');
+          return const GugaActionResult(ok: false, message: '请手动复制参数');
         }
 
       case 'send_prompt':
@@ -178,7 +249,11 @@ class GugaActionDispatcher {
             return const GugaActionResult(ok: false, message: '已取消发送');
           }
         }
-        await callbacks.onSendPrompt!(rendered);
+        if (context == null ||
+            !context.mounted ||
+            !await callbacks.onSendPrompt!(rendered)) {
+          return const GugaActionResult(ok: false, message: '请求未完成');
+        }
         return const GugaActionResult(ok: true, message: '已发送请求');
 
       case 'open_schedule':
@@ -186,7 +261,9 @@ class GugaActionDispatcher {
         if (callbacks.onOpenSchedule == null) {
           return const GugaActionResult(ok: false, message: '当前环境不支持跳转课表');
         }
-        callbacks.onOpenSchedule!(date);
+        if (!await callbacks.onOpenSchedule!(date)) {
+          return const GugaActionResult(ok: false, message: '无法打开课表');
+        }
         return const GugaActionResult(ok: true, message: '已打开课表');
 
       case 'open_exam':
@@ -196,58 +273,37 @@ class GugaActionDispatcher {
         if (callbacks.onOpenExam == null) {
           return const GugaActionResult(ok: false, message: '当前环境不支持打开考试');
         }
-        callbacks.onOpenExam!(examId);
+        if (!await callbacks.onOpenExam!(examId)) {
+          return const GugaActionResult(ok: false, message: '无法打开考试详情');
+        }
         return const GugaActionResult(ok: true, message: '已打开考试详情');
 
       case 'preview_plan':
       case 'save_plan':
-        final draft = _buildPlanDraft(controller, action);
-        final handler = type == 'preview_plan'
-            ? callbacks.onPreviewPlan
-            : callbacks.onSavePlan;
-        if (handler == null) {
-          return const GugaActionResult(ok: false, message: '当前环境尚未连接学习计划存储');
+        final draft = StudyPlanDraft.parse(action['plan'], controller);
+        if (type == 'preview_plan' && callbacks.onPreviewPlan != null) {
+          await callbacks.onPreviewPlan!(draft);
+          return const GugaActionResult(ok: true, message: '已打开计划预览');
         }
-        await handler(draft);
-        return GugaActionResult(
-          ok: true,
-          message: type == 'preview_plan' ? '已打开计划预览' : '已提交计划保存',
-        );
+        if (type == 'save_plan' && callbacks.onSavePlan != null) {
+          final saved = await callbacks.onSavePlan!(draft);
+          return GugaActionResult(
+            ok: saved,
+            message: saved ? '已保存复习计划' : '未保存复习计划',
+          );
+        }
+        return const GugaActionResult(ok: false, message: '当前环境未连接计划服务');
 
       default:
-        _notify(context, '动作未授权');
         return GugaActionResult(ok: false, message: '动作未授权：$type');
     }
   }
 
-  GugaPlanDraftPayload _buildPlanDraft(
-    GugaUiController controller,
-    Map<String, dynamic> action,
-  ) {
-    final title = action['title'] is String &&
-            (action['title'] as String).trim().isNotEmpty
-        ? (action['title'] as String).trim()
-        : '自定义复习计划';
-    final fields = action['fields'] is List
-        ? (action['fields'] as List).whereType<String>().toList()
-        : controller.snapshot.keys.toList();
-    final params = <String, Object>{};
-    for (final f in fields) {
-      if (isSafeGugaId(f)) {
-        try {
-          params[f] = controller.get(f);
-        } catch (_) {}
-      }
-    }
-    return GugaPlanDraftPayload(
-      title: title,
-      parameters: params,
-      notes: action['notes'] is String ? action['notes'] as String : null,
-    );
-  }
-
   void _notify(BuildContext? context, String message) {
-    callbacks.onStatus?.call(message);
+    if (callbacks.onStatus != null) {
+      callbacks.onStatus!(message);
+      return;
+    }
     if (context != null && context.mounted) {
       showDockToast(context, message);
     }

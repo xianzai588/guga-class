@@ -8,7 +8,7 @@ extension _Panels on _AssistantState {
           title: const Text('允许向此服务商发送长期记忆？'),
           content: Text(
             '即将把相关长期记忆（个人偏好、作息习惯、学习目标与情景记忆）发送给 $host。\n'
-            '此授权独立于历史对话切换授权，可随时在记忆或配置中撤回。',
+            '本次允许仅限本轮及工具调用。周期整理需始终允许。可在记忆管理中重置授权。',
           ),
           actions: [
             CupertinoDialogAction(
@@ -60,6 +60,7 @@ extension _Panels on _AssistantState {
 
   /// AI 接口是二级页（设计稿 11），从右边推进来，左上是返回键。
   Future<void> settings() async {
+    _periodicReviewer?.cancel();
     if (!aiBuiltinEnabled) return;
     await Navigator.push(
       context,
@@ -193,21 +194,25 @@ extension _Panels on _AssistantState {
   }
 
   Future<void> saveMemoryEnabled(bool value) async {
+    _invalidateMemory();
     setState(() => memoryEnabled = value);
     await savePrefs();
   }
 
   Future<void> saveAutoMemory(bool value) async {
+    _invalidateMemory();
     setState(() => autoMemory = value);
     await savePrefs();
   }
 
   Future<void> savePeriodicReviewTurns(int value) async {
+    _invalidateMemory();
     setState(() => periodicReviewTurns = value);
     await savePrefs();
   }
 
   Future<void> saveCapabilityPolicy(AiCapabilityPolicy next) async {
+    _invalidateMemory();
     setState(() => capabilityPolicy = next);
     await savePrefs();
   }
@@ -236,6 +241,7 @@ extension _Panels on _AssistantState {
   }
 
   Future<void> memoryManager() async {
+    _periodicReviewer?.cancel();
     if (!aiBuiltinEnabled) return;
     final workspaceNames = {
       for (final t in store.book.tables) t.id: t.name,
@@ -254,7 +260,10 @@ extension _Panels on _AssistantState {
           activeWorkspaceId: termId,
           workspaceNames: workspaceNames,
           consents: providerConsents,
-          onConsentsChanged: savePrefs,
+          onConsentsChanged: () {
+            _invalidateMemory();
+            savePrefs();
+          },
         ),
       ),
     );
@@ -399,46 +408,38 @@ extension _Panels on _AssistantState {
   GugaActionCallbacks _uiActionCallbacks() => GugaActionCallbacks(
     onStatus: notice,
     onSendPrompt: (promptText) async {
-      input.text = promptText;
-      await request();
-    },
-    onOpenSchedule: (date) {
-      final parsed = date == null ? null : DateTime.tryParse(date);
-      if (widget.onOpenSchedule != null) {
-        widget.onOpenSchedule!(parsed);
-      } else {
-        Navigator.maybePop(context);
+      if (busy ||
+          _preparing ||
+          external ||
+          input.text.isNotEmpty ||
+          files.isNotEmpty) {
+        return false;
       }
+      input.text = promptText;
+      return request(fromCard: true);
+    },
+    onOpenSchedule: (date) async {
+      final parsed = date == null ? null : DateTime.tryParse(date);
+      if (widget.onOpenSchedule == null || (date != null && parsed == null)) {
+        return false;
+      }
+      widget.onOpenSchedule!(parsed);
+      return true;
     },
     onOpenExam: (examId) async {
-      LocalExam? target;
-      if (examId != null) {
-        for (final e in term.exams) {
-          if (e.id == examId) {
-            target = e;
-            break;
-          }
-        }
-      }
-      target ??= term.exams.firstOrNull;
-      if (target == null) {
-        notice('当前课表暂无待考记录');
-        return;
-      }
-      if (widget.onOpenExam != null) {
-        widget.onOpenExam!(target);
-      }
+      final target = term.exams
+          .where((e) => examId == null || e.id == examId)
+          .firstOrNull;
+      if (target == null || widget.onOpenExam == null) return false;
+      widget.onOpenExam!(target);
+      return true;
     },
     onPreviewPlan: (draft) async {
       await showCupertinoDialog<void>(
         context: context,
         builder: (ctx) => CupertinoAlertDialog(
           title: Text(draft.title),
-          content: Text(
-            [
-              for (final e in draft.parameters.entries) '${e.key}: ${e.value}',
-            ].join('\n'),
-          ),
+          content: Text(draft.preview),
           actions: [
             CupertinoDialogAction(
               onPressed: () => Navigator.pop(ctx),
@@ -449,43 +450,27 @@ extension _Panels on _AssistantState {
       );
     },
     onSavePlan: (draft) async {
-      final ok = await confirm(
-        '保存复习计划',
-        '将「${draft.title}」保存到本地复习计划库？（不会写入课表或分享文件）',
-      );
-      if (!ok || !mounted) return;
+      if (studyPlans == null || incognito || term.id != termId) return false;
+      final epoch = _memoryEpoch;
+      final ok = await confirm('保存复习计划', '${draft.title}\n${draft.preview}');
+      if (!ok || !mounted || epoch != _memoryEpoch || term.id != termId) {
+        return false;
+      }
       final today = DateTime.now();
-      final daysVal = (draft.parameters['days'] as num?)?.round() ?? 7;
       final startDate = today.toIso8601String().substring(0, 10);
-      final endDate = today
-          .add(Duration(days: daysVal.clamp(1, 90)))
-          .toIso8601String()
-          .substring(0, 10);
-      final tasks = <StudyTask>[];
-      for (final entry in draft.parameters.entries) {
-        if (entry.key.toLowerCase().contains('hours') && entry.value is num) {
-          final mins = ((entry.value as num).toDouble() * 60).round();
-          if (mins >= 15) {
-            tasks.add(
-              StudyTask.create(
-                subject: entry.key,
-                title: '${draft.title} · ${entry.key}',
-                plannedMinutes: mins.clamp(15, 720),
-              ),
-            );
-          }
-        }
-      }
-      if (tasks.isEmpty) {
-        tasks.add(
+      final endDate = DateTime(
+        today.year,
+        today.month,
+        today.day + draft.days - 1,
+      ).toIso8601String().substring(0, 10);
+      final tasks = [
+        for (final task in draft.tasks)
           StudyTask.create(
-            subject: '综合复习',
-            title: draft.title,
-            plannedMinutes: 120,
-            note: jsonEncode(draft.parameters),
+            subject: task.subject,
+            title: task.title,
+            plannedMinutes: task.minutes,
           ),
-        );
-      }
+      ];
       await studyPlans!.savePlan(
         StudyPlan.create(
           workspaceId: termId,
@@ -495,7 +480,8 @@ extension _Panels on _AssistantState {
           tasks: tasks,
         ),
       );
-      notice('已保存到复习计划，可在侧栏「复习计划」查看');
+      if (mounted) notice('已保存到复习计划，可在侧栏「复习计划」查看');
+      return true;
     },
   );
 

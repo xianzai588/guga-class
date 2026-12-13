@@ -555,7 +555,11 @@ void main() {
       final session = ChatSession('ws-1')
         ..messages = [
           for (var i = 0; i < 5; i++) ...[
-            {'role': 'user', 'content': '第 $i 轮讨论番茄钟学习'},
+            {
+              'role': 'user',
+              'reviewOrigin': 'https://api.example.com',
+              'content': '第 $i 轮。我喜欢用番茄钟学习',
+            },
             {'role': 'assistant', 'content': '好的'},
           ],
         ];
@@ -582,6 +586,7 @@ void main() {
           effort: null,
         ),
         policy: reviewPolicy,
+        currentPolicy: () => reviewPolicy,
       );
       expect(reviewRes.executed, isTrue);
       expect(reviewRes.savedCount, 0);

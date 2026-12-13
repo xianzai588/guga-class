@@ -9,6 +9,7 @@ import 'package:guga_schedule/features/ai/generative_ui/expression.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
 import 'package:guga_schedule/features/ai/generative_ui/protocol.dart';
+import 'package:guga_schedule/features/ai/generative_ui/registry.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 
@@ -19,6 +20,93 @@ void expectNear(Object actual, double expected, {double tol = 1e-8}) {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('相同节点数的文档也能刷新属性与表达式，保留滑块状态', () {
+    final registry = GugaUiStateRegistry();
+    addTearDown(registry.disposeAll);
+    final c = registry.obtain(
+      scopeKey: 'one',
+      document: parseGugaUiJsonl(gugaUiExampleExamPriority),
+    );
+    c.set('totalBudget', 16.0);
+    final updated = gugaUiExampleExamPriority
+        .replaceAll('建议分配时长', '调整后时长')
+        .replaceFirst('"mathHours":{"op":"mul"', '"mathHours":{"op":"add"');
+    final next = registry.obtain(
+      scopeKey: 'one',
+      document: parseGugaUiJsonl(updated),
+    );
+    expect(identical(c, next), isTrue);
+    expect(next.document.nodes['bars']!.props['title'], '调整后时长');
+    expect(next.get('totalBudget'), 16.0);
+    expectNear(next.get('mathHours'), 16 + 4 / 12);
+  });
+
+  testWidgets('滑块仅重建依赖节点', (tester) async {
+    final c = GugaUiController(parseGugaUiJsonl(gugaUiExampleExamPriority));
+    final counts = <String, int>{};
+    final registry = GugaComponentRegistry([
+      for (final type in ['card', 'slider', 'text', 'bar_chart', 'button'])
+        GugaComponentSpec(
+          type: type,
+          isContainer: type == 'card',
+          builder: (context, node, render) {
+            counts[node.id] = (counts[node.id] ?? 0) + 1;
+            return Column(
+              children: [
+                for (final id in node.children ?? <String>[])
+                  render.renderChild(id),
+              ],
+            );
+          },
+        ),
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: GugaUiDocumentView(controller: c, registry: registry),
+      ),
+    );
+    c.set('totalBudget', 15.0);
+    await tester.pump();
+    expect(counts['bars'], 2);
+    expect(counts['b'], 2);
+    for (final id in ['root', 'h', 's1', 's2', 's3']) {
+      expect(counts[id], 1);
+    }
+    await tester.pumpWidget(const SizedBox());
+    c.dispose();
+  });
+
+  test('计划只接受结构化任务，取消和异常不得报告保存成功', () async {
+    final c = GugaUiController(parseGugaUiJsonl(gugaUiExampleExamPriority));
+    final action =
+        c.document.nodes['save']!.props['action'] as Map<String, dynamic>;
+    final seen = <StudyPlanDraft>[];
+    final dispatcher = GugaActionDispatcher(
+      callbacks: GugaActionCallbacks(
+        onSavePlan: (draft) async {
+          seen.add(draft);
+          if (seen.length == 2) throw StateError('storage failed');
+          return seen.length > 2;
+        },
+      ),
+    );
+    Future<bool> submit(Map<String, dynamic> a) async =>
+        (await dispatcher.dispatch(context: null, controller: c, action: a)).ok;
+    expect(
+      await submit({
+        'type': 'save_plan',
+        'fields': ['totalBudget', 'mathHours'],
+      }),
+      isFalse,
+    );
+    expect(seen, isEmpty);
+    expect(await submit(action), isFalse);
+    expect(await submit(action), isFalse);
+    expect(await submit(action), isTrue);
+    expect(seen.first.tasks.map((t) => t.minutes), [400, 300, 500]);
+    expect(seen.first.tasks.map((t) => t.subject), ['高等数学', '大学英语', '数据结构']);
+  });
 
   group('阶段四：Guga UI Engine 1.0 协议、算例与安全边界', () {
     test('复习规划器严格验收算例（对齐 guga-ui-protocol.md 与 verify.cjs）', () {

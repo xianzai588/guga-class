@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import '../security/memory_policy.dart';
-import '../session.dart' show Data;
+import '../session.dart' show Data, estimateTokens;
 import 'memory_model.dart';
 import 'memory_service.dart';
 
@@ -175,20 +175,50 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
   ];
 }
 
-/// 在本地安全执行单个记忆工具调用。所有异常与策略拒绝均转成非敏感 JSON 错误返回给模型。
+/// 单次用户请求中的所有工具轮次共享同一份输出预算。
+class MemoryToolBudget {
+  int _rows = 12, _tokens = 1600;
+  String encode(Object output, int rows) {
+    final encoded = jsonEncode(output);
+    final cost = estimateTokens(encoded);
+    if (rows > _rows || cost > _tokens) {
+      return jsonEncode({'error': '记忆输出预算不足'});
+    }
+    _tokens -= cost;
+    _rows -= rows;
+    return encoded;
+  }
+}
+
 Future<String> executeMemoryTool({
   required MemoryService service,
   required MemoryPolicy policy,
   required String name,
   required Object? rawArgs,
   required bool isExplicitUserRequest,
+  String userText = '',
+  MemoryToolBudget? budget,
+  bool Function()? stillActive,
   String? sessionId,
   void Function(String label)? onTool,
   void Function(PendingMemoryConfirmation pending)? onPendingConfirmation,
   DateTime? now,
 }) async {
+  final quota = budget ?? MemoryToolBudget();
+  String encode(Object output) {
+    if (!(stillActive?.call() ?? true)) return jsonEncode({'error': '请求已取消'});
+    final count = output is List
+        ? output.length
+        : output is Map && output['paths'] is Map
+        ? (output['paths'] as Map).length
+        : 1;
+    return quota.encode(output, count);
+  }
+
   String err(String reason) => jsonEncode({'error': reason});
+  if (!(stillActive?.call() ?? true)) return err('请求已取消');
   if (!memoryToolNames.containsKey(name)) return err('未知记忆工具');
+  if (quota._rows <= 0 || quota._tokens < 64) return err('记忆输出预算不足');
   if (!policy.capabilities.allowsMemoryTool(name)) {
     return err('当前能力策略不允许该记忆操作');
   }
@@ -200,7 +230,11 @@ Future<String> executeMemoryTool({
         : (rawArgs ?? <String, dynamic>{});
     if (decoded is! Map) return err('参数格式应为 JSON 对象');
     args = Map<String, dynamic>.from(decoded);
-  } on FormatException {
+    if (args.containsKey('scope') &&
+        MemoryScope.byName(args['scope'] as String?) == null) {
+      return err('作用域无效');
+    }
+  } catch (_) {
     return err('参数 JSON 格式错误');
   }
 
@@ -216,12 +250,12 @@ Future<String> executeMemoryTool({
           query: query,
           pathPrefix: path,
           scope: scope,
-          limit: limit,
+          limit: limit.clamp(1, 8),
           now: now,
         );
         onTool?.call(memoryToolNames[name]!);
-        return jsonEncode([
-          for (final m in items)
+        return encode([
+          for (final m in items.take(8))
             {
               'id': m.id,
               'type': m.type.name,
@@ -239,8 +273,8 @@ Future<String> executeMemoryTool({
         if (id.isEmpty) return err('缺少记忆 ID');
         final item = await service.getById(policy: policy, id: id, now: now);
         onTool?.call(memoryToolNames[name]!);
-        if (item == null) return jsonEncode({'found': false});
-        return jsonEncode({
+        if (item == null) return encode({'found': false});
+        return encode({
           'found': true,
           'id': item.id,
           'type': item.type.name,
@@ -260,7 +294,7 @@ Future<String> executeMemoryTool({
           now: now,
         );
         onTool?.call(memoryToolNames[name]!);
-        return jsonEncode({'paths': paths});
+        return encode({'paths': Map.fromEntries(paths.entries.take(8))});
 
       case 'read_memory_path':
         final path = args['path'] is String
@@ -275,8 +309,8 @@ Future<String> executeMemoryTool({
           now: now,
         );
         onTool?.call(memoryToolNames[name]!);
-        return jsonEncode([
-          for (final m in items)
+        return encode([
+          for (final m in items.take(8))
             {
               'id': m.id,
               'category': m.category.name,
@@ -295,7 +329,9 @@ Future<String> executeMemoryTool({
         final outcome = await service.applyToolOperations(
           policy: policy,
           operations: ops,
+          userText: userText,
           isExplicitUserRequest: isExplicitUserRequest,
+          stillActive: stillActive,
           sessionId: sessionId,
           now: now,
         );
@@ -303,11 +339,10 @@ Future<String> executeMemoryTool({
           onPendingConfirmation?.call(outcome.pendingConfirmation!);
         }
         if (outcome.ok) onTool?.call(memoryToolNames[name]!);
-        return jsonEncode({
+        return encode({
           'ok': outcome.ok,
           'message': outcome.message,
           if (outcome.requiresConfirmation) 'requires_confirmation': true,
-          if (outcome.affectedIds.isNotEmpty) 'affected': outcome.affectedIds,
         });
 
       case 'forget_memory':
@@ -320,17 +355,17 @@ Future<String> executeMemoryTool({
           query: query,
           deleteAll: deleteAll,
           isExplicitUserRequest: isExplicitUserRequest,
+          stillActive: stillActive,
           now: now,
         );
         if (outcome.pendingConfirmation != null) {
           onPendingConfirmation?.call(outcome.pendingConfirmation!);
         }
         if (outcome.ok) onTool?.call(memoryToolNames[name]!);
-        return jsonEncode({
+        return encode({
           'ok': outcome.ok,
           'message': outcome.message,
           if (outcome.requiresConfirmation) 'requires_confirmation': true,
-          if (outcome.affectedIds.isNotEmpty) 'affected': outcome.affectedIds,
         });
 
       default:

@@ -1,19 +1,27 @@
 import '../security/memory_policy.dart';
 import 'memory_filter.dart';
+import 'memory_protocol.dart';
 import 'memory_model.dart';
 import 'memory_recall.dart';
 import 'memory_store.dart';
 
 class PendingMemoryConfirmation {
-  const PendingMemoryConfirmation({
-    required this.operation,
-    required this.summary,
-    required this.payload,
-  });
-
-  final String operation;
+  PendingMemoryConfirmation._(
+    this._store,
+    this._policy,
+    this._revisions,
+    this._changes,
+    this.summary,
+    DateTime now,
+  ) : expires = now.add(const Duration(minutes: 5));
+  final MemoryStore _store;
+  final MemoryPolicy _policy;
+  final Map<String, int> _revisions;
+  final Map<String, MemoryItem?> _changes;
   final String summary;
-  final Map<String, dynamic> payload;
+  final DateTime expires;
+  bool _used = false;
+  void reject() => _used = true;
 }
 
 class MemoryMutationOutcome {
@@ -134,233 +142,227 @@ class MemoryService {
     ];
   }
 
-  /// 执行批量 `update_memory` 工具操作（支持 add / replace / move / remove / merge）。
-  /// 任何涉及锁定记忆、大批量修改（>3 条）或在自动记忆关闭且非明确用户请求时，
-  /// 均返回待确认结果而不是静默落盘。
+  static const invalid = MemoryMutationOutcome(
+    ok: false,
+    message: '操作无效、已过期或超出记忆权限',
+  );
+
+  Future<MemoryMutationOutcome> confirm(
+    PendingMemoryConfirmation pending, {
+    required MemoryPolicy policy,
+    DateTime? now,
+    bool Function()? stillActive,
+  }) async {
+    if (pending._used || pending._store != store) return invalid;
+    pending._used = true;
+    final original = pending._policy;
+    bool valid() =>
+        (stillActive?.call() ?? true) &&
+        (now ?? DateTime.now()).isBefore(pending.expires) &&
+        original.activeSessionId == policy.activeSessionId &&
+        original.activeWorkspaceId == policy.activeWorkspaceId &&
+        original.providerUrl == policy.providerUrl &&
+        policy.evaluate(MemoryOperation.explicitWrite).isAllowed;
+    if (!valid()) return invalid;
+    final ok = await store.commitPreview(
+      revisions: pending._revisions,
+      changes: pending._changes,
+      canCommit: valid,
+      now: now,
+    );
+    if (!ok) return invalid;
+    return MemoryMutationOutcome(
+      ok: true,
+      message: '已更新 ${pending._changes.length} 条记忆',
+      affectedIds: pending._changes.keys.toList(),
+    );
+  }
+
   Future<MemoryMutationOutcome> applyToolOperations({
     required MemoryPolicy policy,
     required List<Map<String, dynamic>> operations,
+    String userText = '',
+    bool Function()? stillActive,
+    bool deleteAll = false,
     required bool isExplicitUserRequest,
     String? sessionId,
     DateTime? now,
   }) async {
-    if (operations.isEmpty) {
-      return const MemoryMutationOutcome(ok: false, message: '缺少操作列表');
-    }
-    if (operations.length > 16) {
-      return const MemoryMutationOutcome(ok: false, message: '单次记忆操作数量超限');
+    if (operations.length > 16 ||
+        !policy.evaluate(MemoryOperation.explicitWrite).isAllowed) {
+      return invalid;
     }
     final load = await store.loadDetailed(now: now);
-    if (load.readOnlyProtected) {
-      return const MemoryMutationOutcome(
-        ok: false,
-        message: '记忆库当前处于只读保护态，已阻止写入',
-      );
-    }
-
-    // 预检是否触及锁定记忆或大批量操作
-    final byId = {for (final m in load.items) m.id: m};
-    var touchesLocked = false;
-    for (final op in operations) {
-      final id = op['id'] is String ? op['id'] as String : null;
-      if (id != null && byId[id]?.locked == true) {
-        touchesLocked = true;
-      }
-      if (op['ids'] is List) {
-        for (final rawId in op['ids'] as List) {
-          if (rawId is String && byId[rawId]?.locked == true) {
-            touchesLocked = true;
-          }
-        }
-      }
-    }
-
-    final decision = policy.evaluate(
-      MemoryOperation.toolUpdate,
-      isExplicitUserRequest: isExplicitUserRequest,
-      touchesLocked: touchesLocked,
-      affectedCount: operations.length,
+    if (load.readOnlyProtected) return invalid;
+    final clock = now ?? DateTime.now();
+    bool visible(MemoryItem m) => policy.canAccessScope(
+      scope: m.scope.name,
+      itemWorkspaceId: m.workspaceId,
+      itemSessionId: m.sessionId,
     );
-    if (decision.isDenied) {
-      return MemoryMutationOutcome(ok: false, message: decision.reason);
+    final before = {
+      for (final m in load.items)
+        if (visible(m)) m.id: m,
+    };
+    final next = {...before};
+    final sid = policy.activeSessionId ?? sessionId;
+    bool ask = deleteAll;
+    if (deleteAll) next.clear();
+    for (final op in operations) {
+      final action = op['op'];
+      final text = op['text'] is String ? (op['text'] as String).trim() : '';
+      final path = op['path'] as String?;
+      if (path != null &&
+          (path.trim().isEmpty ||
+              path.length > 80 ||
+              containsForbiddenMemory(path))) {
+        return invalid;
+      }
+      if (action != 'move' &&
+          action != 'remove' &&
+          (text.isEmpty || containsForbiddenMemory(text))) {
+        return invalid;
+      }
+      if (action == 'add') {
+        final category = MemoryCategory.byName(op['category'] as String?);
+        final scope = MemoryScope.byName((op['scope'] ?? 'global') as String);
+        if (category == null ||
+            scope == null ||
+            !policy.canAccessScope(
+              scope: scope.name,
+              itemWorkspaceId: policy.activeWorkspaceId,
+              itemSessionId: sid,
+            )) {
+          return invalid;
+        }
+        final auto =
+            !isExplicitUserRequest &&
+            policy.autoMemory &&
+            supportedByUser(text, userText);
+        if (!auto && !isExplicitUserRequest) ask = true;
+        final draft = MemoryDraft(
+          category: category,
+          type: MemoryType.byName(op['type'] as String?),
+          scope: scope,
+          workspaceId: scope == MemoryScope.workspace
+              ? policy.activeWorkspaceId
+              : null,
+          text: text,
+          path: auto ? null : path,
+          days: op['days'] as int?,
+          evidence: auto
+              ? MemoryEvidence(
+                  sessionId: sid,
+                  quote: text,
+                  timestamp: clock.millisecondsSinceEpoch,
+                )
+              : null,
+          source: auto ? MemorySource.auto : MemorySource.explicit,
+        );
+        final result = consolidateMemory(
+          next.values.toList(),
+          draft,
+          sessionId: sid,
+          now: clock,
+          tombstones: load.tombstones,
+          allowOverwriteLocked: true,
+        );
+        final saved = result.saved;
+        if (saved == null || !visible(saved)) return invalid;
+        if (result.previous?.locked == true) ask = true;
+        next[saved.id] = saved;
+        continue;
+      }
+      // 对已有条目的直接编辑、删除与合并必须展示实际差异。
+      ask = true;
+      final ids = action == 'merge' ? op['ids'] : [op['id']];
+      if (ids is! List ||
+          ids.isEmpty ||
+          ids.length > 16 ||
+          ids.toSet().length != ids.length ||
+          ids.any((id) => !next.containsKey(id))) {
+        return invalid;
+      }
+      final item = next[ids.first]!;
+      switch (action) {
+        case 'remove':
+          next.remove(item.id);
+        case 'move':
+          if (path == null) return invalid;
+          final scope = MemoryScope.byName(
+            (op['scope'] ?? item.scope.name) as String,
+          );
+          if (scope == null) return invalid;
+          final moved = item.copyWith(
+            path: path,
+            scope: scope,
+            workspaceId: scope == MemoryScope.workspace
+                ? policy.activeWorkspaceId
+                : null,
+            sessionId: sid,
+            revision: item.revision + 1,
+            updated: clock.millisecondsSinceEpoch,
+          );
+          if (!visible(moved)) return invalid;
+          next[item.id] = moved;
+        case 'merge':
+        case 'replace':
+          if (action == 'merge') {
+            if (ids.length < 2 ||
+                ids.any((id) => next[id]!.scope != item.scope)) {
+              return invalid;
+            }
+            for (final id in ids.skip(1)) {
+              next.remove(id);
+            }
+          }
+          next[item.id] = item.withNextRevision(
+            text: text,
+            path: path,
+            category: MemoryCategory.byName(op['category'] as String?),
+            source: MemorySource.explicit,
+            updatedAt: clock.millisecondsSinceEpoch,
+          );
+        default:
+          return invalid;
+      }
     }
-    if (decision.requiresConfirmation) {
+    final changes = <String, MemoryItem?>{
+      for (final id in {...before.keys, ...next.keys})
+        if (before[id] != next[id]) id: next[id],
+    };
+    if (changes.isEmpty) return invalid;
+    final summary = [
+      if (deleteAll) '清空当前可访问的全部记忆（含全局）',
+      for (final id in changes.keys)
+        [
+          if (before[id] != null)
+            '原内容 [${before[id]!.scope.name}/${before[id]!.path}] ${before[id]!.text}',
+          if (next[id] != null)
+            '保存 [${next[id]!.scope.name}/${next[id]!.path}] ${next[id]!.text}'
+          else
+            '删除',
+        ].join(' → '),
+    ].join('\n');
+    final pending = PendingMemoryConfirmation._(
+      store,
+      policy,
+      {for (final m in load.items) m.id: m.revision},
+      changes,
+      summary,
+      clock,
+    );
+    if (ask || operations.length > 3 || changes.length > 3) {
       return MemoryMutationOutcome(
         ok: false,
-        message: decision.reason,
+        message: '等待用户确认',
         requiresConfirmation: true,
-        pendingConfirmation: PendingMemoryConfirmation(
-          operation: 'update_memory',
-          summary: '待确认 ${operations.length} 项记忆变更',
-          payload: {'operations': operations},
-        ),
+        pendingConfirmation: pending,
       );
     }
-
-    final affected = <String>[];
-    for (final rawOp in operations) {
-      final action = rawOp['op'] is String
-          ? (rawOp['op'] as String).trim().toLowerCase()
-          : '';
-      switch (action) {
-        case 'add':
-          final text = rawOp['text'] is String
-              ? (rawOp['text'] as String).trim()
-              : '';
-          final cat = MemoryCategory.byName(rawOp['category'] as String?);
-          if (text.isEmpty || cat == null || containsForbiddenMemory(text)) {
-            continue;
-          }
-          final scope =
-              MemoryScope.byName(rawOp['scope'] as String?) ??
-              MemoryScope.global;
-          final res = await store.upsert(
-            MemoryDraft(
-              category: cat,
-              type: MemoryType.byName(rawOp['type'] as String?),
-              path: rawOp['path'] is String ? rawOp['path'] as String : null,
-              scope: scope,
-              workspaceId: scope == MemoryScope.workspace
-                  ? policy.activeWorkspaceId
-                  : null,
-              text: text,
-              subject: rawOp['subject'] is String
-                  ? rawOp['subject'] as String
-                  : null,
-              semanticKey: rawOp['key'] is String
-                  ? rawOp['key'] as String
-                  : null,
-              qualifier: rawOp['qualifier'] is String
-                  ? rawOp['qualifier'] as String
-                  : null,
-              source: isExplicitUserRequest
-                  ? MemorySource.explicit
-                  : MemorySource.auto,
-              days: rawOp['days'] is int ? rawOp['days'] as int : null,
-              reason: rawOp['reason'] is String
-                  ? rawOp['reason'] as String
-                  : null,
-            ),
-            sessionId: sessionId,
-            now: now,
-          );
-          if (res.saved != null) affected.add(res.saved!.id);
-
-        case 'replace':
-          final id = rawOp['id'] is String ? rawOp['id'] as String : '';
-          final text = rawOp['text'] is String
-              ? (rawOp['text'] as String).trim()
-              : '';
-          final existing = byId[id];
-          if (existing == null ||
-              text.isEmpty ||
-              containsForbiddenMemory(text)) {
-            continue;
-          }
-          if (!policy.canAccessScope(
-            scope: existing.scope.name,
-            itemWorkspaceId: existing.workspaceId,
-            itemSessionId: existing.sessionId,
-          )) {
-            continue;
-          }
-          final updated = await store.updateItem(
-            existing.copyWith(
-              text: text,
-              category:
-                  MemoryCategory.byName(rawOp['category'] as String?) ??
-                  existing.category,
-              path: rawOp['path'] is String ? rawOp['path'] as String : null,
-            ),
-            now: now,
-            allowOverwriteLocked: false,
-            reason: rawOp['reason'] is String
-                ? rawOp['reason'] as String
-                : 'AI 更新记忆',
-          );
-          affected.add(updated.id);
-
-        case 'move':
-          final id = rawOp['id'] is String ? rawOp['id'] as String : '';
-          final newPath = rawOp['path'] is String
-              ? (rawOp['path'] as String).trim()
-              : '';
-          final existing = byId[id];
-          if (existing == null || newPath.isEmpty) continue;
-          if (!policy.canAccessScope(
-            scope: existing.scope.name,
-            itemWorkspaceId: existing.workspaceId,
-            itemSessionId: existing.sessionId,
-          )) {
-            continue;
-          }
-          final nextScope =
-              MemoryScope.byName(rawOp['scope'] as String?) ?? existing.scope;
-          final moved = await store.updateItem(
-            existing.copyWith(
-              path: newPath,
-              scope: nextScope,
-              workspaceId: nextScope == MemoryScope.workspace
-                  ? policy.activeWorkspaceId
-                  : null,
-            ),
-            now: now,
-            allowOverwriteLocked: false,
-            reason: '整理记忆路径',
-          );
-          affected.add(moved.id);
-
-        case 'remove':
-          final id = rawOp['id'] is String ? rawOp['id'] as String : '';
-          final existing = byId[id];
-          if (existing == null || existing.locked) continue;
-          if (!policy.canAccessScope(
-            scope: existing.scope.name,
-            itemWorkspaceId: existing.workspaceId,
-            itemSessionId: existing.sessionId,
-          )) {
-            continue;
-          }
-          await store.remove(id, now: now);
-          affected.add(id);
-
-        case 'merge':
-          final rawIds = rawOp['ids'] is List ? rawOp['ids'] as List : const [];
-          final ids = [
-            for (final e in rawIds)
-              if (e is String && byId[e] != null && !byId[e]!.locked) e,
-          ];
-          final text = rawOp['text'] is String
-              ? (rawOp['text'] as String).trim()
-              : '';
-          if (ids.length < 2 ||
-              text.isEmpty ||
-              containsForbiddenMemory(text)) {
-            continue;
-          }
-          final primary = byId[ids.first]!;
-          final updated = await store.updateItem(
-            primary.copyWith(text: text),
-            now: now,
-            allowOverwriteLocked: false,
-            reason: '合并多条记忆',
-          );
-          await store.removeBatch(ids.skip(1), now: now);
-          affected.add(updated.id);
-
-        default:
-          continue;
-      }
-    }
-
-    return MemoryMutationOutcome(
-      ok: true,
-      message: affected.isEmpty ? '没有可应用的合法记忆变更' : '已更新 ${affected.length} 条记忆',
-      affectedIds: affected,
-    );
+    return confirm(pending, policy: policy, now: now, stillActive: stillActive);
   }
 
-  /// 执行 `forget_memory` 工具操作。删除全部记忆或锁定记忆一律要求确认。
   Future<MemoryMutationOutcome> forget({
     required MemoryPolicy policy,
     String? id,
@@ -368,87 +370,34 @@ class MemoryService {
     bool deleteAll = false,
     required bool isExplicitUserRequest,
     DateTime? now,
+    bool Function()? stillActive,
   }) async {
-    if (deleteAll) {
-      return const MemoryMutationOutcome(
-        ok: false,
-        message: '清空全部记忆需要用户明确确认',
-        requiresConfirmation: true,
-        pendingConfirmation: PendingMemoryConfirmation(
-          operation: 'forget_all',
-          summary: '清空全部长期记忆',
-          payload: {'deleteAll': true},
-        ),
-      );
+    if (!policy.evaluate(MemoryOperation.activeSearch).isAllowed) {
+      return invalid;
     }
-
-    final load = await store.loadDetailed(now: now);
-    if (load.readOnlyProtected) {
-      return const MemoryMutationOutcome(
-        ok: false,
-        message: '记忆库当前处于只读保护态',
-      );
-    }
-
-    final targets = <MemoryItem>[];
-    if (id != null && id.trim().isNotEmpty) {
-      for (final m in load.items) {
-        if (m.id == id.trim() &&
-            policy.canAccessScope(
-              scope: m.scope.name,
-              itemWorkspaceId: m.workspaceId,
-              itemSessionId: m.sessionId,
-            )) {
-          targets.add(m);
-        }
+    final ids = <String>[];
+    if (!deleteAll) {
+      if (id != null && id.trim().isNotEmpty) {
+        ids.add(id.trim());
+      } else if (query != null && query.trim().isNotEmpty) {
+        final matches = await search(
+          policy: policy,
+          query: query,
+          limit: 5,
+          now: now,
+        );
+        ids.addAll(matches.map((m) => m.id));
       }
-    } else if (query != null && query.trim().isNotEmpty) {
-      final matched = await searchMemoriesWithOptionalEmbedding(
-        load.items,
-        query: query,
-        policy: policy,
-        limit: 5,
-        minScore: 0.8,
-        now: now,
-      );
-      targets.addAll(matched);
     }
-
-    if (targets.isEmpty) {
-      return const MemoryMutationOutcome(ok: true, message: '未找到匹配的记忆');
-    }
-
-    final touchesLocked = targets.any((m) => m.locked);
-    final decision = policy.evaluate(
-      MemoryOperation.toolForget,
+    return applyToolOperations(
+      policy: policy,
+      operations: [
+        for (final id in ids) {'op': 'remove', 'id': id},
+      ],
+      deleteAll: deleteAll,
       isExplicitUserRequest: isExplicitUserRequest,
-      touchesLocked: touchesLocked,
-      affectedCount: targets.length,
-    );
-    if (decision.isDenied) {
-      return MemoryMutationOutcome(ok: false, message: decision.reason);
-    }
-    if (decision.requiresConfirmation) {
-      return MemoryMutationOutcome(
-        ok: false,
-        message: decision.reason,
-        requiresConfirmation: true,
-        pendingConfirmation: PendingMemoryConfirmation(
-          operation: 'forget_memory',
-          summary: '待确认遗忘 ${targets.length} 条记忆',
-          payload: {
-            'ids': [for (final m in targets) m.id],
-          },
-        ),
-      );
-    }
-
-    final ids = [for (final m in targets) m.id];
-    await store.removeBatch(ids, now: now);
-    return MemoryMutationOutcome(
-      ok: true,
-      message: '已遗忘 ${ids.length} 条记忆',
-      affectedIds: ids,
+      now: now,
+      stillActive: stillActive,
     );
   }
 }

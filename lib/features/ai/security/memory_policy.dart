@@ -373,6 +373,13 @@ class MemoryPolicy {
             reason: '记忆库当前处于只读保护态',
           );
         }
+        if (consents?.decisionFor(providerUrl) ==
+            ProviderConsentDecision.allowOnce) {
+          return const MemoryPolicyDecision(
+            MemoryPolicyOutcome.denied,
+            reason: '本次授权不含周期整理',
+          );
+        }
         if (periodicReviewTurns <= 0) {
           return const MemoryPolicyDecision(
             MemoryPolicyOutcome.denied,

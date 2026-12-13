@@ -18,7 +18,7 @@ import 'memory_store.dart';
 import 'periodic_review.dart';
 
 const memoryPrivacyNote =
-    '自动记忆默认关闭。开启后在对话时由本机验证筛选稳定偏好与作息；周期整理仅在前台使用 AI 时按设定轮数额外调用当前接口。密码、密钥、学号、身份证、手机号与具体住址在本地过滤丢弃；课表与考试不写入记忆；删除记忆与删除聊天记录是独立操作，清理本机数据不能删除第三方 AI 服务商已保存的内容。';
+    '自动记忆与周期整理分别设置，默认关闭。周期整理仅在前台达到设定轮数后，将近期用户原话与当前可见的相关记忆发送给已始终授权的接口，另计用量。本次允许仅覆盖当前请求和工具调用。密码、密钥、学号、身份证、手机号与具体住址在本地过滤丢弃；课表与考试不写入记忆；删除记忆与删除聊天记录是独立操作，清理本机数据不能删除第三方 AI 服务商已保存的内容。';
 
 typedef _PendingDelete = ({
   MemoryItem item,
@@ -1186,6 +1186,22 @@ class _MemoryPageState extends State<MemoryPage>
                         },
                       ),
                     ),
+                    if (widget.consents != null)
+                      IosRow(
+                        title: '重置服务商记忆授权',
+                        onTap: () async {
+                          final choice = await showIosActions(
+                            context,
+                            title: '重置所有服务商的记忆授权？',
+                            message: '将清除允许与拒绝记录。下次发送记忆前会重新询问。',
+                            actions: const ['重置授权'],
+                          );
+                          if (choice != '重置授权' || !context.mounted) return;
+                          widget.consents!.revokeAll();
+                          widget.onConsentsChanged?.call();
+                          showDockToast(context, '已重置授权');
+                        },
+                      ),
                     if (widget.onPeriodicReviewChanged != null)
                       IosRow(
                         title: '周期对话整理',

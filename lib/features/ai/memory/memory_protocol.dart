@@ -15,11 +15,10 @@ String memoryProtocolPrompt({
   bool nativeMemoryTools = false,
 }) => [
   if (nativeMemoryTools)
-    '记忆工具：必要时可调用 search_memories、get_memory、list_memory_paths、read_memory_path 检索历史记忆；当用户明确说「记住…」「以后…」或纠正偏好时，优先调用 update_memory 或 forget_memory。'
-  else
-    '记忆规则：当用户明确说「记住…」「以后…」要求记住长期偏好、作息、目标、个人背景、学科主题或临时任务时（严禁记住课表/考试安排及密码、API Key、学号、身份证号、手机号、具体住址），在回答末尾单独输出一个 json 围栏块：{"memory":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"简短客观陈述","days":7}]}（category 可选 profile/preference/routine/goal/task/topic/event/project；scope 可选 global/workspace/session；仅 task/event 或短期记忆可带 days；若是在纠正旧记忆可附 "replaces":"旧关键词"）。',
+    '记忆工具：必要时可调用 search_memories、get_memory、list_memory_paths、read_memory_path 检索历史记忆；当用户明确说「记住…」「以后…」或纠正偏好时，优先调用 update_memory 或 forget_memory。工具不可用时使用以下兼容协议，工具已执行时不要重复输出。',
+  '记忆规则：当用户明确说「记住…」「以后…」要求记住长期偏好、作息、目标、个人背景、学科主题或临时任务时（严禁记住课表/考试安排及密码、API Key、学号、身份证号、手机号、具体住址），在回答末尾单独输出一个 json 围栏块：{"memory":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"简短客观陈述","days":7}]}（category 可选 profile/preference/routine/goal/task/topic/event/project；scope 可选 global/workspace/session；仅 task/event 或短期记忆可带 days；若是在纠正旧记忆可附 "replaces":"旧关键词"）。',
   if (autoMemory)
-    '自动记忆已开启：仅当用户在自然对话中明确表达稳定的个人背景、学习偏好、作息习惯、目标或阶段进展（排除模型推测、假设场景、第三方人物、文章引用与敏感信息）时，可在回答末尾附 {"memory_candidates":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"简短客观陈述","confidence":0.85}]}，本地会严格筛选与去重。',
+    '自动记忆已开启：text 必须逐字摘录用户原文中的完整陈述句，仅当用户在自然对话中明确表达稳定的个人背景、学习偏好、作息习惯、目标或阶段进展（排除模型推测、假设场景、第三方人物、文章引用与敏感信息）时，可在回答末尾附 {"memory_candidates":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"简短客观陈述","confidence":0.85}]}，本地会严格筛选与去重。',
 ].join('\n');
 
 bool _isMemoryJsonBlock(String body) {
@@ -297,14 +296,29 @@ String withoutMemoryPayload(String text) {
           continue;
         }
       } on FormatException {
-        continue;
+        // 非法混合块整体丢弃。
       }
     }
     result = (result.substring(0, m.start) + result.substring(m.end)).trim();
   }
-  if (_isMemoryJsonBlock(result) &&
-      !RegExp(r'"(?:courses|exams)"\s*:').hasMatch(result)) {
-    return '';
+  final marker = RegExp(
+    r'"(?:memory|memory_candidates)"\s*:',
+  ).firstMatch(result);
+  if (marker != null) {
+    final start = result.lastIndexOf('{', marker.start);
+    if (start >= 0) {
+      try {
+        final obj = jsonDecode(result.substring(start)) as Map;
+        obj.remove('memory');
+        obj.remove('memory_candidates');
+        return (result.substring(0, start) +
+                (obj.isEmpty ? '' : jsonEncode(obj)))
+            .trimRight();
+      } catch (_) {
+        final fence = result.lastIndexOf('\x60\x60\x60', start);
+        return result.substring(0, fence >= 0 ? fence : start).trimRight();
+      }
+    }
   }
   return result;
 }
@@ -333,4 +347,67 @@ String stripStreamingMemoryProtocol(String text) {
     }
   }
   return stripped;
+}
+
+bool explicitMemoryIntent(String text) =>
+    RegExp(
+      r'^(?:请|麻烦你)?(?:帮我|你)?(?:记住|记一下|记下|帮我记|以后都|别忘了|更新我的偏好|保存到记忆)(?!吗|了吗|了没|不要|别)(?=.+)',
+    ).hasMatch(text.trim()) &&
+    !RegExp(r'[?？]|不要记|别记|不用记|记住了吗|记住了什么|记住的').hasMatch(text);
+
+/// 只接收用户亲口陈述的完整分句，不能通过截去否定词改变原意。
+bool supportedByUser(String candidate, String userText) {
+  if (RegExp(
+    r'假如|如果|假设|例如|比如|据说|同学说|他说|她说|引用|小说|不要记|别记|不用记|[“”「」"？?]',
+  ).hasMatch(userText)) {
+    return false;
+  }
+  String clean(String s) => s.trim().replaceAll(RegExp(r'[。！!，,；;]+$'), '');
+  final fact = clean(candidate);
+  return fact.length >= 4 &&
+      userText.split(RegExp(r'[。！!；;\n]')).any((part) {
+        final statement = clean(part);
+        return statement == fact || statement == '我$fact';
+      });
+}
+
+MemoryDraft groundedDraft(
+  MemoryDraft d,
+  String sessionId, {
+  bool periodic = false,
+  DateTime? now,
+}) => MemoryDraft(
+  category: d.category,
+  text: d.text,
+  source: periodic ? MemorySource.periodic : MemorySource.auto,
+  type: d.type,
+  scope: d.scope,
+  workspaceId: d.workspaceId,
+  confidence: d.confidence,
+  days: d.days,
+  evidence: MemoryEvidence(
+    sessionId: sessionId,
+    timestamp: (now ?? DateTime.now()).millisecondsSinceEpoch,
+    quote: d.text,
+  ),
+);
+
+/// 只把输入框原文作为授权和证据，附件与模型输出不能授予手动写权限。
+({List<MemoryDraft> manual, List<MemoryDraft> auto}) authorizedMemoryPayloads(
+  String reply, {
+  required String userText,
+  required bool allowAuto,
+  required String workspaceId,
+}) {
+  final parsed = parseMemoryPayloads(
+    reply,
+    allowAuto: allowAuto,
+    workspaceId: workspaceId,
+  );
+  return (
+    manual: explicitMemoryIntent(userText)
+        ? parsed.manual
+        : const <MemoryDraft>[],
+    auto: parsed.auto.where((d) => supportedByUser(d.text, userText)).toList(),
+  );
 }

@@ -5,6 +5,7 @@ const String gugaUiProtocolPrompt =
     '中间若干行：{"kind":"node","id":"...","type":"...","props":{...},"children":[...]}（容器类型 card/column/row/grid/tabs 必须带 children，叶子类型 divider/text/metric/progress/callout/table/slider/segmented/select/checkbox/donut_chart/bar_chart/line_chart/button 禁止带 children）；'
     '最后 1 行：{"kind":"end"}。'
     'state 仅支持 number(initial/min/max/step)、string(initial/options)、boolean(initial)；computed 仅支持安全表达式 {"ref":"x"} 与 {"op":"add|sub|mul|div|eq|lt|lte|gt|gte|and|or|not|if|round|min|max|clamp|sum","args":[...]}；button 的 action 仅支持 copy/set_state/reset_state/send_prompt/open_schedule/open_exam/preview_plan/save_plan。'
+    'save_plan 和 preview_plan 必须包含 plan 对象 {"title":"期末复习","days":7,"tasks":[{"subject":"高数","title":"积分练习","minutes":45}]}。days 为 1 到 90 的整数，任务限 1 到 32 项，minutes 为 5 到 720 的整数或求值为该范围整数的表达式。'
     '资源上限：单块 ≤256 KiB、≤128 节点、状态+计算变量 ≤64、深度 ≤24、字符串 ≤500 字。'
     '真实课表/考试倒计时/空闲时段必须先调用本地工具或使用 guga-card，严禁把模拟数据伪装成真实教务结果，绩点模拟须注明所用公式。';
 
@@ -53,7 +54,7 @@ const String gugaUiExampleExamPriority = '''
 {"kind":"node","id":"s2","type":"slider","props":{"label":"大学英语难度权重","bind":"englishDifficulty","unit":"分"}}
 {"kind":"node","id":"s3","type":"slider","props":{"label":"数据结构难度权重","bind":"csDifficulty","unit":"分"}}
 {"kind":"node","id":"bars","type":"bar_chart","props":{"title":"建议分配时长","unit":"h","digits":1,"series":[{"label":"高等数学","value":{"ref":"mathHours"},"color":"blue"},{"label":"大学英语","value":{"ref":"englishHours"},"color":"teal"},{"label":"数据结构","value":{"ref":"csHours"},"color":"purple"}]}}
-{"kind":"node","id":"save","type":"button","props":{"label":"保存到复习计划","action":{"type":"save_plan","title":"期末优先级复习计划","fields":["totalBudget","mathHours","englishHours","csHours"]}}}
+{"kind":"node","id":"save","type":"button","props":{"label":"保存到复习计划","action":{"type":"save_plan","plan":{"title":"期末优先级复习计划","days":7,"tasks":[{"subject":"高等数学","title":"专题复习","minutes":{"op":"round","args":[{"op":"mul","args":[{"ref":"mathHours"},60]}]}},{"subject":"大学英语","title":"专题复习","minutes":{"op":"round","args":[{"op":"mul","args":[{"ref":"englishHours"},60]}]}},{"subject":"数据结构","title":"专题复习","minutes":{"op":"round","args":[{"op":"mul","args":[{"ref":"csHours"},60]}]}}]}}}}
 {"kind":"end"}
 ''';
 

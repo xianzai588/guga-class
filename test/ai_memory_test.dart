@@ -496,7 +496,7 @@ void main() {
             'content': '已按你的作息安排在 22:00 前完成。',
             'skill': 'study',
             'memories': [
-              {'id': 'm1', 'category': '作息习惯', 'text': '每天晚上 10 点后不安排新任务'},
+              {'id': (await memStore.load()).single.id, 'category': '作息习惯'},
             ],
           },
         ];

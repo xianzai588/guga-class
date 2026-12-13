@@ -998,7 +998,7 @@ class _WeekLagState extends State<_WeekLag>
     with SingleTickerProviderStateMixin {
   /// 最右（或最左）一列课程卡相对网格的横向偏移，单位逻辑像素。
   final lag = ValueNotifier<double>(0);
-  late final Ticker ticker = createTicker(tick);
+  late final Ticker ticker;
   Duration last = Duration.zero;
   double? lastPage;
   double velocity = 0, lagVelocity = 0;
@@ -1006,6 +1006,7 @@ class _WeekLagState extends State<_WeekLag>
   @override
   void initState() {
     super.initState();
+    ticker = createTicker(tick);
     widget.controller.addListener(scrolled);
   }
 

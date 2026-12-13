@@ -6,6 +6,7 @@ import '../../ai_import.dart' show parseAiReply;
 import '../workspaces/workspace.dart';
 import 'answer.dart' show changePayload;
 import 'memory/memory_service.dart';
+import 'memory/memory_protocol.dart';
 import 'memory/memory_tools.dart';
 import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
@@ -140,20 +141,6 @@ String executeQuery(
   }
 }
 
-bool _looksLikeExplicitMemoryRequest(Object? content) {
-  String text = '';
-  if (content is String) {
-    text = content;
-  } else if (content is List) {
-    for (final p in content) {
-      if (p is Map && p['type'] == 'text' && p['text'] is String) {
-        text += p['text'] as String;
-      }
-    }
-  }
-  return RegExp(r'记住|以后都|别忘了|帮我记|忘掉|忘记|删除.*记忆|更新.*偏好').hasMatch(text);
-}
-
 Future<void> runAgent(
   HttpClient client,
   AiEndpoint e,
@@ -171,6 +158,8 @@ Future<void> runAgent(
   String cardProtocol = '',
   String generativeUiProtocol = '',
   MemoryService? memoryService,
+  String userText = '',
+  bool Function()? stillActive,
   MemoryPolicy? memoryPolicy,
   String? sessionId,
   void Function(PendingMemoryConfirmation)? onPendingMemoryConfirmation,
@@ -179,12 +168,14 @@ Future<void> runAgent(
   final skill =
       selectedSkill ??
       AiSkill.fromMessage(request?['content'], disabled: disabledSkills);
-  final explicitMemory = _looksLikeExplicitMemoryRequest(request?['content']);
+  final explicitMemory = explicitMemoryIntent(userText);
+  final quota = MemoryToolBudget();
   onSkill?.call(skill);
   bool functions = true, usage = true;
   var failedToolRounds = 0;
   final history = <Data>[...messages];
   for (var round = 0; round < skill.maxSteps;) {
+    if (!(stillActive?.call() ?? true)) throw const AiEndpointException('已停止');
     final prompt = [
       {
         'role': 'system',
@@ -216,6 +207,10 @@ Future<void> runAgent(
     );
     if (size > budget) throw const AiEndpointException('上下文过长，请先压缩或新建会话');
     final req = await client.postUrl(chatCompletionsUri(e.url));
+    if (!(stillActive?.call() ?? true)) {
+      req.abort();
+      throw const AiEndpointException('已停止');
+    }
     req.followRedirects = false;
     req.headers.contentType = ContentType.json;
     req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${e.key}');
@@ -317,6 +312,9 @@ Future<void> runAgent(
             name: name,
             rawArgs: f['arguments'],
             isExplicitUserRequest: explicitMemory,
+            userText: userText,
+            budget: quota,
+            stillActive: stillActive,
             sessionId: sessionId,
             onTool: trackTool,
             onPendingConfirmation: onPendingMemoryConfirmation,

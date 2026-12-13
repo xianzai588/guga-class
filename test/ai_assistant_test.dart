@@ -16,6 +16,8 @@ class _LocalHttp extends HttpOverrides {}
 
 class _MemoryChat extends ChatStorage {
   @override
+  Future<List<ChatSession>> list(String? term) async => [];
+  @override
   Future<void> save(ChatSession s, {bool delete = false}) async {}
 }
 
@@ -270,14 +272,20 @@ void main() {
       await tester.tapAt(tester.getTopRight(slider) + const Offset(-12, 22));
       await tester.pumpAndSettle();
       expect(find.textContaining('Ultra'), findsWidgets);
-      // 卡片顶部「⚡ gpt-6 ›」进配置面板，在里面换模型。
+      // 卡片顶部直接选模型，完整配置从对话列表进入。
       await tester.tap(find.byKey(const ValueKey('guga-ai-config')));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('gpt-6').last);
-      await tester.pumpAndSettle();
+      expect(find.text('gpt-6'), findsWidgets);
       await tester.tap(find.text('other'));
       await tester.pumpAndSettle();
-      expect(find.text('other'), findsOneWidget);
+      expect(find.text('other'), findsWidgets);
+      await tester.tap(find.byKey(const ValueKey('guga-ai-sidebar')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('配置'));
+      await tester.pumpAndSettle();
+      expect(find.text('other'), findsWidgets);
+      await tester.ensureVisible(find.text('管理接口与 API Key'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('管理接口与 API Key'));
       await tester.pumpAndSettle();
       expect(find.text('保存'), findsOneWidget);

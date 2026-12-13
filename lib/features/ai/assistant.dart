@@ -173,7 +173,7 @@ class AssistantPage extends StatefulWidget {
 }
 
 class _AssistantState extends State<AssistantPage>
-    with TickerProviderStateMixin {
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   // 单独打开（没有底栏）时自己管推开和缩小。
   final ownPush = ValueNotifier(0.0), ownSink = ValueNotifier(0.0);
   ValueNotifier<double> get push => widget.dock?.push ?? ownPush;
@@ -266,7 +266,69 @@ class _AssistantState extends State<AssistantPage>
   AiCapabilityPolicy capabilityPolicy = AiCapabilityPolicy.allowAll;
   ProviderConsentStore providerConsents = ProviderConsentStore();
   final Map<String, MemoryItem> _memoryById = {};
-  final Map<String, int> _injectedMemoryRevisions = {};
+  int _memoryEpoch = 0;
+  bool _preparing = false;
+  final _confirmations = <Data, List<PendingMemoryConfirmation>>{};
+  final _expiry = <PendingMemoryConfirmation, Timer>{};
+  void _invalidateMemory() {
+    _memoryEpoch++;
+    _periodicReviewer?.cancel();
+    providerConsents.clearOnce();
+    for (final entry in _expiry.entries) {
+      entry.key.reject();
+      entry.value.cancel();
+    }
+    _expiry.clear();
+    _confirmations.clear();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _periodicReviewer?.cancel();
+  }
+
+  void _workspaceChanged() {
+    if (term.id != termId) _invalidateMemory();
+  }
+
+  void _queueConfirmation(Data message, PendingMemoryConfirmation action) {
+    (_confirmations[message] ??= []).add(action);
+    _expiry[action] = Timer(action.expires.difference(DateTime.now()), () {
+      if (mounted) _resolveMemory(message, action, false);
+    });
+  }
+
+  Future<void> _resolveMemory(
+    Data message,
+    PendingMemoryConfirmation action,
+    bool accept,
+  ) async {
+    if (_confirmations[message]?.remove(action) != true) return;
+    _expiry.remove(action)?.cancel();
+    setState(() {});
+    if (!accept) {
+      action.reject();
+      return;
+    }
+    final epoch = _memoryEpoch;
+    try {
+      final outcome = await memoryService!.confirm(
+        action,
+        policy: _buildMemoryPolicy(),
+        stillActive: () =>
+            mounted &&
+            widget.active &&
+            term.id == termId &&
+            epoch == _memoryEpoch,
+      );
+      if (!mounted) return;
+      notice(outcome.message);
+      if (outcome.ok) await _refreshMemoryCache();
+    } catch (_) {
+      if (mounted) notice('记忆更新失败');
+    }
+  }
+
   bool incognito = false;
   bool cheering = false;
   Timer? cheer;
@@ -276,6 +338,8 @@ class _AssistantState extends State<AssistantPage>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    store.addListener(_workspaceChanged);
     widget.dock?._bar = compactBar;
     focus.addListener(() {
       if (!focus.hasFocus && typing && docked && !effortOpen) {
@@ -358,7 +422,13 @@ class _AssistantState extends State<AssistantPage>
       old.dock?._bar = null;
       widget.dock?._bar = compactBar;
     }
+    if (old.store != store) {
+      old.store.removeListener(_workspaceChanged);
+      store.addListener(_workspaceChanged);
+      _invalidateMemory();
+    }
     if (old.active && !widget.active) {
+      _invalidateMemory();
       focus.unfocus();
       typing = false;
       effortOpen = false;
@@ -373,6 +443,7 @@ class _AssistantState extends State<AssistantPage>
       final p = await AiProfiles.load();
       if (mounted) {
         setState(() {
+          if (endpoint != p.endpoint) _invalidateMemory();
           profiles = p;
           usage = null;
         });
@@ -384,6 +455,9 @@ class _AssistantState extends State<AssistantPage>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    store.removeListener(_workspaceChanged);
+    _invalidateMemory();
     if (widget.dock?._bar == compactBar) widget.dock?._bar = null;
     _drawer?.dispose();
     widget.dock?.push.value = 0;
@@ -436,8 +510,7 @@ class _AssistantState extends State<AssistantPage>
   }
 
   void resetContext() {
-    providerConsents.clearOnce();
-    _injectedMemoryRevisions.clear();
+    _invalidateMemory();
     setState(() {
       session.reset();
       usage = null;
@@ -457,8 +530,7 @@ class _AssistantState extends State<AssistantPage>
       _incognitoUiRegistry?.disposeAll();
       _incognitoUiRegistry = null;
     }
-    providerConsents.clearOnce();
-    _injectedMemoryRevisions.clear();
+    _invalidateMemory();
     setState(() {
       session = next;
       incognito = aiBuiltinEnabled && temporary;
@@ -798,7 +870,7 @@ class _AssistantState extends State<AssistantPage>
         estimateTokens(jsonEncode(prefix.toList()))) {
       throw const AiEndpointException('摘要没有节省空间，已保留上下文');
     }
-    session.compact(end, summary);
+    session.compact(end, withoutMemoryPayload(summary));
     usage = null;
     await persist();
   }
@@ -808,9 +880,32 @@ class _AssistantState extends State<AssistantPage>
     http?.close(force: true);
   }
 
-  Future<void> request({bool compress = false}) async {
-    if (busy) return;
+  Future<bool> request({bool compress = false, bool fromCard = false}) async {
+    if (busy || _preparing) return false;
+    _preparing = true;
+    var completed = false;
+    try {
+      await _runRequest(
+        compress: compress,
+        fromCard: fromCard,
+        onSuccess: () => completed = true,
+      );
+      return completed;
+    } finally {
+      providerConsents.clearOnce();
+      _preparing = false;
+    }
+  }
+
+  Future<void> _runRequest({
+    required bool compress,
+    required bool fromCard,
+    required VoidCallback onSuccess,
+  }) async {
     if (term.id != termId) return notice('课表已切换，请重新进入助手');
+    final userText = fromCard ? '' : input.text.trim();
+    final hasAttachments = files.isNotEmpty;
+    final epoch = _memoryEpoch;
     final text = [
       input.text.trim(),
       for (final f in files) '[${f.name}]${f.content ?? ""}',
@@ -822,7 +917,7 @@ class _AssistantState extends State<AssistantPage>
     if (e == null) {
       if (compress) return;
       session.provider = null;
-      record('assistant', text);
+      record('assistant', aiBuiltinEnabled ? withoutMemoryPayload(text) : text);
       parse(session.messages.last, revision);
       setState(() {
         input.clear();
@@ -834,6 +929,13 @@ class _AssistantState extends State<AssistantPage>
       return;
     }
     if (!aiBuiltinEnabled) return;
+    bool active() =>
+        mounted &&
+        widget.active &&
+        epoch == _memoryEpoch &&
+        term.id == termId &&
+        endpoint == e;
+    final proposed = <PendingMemoryConfirmation>[];
     final normalizedOrigin = normalizeApiOrigin(e.url);
     if (session.provider != normalizedOrigin &&
         session.context.isNotEmpty) {
@@ -853,9 +955,19 @@ class _AssistantState extends State<AssistantPage>
       final prePolicy = _buildMemoryPolicy(providerUrl: e.url);
       if (prePolicy.evaluate(MemoryOperation.autoRecall).requiresProviderConsent) {
         final loadedMemories = await memory!.load();
-        if (loadedMemories.isNotEmpty && mounted) {
-          final decision = await askMemoryProviderConsent(Uri.parse(e.url).host);
-          if (!mounted) return;
+        if (!active()) return;
+        final hasVisible = loadedMemories.any(
+          (m) => prePolicy.canAccessScope(
+            scope: m.scope.name,
+            itemWorkspaceId: m.workspaceId,
+            itemSessionId: m.sessionId,
+          ),
+        );
+        if (hasVisible || periodicReviewTurns > 0) {
+          final decision = await askMemoryProviderConsent(
+            Uri.parse(e.url).host,
+          );
+          if (!active()) return;
           providerConsents.record(e.url, decision);
           if (decision == ProviderConsentDecision.allowAlways ||
               decision == ProviderConsentDecision.deny) {
@@ -864,6 +976,7 @@ class _AssistantState extends State<AssistantPage>
         }
       }
     }
+    if (!active()) return;
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15);
     final trace = <String>[];
@@ -912,6 +1025,16 @@ class _AssistantState extends State<AssistantPage>
       ];
       session.provider = normalizedOrigin;
       record('user', text);
+      if (hasAttachments || fromCard) {
+        session.messages.last['excludeFromReview'] = true;
+      }
+      if (!_buildMemoryPolicy()
+          .evaluate(MemoryOperation.periodicReview)
+          .isAllowed) {
+        session.messages.last['excludeFromReview'] = true;
+      } else {
+        session.messages.last['reviewOrigin'] = normalizedOrigin;
+      }
       sent = true;
       final history = session.context;
       if (images.isNotEmpty) {
@@ -954,12 +1077,10 @@ class _AssistantState extends State<AssistantPage>
           recentContext: recentTexts,
           workspaceId: termId,
           sessionId: session.id,
-          alreadyInjectedRevisions: _injectedMemoryRevisions,
         );
         recalled = recallRes.all;
         for (final r in recalled) {
           _memoryById[r.id] = r;
-          _injectedMemoryRevisions[r.id] = r.revision;
         }
         memorySection = formatMemorySection(recalled);
       }
@@ -983,11 +1104,11 @@ class _AssistantState extends State<AssistantPage>
         cardProtocol: gugaCardProtocolPrompt,
         generativeUiProtocol: gugaUiProtocolPrompt,
         memoryService: memoryService,
+        userText: userText,
+        stillActive: () => active() && !stopped,
         memoryPolicy: policy,
         sessionId: session.id,
-        onPendingMemoryConfirmation: (pendingConfirm) {
-          notice('${pendingConfirm.summary}，请前往「记忆」确认管理');
-        },
+        onPendingMemoryConfirmation: proposed.add,
         onSkill: (s) => usedSkill = s,
         onTool: (label) {
           trace.add('✓ $label');
@@ -1001,18 +1122,21 @@ class _AssistantState extends State<AssistantPage>
           }
         },
       );
-      if (!mounted || client != http || stopped) {
+      if (!active() || client != http || stopped) {
         throw const AiEndpointException('已停止');
       }
       final a = answer!;
       // 保存回复前先解析并彻底剥离内部记忆协议，避免明文残留到聊天记录
-      final allowAutoWrite =
-          policy.evaluate(MemoryOperation.autoWrite).isAllowed;
-      final allowExplicitWrite =
-          policy.evaluate(MemoryOperation.explicitWrite).isAllowed;
-      final drafts = allowExplicitWrite
-          ? parseMemoryPayloads(
+      final allowAutoWrite = policy
+          .evaluate(MemoryOperation.autoWrite)
+          .isAllowed;
+      final allowExplicitWrite = policy
+          .evaluate(MemoryOperation.explicitWrite)
+          .isAllowed;
+      final drafts = (allowExplicitWrite || allowAutoWrite)
+          ? authorizedMemoryPayloads(
               a.text,
+              userText: userText,
               allowAuto: allowAutoWrite,
               workspaceId: termId,
             )
@@ -1037,11 +1161,18 @@ class _AssistantState extends State<AssistantPage>
           unawaited(memory!.recordUsage([for (final r in recalled) r.id]));
         }
       }
+      for (final action in proposed) {
+        _queueConfirmation(message, action);
+      }
       if (allowExplicitWrite && !incognito) {
         try {
           final notices = <SavedMemoryNotice>[];
           for (final d in drafts.manual) {
-            final res = await memory!.upsert(d, sessionId: session.id);
+            final res = await memory!.upsertWithOptions(
+              d,
+              sessionId: session.id,
+              canCommit: () => active() && !stopped,
+            );
             if (res.saved != null) {
               _memoryById[res.saved!.id] = res.saved!;
               notices.add(
@@ -1056,7 +1187,11 @@ class _AssistantState extends State<AssistantPage>
           if (notices.isNotEmpty) savedMemories[message] = notices;
           if (allowAutoWrite) {
             for (final d in drafts.auto) {
-              final res = await memory!.upsert(d, sessionId: session.id);
+              final res = await memory!.upsertWithOptions(
+                groundedDraft(d, session.id),
+                sessionId: session.id,
+                canCommit: () => active() && !stopped,
+              );
               if (res.saved != null) _memoryById[res.saved!.id] = res.saved!;
             }
           }
@@ -1064,18 +1199,32 @@ class _AssistantState extends State<AssistantPage>
           // 记忆解析或存储失败绝不影响正常 AI 回复
         }
       }
-      if (a.reasoning.isNotEmpty) message['reasoning'] = a.reasoning;
+      if (a.reasoning.isNotEmpty) {
+        message['reasoning'] = withoutMemoryPayload(a.reasoning);
+      }
       usage = a.usage;
       parse(message, revision);
       ok = true;
+      onSuccess();
       // 机制 B：满足周期审查轮数时在前台异步整理（失败静默降级，绝不影响聊天）
-      if (!incognito &&
+      if (active() &&
+          !stopped &&
           policy.evaluate(MemoryOperation.periodicReview).isAllowed) {
         unawaited(
           periodicReviewer!
-              .runIfDue(session: session, endpoint: e, policy: policy)
+              .runIfDue(
+                session: session,
+                endpoint: e,
+                policy: policy,
+                currentPolicy: () =>
+                    active() &&
+                        WidgetsBinding.instance.lifecycleState ==
+                            AppLifecycleState.resumed
+                    ? _buildMemoryPolicy()
+                    : null,
+              )
               .then((res) {
-                if (res.executed && res.savedCount > 0) {
+                if (active() && res.executed) {
                   _refreshMemoryCache();
                   persist();
                 }
@@ -1088,8 +1237,11 @@ class _AssistantState extends State<AssistantPage>
           : error is AiEndpointException
           ? error.message
           : '请求失败，请检查网络、模型或返回格式';
-      if (sent) {
-        record('assistant', '${answer?.text ?? ""}\n$reason');
+      if (sent && session.messages.last['role'] == 'user') {
+        record(
+          'assistant',
+          stripStreamingMemoryProtocol('${answer?.text ?? ""}\n$reason'),
+        );
         session.messages.last['failed'] = true;
         session.messages[session.messages.length - 2]['failed'] = true;
       } else {
@@ -1833,19 +1985,26 @@ class _AssistantState extends State<AssistantPage>
                         final id = mem['id'] is String
                             ? mem['id'] as String
                             : '';
-                        final liveMem = _memoryById[id];
+                        final item = _memoryById[id];
+                        final liveMem =
+                            item != null &&
+                                memoryEnabled &&
+                                !incognito &&
+                                term.id == termId &&
+                                _buildMemoryPolicy().canAccessScope(
+                                  scope: item.scope.name,
+                                  itemSessionId: item.sessionId,
+                                  itemWorkspaceId: item.workspaceId,
+                                )
+                            ? item
+                            : null;
                         final cat =
                             liveMem?.category.title ??
                             (mem['category'] is String
                                 ? mem['category'] as String
                                 : '记忆');
                         // 优先按 ID 从加密记忆库读取；已删除或无原文时显示「已删除的记忆」
-                        final body = liveMem != null
-                            ? liveMem.text
-                            : (mem['text'] is String &&
-                                      (mem['text'] as String).isNotEmpty
-                                  ? mem['text'] as String
-                                  : '已删除的记忆');
+                        final body = liveMem?.text ?? '已删除或不可访问的记忆';
                         return Text('记忆 · [$cat] $body', style: style);
                       },
                     ),
@@ -1919,12 +2078,43 @@ class _AssistantState extends State<AssistantPage>
                 : null,
           ),
           if (aiBuiltinEnabled)
-            for (final n in savedMemories[m] ?? const <SavedMemoryNotice>[])
-              MemorySavedCard(
-                notice: n,
-                onEdit: () => editSavedMemory(n),
-                onUndo: () => undoSavedMemory(n),
+            for (final action
+                in _confirmations[m] ?? const <PendingMemoryConfirmation>[])
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    children: [
+                      const Text('记忆变更 · 5 分钟内有效'),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 180),
+                        child: SingleChildScrollView(
+                          child: Text(action.summary),
+                        ),
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          TextButton(
+                            onPressed: () => _resolveMemory(m, action, false),
+                            child: const Text('拒绝'),
+                          ),
+                          TextButton(
+                            onPressed: () => _resolveMemory(m, action, true),
+                            child: const Text('确认变更'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
               ),
+          for (final n in savedMemories[m] ?? const <SavedMemoryNotice>[])
+            MemorySavedCard(
+              notice: n,
+              onEdit: () => editSavedMemory(n),
+              onUndo: () => undoSavedMemory(n),
+            ),
           if (pending.containsKey(m))
             proposal(m)
           else if (m['status'] case final String status)

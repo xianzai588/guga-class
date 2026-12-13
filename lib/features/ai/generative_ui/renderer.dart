@@ -267,7 +267,7 @@ class GugaUiDocumentView extends StatelessWidget {
   Widget build(BuildContext context) {
     final reg = registry ?? defaultGugaComponentRegistry;
     return ListenableBuilder(
-      listenable: controller,
+      listenable: controller.structure,
       builder: (context, _) {
         final doc = controller.document;
         Widget renderNode(String nodeId) {
@@ -289,10 +289,9 @@ class GugaUiDocumentView extends StatelessWidget {
               ),
             );
           }
-          try {
-            return KeyedSubtree(
-              key: ValueKey('guga-node-${node.id}'),
-              child: spec.builder(
+          Widget buildNode(BuildContext context) {
+            try {
+              return spec.builder(
                 context,
                 node,
                 GugaRenderContext(
@@ -301,18 +300,47 @@ class GugaUiDocumentView extends StatelessWidget {
                   renderChild: renderNode,
                   streaming: streaming || !doc.ended,
                 ),
-              ),
-            );
-          } catch (e) {
-            return _GugaDegradedNode(
-              node: GugaUiNodeRecord(
-                id: node.id,
-                type: node.type,
-                props: node.props,
-                degradedReason: '组件渲染异常：$e',
-              ),
-            );
+              );
+            } catch (e) {
+              return _GugaDegradedNode(
+                node: GugaUiNodeRecord(
+                  id: node.id,
+                  type: node.type,
+                  props: node.props,
+                  degradedReason: '组件渲染异常：$e',
+                ),
+              );
+            }
           }
+
+          final dependencies = <String>{};
+          void collect(Object? value) {
+            if (value is Map) {
+              for (final entry in value.entries) {
+                if ((entry.key == 'bind' || entry.key == 'ref') &&
+                    entry.value is String) {
+                  dependencies.add(entry.value);
+                } else {
+                  collect(entry.value);
+                }
+              }
+            } else if (value is List) {
+              value.forEach(collect);
+            }
+          }
+
+          collect(node.props);
+          final key = ValueKey('guga-node-${node.id}');
+          if (dependencies.isEmpty) {
+            return KeyedSubtree(key: key, child: buildNode(context));
+          }
+          return ListenableBuilder(
+            key: key,
+            listenable: Listenable.merge(
+              dependencies.map(controller.listenableFor).toList(),
+            ),
+            builder: (context, _) => buildNode(context),
+          );
         }
 
         final warnings = [

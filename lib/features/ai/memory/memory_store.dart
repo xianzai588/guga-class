@@ -454,6 +454,7 @@ class MemoryStore {
     List<MemoryTombstone> tombstones, {
     DateTime? now,
     bool purgeSnapshot = false,
+    bool Function()? canCommit,
   }) async {
     final clock = now ?? DateTime.now();
     final active = [
@@ -472,7 +473,7 @@ class MemoryStore {
 
     // 在写入新数据前处理恢复快照：
     // 若本次涉及显式删除/清空，立即同步更新或清理快照，确保已删除记忆不会滞留在快照中。
-    if (purgeSnapshot) {
+    Future<void> refreshSnapshot() async {
       if (await snap.exists()) await snap.delete();
       if (active.isNotEmpty) {
         final snapEnvelope = await _encryptEnvelope(
@@ -484,7 +485,11 @@ class MemoryStore {
         await snapTmp.writeAsString(snapEnvelope, flush: true);
         await snapTmp.rename(snap.path);
       }
-    } else if (await f.exists() && !_readOnlyProtected) {
+    }
+
+    if (purgeSnapshot && canCommit == null) {
+      await refreshSnapshot();
+    } else if (!purgeSnapshot && await f.exists() && !_readOnlyProtected) {
       // 保留一份加密恢复快照（带保留时间戳）
       try {
         final existingState = await _readFile(f, now: clock);
@@ -504,7 +509,15 @@ class MemoryStore {
     final envelope = await _encryptEnvelope(active, cleanTombstones);
     final pending = File('${f.path}.tmp');
     await pending.writeAsString(envelope, flush: true);
+    if (canCommit != null && !canCommit()) {
+      await pending.delete();
+      throw StateError('记忆写入已取消');
+    }
     await pending.rename(f.path);
+    if (purgeSnapshot && canCommit != null) {
+      // 仅在确认变更提交后更新恢复快照，过期预览不能写入快照。
+      await refreshSnapshot();
+    }
     _lastStatus = active.isEmpty
         ? MemoryStoreStatus.empty
         : MemoryStoreStatus.ok;
@@ -552,6 +565,7 @@ class MemoryStore {
     String? sessionId,
     DateTime? now,
     bool allowOverwriteLocked = false,
+    bool Function()? canCommit,
   }) => _serialize(() async {
     final state = await _readRaw(now: now, throwOnFailure: true);
     final result = consolidateMemory(
@@ -563,7 +577,12 @@ class MemoryStore {
       allowOverwriteLocked: allowOverwriteLocked,
     );
     if (!result.rejected) {
-      await _writeRaw(result.items, state.tombstones, now: now);
+      await _writeRaw(
+        result.items,
+        state.tombstones,
+        now: now,
+        canCommit: canCommit,
+      );
     }
     return result;
   });
@@ -623,6 +642,46 @@ class MemoryStore {
     }
     await _writeRaw(state.items, state.tombstones, now: clock);
     return updated;
+  });
+
+  /// 在同一串行事务内比对预览版本并提交，避免确认期间覆盖其它编辑。
+  Future<bool> commitPreview({
+    required Map<String, int> revisions,
+    required Map<String, MemoryItem?> changes,
+    required bool Function() canCommit,
+    DateTime? now,
+  }) => _serialize(() async {
+    final state = await _readRaw(now: now, throwOnFailure: true);
+    if (!canCommit() ||
+        revisions.length != state.items.length ||
+        state.items.any((m) => revisions[m.id] != m.revision)) {
+      return false;
+    }
+    final tombstones = [...state.tombstones];
+    final clock = now ?? DateTime.now();
+    for (final item in state.items) {
+      if (changes.containsKey(item.id) && changes[item.id] == null) {
+        tombstones.add(
+          MemoryTombstone(
+            id: item.id,
+            textHash: syncMemoryTextFingerprint(item.text),
+            deletedAt: clock.millisecondsSinceEpoch,
+          ),
+        );
+      }
+    }
+    await _writeRaw(
+      [
+        for (final m in state.items)
+          if (!changes.containsKey(m.id)) m,
+        ...changes.values.whereType<MemoryItem>(),
+      ],
+      tombstones,
+      now: clock,
+      purgeSnapshot: changes.containsValue(null),
+      canCommit: canCommit,
+    );
+    return true;
   });
 
   Future<void> remove(String id, {DateTime? now}) =>
