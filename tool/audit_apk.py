@@ -91,6 +91,14 @@ with ZipFile(apk) as z:
         raise SystemExit("Full build lacks the AI endpoint (built without --dart-define=GUGA_EDITION=full?)")
     if not full and endpoint:
         raise SystemExit(f"App-store build contains the built-in AI: {endpoint}")
+    memory_code = [
+        n for n in names
+        if n.endswith("/libapp.so") and (b"ai_memory" in z.read(n) or b"memory_candidates" in z.read(n))
+    ]
+    if full and not memory_code:
+        raise SystemExit("Full build lacks the AI memory module")
+    if not full and memory_code:
+        raise SystemExit(f"App-store build contains AI memory code: {memory_code}")
     update_markers = (b"api.github.com/repos/zhouwu97/guga-class/releases?per_page=",
                       b"github.com/zhouwu97/guga-class/releases/download/adapter-stable-v1/",
                       b"gitee.com/api/v5/repos/",

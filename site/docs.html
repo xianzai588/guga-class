@@ -12,7 +12,9 @@
   <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
-  <header class="site-header">
+  <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
+
+  <header class="site-header" id="site-header">
     <div class="header-pill">
       <a class="brand" href="./index.html" aria-label="返回咕嘎课程表官网首页">
         <img class="brand-icon" src="./assets/icon.png" alt="咕嘎课程表图标" width="34" height="34">
@@ -41,22 +43,40 @@
     </div>
   </header>
 
+  <button class="header-orb-btn" id="header-orb-btn" type="button" aria-label="展开顶部导航栏" aria-expanded="false" title="展开导航栏">
+    <img src="./assets/icon.png" alt="展开导航" width="42" height="42">
+  </button>
+
   <main>
     <section class="docs-hero" aria-labelledby="docs-title">
       <div class="container docs-hero-inner">
         <div class="docs-hero-copy">
-          <h1 id="docs-title">咕嘎使用文档</h1>
+          <div class="docs-title-row">
+            <img class="docs-hero-icon" src="./assets/icon.png" alt="咕嘎课程表图标" width="56" height="56">
+            <h1 id="docs-title">咕嘎使用文档</h1>
+          </div>
           <p class="hero-lead">涵盖安装指南、教务与文件导入、调课恢复、提醒小组件、隐私架构及常见问题排查。</p>
         </div>
 
-        <div class="docs-search-box">
-          <div class="search-field">
-            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="11" cy="11" r="8"></circle>
-              <path d="m21 21-4.3-4.3"></path>
-            </svg>
-            <label class="visually-hidden" for="docs-search-input">搜索文档关键词</label>
-            <input class="search-input" id="docs-search-input" type="search" placeholder="搜索文档，如：iOS、CSV、调课、证书、校园网…">
+        <div class="docs-search-area">
+          <div class="docs-search-box">
+            <div class="search-field">
+              <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="11" cy="11" r="8"></circle>
+                <path d="m21 21-4.3-4.3"></path>
+              </svg>
+              <label class="visually-hidden" for="docs-search-input">搜索文档关键词</label>
+              <input class="search-input" id="docs-search-input" type="search" placeholder="按 / 快速搜索，如：iOS、校园网、调课、备份…">
+            </div>
+          </div>
+
+          <div class="docs-quick-tags" aria-label="热门搜索词">
+            <span class="docs-tag-label">常用主题</span>
+            <button class="filter-pill" type="button" data-doc-tag="iOS" aria-pressed="false">iOS 自签</button>
+            <button class="filter-pill" type="button" data-doc-tag="WakeUp" aria-pressed="false">WakeUp 迁移</button>
+            <button class="filter-pill" type="button" data-doc-tag="调课" aria-pressed="false">调课恢复</button>
+            <button class="filter-pill" type="button" data-doc-tag="校园网" aria-pressed="false">校园网排查</button>
+            <button class="filter-pill" type="button" data-doc-tag="日历" aria-pressed="false">日历同步</button>
           </div>
         </div>
       </div>
@@ -64,26 +84,41 @@
 
     <div class="container docs-shell">
       <aside class="docs-sidebar" aria-label="文档目录">
-        <ul class="docs-nav" id="docs-nav">
-          <li><a href="#quickstart" aria-current="location">安装与快速上手</a></li>
-          <li><a href="#daily">今天与周课表</a></li>
-          <li><a href="#import">导入与文件格式</a></li>
-          <li><a href="#widgets">提醒、小组件与日历</a></li>
-          <li><a href="#privacy">外观、隐私与安全</a></li>
-          <li><a href="#faq">常见问题排查</a></li>
-          <li><a href="#contribute">参与适配与开源</a></li>
-        </ul>
+        <div class="docs-nav-card">
+          <span class="docs-nav-heading">章节目录</span>
+          <ul class="docs-nav" id="docs-nav">
+            <li><a href="#quickstart" aria-current="location">安装与快速上手</a></li>
+            <li><a href="#daily">今天与周课表</a></li>
+            <li><a href="#import">导入与文件格式</a></li>
+            <li><a href="#widgets">提醒、小组件与日历</a></li>
+            <li><a href="#privacy">外观、隐私与安全</a></li>
+            <li><a href="#faq">常见问题排查</a></li>
+            <li><a href="#contribute">参与适配与开源</a></li>
+          </ul>
+        </div>
+
+        <div class="docs-side-help">
+          <strong>没找到你的学校？</strong>
+          <span>先在首页检索 333 个内置入口，或在 GitHub 提交教务登录页地址申请适配。</span>
+          <a class="inline-link" href="./index.html#schools">去首页查学校</a>
+          <a class="inline-link" href="https://github.com/zhouwu97/guga-class/issues" target="_blank" rel="noopener noreferrer">提交学校适配 Issue</a>
+        </div>
       </aside>
 
       <div class="docs-content" id="docs-content">
+        <div class="docs-search-status" id="docs-search-status" hidden>
+          <span id="docs-search-status-text">已筛选出相关章节</span>
+          <button class="docs-clear-btn" type="button" id="docs-clear-btn">清除搜索</button>
+        </div>
+
         <!-- 1. Quickstart -->
         <article class="doc-section" id="quickstart">
           <h2>安装与快速上手</h2>
           <p>咕嘎课程表提供 Android 与 iOS 两个平台的开源构建，所有正式版均由仓库自动构建流程产出。升级新版本时直接覆盖安装即可，本机课表不会丢失。</p>
 
           <h3>选择适合你的安装包</h3>
-          <div class="edition-wrap">
-            <table class="edition-table">
+          <div class="doc-table-wrap">
+            <table class="doc-table">
               <thead>
                 <tr>
                   <th scope="col">平台</th>
@@ -118,7 +153,7 @@
           </ul>
 
           <div class="doc-callout">
-            需要立即获取最新版安装包？前往 <a class="inline-link" href="./index.html#download">官网自动最新版下载中心</a>，支持 Gitee 直连、国内镜像加速与 SHA-256 校验清单。
+            需要立即获取最新版安装包？前往 <a class="inline-link" href="./index.html#download">官网自动最新版下载中心</a>，默认 Gitee 下载，也支持切换国内 GitHub 镜像加速与核对 SHA-256 校验清单。
           </div>
         </article>
 
@@ -156,8 +191,8 @@
           </ul>
 
           <h3>支持导入与导出的文件格式</h3>
-          <div class="edition-wrap">
-            <table class="edition-table">
+          <div class="doc-table-wrap">
+            <table class="doc-table">
               <thead>
                 <tr>
                   <th scope="col">文件格式</th>
@@ -223,32 +258,50 @@
           <h2>常见问题排查</h2>
           <div class="doc-faq-list">
             <details class="doc-faq-item" open>
-              <summary>学校教务页面打不开、一直转圈或提示超时怎么办？</summary>
+              <summary>
+                <span>学校教务页面打不开、一直转圈或提示超时怎么办？</span>
+                <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+              </summary>
               <p>许多高校教务系统只允许校园网或学校 WebVPN 访问。请先连上校园网或开启学校 WebVPN，然后在错误页点击重试即可。页面加载超过 8 秒会提示等待时长，30 秒后停止并给出具体原因。</p>
             </details>
 
             <details class="doc-faq-item">
-              <summary>页面提示证书错误，可以跳过继续访问吗？</summary>
+              <summary>
+                <span>页面提示证书错误，可以跳过继续访问吗？</span>
+                <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+              </summary>
               <p>出于账号安全考虑，咕嘎不会放行存在证书错误（过期、域名不匹配、不受信任）的网页。如果确认学校使用独立域名入口而非 IP 地址，可向仓库提 Issue 反馈具体登录网址。</p>
             </details>
 
             <details class="doc-faq-item">
-              <summary>导入课表后发现开学日期或当前教学周不对？</summary>
+              <summary>
+                <span>导入课表后发现开学日期或当前教学周不对？</span>
+                <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+              </summary>
               <p>部分学校的教务系统接口不返回开学日期，预览阶段会主动提醒核对。如果导入后发现周次偏移，直接进入「设置」修改「开学第一周」日期即可立即校准。</p>
             </details>
 
             <details class="doc-faq-item">
-              <summary>学校临时调课或换教室，需要重新导入整个课表吗？</summary>
+              <summary>
+                <span>学校临时调课或换教室，需要重新导入整个课表吗？</span>
+                <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+              </summary>
               <p>不需要。直接在周课表点开对应课程做调课、停课或换教室调整，或把调课通知截图交给识图处理。这些调整都会独立记录，以后重新刷新教务课表时也会保留。</p>
             </details>
 
             <details class="doc-faq-item">
-              <summary>换新手机怎么无损迁移全部课表和设置？</summary>
+              <summary>
+                <span>换新手机怎么无损迁移全部课表和设置？</span>
+                <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+              </summary>
               <p>在旧手机打开「分享课表」导出「完整备份」文件，发到新手机后在咕嘎里选择「导入」里的「从文件导入」即可原样恢复为一张新课表。</p>
             </details>
 
             <details class="doc-faq-item">
-              <summary>识图导入功能收费吗？</summary>
+              <summary>
+                <span>识图导入功能收费吗？</span>
+                <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+              </summary>
               <p>咕嘎本身完全免费开源，不提供也不代收任何模型服务费用。应用商店版配合你日常使用的任意对话工具免费粘贴使用；完整版调用你自己填写的接口与密钥，费用按对应服务商标准计算。</p>
             </details>
           </div>
@@ -261,13 +314,19 @@
           <ul class="doc-list">
             <li><strong>脚本位置</strong>：学校适配脚本存放在仓库 <code>assets/adapters/</code> 目录，在教务网页中运行并返回导入流程 Promise。</li>
             <li><strong>学校登记</strong>：在 <code>assets/schools.json</code> 中登记学校名称、入口地址、适配脚本和允许的认证域。</li>
-            <li><strong>静态审计</strong>：提交前运行 <code>node tool/audit_adapters.cjs &gt; docs/adapter-audit.tsv</code> 更新审计清单。</li>
+            <li><strong>更新静态审计</strong>：新增或改动适配脚本后，运行下方命令重新生成审计清单。</li>
           </ul>
+
+          <div class="doc-cmd-bar">
+            <code id="audit-cmd">node tool/audit_adapters.cjs &gt; docs/adapter-audit.tsv</code>
+            <button class="doc-copy-btn" type="button" data-copy-target="audit-cmd">复制命令</button>
+          </div>
+
           <p>咕嘎课程表源代码以 MIT 许可发布在 <a class="inline-link" href="https://github.com/zhouwu97/guga-class" target="_blank" rel="noopener noreferrer">GitHub</a> 与 <a class="inline-link" href="https://gitee.com/chunhezi/guga-class" target="_blank" rel="noopener noreferrer">Gitee</a>，详细实现记录也可查阅仓库内 <a class="inline-link" href="https://github.com/zhouwu97/guga-class/blob/main/docs/technical-notes.md" target="_blank" rel="noopener noreferrer">technical-notes.md</a> 与 <a class="inline-link" href="https://github.com/zhouwu97/guga-class/blob/main/docs/school-matrix.md" target="_blank" rel="noopener noreferrer">school-matrix.md</a>。</p>
         </article>
 
         <div class="docs-empty" id="docs-empty" hidden>
-          未在文档中找到匹配关键词，试试搜索「导入」「调课」「iOS」「CSV」「日历」或「校园网」。
+          未在文档中找到匹配关键词，试试搜索「导入」「调课」「iOS」「WakeUp」「日历」或「校园网」。
         </div>
       </div>
     </div>
@@ -319,6 +378,7 @@
     </div>
   </footer>
 
+  <div class="site-toast" id="site-toast" role="status" aria-live="polite"></div>
   <script src="./docs.js" defer></script>
 </body>
 </html>

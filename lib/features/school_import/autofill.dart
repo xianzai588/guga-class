@@ -113,6 +113,14 @@ class SchoolAutofill extends ChangeNotifier {
 
 final schoolAutofill = SchoolAutofill();
 
+bool secureSchoolOrigin(String origin) {
+  final uri = Uri.tryParse(origin);
+  return uri != null &&
+      uri.scheme == 'https' &&
+      uri.host.isNotEmpty &&
+      uri.userInfo.isEmpty;
+}
+
 /// 在学校登录页里填学号密码的脚本：只在 [origin] 上执行。
 /// 密码框不一定是 type=password：正方（如沈理）的密码框平时是文本框，点进去才变成密码框，
 /// 所以也按 id、name 和「密码」占位文字认；正方的 #yhm、#mm 优先。
@@ -120,7 +128,9 @@ final schoolAutofill = SchoolAutofill();
 /// 教务页常带老脚本库，会改写数组的展开、find、includes 等方法，这里只用下标循环。
 /// 密码框里已经有字就不动，免得盖掉用户正在输的内容。返回 filled、none、skip 或 error …。
 String autofillScript(String origin, SchoolLogin login) =>
-    '''
+    !secureSchoolOrigin(origin)
+    ? "('skip')"
+    : '''
 (function () { try {
   if (location.origin !== ${jsonEncode(origin)}) return 'none';
   var user = ${jsonEncode(login.user)}, password = ${jsonEncode(login.password)};
@@ -153,6 +163,8 @@ String autofillScript(String origin, SchoolLogin login) =>
     for (var m = at - 1; m >= 0; m--) if (!secret(inputs[m])) { name = inputs[m]; break; }
   }
   if (!name) return 'none';
+  if ((pw.form && pw.form.action && !/^https:/i.test(pw.form.action)) ||
+      (name.form && name.form.action && !/^https:/i.test(name.form.action))) return 'skip';
   var desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
   function set(el, value) {
     if (desc && typeof desc.set === 'function') desc.set.call(el, value); else el.value = value;

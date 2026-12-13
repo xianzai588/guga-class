@@ -10,8 +10,8 @@
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --dur-micro: 140ms; --dur-short: 240ms; --dur-long: 480ms;
 
-  --container: 1240px;
-  --gutter: 40px;
+  --container: 1360px;
+  --gutter: 44px;
   --gap-columns: 28px;
   --section-gap-s: 88px;
   --section-gap: 112px;
@@ -61,12 +61,14 @@
   --color-spotlight: oklch(62% 0.2 258 / 0.14);
   --color-spotlight-dark: oklch(68% 0.18 258 / 0.22);
   --color-glass-sheen: oklch(100% 0 0 / 0.38);
-  --color-light-dock-bg: oklch(99% 0.003 95 / 0.72);
-  --color-light-dock-rim: oklch(100% 0 0 / 0.92);
-  --color-light-lens-bg: oklch(100% 0 0 / 0.52);
+  --color-light-dock-bg: oklch(99% 0.003 95 / 0.8);
+  --color-light-dock-rim: oklch(100% 0 0 / 0.94);
+  --color-light-lens-hi: oklch(100% 0 0 / 0.82);
+  --color-light-lens-lo: oklch(93% 0.032 256 / 0.56);
   --color-light-lens-edge: oklch(62% 0.16 258 / 0.34);
   --color-light-lens-pink: oklch(72% 0.14 356 / 0.24);
-  --color-dark-lens-bg: oklch(100% 0 0 / 0.16);
+  --color-dark-lens-hi: oklch(100% 0 0 / 0.26);
+  --color-dark-lens-lo: oklch(72% 0.08 258 / 0.14);
   --color-dark-lens-edge: oklch(76% 0.16 248 / 0.45);
   --color-dark-lens-pink: oklch(76% 0.14 345 / 0.28);
   --color-phone-light-bg: oklch(97.5% 0.004 95);

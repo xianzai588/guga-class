@@ -170,7 +170,7 @@ class AiEndpointException implements Exception {
 
 const effortLabels = {
   'auto': '自动',
-  'off': '关闭',
+  'off': '不思考',
   'low': '低',
   'medium': '中',
   'high': '高',

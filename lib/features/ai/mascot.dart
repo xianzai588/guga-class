@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -25,6 +26,17 @@ class _GugaPetState extends State<GugaPet> with TickerProviderStateMixin {
     vsync: this,
     duration: const Duration(milliseconds: 420),
   );
+
+  @override
+  void initState() {
+    super.initState();
+    // 从输入框后面弹出来，快落稳时再蹦一下。
+    Future.delayed(const Duration(milliseconds: 200), () {
+      if (mounted && !MediaQuery.disableAnimationsOf(context)) {
+        hop.forward(from: 0);
+      }
+    });
+  }
 
   @override
   void didChangeDependencies() {
@@ -76,12 +88,100 @@ class _GugaPetState extends State<GugaPet> with TickerProviderStateMixin {
             final up = hop.isAnimating
                 ? (1 - (hop.value * 2 - 1).abs()) * 2
                 : 0.0;
-            return CustomPaint(painter: _PetPainter(widget.mood, frame, up));
+            return CustomPaint(
+              painter: _PetPainter(
+                widget.mood,
+                frame,
+                up,
+                MediaQuery.devicePixelRatioOf(context),
+              ),
+            );
           },
         ),
       ),
     ),
   );
+}
+
+/// 小咕嘎的进出场：收起时往右下缩小、下沉并淡出，钻回输入框后面；
+/// 出现时从同一处带回弹弹出。占的高度跟着一起收放，旁边的东西不会跳。
+/// 「减弱动态效果」时只淡入淡出。完全收起后移除子组件，计时器随之停掉。
+class PetPresence extends StatefulWidget {
+  const PetPresence({super.key, required this.visible, required this.child});
+  final bool visible;
+  final Widget child;
+
+  @override
+  State<PetPresence> createState() => _PetPresenceState();
+}
+
+class _PetPresenceState extends State<PetPresence>
+    with SingleTickerProviderStateMixin {
+  late final controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 320),
+    reverseDuration: const Duration(milliseconds: 220),
+    value: widget.visible ? 1 : 0,
+  );
+  late final shape = CurvedAnimation(
+    parent: controller,
+    curve: Curves.easeOutBack,
+    reverseCurve: Curves.easeInCubic,
+  );
+
+  @override
+  void didUpdateWidget(PetPresence old) {
+    super.didUpdateWidget(old);
+    if (old.visible == widget.visible) return;
+    if (widget.visible) {
+      controller.forward();
+    } else {
+      controller.reverse();
+    }
+  }
+
+  @override
+  void dispose() {
+    shape.dispose();
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reduce = MediaQuery.disableAnimationsOf(context);
+    return AnimatedBuilder(
+      animation: controller,
+      child: widget.child,
+      builder: (context, child) {
+        final t = controller.value;
+        if (t == 0 && !widget.visible) return const SizedBox.shrink();
+        final s = reduce ? 1.0 : shape.value;
+        final height = (reduce ? t : Curves.easeOutCubic.transform(t))
+            .clamp(0.0, 1.0);
+        return IgnorePointer(
+          ignoring: !widget.visible,
+          child: Align(
+            alignment: Alignment.bottomCenter,
+            widthFactor: 1,
+            heightFactor: height,
+            child: Opacity(
+              opacity: Curves.easeOut.transform(t.clamp(0.0, 1.0)),
+              child: Transform.translate(
+                offset: Offset(0, (1 - s) * 8),
+                child: Transform.scale(
+                  scale: .6 + .4 * s,
+                  // 缩放中心在小咕嘎脚底，像钻回输入框后面。
+                  alignment: Alignment.bottomCenter,
+                  child: child,
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
 
 const _moodLabels = {
@@ -194,19 +294,28 @@ const _paw = <_Px>[
 ];
 
 class _PetPainter extends CustomPainter {
-  const _PetPainter(this.mood, this.frame, this.up);
+  const _PetPainter(this.mood, this.frame, this.up, this.dpr);
   final PetMood mood;
   final int frame;
   final double up;
 
+  /// 设备像素比：每个像素块按整数个物理像素画，边缘才锐利不发糊。
+  final double dpr;
+
   @override
   void paint(Canvas canvas, Size size) {
-    final u = size.width / 28;
-    final paint = Paint()..isAntiAlias = false;
+    final u = math.max(1, (size.width * dpr / 28).floor()) / dpr;
+    final paint = Paint()
+      ..isAntiAlias = false
+      ..filterQuality = FilterQuality.none;
+    double snap(double v) => (v * dpr).roundToDouble() / dpr;
     void px(num x, num y, String c) {
       paint.color = _palette[c]!;
-      // 稍微放大一点，避免相邻像素之间露出缝。
-      canvas.drawRect(Rect.fromLTWH(x * u, y * u, u + .4, u + .4), paint);
+      final l = snap(x * u), t = snap(y * u);
+      canvas.drawRect(
+        Rect.fromLTRB(l, t, snap((x + 1) * u), snap((y + 1) * u)),
+        paint,
+      );
     }
 
     // 翻课表时身体上下点一下；完成时蹦。

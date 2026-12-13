@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,15 +13,28 @@ import 'package:flutter/services.dart';
 import '../../ai_endpoint.dart';
 import '../../ai_import.dart';
 import '../../ai_settings.dart';
+import '../../exam_sheet.dart';
 import '../../glass_dock.dart';
+import 'glass.dart';
 import '../../ios.dart';
 import '../../today_page.dart' show teachingWeekOf;
 import '../workspaces/workspace.dart';
 import 'agent.dart';
 import 'answer.dart';
+import 'components/card_state.dart';
+import 'components/cards.dart';
+import 'components/renderer.dart';
 import 'mascot.dart';
+import 'memory/memory_card.dart';
+import 'memory/memory_model.dart';
+import 'memory/memory_page.dart';
+import 'memory/memory_protocol.dart';
+import 'memory/memory_recall.dart';
+import 'memory/memory_store.dart';
 import 'model_picker.dart';
 import 'session.dart';
+import 'skill_manager.dart';
+import 'skills.dart';
 import 'tools.dart';
 
 part 'panels.dart';
@@ -29,10 +43,85 @@ part 'panels.dart';
 /// AI 页开始打字时 [typing] 变真，课表页把底栏沉下去，输入框改由 AI 页贴在键盘上方。
 class AiDock extends ChangeNotifier {
   bool typing = false;
+
+  /// 侧栏打开程度（0–1）：整页被推到右边并压暗。
+  final push = ValueNotifier(0.0);
+
+  /// 弹层打开程度（0–1）：整页缩到 0.97。
+  final sink = ValueNotifier(0.0);
+
+  @override
+  void dispose() {
+    push.dispose();
+    sink.dispose();
+    super.dispose();
+  }
+
   Widget Function(BuildContext)? _bar;
   Widget bar(BuildContext context) =>
       _bar?.call(context) ?? const SizedBox.shrink();
   void refresh() => notifyListeners();
+}
+
+/// 质感 v2：侧栏把真实页面推开（右移、左侧圆角 40、压暗 12%），
+/// 弹层把页面缩到 0.97、圆角 40。数值照 ai-texture-v2 稿。
+class AiBackdrop extends StatelessWidget {
+  const AiBackdrop({
+    super.key,
+    this.dock,
+    this.push,
+    this.sink,
+    required this.child,
+  }) : assert(dock != null || (push != null && sink != null));
+  final AiDock? dock;
+  final ValueNotifier<double>? push, sink;
+  final Widget child;
+
+  static double drawerWidth(BuildContext context) =>
+      math.min(320.0, MediaQuery.sizeOf(context).width * .8);
+
+  @override
+  Widget build(BuildContext context) {
+    final p = push ?? dock!.push, s = sink ?? dock!.sink;
+    return ListenableBuilder(
+      listenable: Listenable.merge([p, s]),
+      child: child,
+      builder: (context, child) {
+        final pv = p.value, sv = s.value;
+        final r = BorderRadius.horizontal(
+          left: Radius.circular(40 * math.max(pv, sv)),
+          right: Radius.circular(40 * sv),
+        );
+        // 结构始终不变（只改参数），推开、收回时页面状态不会重建。
+        return ColoredBox(
+          color: pv == 0 && sv == 0 ? Colors.transparent : Colors.black,
+          child: Transform.translate(
+            offset: Offset(drawerWidth(context) * pv, 0),
+            child: Transform.scale(
+              scale: 1 - .03 * sv,
+              child: ClipRRect(
+                borderRadius: r,
+                clipBehavior: pv == 0 && sv == 0 ? Clip.none : Clip.antiAlias,
+                child: Stack(
+                  fit: StackFit.passthrough,
+                  children: [
+                    child!,
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: ColoredBox(
+                          color: Colors.black.withValues(alpha: .12 * pv),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
 
 class AssistantPage extends StatefulWidget {
@@ -40,11 +129,20 @@ class AssistantPage extends StatefulWidget {
     this.store, {
     super.key,
     this.storage,
+    this.memoryStore,
+    this.cardStateStore,
+    this.onOpenSchedule,
+    this.onOpenExam,
     this.dock,
     this.active = true,
+    this.fieldShown = true,
     this.bottomInset = 0,
   });
   final ChatStorage? storage;
+  final MemoryStore? memoryStore;
+  final CardStateStore? cardStateStore;
+  final void Function(DateTime? day)? onOpenSchedule;
+  final void Function(LocalExam exam)? onOpenExam;
   final WorkspaceStore store;
 
   /// 放在课表页 AI 标签里时给出：平时的输入框在底栏里，打字时才由本页画在键盘上方。
@@ -52,14 +150,34 @@ class AssistantPage extends StatefulWidget {
   final AiDock? dock;
   final bool active;
 
+  /// 底栏此刻铺的是输入框（而不是收回成标签栏）。小咕嘎坐在输入框上，收回时跟着藏起来。
+  final bool fieldShown;
+
   /// 底栏占去的高度（含安全区），列表和小咕嘎都从它上面开始。
   final double bottomInset;
   @override
   State<AssistantPage> createState() => _AssistantState();
 }
 
-class _AssistantState extends State<AssistantPage> {
+class _AssistantState extends State<AssistantPage>
+    with TickerProviderStateMixin {
+  // 单独打开（没有底栏）时自己管推开和缩小。
+  final ownPush = ValueNotifier(0.0), ownSink = ValueNotifier(0.0);
+  ValueNotifier<double> get push => widget.dock?.push ?? ownPush;
+  ValueNotifier<double> get sink => widget.dock?.sink ?? ownSink;
+  AnimationController? _drawer;
+  AnimationController get drawerC =>
+      _drawer ??= AnimationController(vsync: this)
+        ..addListener(() => push.value = _drawer!.value);
+
   late final storage = widget.storage ?? ChatStorage();
+  MemoryStore? _memory;
+  MemoryStore? get memory =>
+      aiBuiltinEnabled ? (_memory ??= widget.memoryStore ?? MemoryStore()) : null;
+  CardStateStore? _cardState;
+  CardStateStore? get cardState => aiBuiltinEnabled
+      ? (_cardState ??= (widget.cardStateStore ?? CardStateStore())..load())
+      : null;
   final input = TextEditingController();
   final focus = FocusNode();
   final scroll = ScrollController();
@@ -84,6 +202,7 @@ class _AssistantState extends State<AssistantPage> {
   final checked = <Data, Set<AiChange>>{};
   final stamps = <Data, int>{};
   final opened = <Data>{};
+  final savedMemories = <Data, List<SavedMemoryNotice>>{};
   ({Data message, LocalTerm before, int revision})? undo;
   Timer? ticker;
 
@@ -96,6 +215,9 @@ class _AssistantState extends State<AssistantPage> {
 
   /// 陪伴形象：guga 小咕嘎，off 不显示。
   String pet = 'guga';
+  Set<AiSkill> disabledSkills = const {};
+  bool autoMemory = false;
+  bool incognito = false;
   bool cheering = false;
   Timer? cheer;
 
@@ -113,7 +235,14 @@ class _AssistantState extends State<AssistantPage> {
     input.addListener(() => widget.dock?.refresh());
     if (aiBuiltinEnabled) loadSettings();
     storage.prefs().then((p) {
-      if (mounted && p['pet'] is String) setState(() => pet = p['pet']);
+      if (!mounted) return;
+      setState(() {
+        if (p['pet'] is String) pet = p['pet'];
+        if (aiBuiltinEnabled) {
+          disabledSkills = AiSkill.parseDisabled(p['disabled_skills']);
+          autoMemory = p['auto_memory'] == true;
+        }
+      });
     });
   }
 
@@ -159,10 +288,16 @@ class _AssistantState extends State<AssistantPage> {
   @override
   void dispose() {
     if (widget.dock?._bar == compactBar) widget.dock?._bar = null;
+    _drawer?.dispose();
+    widget.dock?.push.value = 0;
+    widget.dock?.sink.value = 0;
+    ownPush.dispose();
+    ownSink.dispose();
     ticker?.cancel();
     cheer?.cancel();
     http?.close(force: true);
     http = null;
+    if (widget.cardStateStore == null) _cardState?.dispose();
     live.dispose();
     input.dispose();
     focus.dispose();
@@ -186,6 +321,7 @@ class _AssistantState extends State<AssistantPage> {
   }
 
   Future<void> persist() async {
+    if (incognito) return;
     try {
       await storage.save(session);
     } catch (_) {
@@ -203,10 +339,11 @@ class _AssistantState extends State<AssistantPage> {
     });
   }
 
-  void switchSession(ChatSession next) {
+  void switchSession(ChatSession next, {bool temporary = false}) {
     if (busy) return;
     setState(() {
       session = next;
+      incognito = aiBuiltinEnabled && temporary;
       usage = null;
       input.clear();
       files.clear();
@@ -215,6 +352,7 @@ class _AssistantState extends State<AssistantPage> {
       checked.clear();
       stamps.clear();
       opened.clear();
+      savedMemories.clear();
     });
     bottom(force: true);
   }
@@ -312,7 +450,150 @@ class _AssistantState extends State<AssistantPage> {
     }
   }
 
+  /// 「＋」：先弹出来源面板（相机、照片、文件），再按来源取附件。
+  /// 外部 AI 模式只收文本，只有「文件」一项。
   Future<void> attach() async {
+    if (busy) return;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final ios = IosColors.of(context);
+    Widget tile(BuildContext ctx, IconData icon, String label, String value) =>
+        Expanded(
+          child: AiPressable(
+            scale: .96,
+            onTap: () => Navigator.pop(ctx, value),
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                color: ios.cell,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 18),
+                child: Column(
+                  children: [
+                    Icon(icon, size: 26, color: ink),
+                    const SizedBox(height: 8),
+                    Text(
+                      label,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+    final source = await aiSheet<String>(
+      (ctx) => ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+        child: BackdropFilter(
+          filter: AiGlass.filter(30, 1.8),
+          child: ColoredBox(
+            color: dark ? const Color(0xEB1E2126) : const Color(0xEBF4F4F7),
+            child: SafeArea(
+              top: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 5,
+                      margin: const EdgeInsets.only(bottom: 14),
+                      decoration: BoxDecoration(
+                        color: ios.secondary.withValues(alpha: .4),
+                        borderRadius: BorderRadius.circular(3),
+                      ),
+                    ),
+                    Row(
+                      spacing: 10,
+                      children: [
+                        if (!external) ...[
+                          tile(
+                            ctx,
+                            Icons.photo_camera_outlined,
+                            '相机',
+                            'camera',
+                          ),
+                          tile(ctx, Icons.photo_outlined, '照片', 'photos'),
+                        ],
+                        tile(
+                          ctx,
+                          Icons.insert_drive_file_outlined,
+                          '文件',
+                          'files',
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      external ? '外部 AI 模式只能附文本文件' : '最多 4 个附件；图片不超过 4 MB',
+                      style: TextStyle(fontSize: 12, color: ios.secondary),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (source == null || !mounted || busy) return;
+    try {
+      if (source == 'files') return await attachFiles();
+      final picker = ImagePicker();
+      final shots = source == 'camera'
+          ? [
+              ?await picker.pickImage(
+                source: ImageSource.camera,
+                maxWidth: 2048,
+                maxHeight: 2048,
+                imageQuality: 85,
+              ),
+            ]
+          : await picker.pickMultiImage(
+              maxWidth: 2048,
+              maxHeight: 2048,
+              imageQuality: 85,
+              limit: math.max(2, 4 - files.length),
+            );
+      for (final x in shots) {
+        if (!mounted || busy) return;
+        final bytes = await x.readAsBytes();
+        final ext = x.name.split('.').last.toLowerCase();
+        final mime = switch (ext) {
+          'png' => 'png',
+          'webp' => 'webp',
+          _ => 'jpeg',
+        };
+        if (files.length >= 4 || bytes.length > 4 * 1024 * 1024) {
+          notice('最多 4 个附件，图片限 4 MB');
+          break;
+        }
+        setState(
+          () => files.add((
+            name: x.name,
+            image: bytes,
+            mime: mime,
+            content: null,
+          )),
+        );
+      }
+    } on PlatformException catch (e) {
+      notice(
+        e.code.contains('access_denied')
+            ? '没有${source == 'camera' ? '相机' : '照片'}权限，请到系统设置里允许'
+            : '无法读取图片',
+      );
+    } catch (_) {
+      notice('无法读取图片');
+    }
+  }
+
+  Future<void> attachFiles() async {
     try {
       const images = {
         'png': 'png',
@@ -435,6 +716,7 @@ class _AssistantState extends State<AssistantPage> {
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15);
     final trace = <String>[];
+    AiSkill? usedSkill;
     Completion? answer;
     bool sent = false, ok = false;
     stopped = false;
@@ -491,12 +773,35 @@ class _AssistantState extends State<AssistantPage> {
         files.clear();
       });
       bottom(force: true);
+      final resolvedSkill = AiSkill.fromMessage(
+        history.last['content'],
+        disabled: disabledSkills,
+      );
+      var recalled = const <MemoryItem>[];
+      var memorySection = '';
+      var memoryProtocol = '';
+      if (!incognito) {
+        final allMemories = await memory!.load();
+        recalled = recallMemories(
+          allMemories,
+          skill: resolvedSkill,
+          query: text,
+        );
+        memorySection = formatMemorySection(recalled);
+        memoryProtocol = memoryProtocolPrompt(autoMemory: autoMemory);
+      }
       await runAgent(
         client,
         e,
         term,
         history,
         budget: profiles.limit,
+        selectedSkill: resolvedSkill,
+        disabledSkills: disabledSkills,
+        memorySection: memorySection,
+        memoryProtocol: memoryProtocol,
+        cardProtocol: gugaCardProtocolPrompt,
+        onSkill: (s) => usedSkill = s,
         onTool: (label) {
           trace.add('✓ $label');
           answer = null;
@@ -516,6 +821,33 @@ class _AssistantState extends State<AssistantPage> {
       record('assistant', a.text);
       final message = session.messages.last;
       message['tools'] = trace;
+      if (usedSkill != null) message['skill'] = usedSkill!.name;
+      if (recalled.isNotEmpty) {
+        message['memories'] = [
+          for (final r in recalled)
+            {'id': r.id, 'category': r.category.title, 'text': r.text},
+        ];
+      }
+      if (!incognito) {
+        final drafts = parseMemoryPayloads(a.text, allowAuto: autoMemory);
+        final notices = <SavedMemoryNotice>[];
+        for (final d in drafts.manual) {
+          final res = await memory!.upsert(d, sessionId: session.id);
+          if (res.saved != null) {
+            notices.add(
+              SavedMemoryNotice(
+                item: res.saved!,
+                previous: res.previous,
+                updatedExisting: res.updatedExisting,
+              ),
+            );
+          }
+        }
+        if (notices.isNotEmpty) savedMemories[message] = notices;
+        for (final d in drafts.auto) {
+          await memory!.upsert(d, sessionId: session.id);
+        }
+      }
       if (a.reasoning.isNotEmpty) message['reasoning'] = a.reasoning;
       usage = a.usage;
       parse(message, revision);
@@ -561,6 +893,9 @@ class _AssistantState extends State<AssistantPage> {
   Color get paper => dark ? IosColors.of(context).page : Colors.white;
   Color get ink => Theme.of(context).colorScheme.onSurface;
 
+  /// 空态：页面上什么都没有，悬浮组件底下没东西可透，用淡投影。
+  bool get bare => session.messages.isEmpty && http == null;
+
   PetMood get mood {
     if (http != null) return PetMood.work;
     if (session.messages.isNotEmpty &&
@@ -571,22 +906,20 @@ class _AssistantState extends State<AssistantPage> {
   }
 
   Widget glassButton(
-    IconData icon,
+    AiIcons icon,
     String tooltip,
     VoidCallback? onTap, {
     Key? key,
-  }) => SizedBox.square(
-    dimension: 44,
-    child: GlassSurface(
-      radius: 22,
-      child: Material(
-        type: MaterialType.transparency,
-        child: IconButton(
-          key: key,
-          tooltip: tooltip,
-          onPressed: onTap,
-          icon: Icon(icon, size: 21, color: ink),
-        ),
+    double dimension = 44,
+  }) => AiPressable(
+    key: key,
+    tooltip: tooltip,
+    onTap: onTap,
+    child: SizedBox.square(
+      dimension: dimension,
+      child: AiGlass(
+        radius: dimension / 2,
+        child: Center(child: AiIcon(icon, size: 22, color: ink)),
       ),
     ),
   );
@@ -607,6 +940,7 @@ class _AssistantState extends State<AssistantPage> {
     ),
   );
 
+  /// 发送：有字时颜色渐变、从 0.82 弹到 1；回复中变成停止。
   Widget sendButton({double size = 36}) => ListenableBuilder(
     listenable: input,
     builder: (context, _) {
@@ -614,27 +948,38 @@ class _AssistantState extends State<AssistantPage> {
       final running = http != null;
       final empty = input.text.trim().isEmpty && files.isEmpty;
       final live = running || !empty;
-      return Tooltip(
-        message: running
+      final still = MediaQuery.disableAnimationsOf(context);
+      return AiPressable(
+        tooltip: running
             ? '停止'
             : external
             ? '预览回复'
             : '发送',
-        child: Material(
-          color: live ? ink : ios.fill,
-          shape: const CircleBorder(),
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: running
-                ? stop
-                : saving || empty
-                ? null
-                : () => request(),
-            child: SizedBox.square(
-              dimension: size,
-              child: Icon(
-                running ? Icons.stop_rounded : Icons.arrow_upward_rounded,
+        onTap: running
+            ? stop
+            : saving || empty
+            ? null
+            : () => request(),
+        child: TweenAnimationBuilder<double>(
+          key: ValueKey(live),
+          tween: Tween(begin: live && !still ? .82 : 1, end: 1),
+          duration: const Duration(milliseconds: 350),
+          curve: const Cubic(.3, 1.6, .5, 1),
+          builder: (context, k, child) =>
+              Transform.scale(scale: k, child: child),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: live ? ink : ios.fill,
+            ),
+            child: Center(
+              child: AiIcon(
+                running ? AiIcons.stop : AiIcons.up,
                 size: 20,
+                width: 2,
                 color: live ? paper : ios.secondary,
               ),
             ),
@@ -644,38 +989,48 @@ class _AssistantState extends State<AssistantPage> {
     },
   );
 
+  /// 输入框底行的「模型名 档位」（设计稿 1）：没有底色块，点它弹出思考强度；
+  /// 不思考时档位变灰。闪电在 OpenAI 那边代表快速模式，这里不用。
   Widget effortChip() {
     final e = endpoint!;
     final effort = e.effort ?? 'auto';
-    final ultra = effort == 'xhigh' || effort == 'max';
-    final color = ultra
-        ? const Color(0xff9650ff)
-        : IosColors.of(context).secondary;
-    return Tooltip(
-      message: '模型与思考强度',
-      child: InkWell(
-        key: const ValueKey('guga-ai-effort'),
-        borderRadius: BorderRadius.circular(16),
-        onTap: busy ? null : () => setState(() => effortOpen = !effortOpen),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                effort == 'off' ? Icons.bolt_outlined : Icons.bolt_rounded,
-                size: 17,
-                color: color,
-              ),
-              Text(
-                effortLabels[effort] ?? effort,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: color,
+    final ios = IosColors.of(context);
+    final accent = Theme.of(context).colorScheme.primary;
+    final off = effort == 'off';
+    return Flexible(
+      child: Tooltip(
+        message: '模型与思考强度',
+        child: AiPressable(
+          key: const ValueKey('guga-ai-effort'),
+          scale: .96,
+          onTap: busy ? null : () => setState(() => effortOpen = !effortOpen),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    shortModel(e.model),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: ink,
+                    ),
+                  ),
                 ),
-              ),
-            ],
+                Text(
+                  ' ${effortLabels[effort] ?? effort}',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w600,
+                    color: off ? ios.secondary : accent,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -721,13 +1076,18 @@ class _AssistantState extends State<AssistantPage> {
       child: Row(
         children: [
           const SizedBox(width: 4),
-          IconButton(
+          AiPressable(
             tooltip: '添加附件',
-            onPressed: busy ? null : attach,
-            icon: Badge(
-              isLabelVisible: files.isNotEmpty,
-              label: Text('${files.length}'),
-              child: Icon(Icons.add_rounded, color: ink),
+            onTap: busy ? null : attach,
+            child: SizedBox.square(
+              dimension: 44,
+              child: Center(
+                child: Badge(
+                  isLabelVisible: files.isNotEmpty,
+                  label: Text('${files.length}'),
+                  child: AiIcon(AiIcons.plus, size: 22, color: ink),
+                ),
+              ),
             ),
           ),
           Expanded(
@@ -767,8 +1127,9 @@ class _AssistantState extends State<AssistantPage> {
         MediaQuery.sizeOf(context).height -
             MediaQuery.viewInsetsOf(context).bottom <
         450;
-    return GlassSurface(
-      radius: 26,
+    return AiGlass(
+      radius: 28,
+      raised: true,
       child: Material(
         type: MaterialType.transparency,
         child: Column(
@@ -776,7 +1137,7 @@ class _AssistantState extends State<AssistantPage> {
           children: [
             if (files.isNotEmpty) attachments(),
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+              padding: const EdgeInsets.fromLTRB(18, 14, 18, 0),
               child: TextField(
                 controller: input,
                 focusNode: focus,
@@ -790,34 +1151,28 @@ class _AssistantState extends State<AssistantPage> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(4, 2, 8, 8),
+              padding: const EdgeInsets.fromLTRB(10, 6, 10, 10),
               child: Row(
                 children: [
-                  IconButton(
+                  AiPressable(
                     tooltip: '添加附件',
-                    onPressed: busy ? null : attach,
-                    icon: Icon(Icons.add_rounded, color: ink),
-                  ),
-                  const Spacer(),
-                  if (!external)
-                    IconButton(
-                      tooltip: '上下文管理',
-                      onPressed: busy ? null : contextPanel,
-                      icon: SizedBox.square(
-                        dimension: 16,
-                        child: CircularProgressIndicator(
-                          value: (tokens / profiles.limit).clamp(0, 1),
-                          strokeWidth: 2.4,
-                          backgroundColor: ios.fill,
-                          color: tokens > profiles.limit * .75
-                              ? Colors.orange
-                              : ios.secondary,
-                        ),
+                    onTap: busy ? null : attach,
+                    child: Container(
+                      width: 36,
+                      height: 36,
+                      decoration: BoxDecoration(
+                        color: ios.fill,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Center(
+                        child: AiIcon(AiIcons.plus, size: 21, color: ink),
                       ),
                     ),
-                  if (endpoint != null)
-                    effortChip()
-                  else
+                  ),
+                  const SizedBox(width: 6),
+                  if (endpoint != null) effortChip(),
+                  const Spacer(),
+                  if (endpoint == null)
                     IconButton(
                       tooltip: '粘贴',
                       onPressed: () async {
@@ -1001,10 +1356,7 @@ class _AssistantState extends State<AssistantPage> {
                 children: [
                   Icon(Icons.shield_outlined, size: 15, color: green),
                   SizedBox(width: 4),
-                  Text(
-                    '没有时间冲突',
-                    style: TextStyle(fontSize: 13, color: green),
-                  ),
+                  Text('没有时间冲突', style: TextStyle(fontSize: 13, color: green)),
                 ],
               ),
             ),
@@ -1059,12 +1411,21 @@ class _AssistantState extends State<AssistantPage> {
     );
   }
 
-  /// 「✓ 已完成 · 2 次查询」，点开看查询记录和思考过程。
+  /// 「✓ 已完成 · 2 次查询 · 引用了 3 条记忆」，点开看本轮所用技能、查询记录、引用记忆和思考过程。
   Widget process(Data m) {
     final ios = IosColors.of(context);
     final List tools = m['tools'] ?? const [];
     final String? thought = m['reasoning'];
-    if (tools.isEmpty && thought == null) return const SizedBox.shrink();
+    final skill = aiBuiltinEnabled
+        ? AiSkill.byName(m['skill'] as String?)
+        : null;
+    final List memories = aiBuiltinEnabled
+        ? (m['memories'] ?? const [])
+        : const [];
+    final showSkill = skill != null && skill != AiSkill.free;
+    if (tools.isEmpty && thought == null && !showSkill && memories.isEmpty) {
+      return const SizedBox.shrink();
+    }
     final open = opened.contains(m);
     final style = TextStyle(fontSize: 13, color: ios.secondary);
     return Column(
@@ -1084,13 +1445,16 @@ class _AssistantState extends State<AssistantPage> {
                   color: ios.secondary,
                 ),
                 const SizedBox(width: 5),
-                Text(
-                  [
-                    '已完成',
-                    if (tools.isNotEmpty) '${tools.length} 次查询',
-                    if (thought != null) '思考过',
-                  ].join(' · '),
-                  style: style,
+                Flexible(
+                  child: Text(
+                    [
+                      '已完成',
+                      if (tools.isNotEmpty) '${tools.length} 次查询',
+                      if (memories.isNotEmpty) '引用了 ${memories.length} 条记忆',
+                      if (thought != null) '思考过',
+                    ].join(' · '),
+                    style: style,
+                  ),
                 ),
                 Icon(
                   open
@@ -1113,7 +1477,14 @@ class _AssistantState extends State<AssistantPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (skill != null) Text('技能 · ${skill.title}', style: style),
                 for (final t in tools) Text('$t', style: style),
+                for (final mem in memories)
+                  if (mem is Map)
+                    Text(
+                      '记忆 · [${mem['category'] ?? ''}] ${mem['text'] ?? ''}',
+                      style: style,
+                    ),
                 if (thought != null) SelectableText(thought, style: style),
               ],
             ),
@@ -1150,7 +1521,27 @@ class _AssistantState extends State<AssistantPage> {
           )
         else ...[
           process(m),
-          Answer(withoutPayload(text)),
+          Answer(
+            aiBuiltinEnabled
+                ? withoutMemoryPayload(withoutPayload(text))
+                : withoutPayload(text),
+            cardBuilder: aiBuiltinEnabled
+                ? (body, fallback) => GugaCardRenderer(
+                    raw: body,
+                    term: term,
+                    state: cardState!,
+                    actions: _cardActions(),
+                    fallback: fallback,
+                  )
+                : null,
+          ),
+          if (aiBuiltinEnabled)
+            for (final n in savedMemories[m] ?? const <SavedMemoryNotice>[])
+              MemorySavedCard(
+                notice: n,
+                onEdit: () => editSavedMemory(n),
+                onUndo: () => undoSavedMemory(n),
+              ),
           if (pending.containsKey(m))
             proposal(m)
           else if (m['status'] case final String status)
@@ -1227,30 +1618,62 @@ class _AssistantState extends State<AssistantPage> {
     );
   }
 
+  /// 生成中的消息。还没有正文时只显示一行扫光状态字（正在准备 / 思考 / 查询课表），
+  /// 下面列出已经做完的查询；正文开始流出后换成小号「正在回复」加正文。
   Widget streaming() => ValueListenableBuilder(
     valueListenable: live,
-    builder: (_, s, _) => Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Row(
-            children: [
-              const CupertinoActivityIndicator(radius: 7),
-              const SizedBox(width: 7),
-              Text(
-                s.startsWith('✓') ? '正在查询课表…' : '正在回复…',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: IosColors.of(context).secondary,
+    builder: (_, s, _) {
+      final ios = IosColors.of(context);
+      final lines = s.split('\n');
+      final trace = [
+        for (final l in lines)
+          if (l.startsWith('✓')) l,
+      ];
+      final body = [
+        for (final l in lines)
+          if (!l.startsWith('✓')) l,
+      ].join('\n').trim();
+      const waits = {'正在准备…': '正在准备', '思考中…': '正在思考', '正在压缩上下文…': '正在压缩上下文'};
+      final waiting = body.isEmpty || waits.containsKey(body);
+      return AnimatedSwitcher(
+        duration: const Duration(milliseconds: 220),
+        switchInCurve: Curves.easeOutCubic,
+        layoutBuilder: (cur, prev) =>
+            Stack(alignment: Alignment.topLeft, children: [...prev, ?cur]),
+        child: waiting
+            ? Padding(
+                key: const ValueKey('wait'),
+                padding: const EdgeInsets.symmetric(vertical: 10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AiShimmerLabel(
+                      waits[body] ?? (trace.isEmpty ? '正在准备' : '正在查询课表'),
+                    ),
+                    for (final t in trace)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 22, top: 6),
+                        child: Text(
+                          t.replaceFirst('✓', '').trim(),
+                          style: TextStyle(fontSize: 13, color: ios.secondary),
+                        ),
+                      ),
+                  ],
                 ),
+              )
+            : Column(
+                key: const ValueKey('answer'),
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 6),
+                    child: AiShimmerLabel('正在回复', size: 13),
+                  ),
+                  Answer(s, streaming: true),
+                ],
               ),
-            ],
-          ),
-        ),
-        Answer(s, streaming: true),
-      ],
-    ),
+      );
+    },
   );
 
   // ───────────────────────── 空态 ─────────────────────────
@@ -1287,11 +1710,34 @@ class _AssistantState extends State<AssistantPage> {
     return '$hello，${n > 0 ? '今天还有 $n 节课' : '今天没课了'}';
   }
 
-  String examLine() {
+  /// 今天还没上完的下一节课：「14:50 大学英语听说」。
+  String? nextClass() {
+    final day = calendarDate(schoolToday());
+    final date = DateTime.parse(day);
+    final week = teachingWeekOf(term, date);
+    if (week == null) return null;
+    final now = DateTime.now().toUtc().add(const Duration(hours: 8));
+    final clock =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final periods = term.periodsOn(date);
+    (String, String)? best;
+    for (final c in term.blocks) {
+      if (c.weekday != date.weekday || !c.isActiveInWeek(week)) continue;
+      final start =
+          term.customClock(c)?.$1 ??
+          periods.starts.elementAtOrNull(c.startSection - 1);
+      if (start == null || start.compareTo(clock) <= 0) continue;
+      if (best == null || start.compareTo(best.$1) < 0) best = (start, c.name);
+    }
+    return best == null ? null : '${best.$1} ${best.$2}';
+  }
+
+  /// 最近一场考试；没有待考就不显示，免得和标题重复说课表名。
+  String? examLine() {
     final today = calendarDate(schoolToday());
     final next = term.exams.where((e) => e.date.compareTo(today) >= 0).toList()
       ..sort((a, b) => a.date.compareTo(b.date));
-    if (next.isEmpty) return '${term.name} · 暂无待考';
+    if (next.isEmpty) return null;
     final e = next.first;
     final days = DateTime.parse(
       e.date,
@@ -1307,15 +1753,17 @@ class _AssistantState extends State<AssistantPage> {
 
   Widget welcome(EdgeInsets pad) {
     final ios = IosColors.of(context);
+    final next = nextClass();
+    final exam = next == null ? examLine() : null;
     final suggestions = external
         ? [
-            (Icons.copy_rounded, '复制课表提示词', copyPrompt),
-            if (aiBuiltinEnabled) (Icons.tune_rounded, '设置 AI 接口', settings),
-            (Icons.content_paste_go_rounded, '粘贴外部 AI 的回复', beginTyping),
+            (AiIcons.edit, '复制课表提示词', copyPrompt),
+            if (aiBuiltinEnabled) (AiIcons.server, '设置 AI 接口', settings),
+            (AiIcons.import, '粘贴外部 AI 的回复', beginTyping),
           ]
         : [
             (
-              Icons.document_scanner_outlined,
+              AiIcons.image,
               '识别课表截图或通知',
               () {
                 input.text = '请识别图片中的课程和考试，整理为待确认的变动。';
@@ -1323,7 +1771,7 @@ class _AssistantState extends State<AssistantPage> {
               },
             ),
             (
-              Icons.schedule_rounded,
+              AiIcons.clock,
               '找出下周的空闲时间',
               () {
                 input.text = '下周有哪些至少连续两小时的空闲时间？';
@@ -1331,7 +1779,15 @@ class _AssistantState extends State<AssistantPage> {
               },
             ),
             (
-              Icons.menu_book_outlined,
+              AiIcons.swap,
+              '按通知调整课程',
+              () {
+                input.text = '我收到一条调课通知：';
+                beginTyping();
+              },
+            ),
+            (
+              AiIcons.book,
               '按考试安排复习计划',
               () {
                 input.text = '查询未来两周的考试和空闲时间，生成一份可交互的 HTML 复习计划。';
@@ -1351,58 +1807,86 @@ class _AssistantState extends State<AssistantPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Spacer(flex: 3),
-                Text(
-                  greeting(),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 25,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -.5,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: ios.fill,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Text(
-                      examLine(),
-                      style: TextStyle(fontSize: 13, color: ios.secondary),
+                AiRise(
+                  key: ValueKey('greet-${session.id}'),
+                  child: Text(
+                    greeting(),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -.2,
                     ),
                   ),
                 ),
-                const Spacer(flex: 4),
-                for (final (icon, label, onTap) in suggestions)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: busy ? null : onTap,
-                    child: Padding(
+                if (next != null || exam != null) ...[
+                  const SizedBox(height: 12),
+                  Center(
+                    child: Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 11,
+                        horizontal: 13,
+                        vertical: 5,
                       ),
-                      child: Row(
-                        children: [
-                          Icon(icon, size: 21, color: ios.secondary),
-                          const SizedBox(width: 12),
-                          Text(label, style: const TextStyle(fontSize: 15.5)),
-                        ],
+                      decoration: BoxDecoration(
+                        color: ios.fill,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text.rich(
+                        TextSpan(
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: ios.secondary,
+                          ),
+                          children: [
+                            TextSpan(text: next != null ? '下一节  ' : ''),
+                            TextSpan(
+                              text: next ?? exam,
+                              style: TextStyle(
+                                color: ink,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                const SizedBox(height: 6),
-                Text(
-                  external
-                      ? '把提示词和截图交给外部 AI，再把回复粘贴到下方预览。'
-                      : '对话、附件和查询结果将发送到 ${Uri.parse(endpoint!.url).host}',
-                  style: TextStyle(color: ios.secondary, fontSize: 12),
-                ),
+                ],
+                const Spacer(flex: 4),
+                for (final (i, (icon, label, onTap)) in suggestions.indexed)
+                  AiRise(
+                    key: ValueKey('sug-${session.id}-$i'),
+                    delay: Duration(milliseconds: 60 + 40 * i),
+                    child: AiPressable(
+                      scale: .985,
+                      onTap: busy ? null : onTap,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          children: [
+                            AiIcon(
+                              icon,
+                              size: 21,
+                              color: ink.withValues(alpha: .8),
+                            ),
+                            const SizedBox(width: 15),
+                            Text(label, style: const TextStyle(fontSize: 16)),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                // 外部 AI 的用法已写在建议里，不再多一行说明；内置接口要说清数据发往哪里。
+                if (!external) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    '对话、附件和查询结果将发送到 ${Uri.parse(endpoint!.url).host}',
+                    style: TextStyle(color: ios.secondary, fontSize: 12),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1414,7 +1898,15 @@ class _AssistantState extends State<AssistantPage> {
   // ───────────────────────── 页面 ─────────────────────────
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => docked
+      ? page(context)
+      : AiBackdrop(
+          push: ownPush,
+          sink: ownSink,
+          child: Builder(builder: page),
+        );
+
+  Widget page(BuildContext context) {
     final ios = IosColors.of(context);
     final media = MediaQuery.of(context);
     final top = media.padding.top;
@@ -1429,7 +1921,12 @@ class _AssistantState extends State<AssistantPage> {
     final base = docked ? widget.bottomInset : media.padding.bottom;
     final lift = (withComposer && keyboard > 0 ? keyboard : base) + 8;
     final listBottom = lift + (withComposer ? 120 : 52);
-    final showPet = docked && pet != 'off' && !effortOpen && widget.active;
+    final showPet =
+        docked &&
+        pet != 'off' &&
+        !effortOpen &&
+        widget.active &&
+        (widget.fieldShown || typing);
     final empty = session.messages.isEmpty && http == null;
     final pad = EdgeInsets.fromLTRB(18, top + 64, 18, listBottom);
     return PopScope(
@@ -1483,7 +1980,7 @@ class _AssistantState extends State<AssistantPage> {
               child: Row(
                 children: [
                   glassButton(
-                    Icons.menu_rounded,
+                    AiIcons.menu,
                     '对话列表',
                     busy ? null : sidebar,
                     key: const ValueKey('guga-ai-sidebar'),
@@ -1491,30 +1988,40 @@ class _AssistantState extends State<AssistantPage> {
                   Expanded(child: Center(child: titlePill())),
                   SizedBox(
                     height: 44,
-                    child: GlassSurface(
+                    child: AiGlass(
                       radius: 22,
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: Row(
-                          children: [
-                            IconButton(
-                              tooltip: '新对话',
-                              onPressed: busy
-                                  ? null
-                                  : () => switchSession(ChatSession(termId)),
-                              icon: Icon(
-                                Icons.edit_square,
-                                size: 20,
-                                color: ink,
+                      // 成对按钮按下只压暗，不缩放。
+                      child: Row(
+                        children: [
+                          AiPressable(
+                            scale: 1,
+                            radius: 22,
+                            tooltip: '新对话',
+                            onTap: busy
+                                ? null
+                                : () => switchSession(ChatSession(termId)),
+                            child: SizedBox(
+                              width: 46,
+                              height: 44,
+                              child: Center(
+                                child: AiIcon(AiIcons.edit, color: ink),
                               ),
                             ),
-                            IconButton(
-                              tooltip: '更多',
-                              onPressed: busy ? null : more,
-                              icon: Icon(Icons.more_horiz_rounded, color: ink),
+                          ),
+                          AiPressable(
+                            scale: 1,
+                            radius: 22,
+                            tooltip: '更多',
+                            onTap: busy ? null : more,
+                            child: SizedBox(
+                              width: 46,
+                              height: 44,
+                              child: Center(
+                                child: AiIcon(AiIcons.more, color: ink),
+                              ),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -1526,6 +2033,11 @@ class _AssistantState extends State<AssistantPage> {
                 child: Listener(
                   behavior: HitTestBehavior.opaque,
                   onPointerDown: (_) => closeEffort(),
+                  // 设计稿 2：背景整体轻微模糊，滑杆卡片浮在上面。
+                  child: BackdropFilter(
+                    filter: ui.ImageFilter.blur(sigmaX: 4, sigmaY: 4),
+                    child: ColoredBox(color: paper.withValues(alpha: .35)),
+                  ),
                 ),
               ),
             Positioned(
@@ -1543,7 +2055,7 @@ class _AssistantState extends State<AssistantPage> {
                     Center(
                       child: Padding(
                         padding: const EdgeInsets.only(bottom: 6),
-                        child: GlassSurface(
+                        child: AiGlass(
                           radius: 16,
                           child: Material(
                             type: MaterialType.transparency,
@@ -1567,17 +2079,20 @@ class _AssistantState extends State<AssistantPage> {
                         ),
                       ),
                     ),
-                  if (showPet)
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: 54),
+                  // 收起时缩回输入框后面再移除，出现时从同一处弹出来。
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: Padding(
+                      padding: const EdgeInsets.only(right: 54),
+                      child: PetPresence(
+                        visible: showPet,
                         child: Transform.translate(
                           offset: const Offset(0, 12),
                           child: GugaPet(mood: mood, size: 52, onHide: hidePet),
                         ),
                       ),
                     ),
+                  ),
                   if (effortOpen && endpoint != null)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),
@@ -1589,9 +2104,10 @@ class _AssistantState extends State<AssistantPage> {
                             await profiles.persist();
                             if (mounted) await loadSettings();
                           },
+                          // 点卡片顶部的模型名直接选模型。
                           onConfig: () {
                             closeEffort();
-                            configSheet();
+                            chooseModel();
                           },
                         ),
                       ),
@@ -1609,18 +2125,23 @@ class _AssistantState extends State<AssistantPage> {
   Widget titlePill() {
     final ios = IosColors.of(context);
     return GestureDetector(
-      onTap: session.messages.isEmpty || busy ? null : rename,
-      child: GlassSurface(
+      onTap: session.messages.isEmpty || busy || incognito ? null : rename,
+      child: AiGlass(
         radius: 22,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+          padding: EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: bare && !incognito ? 11 : 5,
+          ),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 190),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  session.title.isEmpty ? '咕嘎 AI' : session.title,
+                  incognito
+                      ? '临时对话'
+                      : (session.title.isEmpty ? '咕嘎 AI' : session.title),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -1628,30 +2149,38 @@ class _AssistantState extends State<AssistantPage> {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: external
-                            ? ios.secondary
-                            : const Color(0xff34c759),
+                // 空态只留「咕嘎 AI」；进入临时对话或有消息后显示副标题。
+                if (!bare || incognito)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: incognito
+                              ? const Color(0xffff9f0a)
+                              : external
+                              ? ios.secondary
+                              : const Color(0xff34c759),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        external ? '外部 AI · ${term.name}' : term.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11, color: ios.secondary),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          incognito
+                              ? '不存记录 · ${term.name}'
+                              : external
+                              ? '外部 AI · ${term.name}'
+                              : term.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11, color: ios.secondary),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
               ],
             ),
           ),

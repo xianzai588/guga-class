@@ -1,0 +1,656 @@
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+/// 咕嘎 AI 页浮起的按钮和卡片（质感 v2，学 ChatGPT）：近乎纯白、0.5px 黑 7% 细描边、
+/// 两层极淡的影子；内容滚到底下时仍有一层毛玻璃。只给 AI 页用，底栏和其他页面不变。
+class AiGlass extends StatelessWidget {
+  const AiGlass({
+    super.key,
+    required this.radius,
+    required this.child,
+    this.menu = false,
+    this.raised = false,
+  });
+  final double radius;
+  final Widget child;
+
+  /// 弹出菜单：通透的毛玻璃，背后的页面透出来。
+  final bool menu;
+
+  /// 输入框：描边稍深、影子稍大。
+  final bool raised;
+
+  static ui.ImageFilter filter(double blur, double saturation) {
+    final s = saturation, r = .2126 * (1 - s), g = .7152 * (1 - s);
+    final b = .0722 * (1 - s);
+    return ui.ImageFilter.compose(
+      outer: ColorFilter.matrix([
+        r + s, g, b, 0, 0, //
+        r, g + s, b, 0, 0, //
+        r, g, b + s, 0, 0, //
+        0, 0, 0, 1, 0,
+      ]),
+      inner: ui.ImageFilter.blur(
+        sigmaX: blur / 2,
+        sigmaY: blur / 2,
+        tileMode: TileMode.clamp,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final r = BorderRadius.circular(radius);
+    final shadows = menu
+        ? [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: dark ? .4 : .06),
+              blurRadius: 32,
+              offset: const Offset(0, 8),
+            ),
+          ]
+        : [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: dark ? .3 : .04),
+              blurRadius: 2,
+              offset: const Offset(0, 1),
+            ),
+            BoxShadow(
+              color: Colors.black.withValues(
+                alpha: dark ? .35 : (raised ? .05 : .035),
+              ),
+              blurRadius: raised ? 20 : 10,
+              offset: Offset(0, raised ? 6 : 2),
+            ),
+          ];
+    return DecoratedBox(
+      decoration: BoxDecoration(borderRadius: r, boxShadow: shadows),
+      position: DecorationPosition.background,
+      child: ClipRRect(
+        borderRadius: r,
+        child: BackdropFilter(
+          filter: menu ? filter(40, 1.8) : filter(18, 1.6),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              borderRadius: r,
+              color: menu
+                  ? (dark ? const Color(0xA62C2F36) : const Color(0xB8FFFFFF))
+                  : (dark ? const Color(0xF02C2F36) : const Color(0xF5FFFFFF)),
+              border: Border.all(
+                width: .5,
+                color: menu
+                    ? (dark ? const Color(0x1FFFFFFF) : const Color(0x0F000000))
+                    : dark
+                    ? const Color(0x14FFFFFF)
+                    : Color.fromRGBO(0, 0, 0, raised ? .09 : .07),
+              ),
+            ),
+            child: child,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 按下缩一下、松手弹簧回弹（替代 Material 水波纹），每次点按轻触感。
+/// [scale] 为 1 时只压暗 5%，用在成对按钮里。
+class AiPressable extends StatefulWidget {
+  const AiPressable({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.onLongPress,
+    this.scale = .92,
+    this.tooltip,
+    this.radius = 999,
+  });
+  final Widget child;
+  final VoidCallback? onTap, onLongPress;
+  final double scale;
+  final String? tooltip;
+  final double radius;
+
+  @override
+  State<AiPressable> createState() => _AiPressableState();
+}
+
+class _AiPressableState extends State<AiPressable>
+    with SingleTickerProviderStateMixin {
+  late final c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 100),
+    reverseDuration: const Duration(milliseconds: 320),
+  );
+
+  @override
+  void dispose() {
+    c.dispose();
+    super.dispose();
+  }
+
+  void down() => c.forward();
+  void up() => c.reverse();
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null || widget.onLongPress != null;
+    final still = MediaQuery.disableAnimationsOf(context);
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final shade = widget.scale >= 1 || still;
+    Widget body = AnimatedBuilder(
+      animation: c,
+      child: widget.child,
+      builder: (context, child) {
+        // 按下 ease-out，松手带一点过冲的弹簧（照稿子 cubic-bezier(.3,1.5,.5,1)）。
+        final t = c.status == AnimationStatus.reverse
+            ? const Cubic(.3, 1.5, .5, 1).transform(c.value)
+            : Curves.easeOut.transform(c.value);
+        if (shade) {
+          return DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(widget.radius),
+              color: (dark ? Colors.white : Colors.black).withValues(
+                alpha: .05 * c.value,
+              ),
+            ),
+            child: child,
+          );
+        }
+        return Transform.scale(scale: 1 - (1 - widget.scale) * t, child: child);
+      },
+    );
+    body = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: enabled ? (_) => down() : null,
+      onTapUp: enabled ? (_) => up() : null,
+      onTapCancel: enabled ? up : null,
+      onTap: widget.onTap == null
+          ? null
+          : () {
+              HapticFeedback.lightImpact();
+              widget.onTap!();
+            },
+      onLongPress: widget.onLongPress == null
+          ? null
+          : () {
+              up();
+              HapticFeedback.mediumImpact();
+              widget.onLongPress!();
+            },
+      child: Opacity(opacity: enabled ? 1 : .45, child: body),
+    );
+    final tip = widget.tooltip;
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: tip,
+      child: tip == null
+          ? body
+          : Tooltip(message: tip, excludeFromSemantics: true, child: body),
+    );
+  }
+}
+
+/// 线框图标（质感 v2）：24 网格、线宽约 1.7、圆头圆角，路径照设计稿的 SVG。
+enum AiIcons {
+  menu(['M4 8h16M4 16h10']),
+  edit([
+    'M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6',
+    'M17.5 3.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z',
+  ]),
+  more([], dots: true),
+  image([
+    'M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3z',
+    'M11 9a2 2 0 1 1-4 0a2 2 0 1 1 4 0z',
+    'm21 15-5-5L5 21',
+  ]),
+  clock(['M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z', 'M12 7v5l3 2']),
+  swap(['M7 4 3 8l4 4M3 8h14M17 20l4-4-4-4M21 16H7']),
+  book([
+    'M2 5h6a4 4 0 0 1 4 4v11a3 3 0 0 0-3-3H2z',
+    'M22 5h-6a4 4 0 0 0-4 4v11a3 3 0 0 1 3-3h7z',
+  ]),
+  chat(['M21 11.5a8.5 8.5 0 0 1 -12.7 7.4L3 20l1.2 -4.8A8.5 8.5 0 1 1 21 11.5z']),
+  calendar([
+    'M6 5h12a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1 -2.5 2.5H6a2.5 2.5 0 0 1 -2.5 -2.5v-10A2.5 2.5 0 0 1 6 5z',
+    'M8 3v4M16 3v4M3.5 10h17',
+  ]),
+  exam([
+    'M9 5H7a2 2 0 0 0 -2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2 -2V7a2 2 0 0 0 -2 -2h-2',
+    'M10 3h4a1 1 0 0 1 1 1v2a1 1 0 0 1 -1 1h-4a1 1 0 0 1 -1 -1V4a1 1 0 0 1 1 -1z',
+    'M9 12h6M9 16h4',
+  ]),
+  chart(['M5 19V12M12 19V5M19 19V9M3 19h18']),
+  plus(['M12 5v14M5 12h14']),
+  up(['M12 19V5M6 11l6-6 6 6']),
+  search(['M18 11a7 7 0 1 1-14 0a7 7 0 1 1 14 0z', 'm20 20-4-4']),
+  server([
+    'M5 4h14a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z',
+    'M5 13h14a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2z',
+  ]),
+  import([
+    'M9 4h6v3H9z',
+    'M15 5h2a2 2 0 0 1 2 2v3M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h5',
+    'M15 17h7M19 14l3 3-3 3',
+  ]),
+  gear([
+    'M15 12a3 3 0 1 1-6 0a3 3 0 1 1 6 0z',
+    'M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-2.8 1.2V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-2.9-1.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1A1.7 1.7 0 0 0 3.2 14H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.2-2.9l-.1-.1A2 2 0 1 1 7 4.2l.1.1A1.7 1.7 0 0 0 10 3.1V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 2.9 1.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0 1.2 2.9H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
+  ]),
+  brain([
+    'M12 5a3 3 0 0 0 -5.6 -1.5A3 3 0 0 0 4 8a3 3 0 0 0 0 6a3 3 0 0 0 3 4a3 3 0 0 0 5 1z',
+    'M12 5a3 3 0 0 1 5.6 -1.5A3 3 0 0 1 20 8a3 3 0 0 1 0 6a3 3 0 0 1 -3 4a3 3 0 0 1 -5 1z',
+  ]),
+  stop([], square: true);
+
+  const AiIcons(this.paths, {this.dots = false, this.square = false});
+  final List<String> paths;
+  final bool dots, square;
+}
+
+class AiIcon extends StatelessWidget {
+  const AiIcon(this.icon, {super.key, this.size = 22, this.color, this.width});
+  final AiIcons icon;
+  final double size;
+  final Color? color;
+
+  /// 线宽（24 网格里的单位），默认 1.7。
+  final double? width;
+
+  @override
+  Widget build(BuildContext context) => SizedBox.square(
+    dimension: size,
+    child: CustomPaint(
+      painter: _AiIconPainter(
+        icon,
+        color ?? IconTheme.of(context).color ?? Colors.black,
+        width ?? 1.7,
+      ),
+    ),
+  );
+}
+
+class _AiIconPainter extends CustomPainter {
+  _AiIconPainter(this.icon, this.color, this.width);
+  final AiIcons icon;
+  final Color color;
+  final double width;
+  static final _cache = <String, Path>{};
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.scale(size.width / 24);
+    final fill = Paint()..color = color;
+    if (icon.dots) {
+      for (final x in [5.0, 12.0, 19.0]) {
+        canvas.drawCircle(Offset(x, 12), 1.25, fill);
+      }
+      return;
+    }
+    if (icon.square) {
+      canvas.drawRRect(
+        RRect.fromLTRBR(7, 7, 17, 17, const Radius.circular(2)),
+        fill,
+      );
+      return;
+    }
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = width
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    for (final d in icon.paths) {
+      canvas.drawPath(_cache.putIfAbsent(d, () => svgPath(d)), stroke);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_AiIconPainter old) =>
+      old.icon != icon || old.color != color || old.width != width;
+}
+
+/// 够画图标用的 SVG path 解析：M L H V C S Q A Z（大小写都支持）。
+Path svgPath(String d) {
+  final path = Path();
+  final tokens = RegExp(
+    r'[MmLlHhVvCcSsQqAaZz]|-?(?:\d+\.?\d*|\.\d+)',
+  ).allMatches(d).map((m) => m.group(0)!).toList();
+  var i = 0, cmd = 'M';
+  var x = 0.0, y = 0.0, sx = 0.0, sy = 0.0, cx = 0.0, cy = 0.0;
+  bool isCmd(String t) => RegExp(r'^[A-Za-z]$').hasMatch(t);
+  double n() => double.parse(tokens[i++]);
+  while (i < tokens.length) {
+    if (isCmd(tokens[i])) cmd = tokens[i++];
+    final rel = cmd == cmd.toLowerCase();
+    final ox = rel ? x : 0.0, oy = rel ? y : 0.0;
+    switch (cmd.toUpperCase()) {
+      case 'M':
+        x = ox + n();
+        y = oy + n();
+        path.moveTo(x, y);
+        sx = x;
+        sy = y;
+        cmd = rel ? 'l' : 'L';
+      case 'L':
+        x = ox + n();
+        y = oy + n();
+        path.lineTo(x, y);
+      case 'H':
+        x = ox + n();
+        path.lineTo(x, y);
+      case 'V':
+        y = oy + n();
+        path.lineTo(x, y);
+      case 'C':
+        final x1 = ox + n(), y1 = oy + n();
+        cx = ox + n();
+        cy = oy + n();
+        x = ox + n();
+        y = oy + n();
+        path.cubicTo(x1, y1, cx, cy, x, y);
+      case 'S':
+        final x1 = 2 * x - cx, y1 = 2 * y - cy;
+        cx = ox + n();
+        cy = oy + n();
+        x = ox + n();
+        y = oy + n();
+        path.cubicTo(x1, y1, cx, cy, x, y);
+      case 'Q':
+        final x1 = ox + n(), y1 = oy + n();
+        x = ox + n();
+        y = oy + n();
+        path.quadraticBezierTo(x1, y1, x, y);
+      case 'A':
+        final rx = n(), ry = n(), rot = n(), large = n() != 0;
+        final sweep = n() != 0;
+        x = ox + n();
+        y = oy + n();
+        path.arcToPoint(
+          Offset(x, y),
+          radius: Radius.elliptical(rx, ry),
+          rotation: rot,
+          largeArc: large,
+          clockwise: sweep,
+        );
+      case 'Z':
+        path.close();
+        x = sx;
+        y = sy;
+    }
+    if (cmd.toUpperCase() != 'C' && cmd.toUpperCase() != 'S') {
+      cx = x;
+      cy = y;
+    }
+  }
+  return path;
+}
+
+/// 新对话入场：上浮 8 并淡入，按 [delay] 依次出现（每条间隔 40ms）。
+/// 系统开了「减少动态效果」时只淡入。
+class AiRise extends StatefulWidget {
+  const AiRise({super.key, required this.child, this.delay = Duration.zero});
+  final Widget child;
+  final Duration delay;
+
+  @override
+  State<AiRise> createState() => _AiRiseState();
+}
+
+class _AiRiseState extends State<AiRise> with SingleTickerProviderStateMixin {
+  late final c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 420),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    Future.delayed(widget.delay, () {
+      if (mounted) c.forward();
+    });
+  }
+
+  @override
+  void dispose() {
+    c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final still = MediaQuery.disableAnimationsOf(context);
+    return AnimatedBuilder(
+      animation: c,
+      child: widget.child,
+      builder: (context, child) {
+        final t = const Cubic(.2, .8, .2, 1).transform(c.value);
+        return Opacity(
+          opacity: t,
+          child: Transform.translate(
+            offset: Offset(0, still ? 0 : 8 * (1 - t)),
+            child: child,
+          ),
+        );
+      },
+    );
+  }
+}
+
+class AiMenuEntry<T> {
+  const AiMenuEntry(
+    this.value,
+    this.label,
+    this.icon, {
+    this.trailing,
+    this.red = false,
+  });
+  final T value;
+  final String label;
+  final IconData icon;
+  final String? trailing;
+  final bool red;
+}
+
+/// 右上角「···」菜单（设计稿 7）：顶部写对话名，细线分组，删除标红放最后；
+/// 背后的页面轻微模糊、变淡。`null` 表示分隔线。
+Future<T?> showAiMenu<T>(
+  BuildContext context, {
+  required List<AiMenuEntry<T>?> entries,
+  String? title,
+  required double top,
+  double right = 12,
+}) => showGeneralDialog<T>(
+  context: context,
+  barrierDismissible: true,
+  barrierLabel: '关闭菜单',
+  barrierColor: Colors.transparent,
+  transitionDuration: const Duration(milliseconds: 220),
+  transitionBuilder: (ctx, a, _, child) {
+    final t = CurvedAnimation(parent: a, curve: Curves.easeOutCubic);
+    return FadeTransition(opacity: t, child: child);
+  },
+  pageBuilder: (ctx, a, _) {
+    final dark = Theme.of(ctx).brightness == Brightness.dark;
+    final ink = Theme.of(ctx).colorScheme.onSurface;
+    final sub = dark ? const Color(0xff8e8e93) : const Color(0xff8a8a8e);
+    final sep = dark ? const Color(0x80545458) : const Color(0x213c3c43);
+    final t = CurvedAnimation(parent: a, curve: Curves.easeOutBack);
+    return Stack(
+      children: [
+        // 学 ChatGPT：背后不压暗也不糊白，只有菜单本身是通透的毛玻璃。
+        Positioned.fill(
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => Navigator.pop(ctx),
+          ),
+        ),
+        Positioned(
+          top: top,
+          right: right,
+          width: 270,
+          child: ScaleTransition(
+            scale: Tween(begin: .9, end: 1.0).animate(t),
+            alignment: Alignment.topRight,
+            child: AiGlass(
+              radius: 28,
+              menu: true,
+              child: Material(
+                type: MaterialType.transparency,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (title != null)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(22, 4, 22, 6),
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 13, color: sub),
+                          ),
+                        ),
+                      for (final e in entries)
+                        if (e == null)
+                          Container(
+                            height: .5,
+                            margin: const EdgeInsets.symmetric(
+                              horizontal: 22,
+                              vertical: 6,
+                            ),
+                            color: sep,
+                          )
+                        else
+                          AiPressable(
+                            scale: 1,
+                            radius: 0,
+                            onTap: () => Navigator.pop(ctx, e.value),
+                            child: Padding(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 22,
+                                vertical: 10,
+                              ),
+                              child: Row(
+                                children: [
+                                  Icon(
+                                    e.icon,
+                                    size: 21,
+                                    color: e.red
+                                        ? const Color(0xffff3b30)
+                                        : ink,
+                                  ),
+                                  const SizedBox(width: 14),
+                                  Expanded(
+                                    child: Text(
+                                      e.label,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 16,
+                                        color: e.red
+                                            ? const Color(0xffff3b30)
+                                            : ink,
+                                      ),
+                                    ),
+                                  ),
+                                  if (e.trailing != null)
+                                    Text(
+                                      e.trailing!,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        color: sub,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  },
+);
+
+/// 等待回复时的状态字：一道高光从左扫到右（学 ChatGPT 的「思考中」），前面一颗呼吸的小圆点。
+class AiShimmerLabel extends StatefulWidget {
+  const AiShimmerLabel(this.text, {super.key, this.size = 15});
+  final String text;
+  final double size;
+
+  @override
+  State<AiShimmerLabel> createState() => _AiShimmerLabelState();
+}
+
+class _AiShimmerLabelState extends State<AiShimmerLabel>
+    with SingleTickerProviderStateMixin {
+  late final c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1600),
+  )..repeat();
+
+  @override
+  void dispose() {
+    c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ink = Theme.of(context).colorScheme.onSurface;
+    final dim = ink.withValues(alpha: .35);
+    return AnimatedBuilder(
+      animation: c,
+      builder: (context, _) {
+        final t = c.value;
+        // 小圆点：前半程放大变实，后半程缩回。
+        final pulse = .5 - (t - .5).abs();
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 8 + pulse * 4,
+              height: 8 + pulse * 4,
+              margin: EdgeInsets.all(2 - pulse * 2),
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: ink.withValues(alpha: .55 + pulse * .8),
+              ),
+            ),
+            const SizedBox(width: 10),
+            ShaderMask(
+              blendMode: BlendMode.srcIn,
+              shaderCallback: (r) => LinearGradient(
+                begin: Alignment(-1 + t * 4 - 1.5, 0),
+                end: Alignment(t * 4 - 1.5, 0),
+                colors: [dim, ink, dim],
+                stops: const [0, .5, 1],
+              ).createShader(r),
+              child: Text(
+                widget.text,
+                style: TextStyle(
+                  fontSize: widget.size,
+                  fontWeight: FontWeight.w500,
+                  letterSpacing: .2,
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}

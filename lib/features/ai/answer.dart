@@ -230,11 +230,17 @@ class _HtmlSheetState extends State<_HtmlSheet> {
   }
 }
 
-/// 一条回复：Markdown 正文、浅色代码卡、HTML 交付卡。
+/// 一条回复：Markdown 正文、浅色代码卡、原生卡片、HTML 交付卡。
 class Answer extends StatelessWidget {
-  const Answer(this.text, {super.key, this.streaming = false});
+  const Answer(
+    this.text, {
+    super.key,
+    this.streaming = false,
+    this.cardBuilder,
+  });
   final bool streaming;
   final String text;
+  final Widget Function(String body, WidgetBuilder fallback)? cardBuilder;
 
   MarkdownStyleSheet sheet(BuildContext context) {
     final ios = IosColors.of(context);
@@ -316,6 +322,10 @@ class Answer extends StatelessWidget {
     }
 
     void code(String lang, String body) {
+      if (lang == 'guga-card' && cardBuilder != null) {
+        children.add(cardBuilder!(body, (_) => CodeCard(lang, body)));
+        return;
+      }
       children.add(
         lang == 'html'
             ? PageCard(body, streaming: streaming)
