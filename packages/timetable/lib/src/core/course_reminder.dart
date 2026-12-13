@@ -52,7 +52,7 @@ List<CourseReminderEntry> courseReminderEntries(
           course: course,
           time: reminderAt,
           classStart: classStart,
-          title: _titleFor(course),
+          title: _titleFor(course, classStart),
           body: _bodyFor(course),
           detailText: _detailTextFor(course, classStart),
           payload: 'course:${course.id}:${reminderAt.toIso8601String()}',
@@ -82,19 +82,23 @@ int _notificationId(CourseBlock course, int week) {
   return deterministicStringHash(raw);
 }
 
-String _titleFor(CourseBlock course) {
+/// 横幅第一眼要看到「几点、什么课、在哪」：「08:00 高等数学 · 教一-305」。
+String _titleFor(CourseBlock course, DateTime classStart) {
   final name = course.name.isEmpty ? '课程' : course.name;
-  return '即将上课 · $name';
+  final location = course.location?.trim();
+  return [
+    '${_hm(classStart)} $name',
+    if (location != null && location.isNotEmpty) location,
+  ].join(' · ');
 }
 
+/// 还剩几分钟交给通知头的系统倒计时，正文不写死分钟数，免得过一会儿就不准。
 String _bodyFor(CourseBlock course) {
-  final parts = <String>[];
   final teacher = course.teacher?.trim();
-  final location = course.location?.trim();
-  if (teacher != null && teacher.isNotEmpty) parts.add(teacher);
-  if (location != null && location.isNotEmpty) parts.add(location);
-  parts.add('第${course.startSection}-${course.endSection}节');
-  return parts.join(' · ');
+  return [
+    if (teacher != null && teacher.isNotEmpty) teacher,
+    '第${course.startSection}-${course.endSection}节',
+  ].join(' · ');
 }
 
 String _detailTextFor(CourseBlock course, DateTime classStart) {

@@ -117,6 +117,25 @@ object ScheduleSystem {
         // 旧版快照里每天是一行行文字，取不到对象就跳过，等 App 下次打开重写。
         return (0 until list.length()).mapNotNull { list.optJSONObject(it) }
     }
+    /** 未结束且距今 [withinDays] 天内的考试，返回 (考试对象, 剩余自然日数)。 */
+    fun upcomingExams(c: Context, now: Calendar, withinDays: Int = 45): List<Pair<JSONObject, Int>> {
+        val list = snapshot(c).optJSONArray("exams") ?: return emptyList()
+        val todayKey = dateKey(now)
+        val minute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+        val utc = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }
+        val todayUtc = runCatching { utc.parse(todayKey)!!.time }.getOrNull() ?: return emptyList()
+        val result = mutableListOf<Pair<JSONObject, Int>>()
+        for (i in 0 until list.length()) {
+            val exam = list.optJSONObject(i) ?: continue
+            val date = exam.optString("date")
+            val examUtc = runCatching { utc.parse(date)?.time }.getOrNull() ?: continue
+            val days = ((examUtc - todayUtc) / 86_400_000).toInt()
+            if (days < 0 || days > withinDays) continue
+            if (days == 0 && endMinute(exam) <= minute) continue
+            result.add(exam to days)
+        }
+        return result.sortedWith(compareBy<Pair<JSONObject, Int>>({ it.second }, { minuteOf(it.first.optString("start")) ?: 0 }))
+    }
     fun minuteOf(clock: String): Int? {
         val parts = clock.split(":")
         if (parts.size != 2) return null
@@ -130,7 +149,8 @@ object ScheduleSystem {
     fun notify(c: Context, index: Int) {
         val row = snapshot(c).optJSONArray("reminders")?.optJSONObject(index) ?: return
         if (kotlin.math.abs(row.getLong("time") - System.currentTimeMillis()) > 2*60*60*1000) return
-        post(c, index, row.getString("title"), row.getString("body"))
+        val color = runCatching { tint(Color.parseColor(row.optString("color"))) }.getOrNull()
+        post(c, index, row.getString("title"), row.getString("body"), row.optLong("start", 0L), color)
     }
     fun notifyTest(c: Context) {
         // 只认最近一次点的测试，过期的旧闹钟（比如改了系统时间）不弹。
@@ -138,26 +158,55 @@ object ScheduleSystem {
         post(c, TEST_ID, "测试提醒", "能看到这条横幅，上课前的提醒就能正常弹出")
     }
     private const val TEST_ID = 0x7E57
-    private fun post(c: Context, id: Int, title: String, body: String) {
+
+    /** 通知里的课程色：App 色板是 Material 的高饱和色，在通知和超级岛上发刺；换成最接近的 iOS 系统色（深色版），
+     *  各色明度一致。色板以外的自定义颜色原样用。 */
+    private val appleTints = mapOf(
+        0x448AFF to 0x0A84FF, 0xFF9800 to 0xFF9F0A, 0x9C27B0 to 0xBF5AF2, 0x00C853 to 0x30D158,
+        0xFF5252 to 0xFF453A, 0x26A69A to 0x40C8E0, 0x5C6BC0 to 0x5E5CE6, 0xE6A100 to 0xFFD60A,
+        0xEC407A to 0xFF375F, 0x29B6F6 to 0x64D2FF, 0x8D6E63 to 0xAC8E68, 0x7CB342 to 0x66D4CF,
+    )
+    fun tint(color: Int): Int = appleTints[color and 0xFFFFFF]?.let { it or 0xFF000000.toInt() } ?: color
+    /** 开发者模式「通知预览」：和真实提醒同一个构造，课程与时间由 [NotifyPreview] 编出来。 */
+    fun preview(c: Context, id: Int, title: String, body: String, start: Long, color: Int) =
+        post(c, id, title, body, start, color)
+    const val DISMISS = "app.guga.schedule.DISMISS_REMINDER"
+    private fun builder(c: Context) = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(c, CHANNEL)
+        else @Suppress("DEPRECATION") Notification.Builder(c)
+            .setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_ALL)
+
+    /** [start] 是上课时刻：通知头倒数到上课，到点自动消失，免得一天下来堆满过期提醒。 */
+    private fun post(c: Context, id: Int, title: String, body: String, start: Long = 0L, color: Int? = null) {
         val manager = c.getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) return
         channel(c)
-        val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(c, CHANNEL)
-        else @Suppress("DEPRECATION") Notification.Builder(c)
-            .setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_ALL)
-        manager.notify(id, builder.setSmallIcon(android.R.drawable.ic_popup_reminder)
+        val now = System.currentTimeMillis()
+        val counting = start > now
+        // 不用系统倒计时：HyperOS 横幅上只显示光秃秃的「09:25」，像个钟点。标题已经写了几点上课，
+        // 这里和 iOS 一样只显示发出时间。
+        fun Notification.Builder.timing() = apply {
+            setWhen(now).setShowWhen(true)
+            color?.let { setColor(it) }
+        }
+        val dismiss = PendingIntent.getBroadcast(c, id,
+            Intent(c, ReminderReceiver::class.java).setAction(DISMISS).putExtra("id", id),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        @Suppress("DEPRECATION")
+        val notification = builder(c).setSmallIcon(R.drawable.ic_stat_guga_paw)
             .setContentTitle(title).setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
             .setCategory(Notification.CATEGORY_REMINDER)
-            .setWhen(System.currentTimeMillis()).setShowWhen(true)
+            .timing()
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            // 锁屏只显示「咕嘎课程表」时，给一份不含课名的公开版本。
-            .setPublicVersion(
-                (if (Build.VERSION.SDK_INT >= 26) Notification.Builder(c, CHANNEL)
-                 else @Suppress("DEPRECATION") Notification.Builder(c))
-                    .setSmallIcon(android.R.drawable.ic_popup_reminder)
-                    .setContentTitle("快上课了").build())
-            .setContentIntent(open(c)).setAutoCancel(true).build())
+            // 锁屏只显示「咕嘎课程表」时，给一份不含课名的公开版本，倒计时照常走。
+            .setPublicVersion(builder(c).setSmallIcon(R.drawable.ic_stat_guga_paw)
+                .setContentTitle("快上课了").timing().build())
+            .addAction(Notification.Action.Builder(0, "打开课表", open(c)).build())
+            .addAction(Notification.Action.Builder(0, "知道了", dismiss).build())
+            .setContentIntent(open(c)).setAutoCancel(true)
+            .apply { if (counting && Build.VERSION.SDK_INT >= 26) setTimeoutAfter(start - now) }
+            .build()
+        manager.notify(id, notification)
     }
 }
 
@@ -170,6 +219,8 @@ class ReminderReceiver: BroadcastReceiver() {
                 NextClass.ensure(context)
             }
             ScheduleSystem.TEST -> ScheduleSystem.notifyTest(context)
+            ScheduleSystem.DISMISS -> context.getSystemService(NotificationManager::class.java)
+                .cancel(intent.getIntExtra("id", -1))
             NextClass.WATCHDOG -> NextClass.ensure(context)
             ScheduleSystem.REFRESH -> {
                 ScheduleSystem.refreshWidgets(context)
@@ -200,32 +251,70 @@ open class CourseWidget: AppWidgetProvider() {
         val minute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
         val today = ScheduleSystem.todayCourses(c, now)
         val left = today.filter { ScheduleSystem.endMinute(it) >= minute }
+        val exams = ScheduleSystem.upcomingExams(c, now)
         val views = RemoteViews(c.packageName, if (small) R.layout.course_widget_small else R.layout.course_widget)
         views.setTextViewText(R.id.date, dateLabel(c, now))
         views.setOnClickPendingIntent(R.id.widget, ScheduleSystem.open(c))
 
         // RemoteViews 不会按高度裁掉放不下的行，按桌面给的高度算能完整放几节。
         val height = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
-        val rows = if (height <= 0) 2 else if (small) (height - 42) / 42 else (height - 51) / 48
+        val maxRows = (if (height <= 0) 2 else if (small) (height - 42) / 42 else (height - 51) / 48).coerceIn(1, 6)
         views.removeAllViews(R.id.list)
-        for (course in left.take(rows.coerceIn(1, 6))) {
+
+        fun addExamRow(exam: JSONObject, days: Int, prefix: Boolean) {
             val row = RemoteViews(c.packageName, if (small) R.layout.course_widget_item_small else R.layout.course_widget_item)
-            row.setTextViewText(R.id.name, course.optString("name"))
-            val end = course.optString("end")
-            row.setTextViewText(R.id.time, course.optString("start") + if (end.isEmpty()) "" else "-$end")
-            val location = course.optString("location")
-            val teacher = course.optString("teacher")
-            row.setTextViewText(R.id.location, location)
-            row.setTextViewText(R.id.teacher, teacher)
-            row.setViewVisibility(R.id.location, if (small || location.isBlank()) View.GONE else View.VISIBLE)
-            row.setViewVisibility(R.id.teacher, if (small || teacher.isBlank()) View.GONE else View.VISIBLE)
-            val color = runCatching { Color.parseColor(course.optString("color")) }.getOrDefault(0xFF448AFF.toInt())
+            val title = exam.optString("name")
+            row.setTextViewText(R.id.name, if (prefix) "考试 · $title" else title)
+            val whenDay = when (days) { 0 -> "今天"; 1 -> "明天"; else -> "${days}天后" }
+            val dateShort = exam.optString("date").split("-").let { if (it.size == 3) "${it[1].toInt()}.${it[2].toInt()}" else "" }
+            val start = exam.optString("start")
+            row.setTextViewText(R.id.time, if (small) "$whenDay $start" else "$whenDay · $dateShort $start")
+            val location = exam.optString("location")
+            val seat = exam.optString("seat")
+            val place = listOf(location, seat).filter { it.isNotBlank() }.joinToString(" ")
+            row.setTextViewText(R.id.location, place)
+            row.setTextViewText(R.id.teacher, "")
+            row.setViewVisibility(R.id.location, if (small || place.isBlank()) View.GONE else View.VISIBLE)
+            row.setViewVisibility(R.id.teacher, View.GONE)
+            val color = runCatching { Color.parseColor(exam.optString("color")) }.getOrDefault(0xFF4F46E5.toInt())
             row.setInt(R.id.bar, "setColorFilter", color)
             views.addView(R.id.list, row)
         }
-        views.setViewVisibility(R.id.empty, if (left.isEmpty()) View.VISIBLE else View.GONE)
-        views.setTextViewText(R.id.empty,
-            if (today.isEmpty()) "( ╯' - ')╯\n今天没有课啦" else "ヽ(・∀・)ノ\n今天的课都上完啦")
+
+        if (left.isNotEmpty()) {
+            views.setTextViewText(R.id.heading, "今日课程")
+            val reserveExam = exams.isNotEmpty() && maxRows > 1 && left.size < maxRows
+            val shownCourses = left.take(if (reserveExam) maxRows - 1 else maxRows)
+            for (course in shownCourses) {
+                val row = RemoteViews(c.packageName, if (small) R.layout.course_widget_item_small else R.layout.course_widget_item)
+                row.setTextViewText(R.id.name, course.optString("name"))
+                val end = course.optString("end")
+                row.setTextViewText(R.id.time, course.optString("start") + if (end.isEmpty()) "" else "-$end")
+                val location = course.optString("location")
+                val teacher = course.optString("teacher")
+                row.setTextViewText(R.id.location, location)
+                row.setTextViewText(R.id.teacher, teacher)
+                row.setViewVisibility(R.id.location, if (small || location.isBlank()) View.GONE else View.VISIBLE)
+                row.setViewVisibility(R.id.teacher, if (small || teacher.isBlank()) View.GONE else View.VISIBLE)
+                val color = runCatching { Color.parseColor(course.optString("color")) }.getOrDefault(0xFF448AFF.toInt())
+                row.setInt(R.id.bar, "setColorFilter", color)
+                views.addView(R.id.list, row)
+            }
+            if (reserveExam) {
+                val (exam, days) = exams.first()
+                addExamRow(exam, days, prefix = true)
+            }
+            views.setViewVisibility(R.id.empty, View.GONE)
+        } else if (exams.isNotEmpty()) {
+            views.setTextViewText(R.id.heading, "近期考试")
+            for ((exam, days) in exams.take(maxRows)) addExamRow(exam, days, prefix = false)
+            views.setViewVisibility(R.id.empty, View.GONE)
+        } else {
+            views.setTextViewText(R.id.heading, "今日课程")
+            views.setViewVisibility(R.id.empty, View.VISIBLE)
+            views.setTextViewText(R.id.empty,
+                if (today.isEmpty()) "( ╯' - ')╯\n今天没有课啦" else "ヽ(・∀・)ノ\n今天的课都上完啦")
+        }
         return views
     }
 

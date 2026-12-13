@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -20,17 +21,53 @@ const _vault = FlutterSecureStorage(
 const aiDefaultUrl = 'https://gugaapi.online/v1';
 const aiDefaultModel = 'gpt-6.1-terra';
 
-/// 读出用户填的接口；没填 API Key 时返回 null。
-Future<AiEndpoint?> loadAiEndpoint() async {
-  final key = (await _vault.read(key: 'ai.key'))?.trim() ?? '';
-  if (key.isEmpty) return null;
-  return (
-    url: (await _vault.read(key: 'ai.url')) ?? aiDefaultUrl,
-    model: (await _vault.read(key: 'ai.model')) ?? aiDefaultModel,
-    key: key,
-    effort: await _vault.read(key: 'ai.effort') == 'off' ? null : 'low',
-  );
+class AiProfiles {
+  final List<Map<String, dynamic>> items;
+  AiProfiles(this.items);
+  static Future<AiProfiles> load() async {
+    final values = await _vault.readAll();
+    if (values['ai.profiles'] case final raw?) {
+      return AiProfiles(List<Map<String, dynamic>>.from(jsonDecode(raw)));
+    }
+    return AiProfiles([
+      if (values['ai.key'] != null)
+        {
+          'url': values['ai.url'] ?? aiDefaultUrl,
+          'model': values['ai.model'] ?? aiDefaultModel,
+          'key': values['ai.key'],
+          'effort': values['ai.effort'] == 'off' ? 'auto' : 'low',
+        },
+    ]);
+  }
+
+  Map<String, dynamic> get active => items.firstOrNull ?? {};
+  int get limit => active['limit'] ?? 32000;
+  AiEndpoint? get endpoint {
+    if (items.isEmpty) return null;
+    final AiEndpoint e = (
+      url: active['url'],
+      model: active['model'],
+      key: active['key'],
+      effort: active['effort'],
+    );
+    return (
+      url: e.url,
+      model: e.model,
+      key: e.key,
+      effort: effortOptions(e).contains(e.effort) ? e.effort : null,
+    );
+  }
+
+  Future<void> persist() async {
+    await _vault.write(key: 'ai.profiles', value: jsonEncode(items));
+    for (final k in ['ai.url', 'ai.model', 'ai.key', 'ai.effort']) {
+      await _vault.delete(key: k);
+    }
+  }
 }
+
+Future<AiEndpoint?> loadAiEndpoint() async =>
+    (await AiProfiles.load()).endpoint;
 
 /// 模型列表底部弹层：顶部搜索，点一项即选中返回；数量多时也好找。
 class _ModelSheet extends StatefulWidget {
@@ -161,27 +198,44 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   final url = TextEditingController(text: aiDefaultUrl);
   final model = TextEditingController(text: aiDefaultModel);
   final key = TextEditingController();
-  bool lowEffort = true, hidden = true, testing = false, fetching = false;
+  final label = TextEditingController(), window = TextEditingController();
+  String effort = 'auto';
+  bool hidden = true, testing = false, fetching = false;
   HttpClient? http;
+  AiProfiles? profiles;
+  int selected = -1;
+  List<String> models = [];
+  void select(int index) {
+    selected = index;
+    final Map<String, dynamic> m = index < 0 ? {} : profiles!.items[index];
+    label.text = m['name'] ?? '';
+    url.text = m['url'] ?? aiDefaultUrl;
+    model.text = m['model'] ?? aiDefaultModel;
+    key.text = m['key'] ?? '';
+    window.text = (m['limit'] ?? 32000).toString();
+    effort = m['effort'] ?? 'auto';
+    models = List<String>.from(m['models'] ?? []);
+    hidden = true;
+  }
 
   @override
   void initState() {
     super.initState();
-    () async {
-      final values = await _vault.readAll();
-      if (!mounted) return;
-      setState(() {
-        url.text = values['ai.url'] ?? aiDefaultUrl;
-        model.text = values['ai.model'] ?? aiDefaultModel;
-        key.text = values['ai.key'] ?? '';
-        lowEffort = values['ai.effort'] != 'off';
-      });
-    }();
+    AiProfiles.load().then((v) {
+      if (mounted) {
+        setState(() {
+          profiles = v;
+          select(v.items.isEmpty ? -1 : 0);
+        });
+      }
+    });
   }
 
   @override
   void dispose() {
     http?.close(force: true);
+    label.dispose();
+    window.dispose();
     url.dispose();
     model.dispose();
     key.dispose();
@@ -192,7 +246,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     url: url.text.trim().isEmpty ? aiDefaultUrl : url.text.trim(),
     model: model.text.trim().isEmpty ? aiDefaultModel : model.text.trim(),
     key: key.text.trim(),
-    effort: lowEffort ? 'low' : null,
+    effort: effort,
   );
 
   /// 地址要是 https，免得 API Key 明文过网。
@@ -201,6 +255,9 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
       return '接口地址要以 https:// 开头';
     }
+    if (uri.userInfo.isNotEmpty || uri.hasQuery || uri.hasFragment) {
+      return '请使用不含凭证和查询参数的接口地址';
+    }
     if (current.key.isEmpty) return '请填入 API Key';
     return null;
   }
@@ -208,25 +265,35 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   Future<void> save() async {
     if (problem case final p?) return showDockToast(context, p);
     final e = current;
-    await _vault.write(key: 'ai.url', value: e.url);
-    await _vault.write(key: 'ai.model', value: e.model);
-    await _vault.write(key: 'ai.key', value: e.key);
-    await _vault.write(key: 'ai.effort', value: lowEffort ? 'low' : 'off');
+    final limit = int.tryParse(window.text);
+    if (limit == null || limit < 1024) {
+      return showDockToast(context, '上下文窗口至少为 1024');
+    }
+    final p = profiles!;
+    if (selected >= 0) p.items.removeAt(selected);
+    p.items.insert(0, {
+      'url': e.url,
+      'key': e.key,
+      'name': label.text.trim().isEmpty
+          ? Uri.parse(e.url).host
+          : label.text.trim(),
+      'model': e.model,
+      'models': models,
+      'effort': effort,
+      'limit': limit,
+    });
+    selected = 0;
+    await p.persist();
     if (mounted) Navigator.pop(context);
   }
 
   Future<void> clear() async {
-    for (final k in ['ai.url', 'ai.model', 'ai.key', 'ai.effort']) {
-      await _vault.delete(key: k);
-    }
-    if (!mounted) return;
-    setState(() {
-      url.text = aiDefaultUrl;
-      model.text = aiDefaultModel;
-      key.clear();
-      lowEffort = true;
-    });
-    showDockToast(context, '已清除 AI 接口');
+    if (selected < 0) return;
+    final p = profiles!;
+    p.items.removeAt(selected);
+    setState(() => select(p.items.isEmpty ? -1 : 0));
+    await p.persist();
+    if (mounted) showDockToast(context, '已移除接口');
   }
 
   /// 用输入框里当前的值（不必先保存）发一句很短的话。
@@ -235,6 +302,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     if (problem case final p?) return showDockToast(context, p);
     setState(() => testing = true);
     try {
+      final timer = Stopwatch()..start();
       final reply = await askAiEndpoint(
         http ??= HttpClient()..connectionTimeout = const Duration(seconds: 15),
         current,
@@ -244,7 +312,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       final short = reply.trim().replaceAll('\n', ' ');
       showDockToast(
         context,
-        '连接正常：${short.length > 20 ? '${short.substring(0, 20)}…' : short}',
+        '连接正常 · ${timer.elapsedMilliseconds} ms · ${short.length > 20 ? '${short.substring(0, 20)}…' : short}',
       );
     } on AiEndpointException catch (e) {
       if (mounted) showDockToast(context, e.message);
@@ -265,7 +333,10 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
         current.key,
       );
       if (!mounted) return;
-      setState(() => fetching = false);
+      setState(() {
+        this.models = models;
+        fetching = false;
+      });
       final picked = await showModalBottomSheet<String>(
         context: context,
         isScrollControlled: true,
@@ -302,6 +373,19 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
           Expanded(
             child: TextField(
               controller: t,
+              onChanged: (v) {
+                if (t == url) {
+                  if (selected >= 0 &&
+                      Uri.tryParse(v)?.authority !=
+                          Uri.tryParse(
+                            profiles!.items[selected]['url'],
+                          )?.authority) {
+                    key.clear();
+                  }
+                  models = [];
+                }
+                if (t == url || t == model) setState(() {});
+              },
               obscureText: secret && hidden,
               autocorrect: false,
               enableSuggestions: false,
@@ -328,6 +412,9 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   @override
   Widget build(BuildContext context) {
     final ios = IosColors.of(context);
+    if (profiles == null) {
+      return const Center(child: CircularProgressIndicator());
+    }
     return Scaffold(
       backgroundColor: ios.page,
       appBar: AppBar(
@@ -340,11 +427,34 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
         padding: const EdgeInsets.only(bottom: 16),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         children: [
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              children: [
+                for (final (i, p) in profiles!.items.indexed)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: ChoiceChip(
+                      label: Text(p['name'] ?? p['model']),
+                      selected: selected == i,
+                      onSelected: (_) => setState(() => select(i)),
+                    ),
+                  ),
+                ActionChip(
+                  label: const Text('＋ 新接口'),
+                  onPressed: () => setState(() => select(-1)),
+                ),
+              ],
+            ),
+          ),
           IosGroup(
             footer:
                 '支持兼容 OpenAI 格式、能识图的服务。API Key 只存在这台设备的系统钥匙串里，'
-                '识别时图片和补充说明从手机直接发给上面的地址。',
+                '对话、附件、摘要和按需查询的课表信息会发送到所选接口。',
             children: [
+              field(label, '名称'),
+              field(window, '上下文', type: TextInputType.number),
               field(url, '地址', type: TextInputType.url),
               field(
                 model,
@@ -390,15 +500,21 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
             ],
           ),
           IosGroup(
-            footer: '推理模型少想一会儿，识别更快；模型不支持这个参数报错时关掉。',
+            footer: '窗口单位为 Token，请按实际模型填写。思考选项按模型名推断，若接口不支持请选择自动。',
             children: [
               IosRow(
                 icon: Icons.bolt_rounded,
-                tint: const Color(0xFFFF9500),
-                title: '低思考',
-                trailing: IosSwitch(
-                  value: lowEffort,
-                  onChanged: (v) => setState(() => lowEffort = v),
+                tint: Colors.orange,
+                title: '思考强度',
+                trailing: DropdownButton<String>(
+                  value: effortOptions(current).contains(effort)
+                      ? effort
+                      : 'auto',
+                  items: [
+                    for (final k in effortOptions(current))
+                      DropdownMenuItem(value: k, child: Text(effortLabels[k]!)),
+                  ],
+                  onChanged: (v) => setState(() => effort = v!),
                 ),
               ),
             ],

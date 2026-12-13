@@ -22,11 +22,16 @@ class MainActivity : FlutterActivity() {
     private var archive: MethodChannel.Result? = null
     private var calendarPermission: MethodChannel.Result? = null
     private var installRequest: Pair<MethodChannel.Result, java.io.File>? = null
+    private val pendingProfilePrefs by lazy {
+        getSharedPreferences("guga_pending_profiles", Context.MODE_PRIVATE)
+    }
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        try { purgePendingProfiles() } catch (_: Exception) {}
         val messenger = engine.dartExecutor.binaryMessenger
         engine.platformViewsController.registry.registerViewFactory("guga/school", SchoolViewFactory(messenger))
+        engine.platformViewsController.registry.registerViewFactory("guga/html_preview", HtmlPreviewFactory())
         MethodChannel(messenger, "guga/platform").setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
@@ -76,6 +81,10 @@ class MainActivity : FlutterActivity() {
                         ScheduleSystem.test(this)
                         result.success(null)
                     }
+                    "previewNotification" -> {
+                        NotifyPreview.show(this, call.arguments as String)
+                        result.success(null)
+                    }
                     // 提醒是否可靠：精确闹钟和电池优化白名单。
                     "reminderHealth" -> result.success(mapOf(
                         "exact" to ScheduleSystem.exactAllowed(this),
@@ -121,11 +130,7 @@ class MainActivity : FlutterActivity() {
                                 if (call.arguments == "small") CourseWidgetSmall::class.java else CourseWidget::class.java),null,null))
                     }
                     "forgetProfile" -> {
-                        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                            val store = ProfileStore.getInstance()
-                            val name = call.arguments as String
-                            if (name in store.allProfileNames) store.deleteProfile(name)
-                        } else SchoolView.clearDefaultCookies()
+                        forgetProfile(call.arguments as String)
                         result.success(null)
                     }
                     "archiveList" -> result.success(mapOf(
@@ -203,6 +208,46 @@ class MainActivity : FlutterActivity() {
 
     private fun notificationsEnabled(): Boolean =
         getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+
+    private fun purgePendingProfiles() {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return
+        val pending = pendingProfilePrefs.getStringSet("names", emptySet()).orEmpty()
+        if (pending.isEmpty()) return
+        val store = ProfileStore.getInstance()
+        val existing = store.allProfileNames.toSet()
+        val remaining = mutableSetOf<String>()
+        for (name in pending) {
+            if (name !in existing) continue
+            try {
+                store.deleteProfile(name)
+            } catch (_: IllegalStateException) {
+                remaining.add(name)
+            }
+        }
+        pendingProfilePrefs.edit().putStringSet("names", remaining).apply()
+    }
+
+    private fun forgetProfile(name: String) {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            SchoolView.clearDefaultCookies()
+            return
+        }
+        val store = ProfileStore.getInstance()
+        if (name !in store.allProfileNames) return
+        try {
+            store.deleteProfile(name)
+        } catch (_: IllegalStateException) {
+            // 当前进程加载过的 WebView Profile 无法立即删除：先清空该会话的数据和 Cookie，
+            // 留到下次冷启动尚未加载该 Profile 时彻底删除。
+            store.getProfile(name)?.let { profile ->
+                profile.webStorage.deleteAllData()
+                profile.cookieManager.removeAllCookies { profile.cookieManager.flush() }
+            }
+            val next = pendingProfilePrefs.getStringSet("names", emptySet()).orEmpty().toMutableSet()
+            next.add(name)
+            pendingProfilePrefs.edit().putStringSet("names", next).apply()
+        }
+    }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)

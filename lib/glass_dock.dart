@@ -114,7 +114,7 @@ class DockAction {
   final bool charge;
 }
 
-/// 咕嘎底栏：左侧液态玻璃胶囊是「今天 / 课表 / 导入 / 设置」四个标签，
+/// 咕嘎底栏：左侧液态玻璃胶囊是「今天 / 课表 / AI / 设置」四个标签，
 /// 右侧玻璃圆钮随标签换成那一页最常用的操作。
 class GugaDock extends StatefulWidget {
   const GugaDock({
@@ -122,9 +122,8 @@ class GugaDock extends StatefulWidget {
     required this.tab,
     required this.onTab,
     required this.action,
-    this.search,
-    this.searchFocus,
-    this.onSearchEnd,
+    this.field,
+    this.onFieldEnd,
     this.collapsed = false,
     this.onExpand,
     this.onFold,
@@ -135,11 +134,10 @@ class GugaDock extends StatefulWidget {
   final ValueChanged<int> onTab;
   final DockAction action;
 
-  /// 给出时进入底部搜索：胶囊收成左边小圆（点它退出），圆钮拉长成搜索框。
-  /// 展开时不自动聚焦，点到搜索框才弹键盘；[searchFocus] 让外面知道键盘是否因它弹着。
-  final TextEditingController? search;
-  final FocusNode? searchFocus;
-  final VoidCallback? onSearchEnd;
+  /// 给出时胶囊收成左边小圆（显示当前标签，点它调用 [onFieldEnd] 展开标签），
+  /// 右侧圆钮拉长，[field] 铺在拉长的玻璃上。AI 页用它放一行输入框。
+  final Widget? field;
+  final VoidCallback? onFieldEnd;
 
   /// 往下滚时收起：胶囊收成只剩当前标签的小圆（点它展开），中间空出来放 [accessory]，
   /// 对应 iOS 26 标签栏的 minimize 和 bottomAccessory。
@@ -164,7 +162,7 @@ class GugaDock extends StatefulWidget {
   static const _tabItems = [
     (Icons.today_rounded, '今天', 'guga-dock-today'),
     (Icons.calendar_view_week_rounded, '课表', 'guga-dock-schedule'),
-    (Icons.download_rounded, '导入', 'guga-dock-import'),
+    (Icons.auto_awesome_outlined, 'AI', 'guga-dock-ai'),
     (Icons.settings_outlined, '设置', 'guga-dock-settings'),
   ];
 
@@ -173,22 +171,23 @@ class GugaDock extends StatefulWidget {
 }
 
 class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
-  bool get _folded => widget.search == null && widget.collapsed;
+  bool get _stretched => widget.field != null;
+  bool get _folded => !_stretched && widget.collapsed;
 
   /// 胶囊收窄（收起或搜索）、配件横向收窄、下落、长高、出现，各用一根弹簧。
   /// 每根弹簧快慢、回弹不同，动作自然错开：收起时配件先收窄、胶囊缩回、配件最后落下；
   /// 展开反过来，配件先升起，胶囊和配件再铺开。中途反向时接着当前速度走。
-  late final _narrow = _controller(widget.search != null || _folded ? 1 : 0);
+  late final _narrow = _controller(_stretched || _folded ? 1 : 0);
   late final _across = _controller(_folded ? 1 : 0);
   late final _drop = _controller(_folded ? 1 : 0);
   late final _grow = _controller(_folded ? 1 : 0);
   late final _presence = _controller(widget.accessory == null ? 0 : 1);
 
-  /// 右侧圆钮拉长成搜索框；和左边胶囊收成小圆用同一套弹簧参数，两边同时动、同时落定。
-  late final _search = _controller(widget.search == null ? 0 : 1);
+  /// 右侧圆钮拉长；和左边胶囊收成小圆用同一套弹簧参数，两边同时动、同时落定。
+  late final _search = _controller(_stretched ? 1 : 0);
 
-  /// 退出搜索时输入框还在淡出，记下最后的文字，免得去读外面已经丢掉的控制器。
-  String _lastQuery = '';
+  /// 收回时拉长的内容还在淡出，留着最后一次的样子（不再接点按）。
+  Widget? _lastField;
 
   AnimationController _controller(double value) =>
       AnimationController.unbounded(vsync: this, value: value);
@@ -232,21 +231,20 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
     super.didUpdateWidget(old);
     if (!_dragging) {
       final fold = _folded ? 1.0 : 0.0;
-      final narrow = widget.search != null || _folded ? 1.0 : 0.0;
+      final narrow = _stretched || _folded ? 1.0 : 0.0;
       final tune = fold == 1 || narrow == 1 ? _collapse : _expand;
       _spring(_narrow, narrow, tune[#narrow]!);
       for (final key in const [#across, #drop, #grow]) {
         _spring(_morph[key]!, fold, tune[key]!);
       }
     }
-    final searching = widget.search != null ? 1.0 : 0.0;
+    final searching = _stretched ? 1.0 : 0.0;
     _spring(
       _search,
       searching,
       searching == 1 ? _collapse[#narrow]! : _expand[#narrow]!,
     );
-    final query = old.search;
-    if (widget.search == null && query != null) _lastQuery = query.text;
+    if (old.field != null) _lastField = old.field;
     if (widget.accessory != null) {
       _shown = widget.accessory;
       _spring(_presence, 1, (.46, .35));
@@ -320,7 +318,7 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
     _across.value = f <= 0 || f >= 1 ? f : math.min(1.0, f * 1.7);
     _drop.value = f;
     _grow.value = f;
-    if (widget.search == null) _narrow.value = f;
+    if (!_stretched) _narrow.value = f;
   }
 
   void _dragEnd(DragEndDetails d) {
@@ -417,11 +415,11 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
   }
 
   /// 胶囊收成小圆：四个标签按原位、原尺寸不动，胶囊像窗口一样从右往左收，把它们裁进去并很快淡掉；
-  /// 底下垫一颗跟着收缩的玻璃，收到后半程，当前标签（或搜索时的退出）图标才在小圆中央浮现。
+  /// 底下垫一颗跟着收缩的玻璃，收到后半程，当前标签图标才在小圆中央浮现。
   /// 展开倒着走：小圆里的图标先淡掉，四个标签在原位被慢慢露出来。标签不会被挤扁。
   Widget _capsule(double full, double narrow) {
-    final search = widget.search, tab = widget.tab;
-    final mini = search != null || _folded;
+    final tab = widget.tab;
+    final mini = _stretched || _folded;
     // 图标透明度按 0.05 一档变，玻璃图集不用每帧重画。
     // 标签在 0.1～0.6 淡出，小圆图标在 0.45～0.75 接上，中途不留两边都看不清的空档。
     final icon = (((narrow - .45) / .3).clamp(0.0, 1.0) * 20).round() / 20;
@@ -438,16 +436,16 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
               alwaysAccent: true,
               contentOpacity: icon,
               pressable: narrow > .98,
-              onTap: (_) => search != null
-                  ? widget.onSearchEnd?.call()
+              onTap: (_) => _stretched
+                  ? widget.onFieldEnd?.call()
                   : widget.onExpand?.call(),
               items: [
-                search != null
-                    ? const GlassItem(
-                        Icons.download_rounded,
+                _stretched
+                    ? GlassItem(
+                        GugaDock._tabItems[tab].$1,
                         '',
-                        key: ValueKey('guga-dock-search-exit'),
-                        semanticLabel: '退出搜索',
+                        key: const ValueKey('guga-dock-field-exit'),
+                        semanticLabel: '${GugaDock._tabItems[tab].$2}，展开标签栏',
                       )
                     : GlassItem(
                         GugaDock._tabItems[tab].$1,
@@ -482,10 +480,10 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
     );
   }
 
-  /// 右侧同一块玻璃：平时是圆钮，搜索时向左拉长成输入框。圆钮图标在前半程淡出，
-  /// 输入内容在后半程浮现；拉得快时被拉得略扁，和左边小圆的挤压呼应。
+  /// 右侧同一块玻璃：平时是圆钮，给了 [GugaDock.field] 时向左拉长。圆钮图标在前半程淡出，
+  /// 内容在后半程浮现；拉得快时被拉得略扁，和左边小圆的挤压呼应。
   Widget _searchBody(double width, double row, bool still) {
-    final search = widget.search;
+    final field = widget.field ?? _lastField;
     final s = _search.value;
     final wide = width - GugaDock.height - 8;
     final stretch = still
@@ -512,12 +510,10 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
               widget.action,
               tab: widget.tab,
               iconOpacity: (1 - s * 2.5).clamp(0.0, 1.0),
-              onSearchTap: search == null
-                  ? null
-                  : () => widget.searchFocus?.requestFocus(),
+              onSearchTap: widget.field == null ? null : () {},
             ),
-            // 输入内容按拉满时的宽度排好、贴着左边缘，玻璃拉长时把它一点点露出来，提示字不会被挤成省略号。
-            if (content > 0)
+            // 内容按拉满时的宽度排好、贴着左边缘，玻璃拉长时把它一点点露出来，提示字不会被挤成省略号。
+            if (content > 0 && field != null)
               Opacity(
                 opacity: content,
                 child: ClipRRect(
@@ -526,9 +522,10 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
                     alignment: Alignment.centerLeft,
                     minWidth: wide,
                     maxWidth: wide,
-                    child: search != null
-                        ? _SearchField(search, widget.searchFocus)
-                        : IgnorePointer(child: _SearchField.ghost(_lastQuery)),
+                    child: IgnorePointer(
+                      ignoring: widget.field == null,
+                      child: field,
+                    ),
                   ),
                 ),
               ),
@@ -703,70 +700,6 @@ class _PressBounceState extends State<_PressBounce>
   );
 }
 
-/// 底部搜索框：拉长后的圆钮，点进去才聚焦，有字时右侧给清除。
-/// 搜索框的内容层，透明地叠在右侧那块拉长的玻璃上。
-class _SearchField extends StatelessWidget {
-  const _SearchField(TextEditingController this.controller, this.focus)
-    : text = '';
-
-  /// 退出搜索时淡出用的只读样子。
-  const _SearchField.ghost(this.text) : controller = null, focus = null;
-
-  final TextEditingController? controller;
-  final FocusNode? focus;
-  final String text;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final muted = scheme.onSurface.withValues(alpha: .45);
-    final style = TextStyle(fontSize: 17, color: scheme.onSurface);
-    final hint = TextStyle(fontSize: 17, color: muted);
-    final controller = this.controller;
-    return Row(
-      children: [
-        const SizedBox(width: 18),
-        Icon(Icons.search_rounded, size: 22, color: muted),
-        const SizedBox(width: 8),
-        Expanded(
-          child: controller == null
-              ? Text(
-                  text.isEmpty ? '搜索学校或教务系统' : text,
-                  maxLines: 1,
-                  overflow: TextOverflow.clip,
-                  softWrap: false,
-                  style: text.isEmpty ? hint : style,
-                )
-              : TextField(
-                  key: const ValueKey('guga-dock-search'),
-                  controller: controller,
-                  focusNode: focus,
-                  textInputAction: TextInputAction.search,
-                  style: style,
-                  decoration: InputDecoration.collapsed(
-                    hintText: '搜索学校或教务系统',
-                    hintStyle: hint,
-                  ),
-                ),
-        ),
-        if (controller == null)
-          const SizedBox(width: 18)
-        else
-          ListenableBuilder(
-            listenable: controller,
-            builder: (_, _) => controller.text.isEmpty
-                ? const SizedBox(width: 18)
-                : IconButton(
-                    tooltip: '清除',
-                    onPressed: controller.clear,
-                    icon: Icon(Icons.cancel_rounded, size: 20, color: muted),
-                  ),
-          ),
-      ],
-    );
-  }
-}
-
 /// 圆钮换操作时先被挤扁、在最扁处换图标，再回弹；长按时按 [DockAction] 弹菜单或蓄满一圈。
 class _ActionButton extends StatefulWidget {
   const _ActionButton(
@@ -778,10 +711,10 @@ class _ActionButton extends StatefulWidget {
   final DockAction action;
   final int tab;
 
-  /// 拉长成搜索框途中圆钮图标淡掉。
+  /// 拉长途中圆钮图标淡掉。
   final double iconOpacity;
 
-  /// 给出时正在搜索：点玻璃空白处把焦点交回输入框，不做圆钮本来的操作，也不响应长按。
+  /// 给出时已拉长：点玻璃空白处交给它，不做圆钮本来的操作，也不响应长按。
   final VoidCallback? onSearchTap;
   @override
   State<_ActionButton> createState() => _ActionButtonState();

@@ -499,6 +499,21 @@ class SettingsTab extends StatelessWidget {
                     ),
                   ),
                 ),
+                if (Platform.isAndroid)
+                  IosRow(
+                    key: const ValueKey('guga-developer-notify-preview'),
+                    icon: Icons.notifications_rounded,
+                    tint: const Color(0xFFFF453A),
+                    title: '通知预览',
+                    subtitle: '课前提醒和常驻卡片的各个状态',
+                    chevron: true,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const NotificationPreviewPage(),
+                      ),
+                    ),
+                  ),
                 // 真机调手感用：A/B 两组蓄力震动参数对照，调完连同这一行一起删掉。
                 ValueListenableBuilder(
                   valueListenable: chargeTune,

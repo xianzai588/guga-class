@@ -15,6 +15,8 @@ import 'oklch.dart';
 import 'photo_editor.dart';
 import 'wallpaper_tint.dart';
 
+const _todayCanvas = Color(0xfff5f7fc);
+
 /// 课表纯色背景；「默认」跟随主题。深色模式下纯色不生效。
 const scheduleBackgrounds = {
   '米白': Color(0xFFFEFDF9),
@@ -234,12 +236,12 @@ class ScheduleBackdrop extends StatelessWidget {
   }
   if (dark) return (color: IosColors.of(context).page, wallpaper: false);
   return (
-    color: scheduleBackgrounds[a['background']] ?? base,
+    color: scheduleBackgrounds[a['background']] ?? _todayCanvas,
     wallpaper: false,
   );
 }
 
-/// 今天页背后的底：和课表页同一张图、同一层遮罩或同一种纯色，切标签时背景不跳；深色无图时用分组页深灰底。
+/// 今天页默认浅蓝灰，手选背景和课表页共用；深色无图时用分组页深灰底。
 /// 遮罩只有「课表外观」里一个滑块，两页一起变。
 class TodayBackdrop extends StatelessWidget {
   const TodayBackdrop({
@@ -259,6 +261,9 @@ class TodayBackdrop extends StatelessWidget {
         !(a['background'] == '图片' && a['image'] is String)) {
       return ColoredBox(color: IosColors.of(context).page, child: child);
     }
+    if (a['background'] == null) {
+      return ColoredBox(color: _todayCanvas, child: child);
+    }
     return ScheduleBackdrop(store: store, term: term, child: child);
   }
 }
@@ -277,9 +282,14 @@ class AppearancePage extends StatefulWidget {
   /// 今天页本体（不含背景），取景编辑里叠在照片上看效果。
   final WidgetBuilder? today;
 
-  /// 课表页提供的课表本体（不含背景），opacity 为拖动中的透明度。
+  /// 课表页提供的课表本体（不含背景），opacity / textOpacity 为拖动中的透明度。
   /// 给了 rows 时只截一段节次、不带标题栏，颜色行里的小预览用。
-  final Widget Function(PageController controller, double? opacity, {int? rows})
+  final Widget Function(
+    PageController controller,
+    double? opacity, {
+    double? textOpacity,
+    int? rows,
+  })
   timetable;
   final Future<void> Function(Future<void> Function()) guard;
 
@@ -290,7 +300,7 @@ class AppearancePage extends StatefulWidget {
 class _AppearancePageState extends State<AppearancePage> {
   WorkspaceStore get store => widget.store;
   LocalTerm get term => store.book.active;
-  double? mask, opacity, blur;
+  double? mask, opacity, textOpacity, blur;
 
   /// 原地展开的颜色行：`color` 课程块、`text` 文字，同一时间只开一个。
   String? open;
@@ -511,13 +521,22 @@ class _AppearancePageState extends State<AppearancePage> {
   }
 
   /// 按当前文字设置，第 [card] 块上的字色。
-  Color textOn(Color card, double opacity, Color backdrop) {
+  Color textOn(
+    Color card,
+    double opacity,
+    Color backdrop, {
+    double inkOpacity = 1,
+  }) {
     final stored = term.appearance['text'];
+    final Color base;
     if (followsWallpaper(term, Brightness.light, 'text') != null) {
-      return readableText(card, opacity, backdrop, tintedTextColor(card));
+      base = readableText(card, opacity, backdrop, tintedTextColor(card));
+    } else if (stored == 'tinted') {
+      base = tintedTextColor(card);
+    } else {
+      base = parseHexColor(stored) ?? TextTone.of(stored).color ?? Colors.white;
     }
-    if (stored == 'tinted') return tintedTextColor(card);
-    return parseHexColor(stored) ?? TextTone.of(stored).color ?? Colors.white;
+    return base.withValues(alpha: base.a * inkOpacity);
   }
 
   /// 当前存的单色（课程块或文字）；跟随壁纸、按课程配色、同色深字时为空。
@@ -625,7 +644,12 @@ class _AppearancePageState extends State<AppearancePage> {
                   term: term,
                   mask: mask,
                   blur: blur,
-                  child: widget.timetable(controller, opacity, rows: rows),
+                  child: widget.timetable(
+                    controller,
+                    opacity,
+                    textOpacity: textOpacity,
+                    rows: rows,
+                  ),
                 ),
               ),
             ),
@@ -641,6 +665,8 @@ class _AppearancePageState extends State<AppearancePage> {
     final backdrop = backdropColor(tint);
     final blockOpacity =
         opacity ?? (term.appearance['opacity'] as num?)?.toDouble() ?? .55;
+    final inkOpacity =
+        textOpacity ?? (term.appearance['textOpacity'] as num?)?.toDouble() ?? 1;
     final colors = sampleBlocks();
     final names = <String>[];
     final rooms = <String>[];
@@ -707,7 +733,12 @@ class _AppearancePageState extends State<AppearancePage> {
                   () {
                     final (d, y, h) = layout[i];
                     final card = colors[i % colors.length];
-                    final fg = textOn(card, blockOpacity, backdrop);
+                    final fg = textOn(
+                      card,
+                      blockOpacity,
+                      backdrop,
+                      inkOpacity: inkOpacity,
+                    );
                     return AnimatedPositioned(
                       duration: const Duration(milliseconds: 260),
                       curve: Curves.easeOutCubic,
@@ -848,6 +879,7 @@ class _AppearancePageState extends State<AppearancePage> {
         final blocks = sampleBlocks();
         final backdrop = backdropColor(tint);
         final blockOpacity = opacity ?? value('opacity', .55);
+        final inkOpacity = textOpacity ?? value('textOpacity', 1);
         Color blend(Color c) =>
             Color.alphaBlend(c.withValues(alpha: blockOpacity), backdrop);
         final size = MediaQuery.sizeOf(context);
@@ -890,7 +922,11 @@ class _AppearancePageState extends State<AppearancePage> {
                               term: term,
                               mask: mask,
                               blur: blur,
-                              child: widget.timetable(pages, opacity),
+                              child: widget.timetable(
+                                pages,
+                                opacity,
+                                textOpacity: textOpacity,
+                              ),
                             ),
                           ),
                         ),
@@ -1117,7 +1153,12 @@ class _AppearancePageState extends State<AppearancePage> {
                       cards: [for (final c in blocks.take(3)) blend(c)],
                       inks: [
                         for (final c in blocks.take(3))
-                          textOn(c, blockOpacity, backdrop),
+                          textOn(
+                            c,
+                            blockOpacity,
+                            backdrop,
+                            inkOpacity: inkOpacity,
+                          ),
                       ],
                     ),
                     child: colorPanel(
@@ -1172,19 +1213,20 @@ class _AppearancePageState extends State<AppearancePage> {
                           ],
                       ],
                       presets: _textPresets,
-                      warn: {
-                        for (final o in _textPresets)
-                          if (blocks.any(
-                            (c) => contrastRatio(o.color!, blend(c)) < 3,
-                          ))
-                            o.value,
-                        if (blocks.any(
-                          (c) =>
-                              contrastRatio(tintedTextColor(c), blend(c)) < 3,
-                        ))
-                          'tinted',
-                      },
                     ),
+                  ),
+                  IosSliderRow(
+                    title: '文字透明度',
+                    value: value('textOpacity', 1),
+                    min: .2,
+                    max: 1,
+                    divisions: 16,
+                    label: (v) => '${(v * 100).round()}%',
+                    onChanged: (v) => setState(() => textOpacity = v),
+                    onChangeEnd: (v) async {
+                      await edit((a) => a['textOpacity'] = v);
+                      if (mounted) setState(() => textOpacity = null);
+                    },
                   ),
                   IosSliderRow(
                     title: '课表字体大小',
@@ -1210,6 +1252,7 @@ class _AppearancePageState extends State<AppearancePage> {
                         'font',
                         'height',
                         'text',
+                        'textOpacity',
                         'color',
                         'opacity',
                         'mask',

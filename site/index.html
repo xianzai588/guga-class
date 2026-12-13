@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>咕嘎课程表：不用注册、不连服务器的本机课程表</title>
+  <meta name="description" content="咕嘎课程表是一款开源、纯本机的校园课程表应用。内置 333 个学校教务入口，液态玻璃底栏，调课保留原值。支持自动获取 GitHub、Gitee 与国内镜像最新版安装包。">
+  <link rel="icon" type="image/png" href="./assets/icon.png">
+  <link rel="preconnect" href="https://fonts.loli.net" crossorigin>
+  <link rel="preconnect" href="https://gstatic.loli.net" crossorigin>
+  <link href="https://fonts.loli.net/css2?family=M+PLUS+Rounded+1c:wght@500;700;800&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
+  <header class="site-header">
+    <div class="header-pill">
+      <a class="brand" href="#top" aria-label="咕嘎课程表首页">
+        <img class="brand-icon" src="./assets/icon.png" alt="咕嘎课程表图标" width="34" height="34">
+        <span class="brand-name">咕嘎课程表</span>
+      </a>
+
+      <nav aria-label="主导航">
+        <ul class="nav-links">
+          <li><a href="#theater">交互预览</a></li>
+          <li><a href="#schools">查学校</a></li>
+          <li><a href="./docs.html">使用文档</a></li>
+          <li><a href="https://github.com/zhouwu97/guga-class/issues" target="_blank" rel="noopener noreferrer">学校适配</a></li>
+          <li><a href="https://github.com/zhouwu97/guga-class" target="_blank" rel="noopener noreferrer">源代码</a></li>
+          <li><a href="#download">下载最新版</a></li>
+        </ul>
+      </nav>
+
+      <div class="header-actions">
+        <a class="icon-link" href="https://github.com/zhouwu97/guga-class" target="_blank" rel="noopener noreferrer" aria-label="GitHub 源代码仓库" title="GitHub 源代码">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"></path>
+          </svg>
+        </a>
+        <a class="btn btn--primary btn--sm" href="#download">立即下载</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="top">
+    <!-- Hero: Prominent Mascot Icon + Headline + 3-Phone Depth Showcase -->
+    <section class="hero" id="hero-section" aria-labelledby="hero-title">
+      <div class="ambient-layer" id="hero-ambient" aria-hidden="true">
+        <div class="ambient-orb ambient-orb--rose" data-orb="hero-rose"></div>
+        <div class="ambient-orb ambient-orb--azure" data-orb="hero-azure"></div>
+        <div class="ambient-orb ambient-orb--peach" data-orb="hero-peach"></div>
+        <div class="ambient-orb ambient-orb--mint" data-orb="hero-mint"></div>
+        <div class="ambient-orb ambient-orb--cursor" data-cursor-orb="hero"></div>
+      </div>
+
+      <div class="container">
+        <div class="hero-top">
+          <div class="hero-icon-stage">
+            <img class="hero-app-icon" id="hero-app-icon" src="./assets/icon.png" alt="咕嘎课程表应用图标" width="112" height="112">
+          </div>
+
+          <h1 id="hero-title">打开就是今天的课</h1>
+          <p class="hero-lead">不用注册、不连服务器的开源本机课程表，内置 333 个高校教务入口，课表只存在你自己的手机上。</p>
+
+          <div class="hero-actions">
+            <a class="btn btn--primary" id="hero-download-btn" href="#download">
+              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3v12"></path>
+                <path d="m7 10 5 5 5-5"></path>
+                <path d="M5 20h14"></path>
+              </svg>
+              <span id="hero-download-label">下载最新版</span>
+            </a>
+            <a class="hero-secondary-link" href="./docs.html">阅读使用文档</a>
+          </div>
+
+          <div class="hero-meta-line" aria-live="polite">
+            <span class="version-pill" id="hero-version">v1.0.0</span>
+            <span id="hero-release-status">正在同步 Gitee 与 GitHub 最新正式版</span>
+          </div>
+        </div>
+
+        <div class="hero-fan" id="hero-fan">
+          <figure class="phone-card phone-card--left" data-jump-screen="week" title="点击进入周课表交互预览">
+            <img src="./assets/screenshots/week.png" alt="咕嘎课程表周视图，完整呈现整周排课与底部玻璃导航栏" width="320" height="693">
+          </figure>
+          <figure class="phone-card phone-card--center" data-jump-screen="today" title="点击进入今天交互预览">
+            <img src="./assets/screenshots/today.png" alt="咕嘎课程表今天视图，展示当日课程小结、时间轴与空档提醒" width="380" height="823">
+          </figure>
+          <figure class="phone-card phone-card--right" data-jump-screen="import" title="点击进入学校导入交互预览">
+            <img src="./assets/screenshots/import.png" alt="咕嘎课程表学校导入界面，支持快速检索数百所高校教务" width="320" height="693">
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2: Interactive Liquid Glass App Theater (Deep Obsidian) -->
+    <section class="theater" id="theater" aria-labelledby="theater-title">
+      <div class="ambient-layer" id="theater-ambient" aria-hidden="true">
+        <div class="ambient-orb ambient-orb--dark-a" data-orb="dark-a"></div>
+        <div class="ambient-orb ambient-orb--dark-b" data-orb="dark-b"></div>
+        <div class="ambient-orb ambient-orb--dark-c" data-orb="dark-c"></div>
+        <div class="ambient-orb ambient-orb--dark-cursor" data-cursor-orb="theater"></div>
+      </div>
+
+      <div class="container">
+        <div class="theater-head" data-reveal>
+          <div>
+            <h2 id="theater-title">液态玻璃底栏，按住拖动试试</h2>
+            <p class="theater-lead">底栏内置与 App 同源的果冻弹簧动力学：按住左右拖动或轻点切换「今天、课表、导入、设置」，在「设置」页内直接拨动液态玻璃开关切换深浅外观。</p>
+          </div>
+        </div>
+
+        <div class="theater-grid" data-reveal>
+          <div class="theater-device-col" id="theater-device-col">
+            <figure class="theater-phone" id="theater-phone" data-phone-theme="light">
+              <div class="phone-glare" aria-hidden="true"></div>
+              <img class="phone-screen-img" id="theater-img" src="./assets/screenshots/today.png" alt="咕嘎课程表今天页面预览" width="344" height="745">
+
+              <!-- Interactive In-Phone Settings Screen -->
+              <div class="phone-settings-view" id="phone-settings-view" aria-hidden="true">
+                <div class="ps-header">
+                  <div class="ps-title">设置</div>
+                  <div class="ps-sub">外观与本机偏好演示</div>
+                </div>
+
+                <div class="ps-group">
+                  <div class="ps-row">
+                    <div class="ps-row-text">
+                      <span class="ps-row-title">深色模式</span>
+                      <span class="ps-row-desc" id="ps-dark-status">当前为浅色，切换后点「今天 / 课表」查看</span>
+                    </div>
+                    <button class="glass-switch" id="ps-dark-switch" type="button" role="switch" aria-checked="false" aria-label="切换深色模式">
+                      <span class="glass-switch-thumb" id="ps-dark-thumb"></span>
+                    </button>
+                  </div>
+
+                  <div class="ps-row">
+                    <div class="ps-row-text">
+                      <span class="ps-row-title">外观预设</span>
+                      <span class="ps-row-desc">浅色瓷白与夜幕深色随手切换</span>
+                    </div>
+                  </div>
+                  <div class="ps-segmented" role="group" aria-label="选择外观预设">
+                    <button class="ps-seg-btn" type="button" data-phone-mode="light" aria-pressed="true">浅色</button>
+                    <button class="ps-seg-btn" type="button" data-phone-mode="dark" aria-pressed="false">深色</button>
+                  </div>
+                </div>
+
+                <div class="ps-group">
+                  <div class="ps-row">
+                    <div class="ps-row-text">
+                      <span class="ps-row-title">课程详情与调课</span>
+                      <span class="ps-row-desc">查看停课、换教室演示画面</span>
+                    </div>
+                    <button class="ps-chip-btn" type="button" data-peek-screen="detail">预览</button>
+                  </div>
+
+                  <div class="ps-row">
+                    <div class="ps-row-text">
+                      <span class="ps-row-title">导入预览核对</span>
+                      <span class="ps-row-desc">写入前先核对课程与作息</span>
+                    </div>
+                    <button class="ps-chip-btn" type="button" data-peek-screen="preview">预览</button>
+                  </div>
+                </div>
+
+                <div class="ps-group">
+                  <div class="ps-row">
+                    <div class="ps-row-text">
+                      <span class="ps-row-title">本机存储与隐私</span>
+                      <span class="ps-row-desc">零账号、不连服务器、WebView 隔离</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="phone-dock-scrim" aria-hidden="true"></div>
+
+              <!-- Real Draggable In-Phone Liquid Glass Dock -->
+              <div class="inphone-dock" id="glass-dock" role="tablist" aria-label="咕嘎液态玻璃底栏（支持点击与按住拖动）">
+                <div class="dock-lens" id="dock-lens" aria-hidden="true"></div>
+                <button class="dock-tab" type="button" role="tab" id="dock-today" aria-selected="true" aria-controls="theater-panel" data-screen="today">
+                  <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="17" rx="3"></rect>
+                    <path d="M8 2v4M16 2v4M3 10h18"></path>
+                  </svg>
+                  <span>今天</span>
+                </button>
+                <button class="dock-tab" type="button" role="tab" id="dock-week" aria-selected="false" aria-controls="theater-panel" data-screen="week">
+                  <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+                    <path d="M9 4v16M15 4v16"></path>
+                  </svg>
+                  <span>课表</span>
+                </button>
+                <button class="dock-tab" type="button" role="tab" id="dock-import" aria-selected="false" aria-controls="theater-panel" data-screen="import">
+                  <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 3v12"></path>
+                    <path d="m7 10 5 5 5-5"></path>
+                    <path d="M5 20h14"></path>
+                  </svg>
+                  <span>导入</span>
+                </button>
+                <button class="dock-tab" type="button" role="tab" id="dock-settings" aria-selected="false" aria-controls="theater-panel" data-screen="settings">
+                  <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="3"></circle>
+                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"></path>
+                  </svg>
+                  <span>设置</span>
+                </button>
+              </div>
+            </figure>
+            <p class="dock-hint">按住底栏液态玻璃胶囊左右拖动，或点「设置」切换深浅色</p>
+          </div>
+
+          <div class="theater-story" id="theater-panel" role="tabpanel" aria-labelledby="dock-today">
+            <h3 id="theater-heading">打开先看今天，不用翻整张大表</h3>
+            <p class="theater-summary" id="theater-summary">主卡直接显示正在上的课和剩余时间，课上完后自动转为当日小结；时间轴在当前时刻画红线，并标出半小时以上的空档。</p>
+
+            <ul class="story-points" id="theater-points">
+              <li><strong>本周日期条</strong><span>一眼看清每天有几节课，左右滑动可跨周末与跨学期浏览。</span></li>
+              <li><strong>液态玻璃底栏</strong><span>采用实时光学折射与果冻弹簧手感，按住胶囊可左右拖动切换标签。</span></li>
+              <li><strong>深浅外观随手切</strong><span>点右下角「设置」拨动深色开关，再切回「今天」或「课表」看实机深色效果。</span></li>
+            </ul>
+
+            <div class="story-extra-actions" id="story-extra-actions"></div>
+            <p class="theater-note" id="theater-mode-note">当前手机为浅色外观，点击底栏「设置」即可切换深色模式。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 3: Live 333-School Search & Bento Highlights -->
+    <section class="section" id="schools" aria-labelledby="schools-title">
+      <div class="container">
+        <div class="section-head" data-reveal>
+          <div>
+            <h2 id="schools-title">查查你的学校在不在内置列表里</h2>
+            <p class="section-desc">收录来自开源社区与本项目自研的高校教务适配脚本，列表外学校也能直接填写教务网址导入。</p>
+          </div>
+          <span class="school-count-hint" id="school-count-hint">已加载内置学校入口</span>
+        </div>
+
+        <div class="bento-grid" data-reveal>
+          <div class="bento-card">
+            <div class="school-search-wrap">
+              <div class="search-field">
+                <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <path d="m21 21-4.3-4.3"></path>
+                </svg>
+                <label class="visually-hidden" for="school-search-input">搜索学校名称、简称或教务系统</label>
+                <input class="search-input" id="school-search-input" type="search" placeholder="输入学校名、简称或教务系统，如：南京大学、沈理、正方…">
+              </div>
+
+              <div class="filter-pills" role="group" aria-label="按教务系统筛选">
+                <button class="filter-pill" type="button" data-family="ALL" aria-pressed="true">全部</button>
+                <button class="filter-pill" type="button" data-family="正方" aria-pressed="false">正方</button>
+                <button class="filter-pill" type="button" data-family="强智" aria-pressed="false">强智</button>
+                <button class="filter-pill" type="button" data-family="青果" aria-pressed="false">青果</button>
+                <button class="filter-pill" type="button" data-family="树维" aria-pressed="false">树维</button>
+                <button class="filter-pill" type="button" data-family="URP" aria-pressed="false">URP</button>
+                <button class="filter-pill" type="button" data-family="南哪" aria-pressed="false">南哪</button>
+              </div>
+            </div>
+
+            <ul class="school-results" id="school-results" aria-live="polite">
+              <li class="school-item">
+                <div class="school-item-main">
+                  <span class="school-item-name">沈阳理工大学</span>
+                  <span class="school-item-title">沈阳理工大学本科教务</span>
+                </div>
+                <span class="school-family-tag">正方</span>
+              </li>
+              <li class="school-item">
+                <div class="school-item-main">
+                  <span class="school-item-name">遵义医科大学</span>
+                  <span class="school-item-title">遵义医科大学乘方教务</span>
+                </div>
+                <span class="school-family-tag">乘方</span>
+              </li>
+              <li class="school-item">
+                <div class="school-item-main">
+                  <span class="school-item-name">南京大学</span>
+                  <span class="school-item-title">本科生教务系统</span>
+                </div>
+                <span class="school-family-tag">南哪</span>
+              </li>
+              <li class="school-item">
+                <div class="school-item-main">
+                  <span class="school-item-name">上海交通大学</span>
+                  <span class="school-item-title">研究生选课系统</span>
+                </div>
+                <span class="school-family-tag">南哪</span>
+              </li>
+            </ul>
+          </div>
+
+          <div class="bento-stack">
+            <div class="bento-card">
+              <div class="big-stat">0</div>
+              <h3>无账号，无自建服务器</h3>
+              <p class="bento-body">课表只存在手机私有目录里，应用不收集任何个人数据。教务登录在系统 WebView 中完成，密码和 Cookie 由系统管理。</p>
+            </div>
+
+            <div class="bento-card">
+              <div class="big-stat" id="bento-school-count">333</div>
+              <h3>教务网址与多格式导入</h3>
+              <p class="bento-body">学校没在列表里时填写正方、强智、青果或乘方教务网址即可导入；也支持完整备份、CSV（兼容 WakeUp 模板）、ICS 与截图识图。</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="pillars-grid" id="editions" data-reveal>
+          <div class="bento-card">
+            <h3>调课不改教务原值</h3>
+            <p class="bento-body">停课、调课、临时补课和换教室都独立保存为调整项；以后重新从教务刷新课表时保留本机修改，随时可以恢复原值。</p>
+          </div>
+
+          <div class="bento-card">
+            <h3>提醒、小组件与日历</h3>
+            <p class="bento-body">Android 通知栏常驻倒计时与桌面小组件，iOS 灵动岛与锁屏实时活动；同步到系统日历时单独建本，关闭同步整本清理。</p>
+          </div>
+
+          <div class="bento-card">
+            <h3>轻松导出与换机迁移</h3>
+            <p class="bento-body">一键导出完整备份、课程明细 JSON、WakeUp 模板 CSV、ICS 日历或本周长图，换手机时导入完整备份即可原样恢复。</p>
+          </div>
+        </div>
+
+        <div class="edition-wrap">
+          <table class="edition-table">
+            <thead>
+              <tr>
+                <th scope="col">发行版</th>
+                <th scope="col">识图导入方式</th>
+                <th scope="col">版本更新渠道</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>GitHub 完整版</td>
+                <td>填入你自己的接口地址与密钥后，选课表或调课截图直接识别并进入导入预览。</td>
+                <td>支持应用内自动检查 Gitee 与 GitHub 正式版，不自动静默下载。</td>
+              </tr>
+              <tr>
+                <td>应用商店版</td>
+                <td>复制提示词发给常用对话工具再粘回结果，安装包内不含模型调用代码。</td>
+                <td>交由应用商店负责分发与更新。</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 4: Flagship Auto-Latest Download Hub -->
+    <section class="section section--alt" id="download" aria-labelledby="download-title">
+      <div class="container">
+        <div class="section-head">
+          <div>
+            <h2 id="download-title">下载最新正式版</h2>
+            <p class="section-desc">页面自动查询 Gitee 与 GitHub 正式发布接口，实时匹配安装包并生成国内镜像加速直链。</p>
+          </div>
+        </div>
+
+        <div class="download-hub" data-reveal>
+          <div class="download-hero-bar">
+            <div class="download-identity">
+              <img class="download-app-icon" src="./assets/icon.png" alt="咕嘎课程表图标" width="84" height="84">
+              <div class="download-version-block">
+                <div class="download-version-row">
+                  <span class="release-version" id="dl-version">v1.0.0</span>
+                  <span class="release-date" id="dl-date">等待同步发布时间</span>
+                </div>
+                <span class="release-source" id="dl-source">数据源：正在并发查询 Gitee 与 GitHub</span>
+              </div>
+            </div>
+
+            <button class="btn btn--secondary btn--sm" type="button" id="refresh-release-btn">刷新最新版</button>
+          </div>
+
+          <div class="mirror-bar">
+            <span class="mirror-label">GitHub 加速镜像</span>
+            <div class="mirror-chips" role="group" aria-label="选择 GitHub 镜像加速节点">
+              <button class="mirror-chip" type="button" data-mirror="https://ghfast.top/" aria-pressed="true">ghfast.top</button>
+              <button class="mirror-chip" type="button" data-mirror="https://gh-proxy.com/" aria-pressed="false">gh-proxy.com</button>
+              <button class="mirror-chip" type="button" data-mirror="https://mirror.ghproxy.com/" aria-pressed="false">mirror.ghproxy.com</button>
+            </div>
+            <label class="visually-hidden" for="custom-mirror-input">自定义镜像前缀</label>
+            <input class="mirror-custom-input" id="custom-mirror-input" type="url" placeholder="或输入自定义镜像前缀 https://…">
+          </div>
+
+          <div class="package-list" id="package-list">
+            <div class="package-row">
+              <div class="package-info">
+                <div class="package-name-row">
+                  <span class="package-name">Android 7.0+ 正式版（arm64）</span>
+                  <span class="recommend-tag">绝大多数手机推荐</span>
+                </div>
+                <div class="package-file" id="file-arm64">guga-1.0.0-full-arm64.apk</div>
+                <div class="package-desc">由构建流程自动正式签名，支持覆盖升级且保留本机课表。</div>
+              </div>
+              <div class="channel-links" id="links-arm64">
+                <a class="btn btn--primary btn--sm" href="https://gitee.com/chunhezi/guga-class/releases" target="_blank" rel="noopener noreferrer">Gitee 下载</a>
+                <a class="btn btn--secondary btn--sm" href="https://github.com/zhouwu97/guga-class/releases/latest" target="_blank" rel="noopener noreferrer">GitHub 镜像</a>
+                <a class="btn btn--secondary btn--sm" href="https://github.com/zhouwu97/guga-class/releases/latest" target="_blank" rel="noopener noreferrer">GitHub 原链</a>
+              </div>
+            </div>
+
+            <div class="package-row">
+              <div class="package-info">
+                <div class="package-name-row">
+                  <span class="package-name">Android 通用版（全架构）</span>
+                </div>
+                <div class="package-file" id="file-universal">含全部架构的完整版 APK</div>
+                <div class="package-desc">适合老旧设备或非 arm64 架构设备安装使用。</div>
+              </div>
+              <div class="channel-links" id="links-universal">
+                <a class="btn btn--secondary btn--sm" href="https://gitee.com/chunhezi/guga-class/releases" target="_blank" rel="noopener noreferrer">Gitee 下载</a>
+                <a class="btn btn--secondary btn--sm" href="https://github.com/zhouwu97/guga-class/releases/latest" target="_blank" rel="noopener noreferrer">GitHub 镜像</a>
+                <a class="btn btn--secondary btn--sm" href="https://github.com/zhouwu97/guga-class/releases/latest" target="_blank" rel="noopener noreferrer">GitHub 原链</a>
+              </div>
+            </div>
+
+            <div class="package-row">
+              <div class="package-info">
+                <div class="package-name-row">
+                  <span class="package-name">iOS 未签名安装包（IPA）</span>
+                </div>
+                <div class="package-file" id="file-ios">guga-1.0.0-ios-unsigned.ipa</div>
+                <div class="package-desc">安装前需使用 AltStore、SideStore 或 Sideloadly 自行重签。</div>
+              </div>
+              <div class="channel-links" id="links-ios">
+                <a class="btn btn--secondary btn--sm" href="https://github.com/zhouwu97/guga-class/releases/latest" target="_blank" rel="noopener noreferrer">GitHub 镜像</a>
+                <a class="btn btn--secondary btn--sm" href="https://github.com/zhouwu97/guga-class/releases/latest" target="_blank" rel="noopener noreferrer">GitHub 原链</a>
+              </div>
+            </div>
+
+            <div class="package-row">
+              <div class="package-info">
+                <div class="package-name-row">
+                  <span class="package-name">文件校验清单</span>
+                </div>
+                <div class="package-file" id="file-sums">SHA256SUMS.txt</div>
+                <div class="package-desc">用于核对安装包 SHA-256 摘要，确认文件完整可靠。</div>
+              </div>
+              <div class="channel-links" id="links-sums">
+                <a class="btn btn--secondary btn--sm" href="https://gitee.com/chunhezi/guga-class/releases" target="_blank" rel="noopener noreferrer">Gitee 原文</a>
+                <a class="btn btn--secondary btn--sm" href="https://github.com/zhouwu97/guga-class/releases/latest" target="_blank" rel="noopener noreferrer">GitHub 原文</a>
+              </div>
+            </div>
+          </div>
+
+          <details class="release-notes-box" id="release-notes-box">
+            <summary>查看本版本更新说明</summary>
+            <div class="release-notes-body" id="release-notes-body">正在读取最新正式版更新说明…</div>
+          </details>
+
+          <div class="download-doc-bar">
+            <span>需要查看安装引导、iOS 自签方法、CSV 导入格式或常见问题排查？</span>
+            <a class="inline-link" href="./docs.html">阅读完整使用文档</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container">
+      <div class="footer-grid">
+        <div class="footer-brand">
+          <div class="footer-brand-head">
+            <img class="footer-icon" src="./assets/icon.png" alt="咕嘎课程表图标" width="40" height="40">
+            <span class="footer-brand-title">咕嘎课程表</span>
+          </div>
+          <p class="footer-brand-desc">不用注册、不连服务器的本机课程表，基于 Flutter 构建，以 MIT 许可开源。</p>
+        </div>
+
+        <div class="footer-col">
+          <h3>下载渠道</h3>
+          <ul>
+            <li><a href="https://gitee.com/chunhezi/guga-class/releases" target="_blank" rel="noopener noreferrer">Gitee 发行版</a></li>
+            <li><a href="https://github.com/zhouwu97/guga-class/releases" target="_blank" rel="noopener noreferrer">GitHub Releases</a></li>
+            <li><a href="#download">国内镜像加速</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>文档与支持</h3>
+          <ul>
+            <li><a href="./docs.html">完整使用文档</a></li>
+            <li><a href="./docs.html#import">导入与文件格式说明</a></li>
+            <li><a href="./docs.html#faq">常见问题与校园网排查</a></li>
+          </ul>
+        </div>
+
+        <div class="footer-col">
+          <h3>开源仓库</h3>
+          <ul>
+            <li><a href="https://github.com/zhouwu97/guga-class" target="_blank" rel="noopener noreferrer">GitHub 源码仓库</a></li>
+            <li><a href="https://gitee.com/chunhezi/guga-class" target="_blank" rel="noopener noreferrer">Gitee 镜像仓库</a></li>
+            <li><a href="https://github.com/zhouwu97/guga-class/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT 开源许可</a></li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="footer-bottom">
+        <span>咕嘎课程表开源项目</span>
+        <span>截图取自 Android 演示课表，页面零埋点、不收集访问统计</span>
+      </div>
+    </div>
+  </footer>
+
+  <div class="site-toast" id="site-toast" role="status" aria-live="polite"></div>
+
+  <script src="./schools-data.js" defer></script>
+  <script src="./app.js" defer></script>
+</body>
+</html>

@@ -21,6 +21,117 @@ DateTime schoolToday([DateTime? instant]) {
 
 typedef SchoolPeriods = ({List<String> starts, List<String> ends});
 
+/// 一场考试安排，挂在所属学期课表下，随课表存档与备份一起保存。
+class LocalExam {
+  LocalExam({
+    required this.id,
+    required this.name,
+    required this.date,
+    required this.start,
+    required this.end,
+    this.location = '',
+    this.seat = '',
+    this.note = '',
+  });
+
+  final String id;
+  String name;
+
+  /// YYYY-MM-DD
+  String date;
+
+  /// HH:mm
+  String start;
+
+  /// HH:mm
+  String end;
+  String location;
+  String seat;
+  String note;
+
+  DateTime? get parsedDate {
+    final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(date);
+    if (m == null) return null;
+    final y = int.parse(m[1]!), mo = int.parse(m[2]!), d = int.parse(m[3]!);
+    final dt = DateTime.utc(y, mo, d);
+    return dt.year == y && dt.month == mo && dt.day == d ? dt : null;
+  }
+
+  int get startMinute => _clockMin(start) ?? 0;
+  int get endMinute => _clockMin(end) ?? startMinute;
+
+  static int? _clockMin(String value) {
+    final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(value.trim());
+    if (m == null) return null;
+    final h = int.parse(m[1]!), min = int.parse(m[2]!);
+    if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+    return h * 60 + min;
+  }
+
+  /// 距离 [today] 的自然日天数（今天为 0，明天为 1，过去为负数）。
+  int daysUntil(DateTime today) {
+    final d = parsedDate;
+    if (d == null) return 9999;
+    final t = DateTime.utc(today.year, today.month, today.day);
+    return d.difference(t).inDays;
+  }
+
+  /// 按学校墙上时钟（UTC+8）判断是否已结束。
+  bool isEnded(DateTime now) {
+    final china = now.toUtc().add(const Duration(hours: 8));
+    final todayKey = calendarDate(DateTime(china.year, china.month, china.day));
+    final cmp = date.compareTo(todayKey);
+    if (cmp != 0) return cmp < 0;
+    final minute = china.hour * 60 + china.minute;
+    return endMinute <= minute;
+  }
+
+  /// 按学校墙上时钟（UTC+8）判断是否正在考试中。
+  bool isOngoing(DateTime now) {
+    final china = now.toUtc().add(const Duration(hours: 8));
+    final todayKey = calendarDate(DateTime(china.year, china.month, china.day));
+    if (date != todayKey) return false;
+    final minute = china.hour * 60 + china.minute;
+    return startMinute <= minute && minute < endMinute;
+  }
+
+  Json toJson() => {
+    'id': id,
+    'name': name,
+    'date': date,
+    'start': start,
+    'end': end,
+    if (location.isNotEmpty) 'location': location,
+    if (seat.isNotEmpty) 'seat': seat,
+    if (note.isNotEmpty) 'note': note,
+  };
+
+  factory LocalExam.read(Json json) {
+    final id = (json['id'] as String?)?.trim() ?? localId();
+    final name = (json['name'] as String?)?.trim() ?? '';
+    final date = (json['date'] as String?)?.trim() ?? '';
+    final start = (json['start'] as String?)?.trim() ?? '';
+    final end = (json['end'] as String?)?.trim() ?? '';
+    final exam = LocalExam(
+      id: id.isEmpty ? localId() : id,
+      name: name,
+      date: date,
+      start: start,
+      end: end,
+      location: (json['location'] as String?)?.trim() ?? '',
+      seat: (json['seat'] as String?)?.trim() ?? '',
+      note: (json['note'] as String?)?.trim() ?? '',
+    );
+    if (exam.name.isEmpty ||
+        exam.parsedDate == null ||
+        _clockMin(exam.start) == null ||
+        _clockMin(exam.end) == null) {
+      throw const FormatException('考试记录缺少科目、有效日期或时间');
+    }
+    return exam;
+  }
+}
+
 /// A template contains the complete effective periods after the bridge merges the school's overrides.
 class DatedPeriods {
   DatedPeriods._(this.data, this.periods);
@@ -95,6 +206,7 @@ class LocalTerm {
   String periodPlanName = '';
   Json schoolConfig = {};
   List<Course> courses = [];
+  List<LocalExam> exams = [];
 
   SchoolPeriods periodsOn(DateTime date) {
     final day = calendarDate(date);
@@ -269,6 +381,45 @@ class LocalTerm {
     }
   }
 
+  /// 新增或更新一场考试，按日期和开始时间排好序。
+  void saveExam(LocalExam exam) {
+    final i = exams.indexWhere((e) => e.id == exam.id);
+    if (i >= 0) {
+      exams[i] = exam;
+    } else {
+      exams.add(exam);
+    }
+    exams.sort((a, b) {
+      final d = a.date.compareTo(b.date);
+      if (d != 0) return d;
+      final t = a.startMinute.compareTo(b.startMinute);
+      return t != 0 ? t : a.name.compareTo(b.name);
+    });
+  }
+
+  void removeExam(String id) => exams.removeWhere((e) => e.id == id);
+
+  /// 未结束且距今 [withinDays] 天内（默认 45 天）的考试，按时间升序。
+  List<LocalExam> upcomingExams(DateTime now, {int withinDays = 45}) {
+    final today = schoolToday(now);
+    return [
+      for (final e in exams)
+        if (!e.isEnded(now) && e.daysUntil(today) <= withinDays) e,
+    ]..sort((a, b) {
+      final d = a.date.compareTo(b.date);
+      return d != 0 ? d : a.startMinute.compareTo(b.startMinute);
+    });
+  }
+
+  /// 已结束的考试，按时间倒序（最近考完的排前面）。
+  List<LocalExam> finishedExams(DateTime now) => [
+    for (final e in exams)
+      if (e.isEnded(now)) e,
+  ]..sort((a, b) {
+    final d = b.date.compareTo(a.date);
+    return d != 0 ? d : b.startMinute.compareTo(a.startMinute);
+  });
+
   Json toJson() => {
     'id': id,
     'workspace': workspace,
@@ -286,6 +437,7 @@ class LocalTerm {
     if (schoolConfig.isNotEmpty) 'schoolConfig': schoolConfig,
     'courses': courses.map((c) => c.toJson()).toList(),
     'overrides': overrides.map((o) => o.toJson()).toList(),
+    if (exams.isNotEmpty) 'exams': exams.map((e) => e.toJson()).toList(),
     if (courseNames.isNotEmpty)
       'courseNames': {
         for (final MapEntry(:key, :value) in courseNames.entries)
@@ -325,6 +477,10 @@ class LocalTerm {
               .cast<Json>()
               .map(ScheduleOverride.fromJson)
               .toList()
+          ..exams = ((json['exams'] as List?) ?? [])
+              .cast<Json>()
+              .map(LocalExam.read)
+              .toList()
           ..courseNames = (json['courseNames'] as Json? ?? {}).map(
             (key, value) => MapEntry(key, (
               name: value['name'] as String,
@@ -348,6 +504,7 @@ class LocalTerm {
         term.id.isEmpty ||
         term.workspace.isEmpty ||
         !validSetting('opacity', 0.1, 1) ||
+        !validSetting('textOpacity', 0.2, 1) ||
         !validSetting('font', 0.8, 1.5) ||
         !validSetting('height', 55, 120) ||
         ['text', 'color', 'background'].any(

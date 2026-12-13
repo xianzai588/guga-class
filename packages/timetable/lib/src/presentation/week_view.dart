@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 
 import '../../timetable_core.dart';
 import '../../timetable_theme.dart';
@@ -31,6 +32,7 @@ class TimetableWeekView extends StatelessWidget {
     this.cardOpacity = .4,
     this.slotHeight = defaultSlotHeight,
     this.textColor,
+    this.textOpacity = 1,
     this.tintedText = false,
     this.readableText,
     this.uniformInactive = false,
@@ -60,6 +62,9 @@ class TimetableWeekView extends StatelessWidget {
   final double cardOpacity;
   final double slotHeight;
   final Color? textColor;
+
+  /// 课程块文字不透明度（0~1），对固定字色、同色深字与自适应字色均生效。
+  final double textOpacity;
 
   /// 每门课的文字用它自己块颜色的深色版（同色深字）；[textColor] 优先。
   final bool tintedText;
@@ -216,9 +221,11 @@ class TimetableWeekView extends StatelessWidget {
                             courseCode: c.courseCode,
                             location: c.location,
                           ).withValues(alpha: 1.0);
-                      final textColor = this.textColor == null && tintedText
+                      final rawTextColor = this.textColor == null && tintedText
                           ? tintedTextColor(color)
                           : textColor0;
+                      final textColor = rawTextColor.withValues(
+                          alpha: rawTextColor.a * textOpacity);
 
                       return GestureDetector(
                         onTap: () => onCourseTap(c),
@@ -242,7 +249,8 @@ class TimetableWeekView extends StatelessWidget {
                                       vertical: 4,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: textColor.withValues(alpha: 0.16),
+                                      color: textColor.withValues(
+                                          alpha: textColor.a * 0.16),
                                       borderRadius:
                                           BorderRadius.circular(shape.sm),
                                     ),
@@ -410,20 +418,22 @@ class TimetableWeekView extends StatelessWidget {
                       }
                       return false;
                     },
-                    child: PageView.builder(
+                    child: _WeekLag(
                       controller: controller,
-                      physics: canDragWeek
-                          ? const PageScrollPhysics()
-                          : const NeverScrollableScrollPhysics(),
-                      itemCount: maxWeek,
-                      itemBuilder: (context, page) {
-                        final weekStart =
-                            timetableWeekStartForPage(semesterStart, page);
-                        return Column(
-                          children: [
-                            TimetableWeekdayHeader(weekStart,
+                      enabled: canDragWeek,
+                      child: PageView.builder(
+                        controller: controller,
+                        physics: canDragWeek
+                            ? const PageScrollPhysics()
+                            : const NeverScrollableScrollPhysics(),
+                        itemCount: maxWeek,
+                        itemBuilder: (context, page) {
+                          final weekStart =
+                              timetableWeekStartForPage(semesterStart, page);
+                          return _WeekPage(
+                            header: TimetableWeekdayHeader(weekStart,
                                 onDayTap: onDayTap, today: today),
-                            SizedBox(
+                            body: SizedBox(
                               height: totalH,
                               child: Stack(
                                 clipBehavior: Clip.none,
@@ -446,9 +456,9 @@ class TimetableWeekView extends StatelessWidget {
                                 ],
                               ),
                             ),
-                          ],
-                        );
-                      },
+                          );
+                        },
+                      ),
                     ),
                   ),
                 ),
@@ -732,7 +742,7 @@ class TimetableWeekView extends StatelessWidget {
     final cardColor =
         uniformInactive && !isActive ? const Color(0xFF8E8E93) : base;
     // 非本周课程默认使用半透明灰底，文字跟随页面前景色。
-    final textColor = this.textColor ??
+    final rawTextColor = this.textColor ??
         (!isActive && !uniformInactive
             ? tokens.textPrimary
             : readableText != null && isActive
@@ -740,6 +750,8 @@ class TimetableWeekView extends StatelessWidget {
                 : tintedText
                     ? tintedTextColor(cardColor)
                     : tokens.courseCardText);
+    final textColor =
+        rawTextColor.withValues(alpha: rawTextColor.a * textOpacity);
 
     // 独立透明度由 TimetableSurface 应用；底色再次设 alpha 会使简洁模式变成平方。
 
@@ -758,82 +770,89 @@ class TimetableWeekView extends StatelessWidget {
       width: exactW - 3,
       top: top,
       height: h,
-      child: GestureDetector(
-        onTap: () => onCourseTap(c),
-        child: TimetableSurface(
-          surfaceOpacity: cardOpacity,
-          applyCardStyle: false,
-          themeArt: false,
-          alignment: Alignment.topLeft,
-          padding: EdgeInsets.all(paddingVal),
-          clipBehavior: Clip.hardEdge,
-          decoration: BoxDecoration(
-            color: cardColor,
-            borderRadius: BorderRadius.circular(TimetableShape.of(context).sm),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.35),
-              width: 0.5,
-            ),
-          ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.start,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (inactiveLabel != null)
-                Text(
-                  inactiveLabel,
-                  style: TextStyle(
-                    fontSize: 8 * scale * fontScale,
-                    fontWeight: FontWeight.w700,
-                    color: textColor.withValues(alpha: Colors.white54.a),
-                  ),
-                ),
-              Flexible(
-                child: Text(
-                  c.name.isNotEmpty ? c.name : '未知课名',
-                  style: TextStyle(
-                    color: textColor,
-                    fontSize: (isCompact ? 11 : 13) * scale * fontScale,
-                    fontWeight: FontWeight.bold,
-                    height: 1.15,
-                  ),
-                  textAlign: TextAlign.left,
-                  maxLines: isCompact ? 2 : 4,
-                  overflow: TextOverflow.ellipsis,
+      child: _CourseLag(
+        column: c.weekday - 1,
+        child: RepaintBoundary(
+          child: GestureDetector(
+            onTap: () => onCourseTap(c),
+            child: TimetableSurface(
+              surfaceOpacity: cardOpacity,
+              applyCardStyle: false,
+              themeArt: false,
+              alignment: Alignment.topLeft,
+              padding: EdgeInsets.all(paddingVal),
+              clipBehavior: Clip.hardEdge,
+              decoration: BoxDecoration(
+                color: cardColor,
+                borderRadius:
+                    BorderRadius.circular(TimetableShape.of(context).sm),
+                border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.35),
+                  width: 0.5,
                 ),
               ),
-              if (c.location != null && c.location!.isNotEmpty) ...[
-                SizedBox(height: 1 * scale),
-                Text(
-                  '$locationPrefix${c.location}',
-                  style: TextStyle(
-                    color: textColor,
-                    fontSize: (isCompact ? 9 : 11) * scale * fontScale,
-                    fontWeight: FontWeight.w600,
-                    height: 1.15,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (inactiveLabel != null)
+                    Text(
+                      inactiveLabel,
+                      style: TextStyle(
+                        fontSize: 8 * scale * fontScale,
+                        fontWeight: FontWeight.w700,
+                        color: textColor.withValues(
+                            alpha: textColor.a * Colors.white54.a),
+                      ),
+                    ),
+                  Flexible(
+                    child: Text(
+                      c.name.isNotEmpty ? c.name : '未知课名',
+                      style: TextStyle(
+                        color: textColor,
+                        fontSize: (isCompact ? 11 : 13) * scale * fontScale,
+                        fontWeight: FontWeight.bold,
+                        height: 1.15,
+                      ),
+                      textAlign: TextAlign.left,
+                      maxLines: isCompact ? 2 : 4,
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                  textAlign: TextAlign.left,
-                  maxLines: isCompact ? 1 : 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-              if (!isCompact &&
-                  !isGraduatePhone &&
-                  c.teacher != null &&
-                  c.teacher!.isNotEmpty) ...[
-                SizedBox(height: 1 * scale),
-                Text(
-                  c.teacher!,
-                  style: TextStyle(
-                      color: textColor.withValues(alpha: 0.6),
-                      fontSize: 10 * scale * fontScale),
-                  textAlign: TextAlign.left,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ],
-            ],
+                  if (c.location != null && c.location!.isNotEmpty) ...[
+                    SizedBox(height: 1 * scale),
+                    Text(
+                      '$locationPrefix${c.location}',
+                      style: TextStyle(
+                        color: textColor,
+                        fontSize: (isCompact ? 9 : 11) * scale * fontScale,
+                        fontWeight: FontWeight.w600,
+                        height: 1.15,
+                      ),
+                      textAlign: TextAlign.left,
+                      maxLines: isCompact ? 1 : 2,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                  if (!isCompact &&
+                      !isGraduatePhone &&
+                      c.teacher != null &&
+                      c.teacher!.isNotEmpty) ...[
+                    SizedBox(height: 1 * scale),
+                    Text(
+                      c.teacher!,
+                      style: TextStyle(
+                          color: textColor.withValues(alpha: textColor.a * 0.6),
+                          fontSize: 10 * scale * fontScale),
+                      textAlign: TextAlign.left,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
         ),
       ),
@@ -954,3 +973,131 @@ DateTime timetableWeekStartForPage(DateTime semesterStart, int page) {
 /// 同色深字：课程块颜色压暗到能在半透明块上读清的深色。
 Color tintedTextColor(Color base) =>
     Color.lerp(base.withValues(alpha: 1), const Color(0xFF000000), .58)!;
+
+/// 一周的表头 + 网格，翻页时整页平移。
+class _WeekPage extends StatelessWidget {
+  const _WeekPage({required this.header, required this.body});
+  final Widget header, body;
+  @override
+  Widget build(BuildContext context) => Column(children: [header, body]);
+}
+
+/// 错落跟随：翻页越快，课程卡越落后于网格；靠近翻页方向的列先走，后面的列慢一点跟上。
+/// 停下后用一个欠阻尼弹簧把卡片拉回原位，带一点回弹。所有可见周共用同一个偏移量。
+class _WeekLag extends StatefulWidget {
+  const _WeekLag(
+      {required this.controller, required this.enabled, required this.child});
+  final PageController controller;
+  final bool enabled;
+  final Widget child;
+  @override
+  State<_WeekLag> createState() => _WeekLagState();
+}
+
+class _WeekLagState extends State<_WeekLag>
+    with SingleTickerProviderStateMixin {
+  /// 最右（或最左）一列课程卡相对网格的横向偏移，单位逻辑像素。
+  final lag = ValueNotifier<double>(0);
+  late final Ticker ticker = createTicker(tick);
+  Duration last = Duration.zero;
+  double? lastPage;
+  double velocity = 0, lagVelocity = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(scrolled);
+  }
+
+  @override
+  void didUpdateWidget(_WeekLag old) {
+    super.didUpdateWidget(old);
+    if (old.controller != widget.controller) {
+      old.controller.removeListener(scrolled);
+      widget.controller.addListener(scrolled);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(scrolled);
+    ticker.dispose();
+    lag.dispose();
+    super.dispose();
+  }
+
+  void scrolled() {
+    if (!widget.enabled || MediaQuery.disableAnimationsOf(context)) return;
+    if (!ticker.isActive) {
+      last = Duration.zero;
+      ticker.start();
+    }
+  }
+
+  void tick(Duration elapsed) {
+    final c = widget.controller;
+    if (!c.hasClients || !c.position.hasContentDimensions) return;
+    final dt = ((elapsed - last).inMicroseconds / 1e6).clamp(0.0, .032);
+    last = elapsed;
+    final page = c.page ?? 0;
+    if (dt == 0) {
+      lastPage = page;
+      return;
+    }
+    final previous = lastPage;
+    lastPage = page;
+    if (previous != null) {
+      velocity = velocity * .4 + (page - previous) / dt * .6;
+    }
+    final width = c.position.viewportDimension;
+    final target = (velocity * width * .032).clamp(-width * .14, width * .14);
+    // 欠阻尼弹簧：停下时越过原位一点再回来。
+    final accel = -150 * (lag.value - target) - 17 * lagVelocity;
+    lagVelocity += accel * dt;
+    final next = lag.value + lagVelocity * dt;
+    if (next.abs() < .3 &&
+        lagVelocity.abs() < 4 &&
+        velocity.abs() < .02 &&
+        (page - page.round()).abs() < .001) {
+      lag.value = 0;
+      lagVelocity = velocity = 0;
+      lastPage = null;
+      ticker.stop();
+      return;
+    }
+    lag.value = next;
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      _WeekLagScope(lag: lag, child: widget.child);
+}
+
+class _WeekLagScope extends InheritedWidget {
+  const _WeekLagScope({required this.lag, required super.child});
+  final ValueNotifier<double> lag;
+  @override
+  bool updateShouldNotify(_WeekLagScope old) => old.lag != lag;
+}
+
+/// 单张课程卡按所在列取偏移：往左翻时右侧列落后更多，往右翻时左侧列落后更多。
+class _CourseLag extends StatelessWidget {
+  const _CourseLag({required this.column, required this.child});
+  final int column;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    final lag =
+        context.dependOnInheritedWidgetOfExactType<_WeekLagScope>()?.lag;
+    if (lag == null) return child;
+    return ValueListenableBuilder<double>(
+      valueListenable: lag,
+      child: child,
+      builder: (_, value, child) {
+        final share = value > 0 ? column / 6 : (6 - column) / 6;
+        return Transform.translate(
+            offset: Offset(value * share, 0), child: child);
+      },
+    );
+  }
+}

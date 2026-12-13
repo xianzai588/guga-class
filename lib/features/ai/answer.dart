@@ -1,0 +1,554 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:share_plus/share_plus.dart';
+import '../../about_page.dart';
+import '../../glass_dock.dart';
+import '../../ios.dart';
+
+String previewDocument(String html) {
+  const policy =
+      """<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'">""";
+  final doc = const HtmlEscape().convert(
+    '$policy<style>:root{color-scheme:light dark}body{font:16px system-ui;overflow-wrap:anywhere}</style>$html',
+  );
+  return """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src 'self' about:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'"><style>body{margin:0}iframe{border:0;width:100%;height:100dvh;position:fixed;inset:0;height:100%}</style><iframe sandbox="allow-scripts" srcdoc="$doc"></iframe>""";
+}
+
+final fences = RegExp(
+  r'^```([^\n]*)\n([\s\S]*?)^```[ \t]*\r?$',
+  multiLine: true,
+);
+
+String? changePayload(String text) {
+  final blocks = fences
+      .allMatches(text)
+      .where((m) => ['json', ''].contains(m[1]!.trim().toLowerCase()))
+      .map((m) => m[2]!.trim());
+  for (final block in [...blocks, text.trim()]) {
+    if (block.startsWith('{') &&
+        RegExp(r'"(?:courses|exams)"\s*:').hasMatch(block)) {
+      return block;
+    }
+  }
+  return null;
+}
+
+/// 已转成变动卡的回复不再露出那段 JSON。
+String withoutPayload(String text) {
+  final raw = changePayload(text);
+  if (raw == null) return text;
+  if (text.trim() == raw) return '';
+  for (final m in fences.allMatches(text)) {
+    if (m[2]!.trim() == raw) {
+      return (text.substring(0, m.start) + text.substring(m.end)).trim();
+    }
+  }
+  return text;
+}
+
+/// HTML 里的标题：先找 <title>，再找第一个 <h1>。
+String htmlTitle(String html) {
+  for (final tag in ['title', 'h1']) {
+    final m = RegExp(
+      '<$tag[^>]*>([\\s\\S]*?)</$tag>',
+      caseSensitive: false,
+    ).firstMatch(html);
+    final text = m?[1]?.replaceAll(RegExp(r'<[^>]+>'), '').trim();
+    if (text != null && text.isNotEmpty) return text;
+  }
+  return '生成的页面';
+}
+
+/// 回复里所有 HTML 页面（整段 HTML 或 ```html 代码块）。
+List<String> htmlPages(String text) => [
+  if (RegExp(
+    r'^\s*<(?:!doctype html|html)',
+    caseSensitive: false,
+  ).hasMatch(text))
+    text
+  else
+    for (final m in fences.allMatches(text))
+      if (m[1]!.trim().toLowerCase() == 'html') m[2]!,
+];
+
+/// HTML 全屏预览：从底部弹出，分段切换预览和源码，右上角导出。离线沙盒里运行，不联网、不读文件。
+Future<void> showHtmlPreview(BuildContext context, String source) =>
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      clipBehavior: Clip.antiAlias,
+      sheetAnimationStyle: iosSheetAnimation,
+      backgroundColor: IosColors.of(context).page,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => _HtmlSheet(source),
+    );
+
+class _HtmlSheet extends StatefulWidget {
+  const _HtmlSheet(this.source);
+  final String source;
+  @override
+  State<_HtmlSheet> createState() => _HtmlSheetState();
+}
+
+class _HtmlSheetState extends State<_HtmlSheet> {
+  int mode = 0;
+  late final document = previewDocument(widget.source);
+
+  @override
+  Widget build(BuildContext context) {
+    final ios = IosColors.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final preview = Platform.isAndroid
+        ? AndroidView(
+            viewType: 'guga/html_preview',
+            creationParams: document,
+            creationParamsCodec: const StandardMessageCodec(),
+          )
+        : Platform.isIOS
+        ? UiKitView(
+            viewType: 'guga/html_preview',
+            creationParams: document,
+            creationParamsCodec: const StandardMessageCodec(),
+          )
+        : Center(child: Text(htmlTitle(widget.source)));
+    return FractionallySizedBox(
+      heightFactor: 1,
+      child: Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+            child: Row(
+              children: [
+                IconButton(
+                  tooltip: '关闭',
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close_rounded),
+                ),
+                Expanded(
+                  child: Center(
+                    child: CupertinoSlidingSegmentedControl<int>(
+                      groupValue: mode,
+                      onValueChanged: (v) => setState(() => mode = v ?? 0),
+                      children: const {
+                        0: Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 18),
+                          child: Text('预览'),
+                        ),
+                        1: Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 18),
+                          child: Text('源码'),
+                        ),
+                      },
+                    ),
+                  ),
+                ),
+                Builder(
+                  builder: (ctx) => IconButton(
+                    tooltip: '导出 HTML 源文件',
+                    icon: const Icon(Icons.ios_share_rounded),
+                    onPressed: () {
+                      final box = ctx.findRenderObject() as RenderBox;
+                      Share.shareXFiles(
+                        [
+                          XFile.fromData(
+                            utf8.encode(widget.source),
+                            mimeType: 'text/html',
+                          ),
+                        ],
+                        fileNameOverrides: ['guga.html'],
+                        sharePositionOrigin:
+                            box.localToGlobal(Offset.zero) & box.size,
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: Container(
+              margin: const EdgeInsets.symmetric(horizontal: 12),
+              clipBehavior: Clip.antiAlias,
+              decoration: BoxDecoration(
+                color: ios.cell,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: IndexedStack(
+                index: mode,
+                children: [
+                  preview,
+                  SingleChildScrollView(
+                    padding: const EdgeInsets.all(14),
+                    child: SelectableText(
+                      widget.source,
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 13,
+                        height: 1.45,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              16,
+              10,
+              16,
+              10 + MediaQuery.paddingOf(context).bottom,
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  Icons.lock_outline_rounded,
+                  size: 14,
+                  color: ios.secondary,
+                ),
+                const SizedBox(width: 5),
+                Text(
+                  '离线沙盒运行 · 不联网、不读取文件',
+                  style: TextStyle(fontSize: 12.5, color: ios.secondary),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 一条回复：Markdown 正文、浅色代码卡、HTML 交付卡。
+class Answer extends StatelessWidget {
+  const Answer(this.text, {super.key, this.streaming = false});
+  final bool streaming;
+  final String text;
+
+  MarkdownStyleSheet sheet(BuildContext context) {
+    final ios = IosColors.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final body = TextStyle(fontSize: 16, height: 1.55, color: scheme.onSurface);
+    final line = BorderSide(color: ios.separator, width: .6);
+    return MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
+      p: body,
+      listBullet: body,
+      blockSpacing: 10,
+      h1: body.copyWith(
+        fontSize: 21,
+        fontWeight: FontWeight.w700,
+        height: 1.35,
+      ),
+      h2: body.copyWith(
+        fontSize: 19,
+        fontWeight: FontWeight.w700,
+        height: 1.35,
+      ),
+      h3: body.copyWith(fontSize: 17, fontWeight: FontWeight.w700),
+      strong: const TextStyle(fontWeight: FontWeight.w700),
+      code: TextStyle(
+        fontFamily: 'monospace',
+        fontSize: 14,
+        backgroundColor: ios.fill,
+        color: scheme.onSurface,
+      ),
+      blockquoteDecoration: BoxDecoration(
+        border: Border(left: BorderSide(color: ios.separator, width: 3)),
+      ),
+      blockquotePadding: const EdgeInsets.only(left: 12),
+      tableHead: body.copyWith(fontSize: 14.5, fontWeight: FontWeight.w600),
+      tableBody: body.copyWith(fontSize: 14.5, height: 1.4),
+      tableBorder: TableBorder(top: line, bottom: line, horizontalInside: line),
+      tableHeadAlign: TextAlign.left,
+      tableCellsPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+      tableColumnWidth: const IntrinsicColumnWidth(),
+      horizontalRuleDecoration: BoxDecoration(border: Border(top: line)),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final children = <Widget>[];
+    final style = sheet(context);
+    void markdown(String s) {
+      if (s.trim().isEmpty) return;
+      children.add(
+        MarkdownBody(
+          data: s.trim(),
+          selectable: !streaming,
+          styleSheet: style,
+          sizedImageBuilder: (config) => Text(config.alt ?? '图片已阻止'),
+          onTapLink: (label, url, title) async {
+            if (url == null || Uri.tryParse(url)?.scheme != 'https') return;
+            final open = await showCupertinoDialog<bool>(
+              context: context,
+              builder: (ctx) => CupertinoAlertDialog(
+                title: const Text('使用浏览器打开？'),
+                content: Text(url),
+                actions: [
+                  CupertinoDialogAction(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('取消'),
+                  ),
+                  CupertinoDialogAction(
+                    isDefaultAction: true,
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('打开'),
+                  ),
+                ],
+              ),
+            );
+            if (open == true && context.mounted) openExternalLink(context, url);
+          },
+        ),
+      );
+    }
+
+    void code(String lang, String body) {
+      children.add(
+        lang == 'html'
+            ? PageCard(body, streaming: streaming)
+            : CodeCard(lang, body),
+      );
+    }
+
+    if (RegExp(
+      r'^\s*<(?:!doctype html|html)',
+      caseSensitive: false,
+    ).hasMatch(text)) {
+      code('html', text);
+    } else {
+      var start = 0;
+      for (final match in fences.allMatches(text)) {
+        markdown(text.substring(start, match.start));
+        code(match[1]!.trim().toLowerCase(), match[2]!);
+        start = match.end;
+      }
+      markdown(text.substring(start));
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (final (i, c) in children.indexed) ...[
+          if (i > 0) const SizedBox(height: 10),
+          c,
+        ],
+      ],
+    );
+  }
+}
+
+/// 代码卡：浅色圆角，左上语言名，右上复制；长代码先收起，点「展开」看全部。
+class CodeCard extends StatefulWidget {
+  const CodeCard(this.lang, this.body, {super.key});
+  final String lang, body;
+  @override
+  State<CodeCard> createState() => _CodeCardState();
+}
+
+class _CodeCardState extends State<CodeCard> {
+  bool open = false;
+  @override
+  Widget build(BuildContext context) {
+    final ios = IosColors.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final long = '\n'.allMatches(widget.body).length > 13;
+    final text = SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(14, 2, 14, 12),
+      child: SelectableText(
+        widget.body.trimRight(),
+        style: TextStyle(
+          fontFamily: 'monospace',
+          fontSize: 13,
+          height: 1.45,
+          color: scheme.onSurface,
+        ),
+      ),
+    );
+    return Container(
+      clipBehavior: Clip.antiAlias,
+      decoration: BoxDecoration(
+        color: ios.fill.withValues(alpha: ios.dark ? .5 : .45),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  widget.lang.isEmpty ? '代码' : widget.lang,
+                  style: TextStyle(fontSize: 12.5, color: ios.secondary),
+                ),
+              ),
+              if (long)
+                IconButton(
+                  tooltip: open ? '收起' : '展开',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => setState(() => open = !open),
+                  icon: Icon(
+                    open
+                        ? Icons.close_fullscreen_rounded
+                        : Icons.open_in_full_rounded,
+                    size: 16,
+                    color: ios.secondary,
+                  ),
+                ),
+              IconButton(
+                tooltip: '复制代码',
+                visualDensity: VisualDensity.compact,
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: widget.body));
+                  showDockToast(context, '已复制');
+                },
+                icon: Icon(Icons.copy_rounded, size: 16, color: ios.secondary),
+              ),
+              const SizedBox(width: 4),
+            ],
+          ),
+          if (long && !open)
+            ShaderMask(
+              blendMode: BlendMode.dstIn,
+              shaderCallback: (r) => const LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: [.7, 1],
+                colors: [Colors.black, Colors.transparent],
+              ).createShader(r),
+              child: SizedBox(
+                height: 240,
+                child: ClipRect(
+                  child: OverflowBox(
+                    alignment: Alignment.topLeft,
+                    maxHeight: double.infinity,
+                    child: text,
+                  ),
+                ),
+              ),
+            )
+          else
+            text,
+        ],
+      ),
+    );
+  }
+}
+
+/// HTML 交付卡：「生成了 1 个页面」，页面标题，点「打开预览」全屏查看。
+class PageCard extends StatelessWidget {
+  const PageCard(this.html, {super.key, this.streaming = false});
+  final String html;
+  final bool streaming;
+  @override
+  Widget build(BuildContext context) {
+    final ios = IosColors.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      decoration: BoxDecoration(
+        color: ios.cell,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: ios.separator, width: .6),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+            child: Text(
+              streaming ? '正在生成页面…' : '生成了 1 个页面',
+              style: TextStyle(fontSize: 12.5, color: ios.secondary),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 8, 6),
+            child: Row(
+              children: [
+                Container(
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFF9500).withValues(alpha: .14),
+                    borderRadius: BorderRadius.circular(9),
+                  ),
+                  child: const Icon(
+                    Icons.web_rounded,
+                    size: 20,
+                    color: Color(0xFFFF9500),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        htmlTitle(html),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        'HTML · ${(utf8.encode(html).length / 1024).toStringAsFixed(1)} KB',
+                        style: TextStyle(fontSize: 12.5, color: ios.secondary),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  tooltip: '复制源码',
+                  onPressed: () {
+                    Clipboard.setData(ClipboardData(text: html));
+                    showDockToast(context, '已复制源码');
+                  },
+                  icon: Icon(
+                    Icons.copy_rounded,
+                    size: 18,
+                    color: ios.secondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Divider(height: .6, thickness: .6, color: ios.separator),
+          IosPressable(
+            onTap: streaming ? null : () => showHtmlPreview(context, html),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              child: Row(
+                children: [
+                  Text(
+                    '打开预览',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                      color: streaming ? ios.secondary : scheme.primary,
+                    ),
+                  ),
+                  const Spacer(),
+                  Icon(Icons.chevron_right_rounded, color: ios.chevron),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
