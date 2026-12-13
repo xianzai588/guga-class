@@ -95,6 +95,14 @@ private struct Headline {
             )
             return
         }
+        if let nextExam = data.upcomingExams(at: entry.date).first {
+            let e = nextExam.exam
+            let when = nextExam.daysLeft == 0 ? "今天考试" : nextExam.daysLeft == 1 ? "明天考试" : "最近考试 · \(nextExam.daysLeft)天后"
+            let placeText = [e.location, e.seat].filter { !$0.isEmpty }.joined(separator: " ")
+            let detail = [e.start, placeText].filter { !$0.isEmpty }.joined(separator: " · ")
+            self.init(when, "pencil.and.list.clipboard", e.name, detail, Color(hex: e.color))
+            return
+        }
         let title = data.courses(on: entry.date).isEmpty ? "今天没有课" : "今天的课上完啦"
         if let next = data.nextDay(after: entry.date) {
             self.init(title, "moon.stars.fill", next.course.name, "\(next.label) \(next.course.start)", Color(hex: next.course.color))
@@ -164,15 +172,36 @@ struct DayView: View {
         }
     }
 
-    /// 中号、大号：左边主角，右边今天的课程列表，已经下课的变淡。
+    /// 中号、大号：左边主角，右边今天的课程列表，已经下课的变淡；今天没课时若有近期考试则展示待考列表。
     private var split: some View {
         let today = entry.snapshot?.courses(on: entry.date) ?? []
         let lessons = entry.snapshot?.lessons(on: entry.date) ?? []
+        let exams = entry.snapshot?.upcomingExams(at: entry.date) ?? []
         let rows = family == .systemLarge ? 8 : 4
         return HStack(alignment: .top, spacing: 14) {
             hero.frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: family == .systemLarge ? 10 : 6) {
-                if today.isEmpty {
+                if today.isEmpty && !exams.isEmpty {
+                    ForEach(Array(exams.prefix(rows).enumerated()), id: \.offset) { item in
+                        let e = item.element.exam
+                        let d = item.element.daysLeft
+                        let when = d == 0 ? "今天" : d == 1 ? "明天" : "\(d)天后"
+                        HStack(spacing: 7) {
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(Color(hex: e.color))
+                                .frame(width: 3, height: 26)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(e.name)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                Text([when, e.start, e.location].filter { !$0.isEmpty }.joined(separator: " · "))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    }
+                } else if today.isEmpty {
                     Text("今天没有课程").font(.caption).foregroundColor(.secondary)
                 }
                 ForEach(Array(today.prefix(rows).enumerated()), id: \.offset) { item in

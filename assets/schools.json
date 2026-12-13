@@ -122,6 +122,90 @@
   "accessNote": "用学校统一身份认证登录后进入正方教务。"
  },
  {
+  "id": "syuct/undergraduate",
+  "school": "沈阳化工大学",
+  "title": "沈阳化工大学本科教务",
+  "aliases": "沈化 沈阳化工 SYUCT",
+  "category": "BACHELOR_AND_ASSOCIATE",
+  "url": "https://jws.syuct.edu.cn/",
+  "source": "local",
+  "path": "assets/adapters/syuct.js",
+  "script": "syuct.js",
+  "status": "script",
+  "origins": [
+   "https://jws.syuct.edu.cn"
+  ],
+  "captureOrigins": [
+   "https://jws.syuct.edu.cn"
+  ],
+  "family": "正方",
+  "useDefaultPeriods": true,
+  "accessNote": "请先在教务网页完成本人登录，可直接在首页或进入「学生个人课表」后点击采集。"
+ },
+ {
+  "id": "sylu/postgraduate",
+  "school": "沈阳理工大学",
+  "title": "沈阳理工大学研究生教务",
+  "aliases": "沈理 沈理研 SYLU",
+  "category": "POSTGRADUATE",
+  "url": "https://yjsgl.sylu.edu.cn/home/stulogin",
+  "source": "local",
+  "path": "assets/adapters/sylu_yjs.js",
+  "script": "sylu_yjs.js",
+  "status": "script",
+  "origins": [
+   "https://yjsgl.sylu.edu.cn"
+  ],
+  "captureOrigins": [
+   "https://yjsgl.sylu.edu.cn"
+  ],
+  "family": "南软",
+  "useDefaultPeriods": true,
+  "accessNote": "请先在研究生教育教学管理系统完成本人登录后点击采集。"
+ },
+ {
+  "id": "zjgsu/undergraduate",
+  "school": "浙江工商大学",
+  "title": "浙江工商大学本科教务",
+  "aliases": "浙商大 浙江工商 ZJGSU",
+  "category": "BACHELOR_AND_ASSOCIATE",
+  "url": "https://jwxt.zjgsu.edu.cn/jwglxt/xtgl/login_slogin.html",
+  "source": "local",
+  "path": "assets/adapters/zjgsu.js",
+  "script": "zjgsu.js",
+  "status": "script",
+  "origins": [
+   "https://jwxt.zjgsu.edu.cn",
+   "https://uia.zjgsu.edu.cn"
+  ],
+  "captureOrigins": [
+   "https://jwxt.zjgsu.edu.cn"
+  ],
+  "family": "正方",
+  "accessNote": "支持教务账号密码或统一身份认证登录，登录进入正方教务后点击采集。"
+ },
+ {
+  "id": "zjgsu/postgraduate",
+  "school": "浙江工商大学",
+  "title": "浙江工商大学研究生教务",
+  "aliases": "浙商大 浙江工商 浙商大研 ZJGSU",
+  "category": "POSTGRADUATE",
+  "url": "https://yjszhgl.zjgsu.edu.cn/",
+  "source": "local",
+  "path": "assets/adapters/zjgsu_yjs.js",
+  "script": "zjgsu_yjs.js",
+  "status": "script",
+  "origins": [
+   "https://yjszhgl.zjgsu.edu.cn",
+   "https://uia.zjgsu.edu.cn"
+  ],
+  "captureOrigins": [
+   "https://yjszhgl.zjgsu.edu.cn"
+  ],
+  "family": "研究生教务",
+  "accessNote": "请先完成研究生教育综合管理系统本人登录后点击采集。"
+ },
+ {
   "id": "sg/BBGU_01",
   "school": "北部湾大学",
   "title": "北部湾大学教务系统",

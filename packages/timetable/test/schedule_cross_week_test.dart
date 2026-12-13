@@ -71,6 +71,50 @@ void main() {
         courseReminderEntries([course], start, DateTime(2026, 12), 5), isEmpty);
   });
 
+  test('提醒标题先写时间、课名和地点，正文不写死剩余分钟', () {
+    const course = CourseBlock(
+      id: -1,
+      name: '高等数学',
+      courseCode: 'C1',
+      teacher: '张老师',
+      location: '教一-305',
+      weekday: 2,
+      color: '',
+      startSection: 1,
+      endSection: 2,
+      weeks: [2],
+    );
+    final entry = courseReminderEntries(
+      [course],
+      DateTime(2026, 3, 2),
+      DateTime(2026, 3, 3, 7),
+      15,
+      sectionStarts: ['08:00'],
+    ).single;
+    expect(entry.title, '08:00 高等数学 · 教一-305');
+    expect(entry.body, '张老师 · 第1-2节');
+
+    const bare = CourseBlock(
+      id: -2,
+      name: '',
+      courseCode: 'C2',
+      weekday: 2,
+      color: '',
+      startSection: 1,
+      endSection: 1,
+      weeks: [2],
+    );
+    final plain = courseReminderEntries(
+      [bare],
+      DateTime(2026, 3, 2),
+      DateTime(2026, 3, 3, 7),
+      15,
+      sectionStarts: ['08:00'],
+    ).single;
+    expect(plain.title, '08:00 课程');
+    expect(plain.body, '第1-1节');
+  });
+
   test('调课预览不把本次移走的原安排算作冲突', () {
     final resolved = const ScheduleResolver().resolve(
       baseSchedule: [

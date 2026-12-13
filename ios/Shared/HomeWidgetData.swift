@@ -9,12 +9,17 @@ struct WidgetSnapshot: Decodable {
     let weeks: Int
     /// 按日期排好的当天课程，键是 yyyy-MM-dd。
     let days: [String: [Course]]
+    /// 本学期考试安排；旧版快照没有该字段时为 nil。
+    let exams: [Exam]?
     let reminders: [Reminder]
     /// 设置页「锁屏实时活动」开关。
     let keepAlive: Bool
 
     struct Course: Decodable, Hashable {
         let name, start, end, location, teacher, color: String
+    }
+    struct Exam: Decodable, Hashable {
+        let name, date, start, end, location, seat, color: String
     }
     struct Reminder: Decodable {
         let time: Double
@@ -101,6 +106,28 @@ extension WidgetSnapshot {
             return (label, first)
         }
         return nil
+    }
+
+    /// 未结束且距今 withinDays 天内的考试，按时间升序。
+    func upcomingExams(at now: Date, withinDays: Int = 45) -> [(exam: Exam, daysLeft: Int)] {
+        let cal = SchoolClock.calendar
+        let todayStart = cal.startOfDay(for: now)
+        var result: [(Exam, Int)] = []
+        for exam in exams ?? [] {
+            let parts = exam.date.split(separator: "-").compactMap { Int($0) }
+            guard parts.count == 3,
+                  let examDay = cal.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])),
+                  let days = cal.dateComponents([.day], from: todayStart, to: examDay).day,
+                  days >= 0, days <= withinDays else { continue }
+            if days == 0, let endAt = SchoolClock.at(exam.end, on: examDay) ?? SchoolClock.at(exam.start, on: examDay), endAt <= now {
+                continue
+            }
+            result.append((exam, days))
+        }
+        return result.sorted {
+            if $0.1 != $1.1 { return $0.1 < $1.1 }
+            return $0.0.start < $1.0.start
+        }
     }
 
     /// 第几周；不在学期里返回 nil。

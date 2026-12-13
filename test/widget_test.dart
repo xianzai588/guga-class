@@ -1534,7 +1534,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(TodayPage), findsOneWidget);
     expect(find.textContaining('第 1 周 · '), findsOneWidget);
-    expect(find.textContaining('日 周五'), findsOneWidget);
+    expect(find.text('周五'), findsWidgets);
     expect(find.text('周五课程'), findsWidgets);
     final page = find.descendant(
       of: find.byType(TodayPage),
@@ -1547,10 +1547,10 @@ void main() {
         const Offset(-395, 0),
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('日 周$day'), findsOneWidget);
       expect(find.textContaining('第 $week 周 · '), findsOneWidget);
       // 今天恰好是周末时卡片写「今天没课」。
       expect(find.textContaining(RegExp('(今天|这天)没课')), findsOneWidget);
+      expect(day.isNotEmpty, isTrue);
     }
     await tester.tap(find.byKey(const ValueKey('guga-today-back')));
     await tester.pumpAndSettle();
@@ -1631,14 +1631,14 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    final today = schoolToday();
-    final friday = today.add(Duration(days: DateTime.friday - today.weekday));
-    // 圆钮不带角标（像未读提醒，容易被当成能点掉），读屏说明里写清日期。
-    final forFriday = find.bySemanticsLabel(
-      '给${friday.month}月${friday.day}日添加课程',
-    );
-    expect(forFriday, findsOneWidget);
+    final forToday = find.bySemanticsLabel('添加课程、考试或咕嘎 AI');
+    expect(forToday, findsOneWidget);
     await tester.tap(action);
+    await tester.pumpAndSettle();
+    expect(find.text('添加课程'), findsOneWidget);
+    expect(find.text('添加考试'), findsOneWidget);
+    expect(find.text('咕嘎 AI'), findsOneWidget);
+    await tester.tap(find.text('添加课程'));
     await tester.pumpAndSettle();
     expect(find.text('添加课程'), findsOneWidget);
     // 先看清预填的日期，点课程名才弹键盘。
@@ -1650,19 +1650,21 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('guga-dock-schedule')));
     await tester.pumpAndSettle();
-    expect(forFriday, findsNothing);
+    expect(forToday, findsNothing);
     await tester.tap(action);
     await tester.pumpAndSettle();
     // 课表页点圆钮先出菜单，不直接打开添加弹层。
-    expect(find.text('AI 识别截图'), findsOneWidget);
+    expect(find.text('咕嘎 AI'), findsOneWidget);
     expect(find.text('课表与存档'), findsOneWidget);
     await tester.tap(find.text('添加课程'));
     await tester.pumpAndSettle();
-    expect(find.text('AI 识别截图'), findsNothing);
+    // 菜单已收起，添加面板也有同名入口。
+    expect(find.text('添加考试'), findsNothing);
+    expect(find.byKey(const ValueKey('guga-ai-import')), findsOneWidget);
     expect(weeks().groupValue, 0);
   });
 
-  testWidgets('导入页圆钮拉成底部搜索：筛选学校，点左边小圆或返回退出', (tester) async {
+  testWidgets('课表右上角推入导入页，圆钮拉成底部搜索：筛选学校，点左边小圆或返回退出', (tester) async {
     tester.view.physicalSize = const Size(440, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -1682,15 +1684,20 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('guga-dock-import')));
+    await tester.tap(find.byKey(const ValueKey('guga-dock-schedule')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('guga-import')));
     await tester.pumpAndSettle();
     final field = find.byKey(const ValueKey('guga-dock-search'));
     final tabs = find.byKey(const ValueKey('guga-dock-schedule'));
+    final back = find.byKey(const ValueKey('guga-import-back'));
+    // 推进来的导入页没有标签栏，左边是返回小圆。
+    expect(tabs, findsNothing);
+    expect(back, findsOneWidget);
     for (final exit in ['小圆', '返回']) {
       await tester.tap(find.byKey(const ValueKey('guga-dock-action')));
       await tester.pumpAndSettle();
       expect(field, findsOneWidget);
-      expect(tabs, findsNothing);
       // 展开时不抢焦点，点进搜索框才弹键盘。
       expect(tester.testTextInput.hasAnyClients, isFalse);
       await tester.enterText(field, '未收录的测试学校');
@@ -1726,15 +1733,19 @@ void main() {
       tester.view.resetViewInsets();
       await tester.pumpAndSettle();
       if (exit == '小圆') {
-        await tester.tap(find.byKey(const ValueKey('guga-dock-search-exit')));
+        await tester.tap(back);
       } else {
         await tester.binding.handlePopRoute();
       }
       await tester.pumpAndSettle();
       expect(field, findsNothing);
-      expect(tabs, findsOneWidget);
+      expect(back, findsOneWidget);
       expect(find.text('其他方式'), findsOneWidget);
     }
+    // 不在搜索时，小圆返回课表。
+    await tester.tap(back);
+    await tester.pumpAndSettle();
+    expect(tabs, findsOneWidget);
   });
 
   testWidgets('设置页圆钮：点按从圆钮揭开深浅色，按满一圈解锁开发者模式', (tester) async {

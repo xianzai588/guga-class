@@ -3,7 +3,13 @@ package app.guga.schedule
 import android.app.*
 import android.content.*
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -53,6 +59,11 @@ class NextClassService : Service() {
         return START_STICKY
     }
 
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refresh()
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(tick)
         unregisterReceiver(wake)
@@ -83,11 +94,14 @@ object NextClass {
     /** 编译用的 SDK 36 里还没公开这个常量，值取自 API 36.1 的 Notification.EXTRA_REQUEST_PROMOTED_ONGOING。 */
     private const val REQUEST_PROMOTED = "android.requestPromotedOngoing"
 
-    /** 胶囊倒计时数到 [target]；上课中时 [start]..[end] 画成课程色进度条。 */
-    data class Live(val start: Long, val end: Long, val target: Long, val ongoing: Boolean, val color: Int)
+    /** 实时更新那段：[start]..[end] 是右侧圆环走的一圈。课前从开始升级的时刻走到上课，上课中从上课走到下课。
+     *  [chip] 是状态栏胶囊和超级岛小岛上的短字：课前写去哪个教室，上课中写几点下课。 */
+    data class Live(val start: Long, val end: Long, val ongoing: Boolean, val color: Int, val chip: String)
 
-    /** [boundary] 是下一个上课、下课或升级实时更新的时刻；上课中 [nextChange] 每分钟一次，只用于进程内刷新。 */
-    data class Card(val title: String, val text: String, val nextChange: Long, val live: Live? = null, val boundary: Long = nextChange)
+    /** [boundary] 是下一个上课、下课或升级实时更新的时刻；[nextChange] 是进程内刷新，有课的日子每分钟一次。
+     *  实时更新只显示 [text] 的第一行，最要紧的放第一行。[publicTitle]/[publicText] 给锁屏，不出现课名和地点。 */
+    data class Card(val title: String, val text: String, val nextChange: Long, val live: Live? = null,
+                    val boundary: Long = nextChange, val publicTitle: String = title, val publicText: String = "")
 
     fun enabled(c: Context) = ScheduleSystem.snapshot(c).optBoolean("keepAlive", false)
 
@@ -115,18 +129,27 @@ object NextClass {
         }
     }
 
-    fun card(c: Context): Card {
-        val now = Calendar.getInstance(ScheduleSystem.ZONE)
+    /** [now]、[today] 可以换掉，开发者模式的「通知预览」用编出来的课走同一套逻辑。 */
+    fun card(c: Context, now: Calendar = Calendar.getInstance(ScheduleSystem.ZONE),
+             today: List<JSONObject> = ScheduleSystem.todayCourses(c, now)): Card {
         val minute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
-        val today = ScheduleSystem.todayCourses(c, now)
         fun start(o: JSONObject) = ScheduleSystem.minuteOf(o.optString("start"))
         fun span(o: JSONObject) = o.optString("start") + o.optString("end").let { if (it.isEmpty()) "" else "-$it" }
-        fun place(o: JSONObject) = listOf(o.optString("location"), o.optString("teacher")).filter { it.isNotBlank() }
+        fun loc(o: JSONObject) = o.optString("location").trim()
+        fun teacher(o: JSONObject) = o.optString("teacher").trim()
+        fun hm(m: Int) = "%d:%02d".format(m / 60, m % 60)
+        fun join(vararg parts: String) = parts.filter { it.isNotBlank() }.joinToString(" · ")
+        // 「25 分钟后」「2 小时 5 分后」：卡片每分钟刷新，相对时间不会停在旧值。
+        fun rel(m: Int) = when {
+            m < 60 -> "$m 分钟后"
+            m % 60 == 0 -> "${m / 60} 小时后"
+            else -> "${m / 60} 小时 ${m % 60} 分后"
+        }
 
         fun at(m: Int) = (now.clone() as Calendar).apply {
             set(Calendar.HOUR_OF_DAY, m / 60); set(Calendar.MINUTE, m % 60); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }.timeInMillis
-        fun color(o: JSONObject) = runCatching { Color.parseColor(o.optString("color")) }.getOrDefault(Color.GRAY)
+        fun color(o: JSONObject) = runCatching { ScheduleSystem.tint(Color.parseColor(o.optString("color"))) }.getOrDefault(Color.GRAY)
 
         // 下一次要换内容的时刻：今天下一个上课、下课或开始升级成实时更新的时间，没有就明天零点。
         val boundaries = today.flatMap { o -> listOfNotNull(start(o), start(o)?.minus(LEAD), ScheduleSystem.endMinute(o)) }
@@ -137,28 +160,52 @@ object NextClass {
             if (at != null) { set(Calendar.HOUR_OF_DAY, at / 60); set(Calendar.MINUTE, at % 60) }
             else { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); add(Calendar.DAY_OF_MONTH, 1) }
         }.timeInMillis
+        val everyMinute = minOf(next, now.timeInMillis + 60_000)
 
         val current = today.firstOrNull { (start(it) ?: Int.MAX_VALUE) <= minute && ScheduleSystem.endMinute(it) > minute }
         if (current != null) {
             val after = today.filter { (start(it) ?: -1) >= ScheduleSystem.endMinute(current) }.minByOrNull { start(it)!! }
-            val text = (listOf(span(current)) + place(current)).joinToString(" · ") +
-                (after?.let { "\n之后 ${it.optString("start")} ${it.optString("name")}" } ?: "")
             val s = start(current)!!
             val e = ScheduleSystem.endMinute(current)
-            // 上课中进度条按分钟走，每分钟刷新一次。
-            val live = if (e > s) Live(at(s), at(e), at(e), true, color(current)) else null
-            val refresh = if (live != null) minOf(next, System.currentTimeMillis() + 60_000) else next
-            return Card("正在上 ${current.optString("name")}", text, refresh, live, next)
+            val left = e - minute
+            // 第一行写要做的事，第二行写哪门课：系统把两行画成一样大，要紧的放前面；剩几分钟写在右侧圆环里。
+            val text = listOf(
+                join(current.optString("name"), loc(current)),
+                teacher(current),
+                after?.let { join("之后 ${it.optString("start")} ${it.optString("name")}", loc(it)) } ?: "这是今天最后一节",
+            ).filter { it.isNotBlank() }.joinToString("\n")
+            val live = if (e > s) Live(at(s), at(e), true, color(current), "${hm(e)} 下课") else null
+            return Card("${hm(e)} 下课", text, everyMinute, live, next,
+                publicTitle = "上课中 · ${hm(e)} 下课", publicText = "还剩 $left 分钟")
         }
         val upcoming = today.filter { (start(it) ?: -1) > minute }.minByOrNull { start(it)!! }
         if (upcoming != null) {
             val left = today.count { ScheduleSystem.endMinute(it) > minute }
-            val text = (listOf(span(upcoming)) + place(upcoming)).joinToString(" · ") +
-                if (left > 1) "\n今天还有 $left 节课" else ""
             val s = start(upcoming)!!
-            val e = ScheduleSystem.endMinute(upcoming)
-            val live = if (s - minute <= LEAD) Live(at(s), at(maxOf(e, s)), at(s), false, color(upcoming)) else null
-            return Card("下一节 ${upcoming.optString("start")} ${upcoming.optString("name")}", text, next, live)
+            val wait = s - minute
+            val name = upcoming.optString("name")
+            val place = loc(upcoming)
+            val rest = if (left > 1) "今天还有 $left 节" else ""
+            if (wait <= LEAD) {
+                // 课前：标题写去哪上课，第二行写课名；几分钟后上课写在右侧圆环里，胶囊和超级岛写教室。
+                val text = listOf(name, join("${hm(s)} 上课", teacher(upcoming), rest))
+                    .filter { it.isNotBlank() }.joinToString("\n")
+                val live = Live(at(s - LEAD), at(s), false, color(upcoming),
+                    if (place.isNotEmpty()) "去 $place" else "${hm(s)} 上课")
+                return Card(if (place.isNotEmpty()) "去 $place 上课" else "$wait 分钟后上课", text, everyMinute, live, next,
+                    publicTitle = "${hm(s)} 有课", publicText = "还有 $wait 分钟")
+            }
+            val ended = today.any { ScheduleSystem.endMinute(it) <= minute }
+            if (ended && wait <= 60) {
+                // 课间：先告诉去哪个教室。
+                return Card(if (place.isNotEmpty()) "课间 · 去 $place" else "课间",
+                    join("下一节 ${hm(s)} $name", rel(wait)), everyMinute, null, next,
+                    publicTitle = "课间", publicText = "下一节 ${hm(s)} · ${rel(wait)}")
+            }
+            val text = listOf(join(rel(wait), place, rest), join(span(upcoming), teacher(upcoming)))
+                .filter { it.isNotBlank() }.joinToString("\n")
+            return Card("下一节 ${hm(s)} $name", text, everyMinute, null, next,
+                publicTitle = "下一节 ${hm(s)}", publicText = rel(wait))
         }
 
         val title = if (today.isEmpty()) "今天没有课" else "今天的课都上完啦"
@@ -170,55 +217,117 @@ object NextClass {
                 2 -> "后天"
                 else -> "周" + "日一二三四五六"[day.get(Calendar.DAY_OF_WEEK) - 1] + "（${day.get(Calendar.MONTH) + 1}.${day.get(Calendar.DAY_OF_MONTH)}）"
             }
-            return Card(title, "$label ${first.optString("start")} ${first.optString("name")}", next)
+            return Card(title, join("$label ${first.optString("start")} ${first.optString("name")}", loc(first)), next,
+                publicTitle = title, publicText = "$label ${first.optString("start")} 有课")
         }
         return Card(title, "接下来两周没有课", next)
     }
 
-    fun notification(c: Context, card: Card): Notification {
-        val builder = if (Build.VERSION.SDK_INT >= 26) {
-            // 低优先级：不响不弹横幅，只在通知栏里挂着。真正的课前提醒走「课前提醒」渠道。
-            c.getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL, "常驻课程卡片", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "通知栏常驻显示正在上或下一节课，帮助提醒在后台被清理后照常送达"
-                    setShowBadge(false)
-                })
-            Notification.Builder(c, CHANNEL)
-        } else @Suppress("DEPRECATION") Notification.Builder(c).setPriority(Notification.PRIORITY_LOW)
-        builder.setSmallIcon(android.R.drawable.ic_menu_my_calendar)
+    private fun channelBuilder(c: Context): Notification.Builder = if (Build.VERSION.SDK_INT >= 26) {
+        // 低优先级：不响不弹横幅，只在通知栏里挂着。真正的课前提醒走「课前提醒」渠道。
+        c.getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, "常驻课程卡片", NotificationManager.IMPORTANCE_LOW).apply {
+                description = "通知栏常驻显示正在上或下一节课，帮助提醒在后台被清理后照常送达"
+                setShowBadge(false)
+            })
+        Notification.Builder(c, CHANNEL)
+    } else @Suppress("DEPRECATION") Notification.Builder(c).setPriority(Notification.PRIORITY_LOW)
+
+    /** 右侧圆环：学视频里外卖、计时卡片，右边放一个关键数字。圆环走过的部分是进度，中间写还剩几分钟。
+     *  系统把它当大图标画在卡片右侧（HyperOS 的超级岛展开态也是）；每分钟随卡片一起重画。 */
+    private fun ring(c: Context, live: Live): Icon {
+        val now = System.currentTimeMillis()
+        val minutes = ((live.end - now + 59_999) / 60_000).coerceAtLeast(0)
+        val done = ((now - live.start).toFloat() / (live.end - live.start).coerceAtLeast(1)).coerceIn(0f, 1f)
+        // HyperOS 浅色模式下，锁屏/通知栏卡片是白底，超级岛展开态却是黑底，系统又只会把同一张 largeIcon
+        // 同时画在两处：用自带深色圆底的徽章配白字，无论落在白底还是黑底都清晰；深色模式与其他系统无须铺底。
+        val night = (c.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val darkBadge = hyperOs && !night
+        val ink = if (hyperOs || night) Color.WHITE else Color.parseColor("#1C1C1E")
+        val size = (48 * c.resources.displayMetrics.density).toInt().coerceAtLeast(96)
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        // 系统把大图标贴着卡片顶部放，通知栏里两行字比图标矮时圆环会偏上：圆环画小一点、往下挪，
+        // 中心落在两行字中间。超级岛里也是这个位置。
+        val stroke = size * 0.075f
+        val d = size * 0.82f
+        val cx = size / 2f
+        val cy = size * 0.585f
+        if (darkBadge) {
+            val disc = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#EB1C1E26") }
+            canvas.drawCircle(cx, cy, d / 2f, disc)
+        }
+        val box = RectF(cx - d / 2 + stroke / 2, cy - d / 2 + stroke / 2, cx + d / 2 - stroke / 2, cy + d / 2 - stroke / 2)
+        val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = stroke; strokeCap = Paint.Cap.ROUND }
+        canvas.drawArc(box, 0f, 360f, false, arc.apply { color = (ink and 0x00FFFFFF) or 0x2E000000 })
+        if (done > 0f) canvas.drawArc(box, -90f, 360f * done, false, arc.apply { color = live.color })
+        // 系统字（小米上是 MiSans）半粗、等宽数字，倒计时跳动时不左右晃。
+        val number = minutes.toString()
+        val digits = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = ink; textAlign = Paint.Align.CENTER; fontFeatureSettings = "tnum"
+            typeface = if (Build.VERSION.SDK_INT >= 28) Typeface.create(Typeface.DEFAULT, 600, false) else Typeface.DEFAULT_BOLD
+            textSize = size * if (number.length >= 3) 0.23f else 0.29f
+        }
+        val unit = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = (ink and 0x00FFFFFF) or 0xB3000000.toInt(); textAlign = Paint.Align.CENTER; textSize = size * 0.12f
+        }
+        canvas.drawText(number, cx, cy + size * 0.03f, digits)
+        canvas.drawText("分钟", cx, cy + size * 0.2f, unit)
+        return Icon.createWithBitmap(bitmap)
+    }
+
+    /** 小米（HyperOS）的超级岛和实时更新卡片照原样画彩色小图标，用 App 头像；
+     *  其他系统只取小图标的透明度，彩色图会变成一块白，仍用单色的猫耳课表。 */
+    private val hyperOs = Build.MANUFACTURER.lowercase().let { m -> listOf("xiaomi", "redmi", "poco").any(m::contains) }
+    private fun smallIcon(c: Context): Icon =
+        Icon.createWithResource(c, if (hyperOs) R.mipmap.ic_launcher_main else R.drawable.ic_stat_guga)
+
+    fun notification(c: Context, card: Card, progressStyle: Boolean = false): Notification {
+        val builder = channelBuilder(c)
+        builder.setSmallIcon(smallIcon(c))
             .setContentTitle(card.title)
             .setContentText(card.text.substringBefore('\n'))
-            .setStyle(Notification.BigTextStyle().bigText(card.text))
+            // 有右侧圆环时只留一行正文，和视频里的卡片一样两行字；平时的卡片展开能看全部。
+            .apply { if (card.live == null) setStyle(Notification.BigTextStyle().bigText(card.text)) }
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setShowWhen(false)
-            // 和课前提醒一样，锁屏不露课名。
+            // 和课前提醒一样，锁屏不露课名；隐藏内容时显示 [publicVersion]。
             .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicVersion(c, card))
             .setContentIntent(ScheduleSystem.open(c))
             .apply { if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
         val live = card.live
         if (live != null && Build.VERSION.SDK_INT >= 36) {
             // 实时更新：不能 setColorized、不能自定义视图、渠道不能是 MIN；用户在系统设置里关掉时照常显示为普通通知。
-            builder.setWhen(live.target)
-                .setShowWhen(true)
-                .setUsesChronometer(true)
-                .setChronometerCountDown(true)
-                .setColor(live.color)
+            // 不设 setColor：HyperOS 会拿它给图标铺一块高饱和的圆底，课程色只留在进度条上。
+            // 倒计时不用系统计时器：「09:12」「1:04:52」像钟点，看不出在数什么，改由右侧圆环每分钟重画。
+            // 不放副标题：HyperOS 会把副标题插到正文上面，顺序就反了。
+            builder.setShortCriticalText(live.chip)
                 .addExtras(Bundle().apply { putBoolean(REQUEST_PROMOTED, true) })
-            if (live.ongoing) {
-                // 上课中倒数到下课要带小时（1:19:52）太长，胶囊改写下课时刻；课前那段倒计时本来就短，保留走秒。
-                val end = Calendar.getInstance(ScheduleSystem.ZONE).apply { timeInMillis = live.end }
-                builder.setShortCriticalText("%d:%02d 下课".format(end.get(Calendar.HOUR_OF_DAY), end.get(Calendar.MINUTE)))
-                val total = ((live.end - live.start) / 60_000).toInt()
+            if (progressStyle) {
+                val total = ((live.end - live.start) / 60_000).toInt().coerceAtLeast(1)
                 val done = ((System.currentTimeMillis() - live.start) / 60_000).toInt().coerceIn(0, total)
-                builder.setStyle(
-                    Notification.ProgressStyle()
-                        .setStyledByProgress(true)
-                        .setProgressSegments(listOf(Notification.ProgressStyle.Segment(total).setColor(live.color)))
-                        .setProgress(done)
-                )
+                builder.setColor(live.color)
+                    .setStyle(
+                        Notification.ProgressStyle()
+                            .setStyledByProgress(true)
+                            .setProgressSegments(listOf(Notification.ProgressStyle.Segment(total).setColor(live.color)))
+                            .setProgress(done)
+                    )
             }
         }
+        if (live != null) builder.setLargeIcon(ring(c, live))
+        return builder.build()
+    }
+
+    private fun publicVersion(c: Context, card: Card): Notification {
+        val builder = channelBuilder(c).setSmallIcon(smallIcon(c)).setOngoing(true).setShowWhen(false)
+            .setContentTitle(card.publicTitle)
+        if (card.publicText.isNotEmpty()) builder.setContentText(card.publicText)
+        val live = card.live
+        if (live != null) builder.setLargeIcon(ring(c, live))
         return builder.build()
     }
 }

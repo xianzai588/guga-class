@@ -308,7 +308,7 @@ class _CourseSheetState extends State<_CourseSheet> {
                               key: const ValueKey('guga-ai-import'),
                               icon: Icons.auto_awesome_rounded,
                               tint: const Color(0xFFAF52DE),
-                              title: 'AI 识别',
+                              title: '咕嘎 AI',
                               subtitle: '从截图、照片或通知里识别要补的课',
                               onTap: () {
                                 Navigator.pop(context);

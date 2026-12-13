@@ -18,6 +18,14 @@ https://github.com/WheretoSleepinNJU/NJU-Class-Shedule-Flutter/tree/03ae14ef2799
 
 湖南城市学院、湖北理工学院正方教务同样复用 wenhua_01.js，入口为学校教务处公布的统一身份认证（联奕 lyuapServer），登录后经 /sso/lyiotlogin 进入正方：湖南城市学院教务在 http://58.47.143.9:6038/jwglxt，湖北理工学院在 https://jwglnew.hbpu.edu.cn 根路径。
 
+沈阳化工大学本科正方教务为本项目自有适配，源码为 assets/adapters/syuct.js，入口为 https://jws.syuct.edu.cn/，适配经典 ASP.NET 正方教务（xskbcx.aspx）。
+
+沈阳理工大学研究生教务为本项目自有适配，源码为 assets/adapters/sylu_yjs.js，入口为 https://yjsgl.sylu.edu.cn/home/stulogin，适配南京南软 GMIS 5.0（/default/bindterm 与 /student/pygl/py_kbcx_ew）。
+
+浙江工商大学本科教务为本项目自有适配，源码为 assets/adapters/zjgsu.js，入口为 https://jwxt.zjgsu.edu.cn/jwglxt/xtgl/login_slogin.html，适配新版正方教务（jwglxt），支持统一身份认证跳转与作息/课表接口回退。
+
+浙江工商大学研究生教务为本项目自有适配，源码为 assets/adapters/zjgsu_yjs.js，入口为 https://yjszhgl.zjgsu.edu.cn/，适配 Allogene 研究生教育综合管理系统（/py/page/student/grkcb.htm）。
+
 每个入口在 assets/schools.json 中记录 id、source、path 和 script。拾光原文件位置为 resources/<path>，南哪原文件位置为 <path>，自有代码按应用目录相对路径登记。固定版本的学校登录与目标地址、校历和作息随应用提供。
 
 2026-12-03 本地修改

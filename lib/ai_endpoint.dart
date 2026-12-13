@@ -99,7 +99,7 @@ Future<String> askAiEndpoint(
         utf8.encode(
           jsonEncode({
             'model': e.model,
-            'reasoning_effort': ?e.effort,
+            ...effortFields(e),
             'messages': [
               {
                 'role': 'user',
@@ -166,4 +166,50 @@ class AiEndpointException implements Exception {
   final String message;
   @override
   String toString() => message;
+}
+
+const effortLabels = {
+  'auto': '自动',
+  'off': '关闭',
+  'low': '低',
+  'medium': '中',
+  'high': '高',
+  'xhigh': 'Ultra',
+  'max': '最高',
+};
+bool deepSeek(AiEndpoint e) =>
+    Uri.tryParse(e.url)?.host == 'api.deepseek.com' ||
+    e.model.toLowerCase().contains('deepseek');
+List<String> effortOptions(AiEndpoint e) {
+  if (deepSeek(e)) return ['auto', 'off', 'low', 'high', 'max'];
+  if (RegExp(
+    r'^(gpt-4|gpt-3|embedding)',
+    caseSensitive: false,
+  ).hasMatch(e.model)) {
+    return ['auto'];
+  }
+  return [
+    'auto',
+    if (RegExp(
+      r'^gpt-(5\.[1-9]|[6-9])',
+      caseSensitive: false,
+    ).hasMatch(e.model))
+      'off',
+    'low',
+    'medium',
+    'high',
+    if (e.model.startsWith('gpt-')) 'xhigh',
+  ];
+}
+
+Map<String, dynamic> effortFields(AiEndpoint e) {
+  final v = e.effort;
+  if (v == null || v == 'auto' || !effortOptions(e).contains(v)) return {};
+  if (deepSeek(e)) {
+    return {
+      'thinking': {'type': v == 'off' ? 'disabled' : 'enabled'},
+      if (v != 'off') 'reasoning_effort': v,
+    };
+  }
+  return {'reasoning_effort': v == 'off' ? 'none' : v};
 }

@@ -27,11 +27,11 @@ String aiImportPrompt(LocalTerm t, [String note = '']) {
         '${b.name}：周${timetableWeekdayNames[b.weekday - 1]} 第 ${b.startSection}–${b.endSection} 节，${weeksLabel(b.weeks)}',
   ];
   return [
-    '请识别我发给你的课程安排（课表截图、照片、调课或停课通知），整理成下面格式的 JSON。只输出一个 ```json 代码块，不要任何解释。',
+    '请识别我发给你的课程安排或考试安排（课表截图、照片、考表截图、考试通知、调课或停课通知），整理成下面格式的 JSON。只输出一个 ```json 代码块，不要任何解释。',
     '',
-    '{"courses":[{"name":"高等数学","weekday":1,"start_section":1,"end_section":2,"weeks":[1,2,3,4],"date":"","teacher":"张老师","location":"一教101"}]}',
+    '{"courses":[{"name":"高等数学","weekday":1,"start_section":1,"end_section":2,"weeks":[1,2,3,4],"date":"","teacher":"张老师","location":"一教101"}],"exams":[{"name":"高等数学","date":"2026-12-19","start":"09:00","end":"11:00","location":"一教101","seat":"24号","note":""}]}',
     '',
-    '规则：',
+    '课程规则（没有课程时 courses 写 []）：',
     '- weekday：周一=1，周二=2，……，周日=7',
     '- start_section / end_section：第几节到第几节，从 1 开始；只有钟点时按下面的作息换算',
     '- weeks：上课的教学周，逐个列出整数，例如「1-8 周单周」写 [1,3,5,7]',
@@ -40,6 +40,14 @@ String aiImportPrompt(LocalTerm t, [String note = '']) {
     '- teacher、location 没有就写空字符串',
     '- 看不清的课程直接跳过，不要猜',
     '',
+    '考试规则（没有考试时 exams 写 []）：',
+    '- name：考试科目名称（优先写成我课表里对应的课程名）',
+    '- date：考试日期，写成 YYYY-MM-DD（遇到「12 月 19 日」「下周六」请结合今天日期换算）',
+    '- start / end：24 小时制 HH:mm；只给了开始时间时 end 可写空字符串',
+    '- location（考场）、seat（座位号）、note（开卷/闭卷等备注）没有就写空字符串',
+    '',
+    '考试修改用 op=update，删除用 op=delete，带 name、原日期 from_date 和变化字段。',
+    for (final e in t.exams) '已有考试：${e.name} ${e.date} ${e.start}–${e.end}',
     '如果是调课、停课或换教室通知，针对我课表里已有的课，加 op 字段（新增课程不写 op）：',
     '- 停课：{"op":"cancel","name":"高等数学","date":"2026-12-10","start_section":1}',
     '- 调课：{"op":"move","name":"高等数学","date":"2026-12-10","start_section":1,"to_date":"2026-12-12","to_start_section":3,"to_end_section":4,"location":"二教305"}',
@@ -58,33 +66,71 @@ String aiImportPrompt(LocalTerm t, [String note = '']) {
   ].join('\n');
 }
 
-/// AI 识别出的一项改动：新增手动课程，或者对已有课的停课、调课、换教室。
+/// AI 识别出的一项改动：新增手动课程、新增考试，或者对已有课的停课、调课、换教室。
 /// 后三种直接交给 [LocalTerm.adjust]，和手动调课生成同样的调整规则。
 class AiChange {
   const AiChange.add(CustomCourseDraft this.course)
-    : block = null,
+    : previous = null,
+      deleting = false,
+      exam = null,
+      block = null,
       type = null,
       weeks = const {},
       target = null,
       offset = 0;
+  const AiChange.exam(
+    LocalExam this.exam, {
+    this.previous,
+    this.deleting = false,
+  }) : course = null,
+       block = null,
+       type = null,
+       weeks = const {},
+       target = null,
+       offset = 0;
   const AiChange.adjust(
     CourseBlock this.block,
     ScheduleOverrideType this.type,
     this.weeks, {
     this.target,
     this.offset = 0,
-  }) : course = null;
+    this.deleting = false,
+  }) : previous = null,
+       course = null,
+       exam = null;
 
   final CustomCourseDraft? course;
+  final LocalExam? exam, previous;
+  final bool deleting;
   final CourseBlock? block;
   final ScheduleOverrideType? type;
   final Set<int> weeks;
   final CourseAdjustmentTarget? target;
   final int offset;
 
-  void applyTo(LocalTerm t) => course != null
-      ? t.saveManual(course!)
-      : t.adjust(block!, type!, weeks, target: target, offset: offset);
+  void applyTo(LocalTerm t) {
+    if (course != null) {
+      t.saveManual(course!);
+    } else if (exam != null) {
+      if (deleting) {
+        t.removeExam(exam!.id);
+      } else {
+        t.saveExam(exam!);
+      }
+    } else if (deleting) {
+      final key = block!.courseKey;
+      if (!t.courses.any(
+        (c) => c.courseKey == key && c.source == CourseSource.manual,
+      )) {
+        throw const FormatException('只能删除手动课程');
+      }
+      t.courses.removeWhere((c) => c.courseKey == key);
+      t.overrides.removeWhere((o) => o.courseKey == key);
+      t.courseNames.remove(key);
+    } else {
+      t.adjust(block!, type!, weeks, target: target, offset: offset);
+    }
+  }
 }
 
 /// 从 AI 回复里取出改动：优先代码块，其次第一个括号到最后一个括号。
@@ -104,26 +150,20 @@ List<AiChange> parseAiReply(String reply, LocalTerm t) {
   } on FormatException {
     throw const FormatException('AI 回复的 JSON 不完整，请让它重新输出完整代码块');
   }
-  final rows = data is Map ? data['courses'] : data;
-  if (rows is! List || rows.isEmpty) {
-    throw const FormatException('没有识别到课程，请换一张更清晰的图或补充文字');
+  final courseRows = data is Map
+      ? (data['courses'] is List ? data['courses'] as List : const [])
+      : (data is List ? data : const []);
+  final examRows = data is Map && data['exams'] is List
+      ? data['exams'] as List
+      : const [];
+  if (courseRows.isEmpty && examRows.isEmpty) {
+    throw const FormatException('没有识别到课程或考试，请换一张更清晰的图或补充文字');
   }
   final firstMonday = timetableWeekStartForPage(t.start, 0);
   int? integer(Object? v) => int.tryParse(v?.toString() ?? '');
   String? optional(Object? v) =>
       v is String && v.trim().isNotEmpty ? v.trim() : null;
   // 日期换成（星期，教学周）；开学前的日期记作第 0 周，后面按超出学期报错。
-  (int, int)? dated(Object? v) {
-    final d = DateTime.tryParse(optional(v) ?? '');
-    if (d == null) return null;
-    final days = DateTime.utc(d.year, d.month, d.day)
-        .difference(
-          DateTime.utc(firstMonday.year, firstMonday.month, firstMonday.day),
-        )
-        .inDays;
-    return (d.weekday, days < 0 ? 0 : days ~/ 7 + 1);
-  }
-
   List<int> listed(Object? v) => [
     for (final w in v is List ? v : const []) ?integer(w),
   ];
@@ -143,9 +183,43 @@ List<AiChange> parseAiReply(String reply, LocalTerm t) {
     }
   }
 
+  String? normalizeDate(Object? v) {
+    final s = optional(v);
+    if (s == null) return null;
+    final m = RegExp(r'^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})$').firstMatch(s);
+    if (m == null) return null;
+    final y = int.parse(m[1]!), mo = int.parse(m[2]!), d = int.parse(m[3]!);
+    final dt = DateTime.utc(y, mo, d);
+    if (dt.year != y || dt.month != mo || dt.day != d) return null;
+    return '${y.toString().padLeft(4, '0')}-${mo.toString().padLeft(2, '0')}-${d.toString().padLeft(2, '0')}';
+  }
+
+  String? normalizeClock(Object? v) {
+    final s = optional(v);
+    if (s == null) return null;
+    final m = RegExp(r'^(\d{1,2})[:：](\d{2})$').firstMatch(s);
+    if (m == null) return null;
+    final h = int.parse(m[1]!), min = int.parse(m[2]!);
+    if (h < 0 || h > 23 || min < 0 || min > 59) return null;
+    return '${h.toString().padLeft(2, '0')}:${min.toString().padLeft(2, '0')}';
+  }
+
+  (int, int)? dated(Object? v) {
+    if (optional(v) == null) return null;
+    final value = normalizeDate(v);
+    if (value == null) throw const FormatException('课程日期无效');
+    final d = DateTime.parse(value);
+    final days = DateTime.utc(d.year, d.month, d.day)
+        .difference(
+          DateTime.utc(firstMonday.year, firstMonday.month, firstMonday.day),
+        )
+        .inDays;
+    return (d.weekday, days < 0 ? 0 : days ~/ 7 + 1);
+  }
+
   final blocks = t.blocks;
-  return [
-    for (final (i, row) in rows.indexed)
+  final changes = <AiChange>[
+    for (final (i, row) in courseRows.indexed)
       () {
         if (row is! Map) {
           throw FormatException('第 ${i + 1} 条不是课程，请让 AI 重新输出');
@@ -179,8 +253,8 @@ List<AiChange> parseAiReply(String reply, LocalTerm t) {
             note: null,
           ));
         }
-        if (op != 'cancel' && op != 'move') {
-          throw FormatException('$label的 op「$op」无法识别，只支持 cancel、move');
+        if (op != 'cancel' && op != 'move' && op != 'delete') {
+          throw FormatException('$label的 op「$op」无法识别，只支持 cancel、move、delete');
         }
         // 对上课表里的课：名字相同或互相包含，同一天，这几周都上，给了节次时节次也要对上。
         final matches = [
@@ -202,6 +276,22 @@ List<AiChange> parseAiReply(String reply, LocalTerm t) {
           throw FormatException('$when有不止一节$label，请让 AI 写明 start_section');
         }
         final block = matches.single;
+        if (op == 'delete') {
+          if (block.name != name ||
+              !t.courses.any(
+                (c) =>
+                    c.courseKey == block.courseKey &&
+                    c.source == CourseSource.manual,
+              )) {
+            throw const FormatException('只能按全名删除手动课程');
+          }
+          return AiChange.adjust(
+            block,
+            ScheduleOverrideType.cancel,
+            weeks.toSet(),
+            deleting: true,
+          );
+        }
         if (op == 'cancel') {
           return AiChange.adjust(
             block,
@@ -251,7 +341,126 @@ List<AiChange> parseAiReply(String reply, LocalTerm t) {
           offset: offset,
         );
       }(),
+    for (final (i, row) in examRows.indexed)
+      () {
+        if (row is! Map) {
+          throw FormatException('第 ${i + 1} 条不是考试，请让 AI 重新输出');
+        }
+        final name = optional(row['name']);
+        final label = name == null ? '第 ${i + 1} 场考试' : '考试「$name」';
+        if (name == null) throw FormatException('$label缺少科目名称');
+        final op = optional(row['op']) ?? 'add';
+        LocalExam? old;
+        if (op != 'add') {
+          if (!{'update', 'delete', 'cancel'}.contains(op)) {
+            throw FormatException('$label操作无效');
+          }
+          final matches = t.exams
+              .where(
+                (e) =>
+                    e.name == name &&
+                    (row['id'] == null || row['id'] == e.id) &&
+                    (row['from_date'] == null ||
+                        normalizeDate(row['from_date']) == e.date),
+              )
+              .toList();
+          if (matches.length != 1) {
+            throw FormatException('$label无法唯一定位，请提供原日期或考试 ID');
+          }
+          old = matches.single;
+          if (op != 'update') {
+            return AiChange.exam(old, previous: old, deleting: true);
+          }
+        }
+        final date = normalizeDate(row['date'] ?? old?.date);
+        if (date == null) throw FormatException('$label缺少有效日期（YYYY-MM-DD）');
+        final start = normalizeClock(row['start'] ?? old?.start);
+        if (start == null) throw FormatException('$label缺少有效开始时间（HH:mm）');
+        var end = normalizeClock(row['end'] ?? old?.end);
+        if (end == null && (old != null || optional(row['end']) != null)) {
+          throw FormatException('$label结束时间无效');
+        }
+        if (end == null) {
+          final p = start.split(':');
+          final m = (int.parse(p[0]) * 60 + int.parse(p[1]) + 120).clamp(
+            0,
+            23 * 60 + 59,
+          );
+          end =
+              '${(m ~/ 60).toString().padLeft(2, '0')}:${(m % 60).toString().padLeft(2, '0')}';
+        }
+        if (end.compareTo(start) <= 0) {
+          throw FormatException('$label结束时间需晚于开始时间');
+        }
+        return AiChange.exam(
+          LocalExam(
+            id: old?.id ?? localId(),
+            name: name,
+            date: date,
+            start: start,
+            end: end,
+            location: optional(row['location'] ?? old?.location) ?? '',
+            seat: optional(row['seat'] ?? old?.seat) ?? '',
+            note: optional(row['note'] ?? old?.note) ?? '',
+          ),
+          previous: old,
+        );
+      }(),
   ];
+  return changes;
+}
+
+String _slot(int weekday, int first, int last) =>
+    '周${timetableWeekdayNames[weekday - 1]} 第 $first–$last 节';
+// 每项改动在结果列表里的标题、说明和右侧标签。
+(String, String, String?) describeChange(AiChange c, LocalTerm term) {
+  if (c.course case final d?) {
+    return (
+      d.name,
+      [
+        _slot(d.weekday, d.startSection, d.endSection),
+        weeksLabel(d.weeks),
+        ?d.location,
+      ].join(' · '),
+      term.overlaps(d).isEmpty ? null : '冲突',
+    );
+  }
+  if (c.exam case final e?) {
+    return (
+      e.name,
+      [
+        if (c.previous case final old? when !c.deleting)
+          '${old.date} ${old.start}–${old.end} ${old.location} ${old.seat} ${old.note} →',
+        '${e.date} ${e.start}–${e.end}',
+        if (e.location.isNotEmpty) e.location,
+        if (e.note.isNotEmpty) e.note,
+        if (e.seat.isNotEmpty) e.seat,
+      ].join(' · '),
+      c.deleting
+          ? '删除考试'
+          : c.previous != null
+          ? '修改考试'
+          : '考试',
+    );
+  }
+  final b = c.block!, weeks = weeksLabel(c.weeks);
+  if (c.deleting) return (b.name, '包含所有周次与调整记录', '删除整门课');
+  final from = '$weeks${_slot(b.weekday, b.startSection, b.endSection)}';
+  return switch (c.type!) {
+    ScheduleOverrideType.cancel => (b.name, from, '停课'),
+    ScheduleOverrideType.changeRoom => (
+      b.name,
+      '$from · 教室改为 ${c.target!.newRoom}',
+      '换教室',
+    ),
+    _ => (
+      b.name,
+      '$from → ${c.offset == 0 ? '' : weeksLabel({for (final w in c.weeks) w + c.offset})}'
+          '${_slot(c.target!.weekday, c.target!.startSection, c.target!.endSection)}'
+          '${c.target!.newRoom == null ? '' : ' · ${c.target!.newRoom}'}',
+      '调课',
+    ),
+  };
 }
 
 /// 添加课程里的 AI 识别：复制提示词交给任意 AI，粘贴回复，核对后追加为手动课程。
@@ -427,50 +636,26 @@ class _AiImportState extends State<AiImportPage> {
     }
   }
 
-  /// 全是新增课程时说「添加 N 门课程」，含停课、调课时说「修改 N 项」。
-  String actionLabel(List<AiChange> changes) =>
-      changes.every((c) => c.course != null)
-      ? '添加 ${changes.length} 门课程'
-      : '修改 ${changes.length} 项';
+  /// 全是新增课程/考试时分别说「添加 N 门课程 / N 场考试」，混合或含调课时说「添加 / 修改 N 项」。
+  String actionLabel(List<AiChange> changes) {
+    if (changes.every((c) => c.course != null)) {
+      return '添加 ${changes.length} 门课程';
+    }
+    if (changes.every((c) => c.exam != null && c.previous == null)) {
+      return '添加 ${changes.length} 场考试';
+    }
+    if (changes.every(
+      (c) => c.course != null || c.exam != null && c.previous == null,
+    )) {
+      return '添加 ${changes.length} 项';
+    }
+    return '修改 ${changes.length} 项';
+  }
 
   @override
   Widget build(BuildContext context) {
     final ios = IosColors.of(context), scheme = Theme.of(context).colorScheme;
     final drafts = found;
-    String slot(int weekday, int first, int last) =>
-        '周${timetableWeekdayNames[weekday - 1]} 第 $first–$last 节';
-    // 每项改动在结果列表里的标题、说明和右侧标签。
-    (String, String, String?) describe(AiChange c) {
-      if (c.course case final d?) {
-        return (
-          d.name,
-          [
-            slot(d.weekday, d.startSection, d.endSection),
-            weeksLabel(d.weeks),
-            ?d.location,
-          ].join(' · '),
-          term.overlaps(d).isEmpty ? null : '冲突',
-        );
-      }
-      final b = c.block!, weeks = weeksLabel(c.weeks);
-      final from = '$weeks${slot(b.weekday, b.startSection, b.endSection)}';
-      return switch (c.type!) {
-        ScheduleOverrideType.cancel => (b.name, from, '停课'),
-        ScheduleOverrideType.changeRoom => (
-          b.name,
-          '$from · 教室改为 ${c.target!.newRoom}',
-          '换教室',
-        ),
-        _ => (
-          b.name,
-          '$from → ${c.offset == 0 ? '' : weeksLabel({for (final w in c.weeks) w + c.offset})}'
-              '${slot(c.target!.weekday, c.target!.startSection, c.target!.endSection)}'
-              '${c.target!.newRoom == null ? '' : ' · ${c.target!.newRoom}'}',
-          '调课',
-        ),
-      };
-    }
-
     final clashes = [
       for (final c in drafts ?? const <AiChange>[])
         if (c.course case final d?)
@@ -482,7 +667,7 @@ class _AiImportState extends State<AiImportPage> {
       child: Scaffold(
         backgroundColor: ios.page,
         appBar: AppBar(
-          title: const Text('AI 识别课程'),
+          title: const Text('AI 识别课程与考试'),
           backgroundColor: ios.page,
           scrolledUnderElevation: 0,
         ),
@@ -493,7 +678,7 @@ class _AiImportState extends State<AiImportPage> {
           children: [
             IosGroup(
               header: '补充说明（可选）',
-              footer: '例如「第 5 节从 14:00 开始」「只要第二页的课」，会写进提示词的最后。也可以直接粘贴调课通知的文字。',
+              footer: '例如「第 5 节从 14:00 开始」「只要第二页的课」，也可以直接粘贴调课或考试通知的文字。',
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -554,7 +739,7 @@ class _AiImportState extends State<AiImportPage> {
               ),
             IosGroup(
               header: aiBuiltinEnabled ? '或者复制提示词' : '第一步',
-              footer: '把提示词和课表截图、照片或通知一起发给豆包、Kimi、DeepSeek 等任意 AI。',
+              footer: '把提示词和课表、考表截图、照片或通知一起发给豆包、Kimi、DeepSeek 等任意 AI。',
               children: [
                 IosRow(
                   icon: Icons.content_copy_rounded,
@@ -567,7 +752,7 @@ class _AiImportState extends State<AiImportPage> {
             ),
             IosGroup(
               header: aiBuiltinEnabled ? '粘贴回复' : '第二步',
-              footer: '识别出的课会追加为手动课程，教务导入的课不受影响。回复只在本机解析，不会上传。',
+              footer: '识别出的课会追加为手动课程，考试会写入当前课表的考试日历，教务导入的课不受影响。回复只在本机解析，不会上传。',
               children: [
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
@@ -601,7 +786,9 @@ class _AiImportState extends State<AiImportPage> {
                     ? null
                     : '${clashes.join('\n')}\n冲突的课仍会添加，课表上显示为橙色冲突块，点开可以调整或删除。',
                 children: [
-                  for (final (title, subtitle, tag) in drafts.map(describe))
+                  for (final (title, subtitle, tag) in drafts.map(
+                    (c) => describeChange(c, term),
+                  ))
                     IosRow(
                       title: title,
                       subtitle: subtitle,
@@ -614,6 +801,8 @@ class _AiImportState extends State<AiImportPage> {
                                 fontWeight: FontWeight.w600,
                                 color: tag == '停课'
                                     ? scheme.error
+                                    : tag == '考试'
+                                    ? scheme.primary
                                     : const Color(0xFFFF9500),
                               ),
                             ),

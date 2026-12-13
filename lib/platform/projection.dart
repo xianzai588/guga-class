@@ -99,8 +99,35 @@ Future<int> projectSchedule(LocalTerm term, {bool keepAlive = false}) async {
           entry.time.hour,
           entry.time.minute,
         ).subtract(const Duration(hours: 8)).millisecondsSinceEpoch,
+        // 上课时刻：Android 通知头据此倒计时，上课后提醒自动消失。
+        'start': DateTime.utc(
+          entry.classStart.year,
+          entry.classStart.month,
+          entry.classStart.day,
+          entry.classStart.hour,
+          entry.classStart.minute,
+        ).subtract(const Duration(hours: 8)).millisecondsSinceEpoch,
         'title': entry.title,
         'body': entry.body,
+        'color': _hex(
+          gugaCoursePalette[(term.colors[entry.course.name] ?? 0) %
+              gugaCoursePalette.length],
+        ),
+      },
+  ];
+  final exams = [
+    for (final e in term.exams)
+      {
+        'name': e.name,
+        'date': e.date,
+        'start': e.start,
+        'end': e.end,
+        'location': e.location,
+        'seat': e.seat,
+        'color': _hex(
+          gugaCoursePalette[(term.colors[e.name] ?? 0) %
+              gugaCoursePalette.length],
+        ),
       },
   ];
   await schedulePlatform.invokeMethod(
@@ -110,6 +137,7 @@ Future<int> projectSchedule(LocalTerm term, {bool keepAlive = false}) async {
       'monday': calendarDate(monday),
       'weeks': term.weeks,
       'days': days,
+      'exams': exams,
       'reminders': reminders,
       'keepAlive': keepAlive,
     }),
