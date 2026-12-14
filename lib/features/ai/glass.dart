@@ -49,7 +49,8 @@ class AiGlass extends StatelessWidget {
             BoxShadow(
               color: Colors.black.withValues(alpha: dark ? .4 : .06),
               blurRadius: 32,
-              offset: const Offset(0, 8),
+              // 阴影只留在轮廓外，避免被毛玻璃采样后再盖一层暗底。
+              blurStyle: BlurStyle.outer,
             ),
           ]
         : [
@@ -77,7 +78,7 @@ class AiGlass extends StatelessWidget {
             decoration: BoxDecoration(
               borderRadius: r,
               color: menu
-                  ? (dark ? const Color(0xA62C2F36) : const Color(0xB8FFFFFF))
+                  ? (dark ? const Color(0x992C2F36) : const Color(0x78FFFFFF))
                   : (dark ? const Color(0xF02C2F36) : const Color(0xF5FFFFFF)),
               border: Border.all(
                 width: .5,

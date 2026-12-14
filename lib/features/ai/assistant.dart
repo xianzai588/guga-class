@@ -103,6 +103,8 @@ class AiBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = push ?? dock!.push, s = sink ?? dock!.sink;
+    final ios = IosColors.of(context);
+    final paper = ios.dark ? ios.page : Colors.white;
     return ListenableBuilder(
       listenable: Listenable.merge([p, s]),
       child: child,
@@ -114,7 +116,12 @@ class AiBackdrop extends StatelessWidget {
         );
         // 结构始终不变（只改参数），推开、收回时页面状态不会重建。
         return ColoredBox(
-          color: pv == 0 && sv == 0 ? Colors.transparent : Colors.black,
+          // 侧栏圆角外延续侧栏底色；黑色衬底只用于底部弹层缩页。
+          color: sv > 0
+              ? Colors.black
+              : pv > 0
+              ? paper
+              : Colors.transparent,
           child: Transform.translate(
             offset: Offset(drawerWidth(context) * pv, 0),
             child: Transform.scale(
