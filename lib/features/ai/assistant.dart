@@ -51,6 +51,14 @@ import 'tools.dart';
 
 part 'panels.dart';
 
+String _visibleReply(String text) =>
+    withoutMemoryPayload(stripGugaUiDecisionMarker(text));
+
+String _streamingReply(String text) =>
+    stripStreamingMemoryProtocol(
+      stripGugaUiDecisionMarker(text, streaming: true),
+    );
+
 /// 课表页底栏和 AI 页之间的桥：底栏拉长时铺 AI 页给的一行输入框；
 /// AI 页开始打字时 [typing] 变真，课表页把底栏沉下去，输入框改由 AI 页贴在键盘上方。
 class AiDock extends ChangeNotifier {
@@ -233,6 +241,7 @@ class _AssistantState extends State<AssistantPage>
   bool saving = false;
   bool get busy => http != null || saving;
   bool autoCompact = false;
+  int autoCompactThreshold = 75;
   bool get external => endpoint == null;
   int? usage;
   int get tokens => usage ?? session.tokens;
@@ -377,7 +386,7 @@ class _AssistantState extends State<AssistantPage>
     }
     // 异步迁移旧版明文会话文件（剥离历史记忆协议与引用正文并加密落盘）
     storage.migrateLegacySessions(
-      stripInternalProtocol: aiBuiltinEnabled ? withoutMemoryPayload : null,
+      stripInternalProtocol: aiBuiltinEnabled ? _visibleReply : null,
     );
   }
 
@@ -504,7 +513,7 @@ class _AssistantState extends State<AssistantPage>
     if (incognito) return;
     try {
       session.sanitize(
-        stripInternalProtocol: aiBuiltinEnabled ? withoutMemoryPayload : null,
+        stripInternalProtocol: aiBuiltinEnabled ? _visibleReply : null,
       );
       await storage.save(session);
     } catch (_) {
@@ -873,7 +882,7 @@ class _AssistantState extends State<AssistantPage>
         estimateTokens(jsonEncode(prefix.toList()))) {
       throw const AiEndpointException('摘要没有节省空间，已保留上下文');
     }
-    session.compact(end, withoutMemoryPayload(summary));
+    session.compact(end, _visibleReply(summary));
     usage = null;
     await persist();
   }
@@ -906,6 +915,7 @@ class _AssistantState extends State<AssistantPage>
     required VoidCallback onSuccess,
   }) async {
     if (term.id != termId) return notice('课表已切换，请重新进入助手');
+    final spokenAt = DateTime.now();
     final userText = fromCard ? '' : input.text.trim();
     final hasAttachments = files.isNotEmpty;
     final epoch = _memoryEpoch;
@@ -920,7 +930,7 @@ class _AssistantState extends State<AssistantPage>
     if (e == null) {
       if (compress) return;
       session.provider = null;
-      record('assistant', aiBuiltinEnabled ? withoutMemoryPayload(text) : text);
+      record('assistant', aiBuiltinEnabled ? _visibleReply(text) : text);
       parse(session.messages.last, revision);
       setState(() {
         input.clear();
@@ -999,7 +1009,7 @@ class _AssistantState extends State<AssistantPage>
       if (!mounted || client != http) return;
       final visibleAnswer = answer?.text.isNotEmpty == true
           ? (aiBuiltinEnabled
-                ? stripStreamingMemoryProtocol(answer!.text)
+                ? _streamingReply(answer!.text)
                 : answer!.text)
           : '';
       live.value = [
@@ -1017,7 +1027,7 @@ class _AssistantState extends State<AssistantPage>
     try {
       if (compress ||
           (autoCompact &&
-              tokens > profiles.limit * .75 &&
+              tokens > profiles.limit * autoCompactThreshold / 100 &&
               session.split > session.boundary)) {
         live.value = '正在压缩上下文…';
         await compact(client, e);
@@ -1114,6 +1124,7 @@ class _AssistantState extends State<AssistantPage>
         ),
         memoryService: memoryService,
         userText: userText,
+        spokenAt: spokenAt,
         stillActive: () => active() && !stopped,
         memoryPolicy: policy,
         sessionId: session.id,
@@ -1144,18 +1155,22 @@ class _AssistantState extends State<AssistantPage>
       final allowExplicitWrite = policy
           .evaluate(MemoryOperation.explicitWrite)
           .isAllowed;
+      final modelText = stripGugaUiDecisionMarker(a.text);
       final drafts = (allowExplicitWrite || allowAutoWrite)
           ? authorizedMemoryPayloads(
-              a.text,
+              modelText,
               userText: userText,
               allowAuto: allowAutoWrite,
               workspaceId: termId,
+              spokenAt: spokenAt,
             )
           : (manual: const <MemoryDraft>[], auto: const <MemoryDraft>[]);
-      final strippedContent = withoutMemoryPayload(a.text);
-      final hadMemoryPayload = strippedContent.trim() != a.text.trim();
+      final strippedContent = withoutMemoryPayload(modelText);
+      final hadMemoryPayload = strippedContent.trim() != modelText.trim();
       final cleanedContent = await normalizeUiAnswer(
         strippedContent,
+        candidate: hasGugaUiDecisionMarker(a.text),
+        mode: profiles.uiMode,
         userIntent: userText,
         supplementMode:
             hasAttachments || fromCard || trace.isNotEmpty || hadMemoryPayload
@@ -1166,7 +1181,7 @@ class _AssistantState extends State<AssistantPage>
         repair: (prompt) async {
           if (estimateTokens(prompt) + 512 > profiles.limit) return '';
           ticker?.cancel();
-          live.value = '${stripStreamingMemoryProtocol(a.text)}\n\n正在核对交互演示…';
+          live.value = '${_streamingReply(a.text)}\n\n正在核对交互演示…';
           return repairUiCompletion(
             client,
             e,
@@ -1230,7 +1245,8 @@ class _AssistantState extends State<AssistantPage>
                 groundedDraft(
                   d,
                   session.id,
-                  quote: evidenceQuote(d.text, userText),
+                  quote: evidenceQuote(d.text, userText, spokenAt: spokenAt),
+                  now: spokenAt,
                 ),
                 sessionId: session.id,
                 canCommit: () => active() && !stopped,
@@ -1253,7 +1269,7 @@ class _AssistantState extends State<AssistantPage>
         );
       }
       if (a.reasoning.isNotEmpty) {
-        message['reasoning'] = withoutMemoryPayload(a.reasoning);
+        message['reasoning'] = _visibleReply(a.reasoning);
       }
       usage = a.usage;
       parse(message, revision);
@@ -1293,7 +1309,7 @@ class _AssistantState extends State<AssistantPage>
       if (sent && session.messages.last['role'] == 'user') {
         record(
           'assistant',
-          stripStreamingMemoryProtocol('${answer?.text ?? ""}\n$reason'),
+          '${_streamingReply(answer?.text ?? "")}\n$reason'.trim(),
         );
         session.messages.last['failed'] = true;
         session.messages[session.messages.length - 2]['failed'] = true;
@@ -2108,7 +2124,7 @@ class _AssistantState extends State<AssistantPage>
           process(m),
           Answer(
             aiBuiltinEnabled
-                ? withoutMemoryPayload(withoutPayload(text))
+                ? _visibleReply(withoutPayload(text))
                 : withoutPayload(text),
             cardBuilder: aiBuiltinEnabled
                 ? (body, fallback) => GugaCardRenderer(

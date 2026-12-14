@@ -37,6 +37,50 @@ Widget visualAnswer() => Answer(
 );
 
 void main() {
+  test('自动补图标记逐字符隐藏，只有独立末行触发陌生主题', () async {
+    const prose = '示例中，热端和冷端之间有温差。';
+    const task = '热电效应';
+    expect(GugaUiPromptBuilder.interactive(task), isFalse);
+    for (var i = 1; i <= gugaUiDecisionMarker.length; i++) {
+      final chunk = '$prose\n${gugaUiDecisionMarker.substring(0, i)}';
+      expect(stripGugaUiDecisionMarker(chunk, streaming: true), prose);
+    }
+    expect(stripGugaUiDecisionMarker('$prose\n[[GUGA_UI_CANDI'), prose);
+    expect(stripGugaUiDecisionMarker('数组 a['), '数组 a[');
+    final prompts = <String>[];
+    Future<String> check(
+      String text, {
+      String question = task,
+      bool allow = true,
+    }) => normalizeUiAnswer(
+      text,
+      userIntent: question,
+      supplementMode: allow ? GugaUiMode.auto : null,
+      repair: (prompt) async {
+        prompts.add(prompt);
+        return '''
+{"kind":"start","version":1,"root":"r","state":{},"computed":{}}
+{"kind":"node","id":"r","type":"card","props":{},"children":["h","n"]}
+{"kind":"node","id":"h","type":"text","props":{"value":"热电效应","style":"heading"}}
+{"kind":"node","id":"n","type":"cells","props":{"items":["热端","冷端"]}}
+{"kind":"end"}
+$gugaUiDecisionMarker''';
+      },
+    );
+    const raw = '$prose\n$gugaUiDecisionMarker';
+    final result = await check(raw);
+    expect(result, startsWith(prose));
+    expect(result, isNot(contains(gugaUiDecisionMarker)));
+    expect(uiBody(result), contains('热电效应'));
+    expect(prompts.single, contains(GugaUiPromptBuilder.rules));
+    expect(prompts.single, isNot(contains(prose)));
+    expect(await check('$prose$gugaUiDecisionMarker'), prose);
+    expect(await check(raw, allow: false), prose);
+    expect(await check(raw, question: '纯文字讲热电效应'), prose);
+    expect(await check(raw, question: '热电效应 学号12345678'), prose);
+    expect(await check('信息不足\n$gugaUiDecisionMarker'), '信息不足');
+    expect(prompts, hasLength(1));
+  });
   test('数学操作边界与未激活分支的参数校验', () {
     final ev = GugaExprEvaluator(stateValues: {}, computedDefs: {});
     Object calc(String op, List<num> args) =>
@@ -145,9 +189,10 @@ void main() {
         return reply;
       },
     );
-    final result = await run('私有正文', steps);
+    final demo = steps.replaceFirst('"slider"', '"stepper"');
+    final result = await run('私有正文', demo);
     expect(result, startsWith('私有正文'));
-    expect(uiBody(result), steps.trim());
+    expect(uiBody(result), demo.trim());
     expect(await run(result, steps), result);
     expect(await run(result, steps, task: '不要图表'), '私有正文');
     for (final task in ['你好', '讲讲爬楼梯，学号12345678', '讲讲动态规划，只要文字']) {
@@ -157,12 +202,13 @@ void main() {
     expect(calls, 1);
     for (final bad in [
       'broken',
+      steps, // 只有滑块的结果不能补作过程演示。
       GugaUiPromptBuilder.minimal,
       steps.replaceFirst('"green"', '"unknown"'),
     ]) {
       expect(await run('私有正文', bad), '私有正文');
     }
-    expect(calls, 4);
+    expect(calls, 5);
   });
   test('逐级独立验算，越界、分数索引及中途除零拒绝', () {
     final doc = parseGugaUiJsonl(steps);

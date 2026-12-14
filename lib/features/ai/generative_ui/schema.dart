@@ -81,7 +81,7 @@ const gugaSchemas = <String, GugaSchema>{
     'value': 'expr',
     'subtitle': '?str',
     'style': '?heading|section|caption|body',
-    'icon': '?stairs|array|check|calendar|week|chart|book|spark',
+    'icon': '?stairs|array|check|calendar|week|chart|shape|book|spark',
     'tag': '?str',
   }),
   'metric': GugaSchema({
@@ -90,6 +90,7 @@ const gugaSchemas = <String, GugaSchema>{
     'digits': '?0..6',
     'unit': '?str',
     'accent': '?bool',
+    'color': '?color',
   }),
   'progress': GugaSchema({
     'label': 'str',
@@ -143,6 +144,8 @@ const gugaSchemas = <String, GugaSchema>{
     'states': '?[expr]',
     'captions': '?[expr]',
     'arcs': '?[{from:expr,to:expr,color?:color}]',
+    'marks': '?[{at:expr,label:str,color?:color,top?:bool}]',
+    'range': '?{from:expr,to:expr,color?:color}',
     'size': '?s|l',
     'indexFrom': '?0..99',
   }),
@@ -156,13 +159,38 @@ const gugaSchemas = <String, GugaSchema>{
     'vars': '?{name:expr}',
     'display': '?inline|block',
   }),
-  'code': GugaSchema({'lang': 'str', 'source': 'str', 'highlight': '?[int]'}),
+  'code': GugaSchema({'lang': 'str', 'source': 'str', 'highlight': '?[expr]'}),
   'diagram': GugaSchema({
     'kind': 'str',
     'count': 'expr',
     'cur': '?expr',
     'values': '?[expr]',
     'arrows': '?[{from:expr,to:expr,label?:str,color?:color}]',
+  }),
+  'function_plot': GugaSchema({
+    'x': '[num,num]',
+    'y': '?[num,num]',
+    'fns': '[{y:expr(x),label?:str,color?:color}]',
+    'points':
+        '?[{x:expr,y?:expr,label?:str,color?:color,hollow?:bool,coords?:bool,pin?:bool}]',
+    'guides': '?[{x?:expr,y?:expr,color?:color}]',
+  }),
+  'geometry': GugaSchema({
+    'points': '{name:[expr,expr]}',
+    'shapes':
+        '[{kind:shapeKind,of:[name],color?:color,fill?:bool,dashed?:bool,label?:str}]',
+    'labels': '?[{at:name,text:str,color?:color}]',
+    'view': '?[num,num,num,num]',
+  }),
+  'matrix': GugaSchema({
+    'values': '[[expr]]',
+    'rowLabels': '?[str]',
+    'columnLabels': '?[str]',
+    'marks': '?[{row:expr,column:expr,state?:matrixState}]',
+  }),
+  'graph': GugaSchema({
+    'nodes': '[{id,label,x,y,color?,state?:expr}]',
+    'edges': '?[{from,to,label?,color?,directed?}]',
   }),
   // 本机数据组件：数据由本机课表直接读取，模型只给范围，不给日期与时间。
   'timeline': GugaSchema({'from': '?str', 'to': '?str', 'examIds': '?[str]'}),
@@ -174,6 +202,7 @@ const Set<String> gugaCellStates = {
   'done',
   'srcA',
   'srcB',
+  'mid',
   'cur',
   'pick',
   'skip',
@@ -182,7 +211,10 @@ const Set<String> gugaCellStates = {
 
 /// 在基础模式也开放的讲解组件。
 const Set<String> gugaUiTeachingBasicTypes = {
+  'function_plot',
   'cells',
+  'matrix',
+  'graph',
   'stepper',
   'math',
   'code',
@@ -191,3 +223,13 @@ final gugaUiKnownTypes = Set<String>.unmodifiable(gugaSchemas.keys);
 final gugaUiContainerTypes = Set<String>.unmodifiable(
   gugaSchemas.keys.where((k) => gugaSchemas[k]!.container),
 );
+
+/// geometry 图形种类与 of 需要的点数（最少, 最多）。
+const Map<String, (int, int)> gugaGeometryKinds = {
+  'segment': (2, 2),
+  'polygon': (3, 8),
+  'circle': (2, 2),
+  'angle': (3, 3),
+  'right': (3, 3),
+  'square': (2, 2),
+};

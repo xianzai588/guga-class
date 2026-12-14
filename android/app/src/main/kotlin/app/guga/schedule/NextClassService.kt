@@ -77,7 +77,7 @@ class NextClassService : Service() {
         if (Build.VERSION.SDK_INT >= 34)
             startForeground(NextClass.ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         else startForeground(NextClass.ID, notification)
-        val delay = (card.nextChange - System.currentTimeMillis()).coerceIn(30_000L, 6 * 60 * 60 * 1000L)
+        val delay = (card.nextChange - System.currentTimeMillis()).coerceIn(1_000L, 6 * 60 * 60 * 1000L)
         handler.postDelayed(tick, delay)
         NextClass.watch(this, card.boundary)
     }
@@ -160,7 +160,8 @@ object NextClass {
             if (at != null) { set(Calendar.HOUR_OF_DAY, at / 60); set(Calendar.MINUTE, at % 60) }
             else { set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); add(Calendar.DAY_OF_MONTH, 1) }
         }.timeInMillis
-        val everyMinute = minOf(next, now.timeInMillis + 60_000)
+        fun lastMinute(target: Long) = target > now.timeInMillis && target - now.timeInMillis <= 60_000
+        fun secondsLeft(target: Long) = ((target - now.timeInMillis + 999) / 1_000).coerceAtLeast(0)
 
         val current = today.firstOrNull { (start(it) ?: Int.MAX_VALUE) <= minute && ScheduleSystem.endMinute(it) > minute }
         if (current != null) {
@@ -174,9 +175,14 @@ object NextClass {
                 teacher(current),
                 after?.let { join("之后 ${it.optString("start")} ${it.optString("name")}", loc(it)) } ?: "这是今天最后一节",
             ).filter { it.isNotBlank() }.joinToString("\n")
-            val live = if (e > s) Live(at(s), at(e), true, color(current), "${hm(e)} 下课") else null
-            return Card("${hm(e)} 下课", text, everyMinute, live, next,
-                publicTitle = "上课中 · ${hm(e)} 下课", publicText = "还剩 $left 分钟")
+            val endAt = at(e)
+            val seconds = Build.VERSION.SDK_INT >= 36 && lastMinute(endAt)
+            val live = if (e > s) Live(at(s), endAt, true, color(current),
+                if (seconds) "${secondsLeft(endAt)}秒下课" else "${hm(e)} 下课") else null
+            val tick = if (seconds) 1_000L else 60_000L
+            return Card("${hm(e)} 下课", text, minOf(next, now.timeInMillis + tick), live, next,
+                publicTitle = "上课中 · ${hm(e)} 下课",
+                publicText = if (seconds) "还剩 ${secondsLeft(endAt)} 秒" else "还剩 $left 分钟")
         }
         val upcoming = today.filter { (start(it) ?: -1) > minute }.minByOrNull { start(it)!! }
         if (upcoming != null) {
@@ -190,21 +196,27 @@ object NextClass {
                 // 课前：标题写去哪上课，第二行写课名；几分钟后上课写在右侧圆环里，胶囊和超级岛写教室。
                 val text = listOf(name, join("${hm(s)} 上课", teacher(upcoming), rest))
                     .filter { it.isNotBlank() }.joinToString("\n")
-                val live = Live(at(s - LEAD), at(s), false, color(upcoming),
-                    if (place.isNotEmpty()) "去 $place" else "${hm(s)} 上课")
-                return Card(if (place.isNotEmpty()) "去 $place 上课" else "$wait 分钟后上课", text, everyMinute, live, next,
-                    publicTitle = "${hm(s)} 有课", publicText = "还有 $wait 分钟")
+                val startAt = at(s)
+                val seconds = Build.VERSION.SDK_INT >= 36 && lastMinute(startAt)
+                val live = Live(at(s - LEAD), startAt, false, color(upcoming),
+                    if (seconds) "${secondsLeft(startAt)}秒上课"
+                    else if (place.isNotEmpty()) "去 $place" else "${hm(s)} 上课")
+                val tick = if (seconds) 1_000L else 60_000L
+                return Card(if (place.isNotEmpty()) "去 $place 上课" else "$wait 分钟后上课", text,
+                    minOf(next, now.timeInMillis + tick), live, next,
+                    publicTitle = "${hm(s)} 有课",
+                    publicText = if (seconds) "还有 ${secondsLeft(startAt)} 秒" else "还有 $wait 分钟")
             }
             val ended = today.any { ScheduleSystem.endMinute(it) <= minute }
             if (ended && wait <= 60) {
                 // 课间：先告诉去哪个教室。
                 return Card(if (place.isNotEmpty()) "课间 · 去 $place" else "课间",
-                    join("下一节 ${hm(s)} $name", rel(wait)), everyMinute, null, next,
+                    join("下一节 ${hm(s)} $name", rel(wait)), minOf(next, now.timeInMillis + 60_000L), null, next,
                     publicTitle = "课间", publicText = "下一节 ${hm(s)} · ${rel(wait)}")
             }
             val text = listOf(join(rel(wait), place, rest), join(span(upcoming), teacher(upcoming)))
                 .filter { it.isNotBlank() }.joinToString("\n")
-            return Card("下一节 ${hm(s)} $name", text, everyMinute, null, next,
+            return Card("下一节 ${hm(s)} $name", text, minOf(next, now.timeInMillis + 60_000L), null, next,
                 publicTitle = "下一节 ${hm(s)}", publicText = rel(wait))
         }
 
@@ -233,11 +245,13 @@ object NextClass {
         Notification.Builder(c, CHANNEL)
     } else @Suppress("DEPRECATION") Notification.Builder(c).setPriority(Notification.PRIORITY_LOW)
 
-    /** 右侧圆环：学视频里外卖、计时卡片，右边放一个关键数字。圆环走过的部分是进度，中间写还剩几分钟。
-     *  系统把它当大图标画在卡片右侧（HyperOS 的超级岛展开态也是）；每分钟随卡片一起重画。 */
+    /** 右侧圆环：中间显示剩余时间，最后一分钟按秒递减；系统把它当大图标画在卡片右侧。 */
     private fun ring(c: Context, live: Live): Icon {
         val now = System.currentTimeMillis()
-        val minutes = ((live.end - now + 59_999) / 60_000).coerceAtLeast(0)
+        val remaining = (live.end - now).coerceAtLeast(0)
+        val seconds = Build.VERSION.SDK_INT >= 36 && remaining in 1..60_000
+        val number = if (seconds) ((remaining + 999) / 1_000).toInt().toString()
+            else (remaining / 60_000).coerceAtLeast(if (remaining > 0) 1 else 0).toString()
         val done = ((now - live.start).toFloat() / (live.end - live.start).coerceAtLeast(1)).coerceIn(0f, 1f)
         // HyperOS 浅色模式下，锁屏/通知栏卡片是白底，超级岛展开态却是黑底，系统又只会把同一张 largeIcon
         // 同时画在两处：用自带深色圆底的徽章配白字，无论落在白底还是黑底都清晰；深色模式与其他系统无须铺底。
@@ -263,7 +277,6 @@ object NextClass {
         canvas.drawArc(box, 0f, 360f, false, arc.apply { color = (ink and 0x00FFFFFF) or 0x2E000000 })
         if (done > 0f) canvas.drawArc(box, -90f, 360f * done, false, arc.apply { color = live.color })
         // 系统字（小米上是 MiSans）半粗、等宽数字，倒计时跳动时不左右晃。
-        val number = minutes.toString()
         val digits = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = ink; textAlign = Paint.Align.CENTER; fontFeatureSettings = "tnum"
             typeface = if (Build.VERSION.SDK_INT >= 28) Typeface.create(Typeface.DEFAULT, 600, false) else Typeface.DEFAULT_BOLD
@@ -273,7 +286,7 @@ object NextClass {
             color = (ink and 0x00FFFFFF) or 0xB3000000.toInt(); textAlign = Paint.Align.CENTER; textSize = size * 0.12f
         }
         canvas.drawText(number, cx, cy + size * 0.03f, digits)
-        canvas.drawText("分钟", cx, cy + size * 0.2f, unit)
+        canvas.drawText(if (seconds) "秒" else "分钟", cx, cy + size * 0.2f, unit)
         return Icon.createWithBitmap(bitmap)
     }
 
@@ -302,7 +315,7 @@ object NextClass {
         if (live != null && Build.VERSION.SDK_INT >= 36) {
             // 实时更新：不能 setColorized、不能自定义视图、渠道不能是 MIN；用户在系统设置里关掉时照常显示为普通通知。
             // 不设 setColor：HyperOS 会拿它给图标铺一块高饱和的圆底，课程色只留在进度条上。
-            // 倒计时不用系统计时器：「09:12」「1:04:52」像钟点，看不出在数什么，改由右侧圆环每分钟重画。
+            // 最后一分钟由服务逐秒更新状态栏短字，其余时间用分钟精度的圆环，避免频繁唤醒。
             // 不放副标题：HyperOS 会把副标题插到正文上面，顺序就反了。
             builder.setShortCriticalText(live.chip)
                 .addExtras(Bundle().apply { putBoolean(REQUEST_PROMOTED, true) })

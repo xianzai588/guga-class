@@ -243,9 +243,7 @@ extension _Panels on _AssistantState {
   Future<void> memoryManager() async {
     _periodicReviewer?.cancel();
     if (!aiBuiltinEnabled) return;
-    final workspaceNames = {
-      for (final t in store.book.tables) t.id: t.name,
-    };
+    final workspaceNames = {for (final t in store.book.tables) t.id: t.name};
     await Navigator.push(
       context,
       CupertinoPageRoute<void>(
@@ -497,12 +495,7 @@ extension _Panels on _AssistantState {
       context,
       title: '小咕嘎',
       message: '点我说话、连点摸头、左右拖动在对话框上散步。',
-      actions: [
-        '摸摸头',
-        if (!external) '看看明天的课',
-        if (moved) '回到右侧',
-        '隐藏小咕嘎',
-      ],
+      actions: ['摸摸头', if (!external) '看看明天的课', if (moved) '回到右侧', '隐藏小咕嘎'],
       destructive: const {'隐藏小咕嘎'},
     );
     if (!mounted || v == null) return;
@@ -913,7 +906,7 @@ extension _Panels on _AssistantState {
         ),
         if (!external) ...[
           IosGroup(
-            footer: '超过 75% 后，在下次发送前压缩。压缩会额外调用当前接口，可能产生费用。保留最近两轮和本地历史。',
+            footer: '达到设定比例后，在下次发送前压缩。压缩会额外调用当前接口，可能产生费用。保留最近两轮和本地历史。',
             children: [
               IosRow(
                 title: '本次打开期间自动压缩',
@@ -922,6 +915,30 @@ extension _Panels on _AssistantState {
                   onChanged: (v) => update(() => autoCompact = v),
                 ),
               ),
+              if (autoCompact)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Text('压缩时机', style: TextStyle(color: ios.secondary)),
+                          const Spacer(),
+                          Text('$autoCompactThreshold%'),
+                        ],
+                      ),
+                      Slider(
+                        value: autoCompactThreshold.toDouble(),
+                        min: 25,
+                        max: 95,
+                        divisions: 14,
+                        label: '$autoCompactThreshold%',
+                        onChanged: (v) =>
+                            update(() => autoCompactThreshold = v.round()),
+                      ),
+                    ],
+                  ),
+                ),
             ],
           ),
           Padding(

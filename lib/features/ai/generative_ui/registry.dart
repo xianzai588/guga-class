@@ -14,6 +14,8 @@ class GugaRenderContext {
     required this.dispatcher,
     required this.renderChild,
     required this.streaming,
+    this.confirmedRefs = const {},
+    this.stepExplanation,
     this.term,
   });
 
@@ -21,6 +23,14 @@ class GugaRenderContext {
   final GugaActionDispatcher dispatcher;
   final GugaChildRenderer renderChild;
   final bool streaming;
+
+  /// 仅有一段与当前步骤相关的说明时，一起提供给读屏。
+  final String? stepExplanation;
+
+  /// 与命中格关联的变量，供同一卡片内的读数和公式同步切换角色。
+  final Set<String> confirmedRefs;
+  bool isConfirmed(Object? expr) =>
+      expr is Map && confirmedRefs.contains(expr['ref']);
 
   /// 本机当前课表。timeline、week_grid 只从这里读取日期与时间，不信任模型给出的数据。
   final LocalTerm? term;

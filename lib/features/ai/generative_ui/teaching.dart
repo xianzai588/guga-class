@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter_math_fork/flutter_math.dart';
 
 import '../../../glass_dock.dart';
@@ -11,29 +12,39 @@ import '../answer_format.dart';
 import 'expression.dart';
 import 'protocol.dart';
 import 'registry.dart';
-import 'renderer.dart' show gugaSeriesColor;
+import 'renderer.dart' show gugaSeriesColor, gugaTextColor;
 
 /// 讲解类组件：cells（数组格子）、stepper（步骤播放器）、math（公式）、code（代码）、diagram（台阶图）。
 /// 视觉参数对应 output/design/guga-ui-components.html v1 设计稿。
 
 const _tabular = [FontFeature.tabularFigures()];
 
-/// 浅底色，用于格子、算式条、图标槽，随深浅色主题切换。
+/// 数据元素的浅底色（格子、图形），随深浅色主题切换；容器不使用。
 Color gugaTint(String? token, {required bool dark}) => switch (token) {
-  'blue' => dark ? const Color(0xFF1F3050) : const Color(0xFFE6EEFC),
-  'purple' => dark ? const Color(0xFF2C2640) : const Color(0xFFEFEAFB),
-  'green' => dark ? const Color(0xFF163A33) : const Color(0xFFDDF2EC),
+  'blue' => dark ? const Color(0xFF1F2D44) : const Color(0xFFEAF1FD),
+  'purple' => dark ? const Color(0xFF2C2640) : const Color(0xFFF0EBFC),
+  'green' => dark ? const Color(0xFF17342E) : const Color(0xFFE3F4EE),
   'teal' => dark ? const Color(0xFF16332E) : const Color(0xFFDEF1ED),
-  'orange' => dark ? const Color(0xFF3A2D18) : const Color(0xFFFBEFDD),
+  'orange' => dark ? const Color(0xFF3A2C1D) : const Color(0xFFFCEFE0),
   'red' => dark ? const Color(0xFF40201F) : const Color(0xFFFCE5E7),
-  _ => dark ? const Color(0xFF232B3A) : const Color(0xFFF1F3F8),
+  _ => dark ? const Color(0xFF262A31) : const Color(0xFFF3F4F6),
 };
 
+/// 普通格子的描边。
 Color gugaOutline(bool dark) =>
-    dark ? const Color(0xFF394457) : const Color(0xFFCDD5E3);
+    dark ? const Color(0xFF5B616B) : const Color(0xFFA3ABB8);
+
+/// 待算、已排除格子的浅描边。
+Color gugaFaintLine(bool dark) =>
+    dark ? const Color(0xFF353A43) : const Color(0xFFE3E5E9);
+
+/// 卡片与图框的 1px 描边。
 Color gugaCardLine(bool dark) =>
-    dark ? const Color(0xFF2A3448) : const Color(0xFFD9E5FA);
-Color gugaCellFill(bool dark) => dark ? const Color(0xFF1E2634) : Colors.white;
+    dark ? const Color(0xFF2E333B) : const Color(0xFFE5E7EB);
+
+/// 卡片纯色底。
+Color gugaCellFill(bool dark) =>
+    dark ? const Color(0xFF1E2126) : const Color(0xFFFFFFFF);
 
 /// 数字整数不带小数，其余最多两位并去掉末尾 0；字符串原样。
 String gugaDisplay(Object? v) {
@@ -55,6 +66,11 @@ bool _dark(BuildContext context) =>
 // ───────────────────────── cells ─────────────────────────
 
 typedef _Arc = ({int from, int to, String color});
+typedef _Mark = ({int at, String label, String color, bool top});
+typedef _Range = ({int from, int to, String color});
+
+int? _intIn(Object? v, int lo, int hi) =>
+    v is num && v == v.truncate() && v >= lo && v <= hi ? v.toInt() : null;
 
 Widget buildGugaCells(
   BuildContext context,
@@ -89,13 +105,42 @@ Widget buildGugaCells(
       ));
     }
   }
+  final marks = <_Mark>[
+    for (final m in (p['marks'] as List?) ?? const [])
+      if (_intIn(c.evaluate((m as Map)['at']), 0, items.length - 1)
+          case final at?)
+        (
+          at: at,
+          label: m['label'] as String,
+          color: (m['color'] as String?) ?? 'blue',
+          top: m['top'] == true,
+        ),
+  ];
+  _Range? range;
+  if (p['range'] case final Map r) {
+    final from = _intIn(c.evaluate(r['from']), -1, items.length);
+    final to = _intIn(c.evaluate(r['to']), -1, items.length);
+    if (from != null && to != null) {
+      final lo = math.max(0, from), hi = math.min(items.length - 1, to);
+      if (lo <= hi) {
+        range = (from: lo, to: hi, color: (r['color'] as String?) ?? 'blue');
+      }
+    }
+  }
+  final where = [
+    for (final m in marks) '${m.label} 在 ${m.at}',
+    if (range != null) '区间 ${range.from} 到 ${range.to}',
+  ];
   return Semantics(
-    label: '数组 ${items.join('，')}',
+    excludeSemantics: true,
+    label: '数组 ${items.join('，')}${where.isEmpty ? '' : '；${where.join('，')}'}',
     child: _CellsView(
       items: items,
       states: strings('states'),
       captions: strings('captions'),
       arcs: arcs,
+      marks: marks,
+      range: range,
       large: p['size'] == 'l',
       indexFrom: (p['indexFrom'] as int?) ?? 0,
     ),
@@ -108,12 +153,16 @@ class _CellsView extends StatelessWidget {
     required this.states,
     required this.captions,
     required this.arcs,
+    required this.marks,
+    required this.range,
     required this.large,
     required this.indexFrom,
   });
 
   final List<String> items, states, captions;
   final List<_Arc> arcs;
+  final List<_Mark> marks;
+  final _Range? range;
   final bool large;
   final int indexFrom;
 
@@ -124,14 +173,67 @@ class _CellsView extends StatelessWidget {
       builder: (context, box) {
         final gap = large ? 6.0 : 4.0;
         final n = items.length;
-        var cw = large ? 50.0 : 31.0;
-        final minCw = large ? 36.0 : 24.0;
-        if (n * cw + (n - 1) * gap > box.maxWidth) {
-          cw = math.max(minCw, (box.maxWidth - (n - 1) * gap) / n);
-        }
-        final width = n * cw + (n - 1) * gap;
+        // 有区间框时左右各留 4，框线外扩 3 不会被裁掉。
+        final pad = range == null ? 0.0 : 4.0;
+        // 格子铺满卡片宽度，太多时保持最小宽度并横向滚动。
+        final digits = items.fold(0, (n, text) => math.max(n, text.length));
+        final minCw = digits <= 2
+            ? (large ? 30.0 : 24.0)
+            : (MediaQuery.textScalerOf(context).scale(large ? 10 : 8) * digits +
+                      10)
+                  .clamp(36.0, 140.0);
+        final maxCw = math.max(minCw, large ? 64.0 : 40.0);
+        final avail = box.maxWidth - pad * 2;
+        final cw = ((avail - (n - 1) * gap) / n).clamp(minCw, maxCw);
+        final inner = n * cw + (n - 1) * gap;
+        final width = inner + pad * 2;
+        final cellH = large ? 46.0 : 36.0;
         final arcH = arcs.isEmpty ? 0.0 : 50.0;
-        final centers = [for (var i = 0; i < n; i++) i * (cw + gap) + cw / 2];
+        final labelH = math.max(
+          22.0,
+          MediaQuery.textScalerOf(context).scale(12.5) * 1.5 + 6,
+        );
+        final topH = marks.any((m) => m.top) ? labelH : pad;
+        final bottomH = marks.any((m) => !m.top) ? labelH : 0.0;
+        final rowTop = arcH + topH;
+        final centers = [
+          for (var i = 0; i < n; i++) pad + i * (cw + gap) + cw / 2,
+        ];
+        Iterable<Widget> markLabels(bool top) sync* {
+          final grouped = <int, List<_Mark>>{};
+          for (final m in marks.where((m) => m.top == top)) {
+            (grouped[m.at] ??= []).add(m);
+          }
+          for (final e in grouped.entries) {
+            final hit =
+                e.key < states.length &&
+                (states[e.key] == 'cur' || states[e.key] == 'pick');
+            final color = hit ? 'green' : e.value.first.color;
+            yield Positioned(
+              left: centers[e.key] - (cw + gap) / 2,
+              width: cw + gap,
+              top: top ? arcH : null,
+              bottom: top ? null : 0,
+              height: labelH,
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    e.value.map((m) => m.label).join(' = '),
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: gugaTextColor(color, dark: dark),
+                      fontFeatures: _tabular,
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }
+        }
+
         final row = SizedBox(
           width: width,
           child: Stack(
@@ -150,8 +252,34 @@ class _CellsView extends StatelessWidget {
                     ),
                   ),
                 ),
+              ...markLabels(true),
+              if (range case final r?)
+                AnimatedPositioned(
+                  duration: MediaQuery.disableAnimationsOf(context)
+                      ? Duration.zero
+                      : const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  left: pad + r.from * (cw + gap) - 3.5,
+                  width: (r.to - r.from + 1) * cw + (r.to - r.from) * gap + 7,
+                  top: rowTop - 3.5,
+                  height: cellH + 7,
+                  child: CustomPaint(
+                    painter: GugaDashedRRect(
+                      color: gugaSeriesColor(
+                        r.from == r.to &&
+                                r.from < states.length &&
+                                (states[r.from] == 'cur' ||
+                                    states[r.from] == 'pick')
+                            ? 'green'
+                            : r.color,
+                        dark: dark,
+                      ),
+                      radius: large ? 13 : 11,
+                    ),
+                  ),
+                ),
               Padding(
-                padding: EdgeInsets.only(top: arcH),
+                padding: EdgeInsets.fromLTRB(pad, rowTop, pad, bottomH),
                 child: Row(
                   children: [
                     for (var i = 0; i < n; i++) ...[
@@ -174,6 +302,7 @@ class _CellsView extends StatelessWidget {
                   ],
                 ),
               ),
+              ...markLabels(false),
             ],
           ),
         );
@@ -208,16 +337,23 @@ class _CellItem extends StatelessWidget {
     final blue = gugaSeriesColor('blue', dark: dark);
     final purple = gugaSeriesColor('purple', dark: dark);
     final green = gugaSeriesColor('green', dark: dark);
+    final orange = gugaSeriesColor('orange', dark: dark);
+    final faint = gugaFaintLine(dark);
     final (Color fill, Color line, Color fg) = switch (state) {
-      'srcA' => (gugaTint('blue', dark: dark), blue, blue),
-      'srcB' => (gugaTint('purple', dark: dark), purple, purple),
-      'cur' || 'pick' => (gugaTint('green', dark: dark), green, green),
-      'skip' => (gugaTint(null, dark: dark), gugaOutline(dark), ios.secondary),
-      'pend' => (Colors.transparent, gugaOutline(dark), ios.secondary),
+      'srcA' => (gugaTint('blue', dark: dark), blue, ink),
+      'srcB' => (gugaTint('purple', dark: dark), purple, ink),
+      'mid' => (gugaTint('orange', dark: dark), orange, ink),
+      'cur' || 'pick' => (gugaTint('green', dark: dark), green, ink),
+      'skip' => (Colors.transparent, faint, gugaTextColor(null, dark: dark)),
+      'pend' => (
+        dark ? const Color(0xFF1E2126) : const Color(0xFFFAFAFB),
+        faint,
+        gugaTextColor(null, dark: dark),
+      ),
       _ => (gugaTint(null, dark: dark), gugaOutline(dark), ink),
     };
-    final h = large ? 54.0 : 38.0;
-    final glow = state == 'cur' || state == 'pick';
+    final h = large ? 46.0 : 36.0;
+    final bold = state == 'cur' || state == 'pick' || state == 'mid';
     final inner = Center(
       child: FittedBox(
         fit: BoxFit.scaleDown,
@@ -226,8 +362,8 @@ class _CellItem extends StatelessWidget {
           child: Text(
             text,
             style: TextStyle(
-              fontSize: large ? 22 : 17,
-              fontWeight: state == 'pend' ? FontWeight.w500 : FontWeight.w700,
+              fontSize: large ? 20 : 16,
+              fontWeight: bold ? FontWeight.w700 : FontWeight.w400,
               color: fg,
               fontFeatures: _tabular,
             ),
@@ -235,48 +371,33 @@ class _CellItem extends StatelessWidget {
         ),
       ),
     );
-    final captionColor = switch (state) {
-      'pick' => green,
-      _ => ios.secondary,
-    };
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
         AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 160),
           height: h,
-          decoration: state == 'pend'
-              ? null
-              : BoxDecoration(
-                  color: fill,
-                  borderRadius: BorderRadius.circular(large ? 12 : 9),
-                  border: Border.all(color: line, width: 1.5),
-                  boxShadow: glow
-                      ? [
-                          BoxShadow(
-                            color: green.withValues(alpha: .16),
-                            spreadRadius: 3,
-                          ),
-                        ]
-                      : null,
-                ),
-          child: state == 'pend'
-              ? CustomPaint(
-                  painter: GugaDashedRRect(color: line, radius: large ? 12 : 9),
-                  child: inner,
-                )
-              : inner,
+          decoration: BoxDecoration(
+            color: fill,
+            borderRadius: BorderRadius.circular(large ? 10 : 8),
+            border: Border.all(color: line, width: 1.5),
+          ),
+          child: inner,
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 5),
         Text(
           caption,
           maxLines: 1,
           overflow: TextOverflow.fade,
           softWrap: false,
           style: TextStyle(
-            fontSize: large ? 12.5 : 11.5,
+            fontSize: 12,
             fontWeight: state == 'pick' ? FontWeight.w700 : FontWeight.w400,
-            color: captionColor,
+            color: state == 'pick'
+                ? gugaTextColor('green', dark: dark)
+                : ios.secondary,
             fontFeatures: _tabular,
           ),
         ),
@@ -379,8 +500,79 @@ class _StepperView extends StatefulWidget {
   State<_StepperView> createState() => _StepperViewState();
 }
 
-class _StepperViewState extends State<_StepperView> {
+class _StepperViewState extends State<_StepperView>
+    with WidgetsBindingObserver {
+  final _trackFocus = FocusNode();
   Timer? _timer;
+  ScrollPosition? _scrollPosition;
+  bool _framePending = false;
+  bool _advancing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) _pause();
+  }
+
+  @override
+  void didUpdateWidget(_StepperView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.render.controller != widget.render.controller ||
+        oldWidget.node.props['bind'] != _bind) {
+      oldWidget.render.controller.removeListener(_onControllerChanged);
+      _stop();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = Scrollable.maybeOf(context)?.position;
+    if (next != _scrollPosition) {
+      _scrollPosition?.removeListener(_afterScroll);
+      _scrollPosition = next;
+      next?.addListener(_afterScroll);
+    }
+    if (!TickerMode.valuesOf(context).enabled) _stop();
+  }
+
+  void _afterScroll() {
+    if (_timer == null || _framePending) return;
+    _framePending = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _framePending = false;
+      if (mounted && _timer != null && !_isVisible()) _pause();
+    });
+  }
+
+  bool _isVisible() {
+    final box = context.findRenderObject();
+    if (box is! RenderBox || !box.attached || !box.hasSize) return false;
+    final view = View.of(context);
+    var visible = (box.localToGlobal(Offset.zero) & box.size).intersect(
+      Offset.zero & (view.physicalSize / view.devicePixelRatio),
+    );
+    // 聊天列表可能只占屏幕的一部分。逐层检查实际视口，包括嵌套滚动。
+    for (var p = box.parent; p != null; p = p.parent) {
+      if (p is RenderBox && p is RenderAbstractViewport) {
+        visible = visible.intersect(p.localToGlobal(Offset.zero) & p.size);
+      }
+    }
+    return !visible.isEmpty;
+  }
+
+  void _onControllerChanged() {
+    if (!_advancing) _pause();
+  }
+
+  void _pause() {
+    if (mounted && _timer != null) setState(_stop);
+  }
 
   String get _bind => widget.node.props['bind'] as String;
   GugaStateDef get _def =>
@@ -391,34 +583,37 @@ class _StepperViewState extends State<_StepperView> {
     return ((v - _def.min!) / _def.step!).round().clamp(0, _count - 1);
   }
 
-  void _goto(int i) {
+  void _goto(int i, {bool stopPlayback = true}) {
+    if (stopPlayback) _pause();
     final next = i.clamp(0, _count - 1);
     if (next == _index) return;
-    HapticFeedback.selectionClick();
+    if (stopPlayback) HapticFeedback.selectionClick();
+    _advancing = true;
     try {
       widget.render.controller.set(_bind, _def.min! + next * _def.step!);
-    } catch (_) {}
+    } on GugaUiProtocolException {
+      _pause(); // 控制器已回滚，本次播放不能继续。
+    } finally {
+      _advancing = false;
+    }
   }
 
   void _stop() {
     _timer?.cancel();
     _timer = null;
+    widget.render.controller.removeListener(_onControllerChanged);
   }
 
   void _togglePlay() {
-    if (_timer != null) {
-      setState(_stop);
-      return;
-    }
+    if (_timer != null) return _pause();
     if (_index >= _count - 1) _goto(0);
+    widget.render.controller.addListener(_onControllerChanged);
     setState(() {
       _timer = Timer.periodic(const Duration(milliseconds: 900), (t) {
         if (!mounted) return t.cancel();
-        if (_index >= _count - 1) {
-          setState(_stop);
-          return;
-        }
-        _goto(_index + 1);
+        if (!_isVisible()) return _pause();
+        _goto(_index + 1, stopPlayback: false);
+        if (_index >= _count - 1) _pause();
       });
     });
   }
@@ -426,6 +621,9 @@ class _StepperViewState extends State<_StepperView> {
   @override
   void dispose() {
     _stop();
+    _scrollPosition?.removeListener(_afterScroll);
+    _trackFocus.dispose();
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
@@ -433,105 +631,151 @@ class _StepperViewState extends State<_StepperView> {
   Widget build(BuildContext context) {
     final dark = _dark(context);
     final ios = IosColors.of(context);
-    final blue = gugaSeriesColor('blue', dark: dark);
     final label = widget.node.props['label'] as String;
     final unit = widget.node.props['unit'] as String?;
+    final u = unit != null && unit.isNotEmpty ? ' $unit' : '';
     final value = (widget.render.controller.get(_bind) as num).toDouble();
     final idx = _index, n = _count;
-    final shown =
-        '${gugaDisplay(value)}${unit != null && unit.isNotEmpty ? ' $unit' : ''}';
-    return Semantics(
-      label: '$label $shown，第 ${idx + 1} 步，共 $n 步',
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
+    final shown = '${gugaDisplay(value)}$u';
+    final tickStyle = TextStyle(
+      fontSize: 12,
+      color: ios.secondary,
+      fontFeatures: _tabular,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Focus(
+          key: ValueKey('guga-step-focus-$_bind'),
+          focusNode: _trackFocus,
+          includeSemantics: false,
+          onFocusChange: (_) {
+            if (mounted) setState(() {});
+          },
+          onKeyEvent: (node, event) {
+            if (event is! KeyDownEvent) return KeyEventResult.ignored;
+            if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+              _goto(_index + 1);
+              return KeyEventResult.handled;
+            }
+            if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+              _goto(_index - 1);
+              return KeyEventResult.handled;
+            }
+            if (event.logicalKey == LogicalKeyboardKey.space &&
+                node.hasPrimaryFocus) {
+              _togglePlay();
+              return KeyEventResult.handled;
+            }
+            return KeyEventResult.ignored;
+          },
+          child: Semantics(
+            key: ValueKey('guga-step-summary-$_bind'),
+            focusable: true,
+            focused: _trackFocus.hasPrimaryFocus,
+            onFocus: _trackFocus.requestFocus,
+            slider: true,
+            container: true,
+            liveRegion: true,
+            excludeSemantics: true,
+            label: [
+              '$label $shown，第 ${idx + 1} 步，共 $n 步',
+              ?widget.render.stepExplanation,
+            ].join('。'),
+            onIncrease: idx < n - 1 ? () => _goto(_index + 1) : null,
+            onDecrease: idx > 0 ? () => _goto(_index - 1) : null,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                border: _trackFocus.hasPrimaryFocus
+                    ? Border.all(
+                        color: Theme.of(context).colorScheme.onSurface,
+                        width: 2,
+                      )
+                    : null,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: _StepTrack(
+                count: n,
+                index: idx,
+                dark: dark,
+                onSelect: _goto,
+              ),
+            ),
+          ),
+        ),
+        ExcludeSemantics(
+          child: Row(
             children: [
+              Expanded(child: Text(gugaDisplay(_def.min!), style: tickStyle)),
               Expanded(
-                child: Text.rich(
-                  TextSpan(
-                    children: [
-                      TextSpan(
-                        text: label,
-                        style: const TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      TextSpan(
-                        text: '  $shown',
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w700,
-                          color: blue,
-                          fontFeatures: _tabular,
-                        ),
-                      ),
-                    ],
+                flex: 3,
+                child: Text(
+                  '$label $shown',
+                  textAlign: TextAlign.center,
+                  style: tickStyle.copyWith(
+                    fontWeight: FontWeight.w600,
+                    color: Theme.of(context).colorScheme.onSurface,
                   ),
                 ),
               ),
-              Text(
-                '第 ${idx + 1} 步 / 共 $n 步',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: ios.secondary,
-                  fontFeatures: _tabular,
+              Expanded(
+                child: Text(
+                  gugaDisplay(_def.max!),
+                  textAlign: TextAlign.right,
+                  style: tickStyle,
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          _StepTrack(count: n, index: idx, dark: dark, onSelect: _goto),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: _StepButton(
-                  key: ValueKey('guga-step-prev-$_bind'),
-                  label: '上一步',
-                  icon: Icons.chevron_left_rounded,
-                  iconFirst: true,
-                  dark: dark,
-                  onTap: idx > 0 ? () => _goto(idx - 1) : null,
-                ),
+        ),
+        const SizedBox(height: 7),
+        Row(
+          children: [
+            Expanded(
+              child: _StepButton(
+                key: ValueKey('guga-step-prev-$_bind'),
+                label: '上一步',
+                icon: Icons.chevron_left_rounded,
+                iconFirst: true,
+                dark: dark,
+                onTap: idx > 0 ? () => _goto(_index - 1) : null,
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _StepButton(
-                  key: ValueKey('guga-step-next-$_bind'),
-                  label: '下一步',
-                  icon: Icons.chevron_right_rounded,
-                  primary: true,
-                  dark: dark,
-                  onTap: idx < n - 1 ? () => _goto(idx + 1) : null,
-                ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _StepButton(
+                key: ValueKey('guga-step-next-$_bind'),
+                label: '下一步',
+                icon: Icons.chevron_right_rounded,
+                dark: dark,
+                onTap: idx < n - 1 ? () => _goto(_index + 1) : null,
               ),
-              const SizedBox(width: 8),
-              SizedBox(
-                width: 40,
-                child: _StepButton(
-                  key: ValueKey('guga-step-play-$_bind'),
-                  label: _timer == null ? '播放' : '暂停',
-                  icon: _timer == null
-                      ? Icons.play_arrow_rounded
-                      : Icons.pause_rounded,
-                  iconOnly: true,
-                  dark: dark,
-                  onTap: _togglePlay,
-                ),
+            ),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 48,
+              child: _StepButton(
+                key: ValueKey('guga-step-play-$_bind'),
+                label: _timer != null ? '暂停' : (idx >= n - 1 ? '重新演示' : '播放'),
+                icon: _timer != null
+                    ? Icons.pause_rounded
+                    : (idx >= n - 1
+                          ? Icons.replay_rounded
+                          : Icons.play_arrow_rounded),
+                iconOnly: true,
+                dark: dark,
+                onTap: _togglePlay,
               ),
-            ],
-          ),
-        ],
-      ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }
 
+/// 上一步 / 下一步 / 播放：统一描边按钮，不用实心主色。
 class _StepButton extends StatelessWidget {
   const _StepButton({
     super.key,
@@ -539,51 +783,58 @@ class _StepButton extends StatelessWidget {
     required this.icon,
     required this.dark,
     required this.onTap,
-    this.primary = false,
     this.iconOnly = false,
     this.iconFirst = false,
   });
 
   final String label;
   final IconData icon;
-  final bool dark, primary, iconOnly, iconFirst;
+  final bool dark, iconOnly, iconFirst;
   final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
-    final blue = gugaSeriesColor('blue', dark: dark);
     final enabled = onTap != null;
-    final fg = primary
-        ? (dark ? const Color(0xFF0F141C) : Colors.white)
-        : Theme.of(context).colorScheme.onSurface;
-    final text = Text(
-      label,
-      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: fg),
+    final ink = Theme.of(context).colorScheme.onSurface;
+    final fg = enabled
+        ? ink
+        : IosColors.of(context).secondary.withValues(alpha: .5);
+    final text = Flexible(
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Text(label, style: TextStyle(fontSize: 14, color: fg)),
+      ),
     );
-    final ic = Icon(icon, size: iconOnly ? 22 : 18, color: fg);
+    final ic = Icon(icon, size: iconOnly ? 20 : 17, color: fg);
     return Semantics(
       button: true,
       enabled: enabled,
       label: label,
-      child: GestureDetector(
+      container: true,
+      child: InkWell(
         onTap: onTap,
-        child: AnimatedOpacity(
-          duration: const Duration(milliseconds: 120),
-          opacity: enabled ? 1 : .4,
-          child: Container(
-            height: 40,
-            decoration: BoxDecoration(
-              color: primary ? blue : gugaCellFill(dark),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: primary ? blue : gugaCardLine(dark)),
+        borderRadius: BorderRadius.circular(19),
+        child: ExcludeSemantics(
+          child: Padding(
+            padding: EdgeInsets.symmetric(
+              vertical: 5,
+              horizontal: iconOnly ? 5 : 0,
             ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: iconOnly
-                  ? [ic]
-                  : iconFirst
-                  ? [ic, text]
-                  : [text, ic],
+            child: Container(
+              height: 38,
+              decoration: BoxDecoration(
+                color: gugaCellFill(dark),
+                borderRadius: BorderRadius.circular(19),
+                border: Border.all(color: gugaCardLine(dark)),
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: iconOnly
+                    ? [ic]
+                    : iconFirst
+                    ? [ic, const SizedBox(width: 2), text]
+                    : [text, const SizedBox(width: 2), ic],
+              ),
             ),
           ),
         ),
@@ -617,9 +868,10 @@ class _StepTrack extends StatelessWidget {
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTapDown: (d) => pick(d.localPosition.dx),
+          onHorizontalDragStart: (d) => pick(d.localPosition.dx),
           onHorizontalDragUpdate: (d) => pick(d.localPosition.dx),
           child: SizedBox(
-            height: 26,
+            height: 48,
             width: double.infinity,
             child: CustomPaint(
               painter: _TrackPainter(
@@ -654,53 +906,23 @@ class _TrackPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final blue = gugaSeriesColor('blue', dark: dark);
+    // 灰色轨道 + 白色圆钮（带轻投影），与网页版一致。
     final y = size.height / 2;
     final w = size.width - pad * 2;
     double x(int i) => pad + (count == 1 ? 0 : w * i / (count - 1));
-    final railPaint = Paint()
-      ..color = rail
-      ..strokeWidth = 4
-      ..strokeCap = StrokeCap.round;
-    canvas.drawLine(Offset(pad, y), Offset(pad + w, y), railPaint);
-    canvas.drawLine(
-      Offset(pad, y),
-      Offset(x(index), y),
-      railPaint..color = blue,
+    canvas.drawRRect(
+      RRect.fromLTRBR(0, y - 3, size.width, y + 3, const Radius.circular(3)),
+      Paint()..color = rail,
     );
-    if (count <= 24) {
-      for (var i = 0; i < count; i++) {
-        if (i == index) continue;
-        canvas.drawCircle(
-          Offset(x(i), y),
-          3.6,
-          Paint()..color = i < index ? blue : rail,
-        );
-        canvas.drawCircle(
-          Offset(x(i), y),
-          3.6,
-          Paint()
-            ..color = card
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.2,
-        );
-      }
-    }
     final c = Offset(x(index), y);
     canvas.drawCircle(
-      c.translate(0, 1.5),
-      10,
-      Paint()..color = blue.withValues(alpha: .25),
-    );
-    canvas.drawCircle(c, 9.5, Paint()..color = card);
-    canvas.drawCircle(
-      c,
-      9.5,
+      c.translate(0, 1),
+      11,
       Paint()
-        ..color = blue
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 2,
+        ..color = Colors.black.withValues(alpha: dark ? .45 : .22)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 2.5),
     );
+    canvas.drawCircle(c, 11, Paint()..color = Colors.white);
   }
 
   @override
@@ -720,13 +942,14 @@ String gugaTexSubstitute(
   String tex,
   Map<String, Object?> values, {
   required bool dark,
+  Set<String> confirmed = const {},
 }) => tex.replaceAllMapped(_placeholder, (m) {
   final raw = gugaDisplay(
     values[m[1]],
   ).replaceAll(RegExp(r'[\\{}$%&#^_~]'), '');
-  final color = m[2];
-  if (color == null) return '{$raw}';
-  final hex = gugaSeriesColor(
+  if (m[2] == null) return '{$raw}';
+  final color = m[2] != 'red' && confirmed.contains(m[1]) ? 'green' : m[2];
+  final hex = gugaTextColor(
     color,
     dark: dark,
   ).toARGB32().toRadixString(16).padLeft(8, '0').substring(2);
@@ -744,7 +967,15 @@ Widget buildGugaMath(
     for (final e in ((p['vars'] as Map?) ?? const {}).entries)
       e.key as String: render.controller.evaluate(e.value),
   };
-  final tex = gugaTexSubstitute(p['tex'] as String, values, dark: dark);
+  final tex = gugaTexSubstitute(
+    p['tex'] as String,
+    values,
+    dark: dark,
+    confirmed: {
+      for (final e in ((p['vars'] as Map?) ?? const {}).entries)
+        if (render.isConfirmed(e.value)) e.key as String,
+    },
+  );
   final block = p['display'] != 'inline';
   final ink = Theme.of(context).colorScheme.onSurface;
   final formula = SingleChildScrollView(
@@ -753,7 +984,7 @@ Widget buildGugaMath(
       tex,
       mathStyle: block ? MathStyle.display : MathStyle.text,
       settings: const TexParserSettings(maxExpand: 128),
-      textStyle: TextStyle(fontSize: block ? 18 : 16, color: ink),
+      textStyle: TextStyle(fontSize: block ? 17 : 16, color: ink),
       onErrorFallback: (_) => Text(
         tex.replaceAll(RegExp(r'\\textcolor\{[^}]*\}'), ''),
         style: TextStyle(fontSize: 15, color: ink),
@@ -761,24 +992,30 @@ Widget buildGugaMath(
     ),
   );
   return Semantics(
-    label: '公式 $tex',
+    excludeSemantics: true,
+    label: '公式 $tex'.replaceAll(RegExp(r'\\textcolor\{[^}]*\}|[{}]'), ''),
+    // 公式不加框，居中一行。
     child: block
-        ? Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: dark ? const Color(0xFF171D28) : const Color(0xFFFAFCFF),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: gugaCardLine(dark), width: .9),
-            ),
-            child: formula,
-          )
+        ? Center(child: formula)
         : Align(alignment: Alignment.centerLeft, child: formula),
   );
 }
 
 // ───────────────────────── code ─────────────────────────
+
+String _langName(String lang) => switch (lang) {
+  'python' || 'py' => 'Python',
+  'cpp' || 'c++' => 'C++',
+  'javascript' || 'js' => 'JavaScript',
+  'typescript' || 'ts' => 'TypeScript',
+  'java' => 'Java',
+  'c' => 'C',
+  'dart' => 'Dart',
+  'go' => 'Go',
+  'rust' => 'Rust',
+  'sql' => 'SQL',
+  _ => lang,
+};
 
 Widget buildGugaCode(
   BuildContext context,
@@ -790,12 +1027,20 @@ Widget buildGugaCode(
   final ink = Theme.of(context).colorScheme.onSurface;
   final lang = (node.props['lang'] as String).toLowerCase();
   final source = (node.props['source'] as String).trimRight();
-  final marks = {
-    for (final n in (node.props['highlight'] as List?) ?? const []) n as int,
-  };
   final lines = source.split('\n');
+  final marks = <int>{};
+  for (final expression in (node.props['highlight'] as List?) ?? const []) {
+    final line = render.controller.evaluate(expression);
+    if (line is num &&
+        line.isFinite &&
+        line == line.truncate() &&
+        line >= 1 &&
+        line <= lines.length) {
+      marks.add(line.toInt());
+    }
+  }
   const fontSize = 12.5, height = 1.6;
-  const lineH = fontSize * height;
+  final lineH = MediaQuery.textScalerOf(context).scale(fontSize) * height;
   final style = TextStyle(
     fontFamily: 'monospace',
     fontSize: fontSize,
@@ -814,23 +1059,23 @@ Widget buildGugaCode(
   return Container(
     clipBehavior: Clip.antiAlias,
     decoration: BoxDecoration(
-      color: dark ? const Color(0xFF192230) : const Color(0xFFF5F7FB),
-      border: Border.all(
-        color: dark ? const Color(0xFF2A3448) : const Color(0xFFE3E9F1),
-      ),
+      color: dark ? const Color(0xFF191C21) : const Color(0xFFF4F4F5),
       borderRadius: BorderRadius.circular(14),
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Padding(
+        Container(
+          color: dark ? const Color(0xFF23272E) : const Color(0xFFEBEBED),
           padding: const EdgeInsets.only(left: 12),
           child: Row(
             children: [
+              Icon(Icons.code_rounded, size: 15, color: ios.secondary),
+              const SizedBox(width: 5),
               Expanded(
                 child: Text(
-                  lang,
-                  style: TextStyle(fontSize: 12, color: ios.secondary),
+                  _langName(lang),
+                  style: TextStyle(fontSize: 12.5, color: ios.secondary),
                 ),
               ),
               IconButton(
@@ -846,7 +1091,6 @@ Widget buildGugaCode(
             ],
           ),
         ),
-        Divider(height: 1, thickness: .5, color: ios.separator),
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Padding(
@@ -856,6 +1100,7 @@ Widget buildGugaCode(
                 for (final n in marks)
                   if (n <= lines.length)
                     Positioned(
+                      key: ValueKey('guga-code-highlight-$n'),
                       left: 0,
                       right: 0,
                       top: (n - 1) * lineH,
@@ -864,7 +1109,7 @@ Widget buildGugaCode(
                         color: gugaSeriesColor(
                           'green',
                           dark: dark,
-                        ).withValues(alpha: .13),
+                        ).withValues(alpha: .10),
                       ),
                     ),
                 Padding(

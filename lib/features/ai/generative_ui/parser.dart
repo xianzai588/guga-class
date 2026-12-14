@@ -463,6 +463,45 @@ class GugaUiStreamParser {
             validateGugaExpr(a['to'], knownIdentifiers: knownIds);
           }
         }
+        if (props.containsKey('marks')) {
+          final marks = props['marks'];
+          if (marks is! List || marks.length > 6) {
+            throw GugaUiProtocolException('cells 节点 $id 的 marks 最多 6 个');
+          }
+          for (final m in marks) {
+            if (m is! Map ||
+                m.keys.any(
+                  (k) => !const {'at', 'label', 'color', 'top'}.contains(k),
+                ) ||
+                !m.containsKey('at') ||
+                m['label'] is! String ||
+                (m['label'] as String).isEmpty ||
+                (m['label'] as String).length > 8 ||
+                (m.containsKey('top') && m['top'] is! bool) ||
+                (m.containsKey('color') &&
+                    !gugaUiAllowedColors.contains(m['color']))) {
+              throw GugaUiProtocolException(
+                'cells 节点 $id 的 marks 元素需为 {at,label(≤8字),color?,top?}',
+              );
+            }
+            validateGugaExpr(m['at'], knownIdentifiers: knownIds);
+          }
+        }
+        if (props.containsKey('range')) {
+          final r = props['range'];
+          if (r is! Map ||
+              r.keys.any((k) => !const {'from', 'to', 'color'}.contains(k)) ||
+              !r.containsKey('from') ||
+              !r.containsKey('to') ||
+              (r.containsKey('color') &&
+                  !gugaUiAllowedColors.contains(r['color']))) {
+            throw GugaUiProtocolException(
+              'cells 节点 $id 的 range 需为 {from,to,color?}',
+            );
+          }
+          validateGugaExpr(r['from'], knownIdentifiers: knownIds);
+          validateGugaExpr(r['to'], knownIdentifiers: knownIds);
+        }
         if (props.containsKey('indexFrom')) {
           final v = props['indexFrom'];
           if (v is! int || v < 0 || v > 99) {
@@ -476,6 +515,14 @@ class GugaUiStreamParser {
         checkBind(gugaSchemas[type]!.binding!);
         checkStr('unit');
         final def = header.state[props['bind']]!;
+        if ([
+          def.min!,
+          def.max!,
+          def.step!,
+          def.initial as num,
+        ].any((n) => n != n.truncate())) {
+          throw GugaUiProtocolException('stepper 节点 $id 必须绑定整数范围与步长');
+        }
         final count = ((def.max! - def.min!) / def.step!).round() + 1;
         if (count < 2 || count > 64) {
           throw GugaUiProtocolException('stepper 节点 $id 的步数需为 2–64');
@@ -525,18 +572,26 @@ class GugaUiStreamParser {
         if (source is! String ||
             source.trim().isEmpty ||
             source.length > 3000 ||
-            '\n'.allMatches(source).length > 60) {
+            '\n'.allMatches(source.trimRight()).length >= 60) {
           throw GugaUiProtocolException(
             'code 节点 $id 的 source 需为 1–3000 字符、最多 60 行',
           );
         }
         if (props.containsKey('highlight')) {
           final h = props['highlight'];
-          final lines = '\n'.allMatches(source.trimRight()).length + 1;
-          if (h is! List ||
-              h.length > 8 ||
-              !h.every((n) => n is int && n >= 1 && n <= lines)) {
-            throw GugaUiProtocolException('code 节点 $id 的 highlight 行号非法');
+          if (h is! List || h.length > 8) {
+            throw GugaUiProtocolException('code 节点 $id 的 highlight 最多 8 项');
+          }
+          final count = source.trimRight().split('\n').length;
+          for (final expr in h) {
+            if (expr is! Map &&
+                (expr is! num ||
+                    expr < 1 ||
+                    expr > count ||
+                    expr != expr.truncate())) {
+              throw GugaUiProtocolException('code 节点 $id 的高亮行号应为 1–$count 的整数');
+            }
+            validateGugaExpr(expr, knownIdentifiers: knownIds);
           }
         }
       case 'diagram':
@@ -577,6 +632,314 @@ class GugaUiStreamParser {
             }
             validateGugaExpr(item['from'], knownIdentifiers: knownIds);
             validateGugaExpr(item['to'], knownIdentifiers: knownIds);
+          }
+        }
+      case 'function_plot':
+        void fail(String why) =>
+            throw GugaUiProtocolException('function_plot 节点 $id $why');
+        bool plainKeys(Object? m, Set<String> allowed) =>
+            m is Map && m.keys.every(allowed.contains);
+        List<double>? range(Object? v, {required double maxSpan}) {
+          if (v is! List || v.length != 2 || v.any((e) => e is! num)) {
+            return null;
+          }
+          final lo = (v[0] as num).toDouble(), hi = (v[1] as num).toDouble();
+          if (!lo.isFinite || !hi.isFinite || lo >= hi || hi - lo > maxSpan) {
+            return null;
+          }
+          return [lo, hi];
+        }
+
+        if (range(props['x'], maxSpan: 200) == null) {
+          fail('的 x 需为 [最小,最大] 且跨度不超过 200');
+        }
+        if (props.containsKey('y') && range(props['y'], maxSpan: 1e6) == null) {
+          fail('的 y 需为 [最小,最大]');
+        }
+        final withX = {...knownIds, 'x'};
+        final fns = props['fns'];
+        if (fns is! List || fns.isEmpty || fns.length > 3) {
+          fail('的 fns 需为 1–3 条曲线');
+        }
+        for (final f in fns as List) {
+          if (!plainKeys(f, const {'y', 'label', 'color'}) ||
+              !(f as Map).containsKey('y') ||
+              (f.containsKey('label') &&
+                  (f['label'] is! String ||
+                      (f['label'] as String).length > 16)) ||
+              (f.containsKey('color') &&
+                  !gugaUiAllowedColors.contains(f['color']))) {
+            fail('的 fns 元素需为 {y,label?(≤16字),color?}');
+          }
+          validateGugaExpr(f['y'], knownIdentifiers: withX);
+        }
+        final pts = props['points'];
+        if (props.containsKey('points')) {
+          if (pts is! List || pts.length > 6) fail('的 points 最多 6 个');
+          for (final pt in pts as List) {
+            if (!plainKeys(pt, const {
+                  'x',
+                  'y',
+                  'label',
+                  'color',
+                  'hollow',
+                  'coords',
+                  'pin',
+                }) ||
+                !(pt as Map).containsKey('x') ||
+                (pt.containsKey('label') &&
+                    (pt['label'] is! String ||
+                        (pt['label'] as String).length > 12)) ||
+                (pt.containsKey('color') &&
+                    !gugaUiAllowedColors.contains(pt['color'])) ||
+                [
+                  'hollow',
+                  'coords',
+                  'pin',
+                ].any((k) => pt.containsKey(k) && pt[k] is! bool)) {
+              fail('的 points 元素非法');
+            }
+            validateGugaExpr(pt['x'], knownIdentifiers: knownIds);
+            if (pt.containsKey('y')) {
+              validateGugaExpr(pt['y'], knownIdentifiers: knownIds);
+            }
+          }
+        }
+        if (props.containsKey('guides')) {
+          final g = props['guides'];
+          if (g is! List || g.length > 4) fail('的 guides 最多 4 条');
+          for (final item in g as List) {
+            if (!plainKeys(item, const {'x', 'y', 'color'}) ||
+                ((item as Map).containsKey('x') == item.containsKey('y')) ||
+                (item.containsKey('color') &&
+                    !gugaUiAllowedColors.contains(item['color']))) {
+              fail('的 guides 元素需为 {x} 或 {y}');
+            }
+            validateGugaExpr(
+              item['x'] ?? item['y'],
+              knownIdentifiers: knownIds,
+            );
+          }
+        }
+      case 'geometry':
+        void fail(String why) =>
+            throw GugaUiProtocolException('geometry 节点 $id $why');
+        final placeholder = RegExp(r'<<([A-Za-z][A-Za-z0-9_]*)(?::[a-z]+)?>>');
+        void checkText(Object? t, int max) {
+          if (t is! String || t.isEmpty || t.length > max) {
+            fail('的文字需为 1–$max 字');
+          }
+          for (final m in placeholder.allMatches(t as String)) {
+            if (!knownIds.contains(m[1])) fail('的文字引用了未知变量 ${m[1]}');
+          }
+        }
+
+        final pts = props['points'];
+        if (pts is! Map || pts.isEmpty || pts.length > 12) {
+          fail('的 points 需为 1–12 个具名点');
+        }
+        for (final e in (pts as Map).entries) {
+          if (!isSafeGugaId(e.key) || (e.key as String).length > 6) {
+            fail('的点名非法：${e.key}');
+          }
+          if (e.value is! List || (e.value as List).length != 2) {
+            fail('的点 ${e.key} 需为 [x,y]');
+          }
+          for (final c in e.value as List) {
+            validateGugaExpr(c, knownIdentifiers: knownIds);
+          }
+        }
+        final shapes = props['shapes'];
+        if (shapes is! List || shapes.isEmpty || shapes.length > 16) {
+          fail('的 shapes 需为 1–16 个图形');
+        }
+        for (final sh in shapes as List) {
+          if (sh is! Map ||
+              sh.keys.any(
+                (k) => !const {
+                  'kind',
+                  'of',
+                  'color',
+                  'fill',
+                  'dashed',
+                  'label',
+                }.contains(k),
+              )) {
+            fail('的 shapes 元素字段非法');
+          }
+          final count = gugaGeometryKinds[sh['kind']];
+          final of = sh['of'];
+          if (count == null) {
+            fail('的图形种类只支持 ${gugaGeometryKinds.keys.join("/")}');
+          }
+          if (of is! List ||
+              of.length < count!.$1 ||
+              of.length > count.$2 ||
+              !of.every(pts.containsKey)) {
+            fail('的 ${sh['kind']} 需要 ${count!.$1} 个已定义的点');
+          }
+          if ((sh.containsKey('color') &&
+                  !gugaUiAllowedColors.contains(sh['color'])) ||
+              (sh.containsKey('fill') && sh['fill'] is! bool) ||
+              (sh.containsKey('dashed') && sh['dashed'] is! bool)) {
+            fail('的 shapes 样式非法');
+          }
+          if (sh.containsKey('label')) checkText(sh['label'], 24);
+        }
+        if (props.containsKey('labels')) {
+          final labels = props['labels'];
+          if (labels is! List || labels.length > 12) fail('的 labels 最多 12 个');
+          for (final l in labels as List) {
+            if (l is! Map ||
+                l.keys.any((k) => !const {'at', 'text', 'color'}.contains(k)) ||
+                (l.containsKey('color') &&
+                    !gugaUiAllowedColors.contains(l['color']))) {
+              fail('的 labels 元素非法');
+            }
+            final at = l['at'];
+            final ok =
+                at is String &&
+                (pts.containsKey(at) ||
+                    (at.length == 2 &&
+                        pts.containsKey(at[0]) &&
+                        pts.containsKey(at[1])));
+            final okList =
+                at is List && at.length == 2 && at.every(pts.containsKey);
+            if (!ok && !okList) fail('的 labels.at 需为点名、两点连写或 [点,点]');
+            checkText(l['text'], 24);
+          }
+        }
+        if (props.containsKey('view')) {
+          final v = props['view'];
+          if (v is! List ||
+              v.length != 4 ||
+              v.any((e) => e is! num || !e.isFinite) ||
+              (v[0] as num) >= (v[2] as num) ||
+              (v[1] as num) >= (v[3] as num)) {
+            fail('的 view 需为 [xmin,ymin,xmax,ymax]');
+          }
+        }
+      case 'matrix':
+        final values = props['values'];
+        if (values is! List ||
+            values.isEmpty ||
+            values.length > 12 ||
+            values.any(
+              (row) => row is! List || row.isEmpty || row.length > 12,
+            )) {
+          throw GugaUiProtocolException('matrix 节点 $id 需要 1–12 行、每行 1–12 列');
+        }
+        final columns = (values.first as List).length;
+        for (final row in values) {
+          final cells = row as List;
+          if (cells.length != columns) {
+            throw GugaUiProtocolException('matrix 节点 $id 的每行列数必须相同');
+          }
+          for (final expr in cells) {
+            validateGugaExpr(expr, knownIdentifiers: knownIds);
+          }
+        }
+        for (final field in const ['rowLabels', 'columnLabels']) {
+          if (!props.containsKey(field)) continue;
+          final labels = props[field];
+          final expected = field == 'rowLabels' ? values.length : columns;
+          if (labels is! List ||
+              labels.length != expected ||
+              labels.any(
+                (label) =>
+                    label is! String || label.isEmpty || label.length > 12,
+              )) {
+            throw GugaUiProtocolException('matrix 节点 $id 的 $field 数量或文字非法');
+          }
+        }
+        final marks = props['marks'];
+        if (props.containsKey('marks')) {
+          if (marks is! List || marks.length > 16) {
+            throw GugaUiProtocolException('matrix 节点 $id 的 marks 最多 16 项');
+          }
+          for (final mark in marks) {
+            if (mark is! Map ||
+                mark.keys.any(
+                  (key) => !const {'row', 'column', 'state'}.contains(key),
+                ) ||
+                !mark.containsKey('row') ||
+                !mark.containsKey('column') ||
+                (mark.containsKey('state') &&
+                    !const {
+                      'current',
+                      'result',
+                      'error',
+                    }.contains(mark['state']))) {
+              throw GugaUiProtocolException('matrix 节点 $id 的标记非法');
+            }
+            for (final field in const ['row', 'column']) {
+              validateGugaExpr(mark[field], knownIdentifiers: knownIds);
+            }
+          }
+        }
+      case 'graph':
+        final nodes = props['nodes'];
+        if (nodes is! List || nodes.isEmpty || nodes.length > 32) {
+          throw GugaUiProtocolException('graph 节点 $id 需要 1–32 个节点');
+        }
+        final graphIds = <String>{};
+        for (final vertex in nodes) {
+          if (vertex is! Map ||
+              vertex.keys.any(
+                (key) => !const {
+                  'id',
+                  'label',
+                  'x',
+                  'y',
+                  'color',
+                  'state',
+                }.contains(key),
+              ) ||
+              !isSafeGugaId(vertex['id']) ||
+              !graphIds.add(vertex['id'] as String) ||
+              vertex['label'] is! String ||
+              (vertex['label'] as String).isEmpty ||
+              (vertex['label'] as String).length > 16 ||
+              vertex['x'] is! num ||
+              vertex['y'] is! num ||
+              !(vertex['x'] as num).isFinite ||
+              !(vertex['y'] as num).isFinite ||
+              (vertex['x'] as num) < 0 ||
+              (vertex['x'] as num) > 1 ||
+              (vertex['y'] as num) < 0 ||
+              (vertex['y'] as num) > 1 ||
+              (vertex.containsKey('color') &&
+                  !gugaUiAllowedColors.contains(vertex['color']))) {
+            throw GugaUiProtocolException('graph 节点 $id 的顶点非法');
+          }
+          if (vertex.containsKey('state')) {
+            validateGugaExpr(vertex['state'], knownIdentifiers: knownIds);
+          }
+        }
+        final edges = props['edges'] ?? const [];
+        if (edges is! List || edges.length > 64) {
+          throw GugaUiProtocolException('graph 节点 $id 最多 64 条边');
+        }
+        for (final edge in edges) {
+          if (edge is! Map ||
+              edge.keys.any(
+                (key) => !const {
+                  'from',
+                  'to',
+                  'label',
+                  'color',
+                  'directed',
+                }.contains(key),
+              ) ||
+              !graphIds.contains(edge['from']) ||
+              !graphIds.contains(edge['to']) ||
+              (edge.containsKey('label') &&
+                  (edge['label'] is! String ||
+                      (edge['label'] as String).length > 12)) ||
+              (edge.containsKey('color') &&
+                  !gugaUiAllowedColors.contains(edge['color'])) ||
+              (edge.containsKey('directed') && edge['directed'] is! bool)) {
+            throw GugaUiProtocolException('graph 节点 $id 的边必须连接已定义的顶点');
           }
         }
       case 'timeline':

@@ -33,9 +33,7 @@ final List<RegExp> _forbiddenPatterns = [
   RegExp(r'(?<!\d)1[3-9]\d{9}(?!\d)'),
   RegExp(r'(?:手机号|手机号码|联系电话|电话号码)\s*(?:是|为|:|：|=)?\s*\d{7,}'),
   // 具体住址（门牌/宿舍号/省市区+路街小区楼室）
-  RegExp(
-    r'(?:家庭住址|具体住址|详细地址|居住地址|收货地址|现住址|门牌号|宿舍号)\s*(?:是|为|:|：|=)?\s*\S{2,}',
-  ),
+  RegExp(r'(?:家庭住址|具体住址|详细地址|居住地址|收货地址|现住址|门牌号|宿舍号)\s*(?:是|为|:|：|=)?\s*\S{2,}'),
   RegExp(
     r'[\u4e00-\u9fa5]{2,}(?:省|市|区|县)[\u4e00-\u9fa50-9A-Za-z\-]{2,}(?:路|街|道|巷|弄|小区|花园|公寓|大厦|号院|栋|幢|单元|室|号楼)',
   ),
@@ -80,9 +78,10 @@ bool isLowQualityAutoMemory(String text, {double? confidence}) {
   return false;
 }
 
-String normalizeMemoryText(String text) => text
-    .toLowerCase()
-    .replaceAll(RegExp(r'''[\s，。！？、；：""''（）()\[\]【】,.!?;:\-—~·]+'''), '');
+String normalizeMemoryText(String text) => text.toLowerCase().replaceAll(
+  RegExp(r'''[\s，。！？、；：""''（）()\[\]【】,.!?;:\-—~·]+'''),
+  '',
+);
 
 /// 对归一化记忆文本计算 SHA-256 摘要，用于删除标记（绝不落盘原文）。
 Future<String> computeMemoryTextHash(String text) async {
@@ -157,11 +156,21 @@ double memorySimilarity(String a, String b) {
   return (2 * common) / (ta.length + tb.length);
 }
 
+const _programmingLanguage =
+    r'(?<![a-z0-9_])(?:Python|C\+\+|Java|Rust|Go)(?![a-z0-9_])';
 final List<(String, RegExp)> _semanticKeyPatterns = [
   ('wake_up', RegExp(r'起床|早起|醒来')),
   ('sleep', RegExp(r'睡觉|入睡|熬夜|晚睡|熄灯')),
   ('nap', RegExp(r'午休|午睡')),
   ('early_class', RegExp(r'早八|早课|上午第一节')),
+  (
+    'algorithm_language',
+    RegExp(
+      '(?:算法题|刷题)[^，,。；;]{0,14}$_programmingLanguage|'
+      '$_programmingLanguage[^，,。；;]{0,14}(?:算法题|刷题)',
+      caseSensitive: false,
+    ),
+  ),
   ('major', RegExp(r'专业|学院|主修')),
   ('grade', RegExp(r'大一|大二|大三|大四|研一|研二|研三|年级')),
   ('study_period', RegExp(r'(?:早上|上午|下午|晚上|夜间|深夜).{0,4}(?:复习|学习|自习|效率|专注)')),
@@ -202,7 +211,11 @@ final List<(String, RegExp)> _qualifierPatterns = [
           (q == 'morning' || q == 'afternoon' || q == 'evening')) {
         continue;
       }
-      if (pattern.hasMatch(text)) {
+      // “平时刷题”表示习惯，不能据此推断只限工作日。
+      final scopeText = key == 'algorithm_language'
+          ? text.replaceAll('平时', '')
+          : text;
+      if (pattern.hasMatch(scopeText)) {
         qualifier = q;
         break;
       }
@@ -216,9 +229,9 @@ final List<(String, RegExp)> _qualifierPatterns = [
 
 bool _hasExplicitCorrectionEvidence(String text, MemoryDraft draft) {
   if (draft.replaces != null && draft.replaces!.trim().isNotEmpty) return true;
-  return RegExp(r'改成|改为|换成|不再|更新为|以前.{0,6}现在|现在改|不再是|不是.{0,6}而是').hasMatch(
-    text,
-  );
+  return RegExp(
+    r'改成|改为|改用|换成|不再|更新为|以前.{0,6}现在|现在改|不再是|不是.{0,6}而是',
+  ).hasMatch(text);
 }
 
 bool _sameScope(MemoryItem existing, MemoryDraft draft) {
@@ -244,6 +257,33 @@ bool _shouldReplaceExisting(
   if (!_sameScope(existing, draft)) return false;
   if (existing.category != draft.category) return false;
   if (existingSlots.subject != draftSlots.subject) return false;
+
+  // 语言偏好可能并存。仅在同一场景明确纠正，或明确记住的偏好取代自动提取时更新。
+  if (existingSlots.semanticKey == 'algorithm_language' ||
+      draftSlots.semanticKey == 'algorithm_language') {
+    if (existingSlots.semanticKey != draftSlots.semanticKey ||
+        existingSlots.qualifier != draftSlots.qualifier ||
+        draft.source.priority < existing.source.priority) {
+      return false;
+    }
+    if (draft.replaces?.trim().isNotEmpty == true) {
+      // 模型可能同时列出多个旧偏好。只匹配同场景的完整目标，
+      // 不能将“刷题用 C++；数据分析用 Python”当成一段旧正文。
+      final previous = normalizeMemoryText(existing.text);
+      final targets = draft.replaces!.split(RegExp(r'[；;]'));
+      return targets.any((part) {
+        final target = normalizeMemoryText(part);
+        return target.isNotEmpty &&
+            previous.contains(target) &&
+            (targets.length == 1 ||
+                extractMemorySlots(part).semanticKey == draftSlots.semanticKey);
+      });
+    }
+    return _hasExplicitCorrectionEvidence(draft.text, draft) ||
+        (draft.source.priority > existing.source.priority &&
+            (existing.source == MemorySource.auto ||
+                existing.source == MemorySource.periodic));
+  }
 
   // 显式指定 replaces 关键词时，若限定条件不冲突则替换
   if (draft.replaces != null && draft.replaces!.trim().isNotEmpty) {
@@ -433,6 +473,18 @@ MemoryConsolidationResult consolidateMemory(
       explicitKey: existing.semanticKey,
       explicitQualifier: existing.qualifier,
     );
+    if (existingSlots.subject != draftSlots.subject) continue;
+    if (existingSlots.semanticKey == 'algorithm_language' ||
+        draftSlots.semanticKey == 'algorithm_language') {
+      // 新旧语言可能出现在同一句纠正里，子串相似度会将“不再用”误认成重复。
+      if (existing.category != normalizedDraft.category ||
+          existingSlots.semanticKey != draftSlots.semanticKey ||
+          existingSlots.qualifier != draftSlots.qualifier ||
+          normalizeMemoryText(existing.text) !=
+              normalizeMemoryText(cleanText)) {
+        continue;
+      }
+    }
     // 若限定条件明确不同（如工作日 vs 周末），绝不按相似文本合并
     if (existingSlots.qualifier != null &&
         draftSlots.qualifier != null &&
@@ -461,11 +513,11 @@ MemoryConsolidationResult consolidateMemory(
     }
     final nextText =
         normalizedDraft.source.priority >= prev.source.priority &&
-                (normalizedDraft.source == MemorySource.manual ||
-                    normalizedDraft.source == MemorySource.explicit ||
-                    cleanText.length >= prev.text.length)
-            ? cleanText
-            : prev.text;
+            (normalizedDraft.source == MemorySource.manual ||
+                normalizedDraft.source == MemorySource.explicit ||
+                cleanText.length >= prev.text.length)
+        ? cleanText
+        : prev.text;
     final merged = prev.withNextRevision(
       text: nextText,
       source: normalizedDraft.source.priority >= prev.source.priority
@@ -529,7 +581,10 @@ MemoryConsolidationResult consolidateMemory(
         semanticKey: draftSlots.semanticKey ?? existing.semanticKey,
         semanticValue: normalizedDraft.semanticValue ?? existing.semanticValue,
         qualifier: draftSlots.qualifier ?? existing.qualifier,
-        evidence: normalizedDraft.evidence ?? existing.evidence,
+        // 没有新引文时只记录本次修订来源，不能拿旧偏好的原句为新偏好作证。
+        evidence:
+            normalizedDraft.evidence ??
+            MemoryEvidence(sessionId: sessionId, timestamp: ts),
         confidence: normalizedDraft.confidence ?? existing.confidence,
         expires: expires,
         reason: normalizedDraft.reason ?? '更新已有记忆',

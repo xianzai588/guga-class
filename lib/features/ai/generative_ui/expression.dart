@@ -3,6 +3,27 @@ import 'dart:math' as math;
 import 'protocol.dart';
 import 'schema.dart';
 
+/// 沿派生变量检查依赖，供代码高亮质检和步进器的读屏说明共用。
+bool gugaUsesState(
+  Object? expression,
+  Set<String> bindings,
+  Map<String, Object?> computed,
+) {
+  final visited = <String>{};
+  bool uses(Object? value) {
+    if (value is List) return value.any(uses);
+    if (value is! Map) return false;
+    final ref = value['ref'];
+    if (ref is String) {
+      return bindings.contains(ref) ||
+          (visited.add(ref) && uses(computed[ref]));
+    }
+    return uses(value['args']);
+  }
+
+  return uses(expression);
+}
+
 const Set<String> allowedGugaOps = {
   'at',
   'abs',
@@ -457,6 +478,24 @@ List<Object?> evaluateDisplayValues(
           }
           out.add(v);
         }
+      case 'code':
+        final source = p['source'] as String;
+        final lineCount = '\n'.allMatches(source.trimRight()).length + 1;
+        for (final expr in (p['highlight'] as List?) ?? const []) {
+          final line = evaluator.evaluate(expr);
+          if (line is! num ||
+              !line.isFinite ||
+              line != line.truncate() ||
+              line < 1 ||
+              line > lineCount) {
+            throw GugaUiProtocolException(
+              'code 高亮行号必须在 1–$lineCount 之间',
+              code: 'runtime',
+              nodeId: node.id,
+            );
+          }
+          out.add(line);
+        }
       case 'cells':
         final items = p['items'] as List;
         for (final e in items) {
@@ -489,6 +528,26 @@ List<Object?> evaluateDisplayValues(
             out.add(i);
           }
         }
+        void index(Object? expr, String what, int lo, int hi) {
+          final i = evaluator.evaluate(expr);
+          if (i is! num || i != i.truncate() || i < lo || i > hi) {
+            throw GugaUiProtocolException(
+              'cells $what 必须是 $lo 到 $hi 的整数',
+              code: 'runtime',
+              nodeId: node.id,
+            );
+          }
+          out.add(i);
+        }
+
+        for (final m in (p['marks'] as List?) ?? const []) {
+          index((m as Map)['at'], '标记位置', -1, items.length - 1);
+        }
+        if (p['range'] case final Map r) {
+          // 空区间可从右侧越过末项，或在左侧退到首项之前。
+          index(r['from'], '区间起点', 0, items.length);
+          index(r['to'], '区间终点', -1, items.length - 1);
+        }
       case 'math':
         final vars = (p['vars'] as Map?) ?? const {};
         for (final e in vars.entries) {
@@ -501,6 +560,140 @@ List<Object?> evaluateDisplayValues(
             );
           }
           out.add(v);
+        }
+      case 'function_plot':
+        final base = evaluator.evaluateAll();
+        final xr = (p['x'] as List).cast<num>();
+        double finite(Object? expr, String what) {
+          final v = evaluator.evaluate(expr);
+          if (v is! num || !v.isFinite) {
+            throw GugaUiProtocolException(
+              'function_plot $what 必须是有限数值',
+              code: 'runtime',
+              nodeId: node.id,
+            );
+          }
+          return v.toDouble();
+        }
+
+        for (final f in p['fns'] as List) {
+          var drawable = 0;
+          for (var i = 0; i <= 8; i++) {
+            final x = xr[0] + (xr[1] - xr[0]) * i / 8;
+            final y = gugaSampleFn((f as Map)['y'], base, x.toDouble());
+            if (y != null) drawable++;
+            out.add(y == null ? null : (y * 1e6).round() / 1e6);
+          }
+          if (drawable == 0) {
+            throw GugaUiProtocolException(
+              'function_plot 曲线在 x 范围内没有可画的点',
+              code: 'runtime',
+              nodeId: node.id,
+            );
+          }
+        }
+        for (final pt in (p['points'] as List?) ?? const []) {
+          out.add(finite((pt as Map)['x'], '标注点 x'));
+          if (pt.containsKey('y')) out.add(finite(pt['y'], '标注点 y'));
+        }
+        for (final g in (p['guides'] as List?) ?? const []) {
+          out.add(finite((g as Map)['x'] ?? g['y'], '辅助线'));
+        }
+      case 'geometry':
+        for (final e in (p['points'] as Map).entries) {
+          for (final c in e.value as List) {
+            final v = evaluator.evaluate(c);
+            if (v is! num || !v.isFinite || v.abs() > 1e6) {
+              throw GugaUiProtocolException(
+                'geometry 点 ${e.key} 的坐标必须是有限数值',
+                code: 'runtime',
+                nodeId: node.id,
+              );
+            }
+            out.add(v);
+          }
+        }
+        final base = evaluator.evaluateAll();
+        final texts = [
+          for (final sh in p['shapes'] as List)
+            if ((sh as Map)['label'] is String) sh['label'] as String,
+          for (final l in (p['labels'] as List?) ?? const [])
+            (l as Map)['text'] as String,
+        ];
+        for (final t in texts) {
+          out.add(gugaFillText(t, base));
+        }
+      case 'matrix':
+        final values = p['values'] as List;
+        for (final row in values) {
+          for (final expr in row as List) {
+            final value = evaluator.evaluate(expr);
+            if (value is num && !value.isFinite) {
+              throw GugaUiProtocolException(
+                'matrix 单元格计算结果非法',
+                code: 'runtime',
+                nodeId: node.id,
+              );
+            }
+            out.add(value);
+          }
+        }
+        for (final mark in (p['marks'] as List?) ?? const []) {
+          final row = evaluator.evaluate((mark as Map)['row']);
+          final column = evaluator.evaluate(mark['column']);
+          if (row is! num ||
+              column is! num ||
+              !row.isFinite ||
+              !column.isFinite ||
+              row != row.truncate() ||
+              column != column.truncate() ||
+              row < 0 ||
+              row >= values.length ||
+              column < 0 ||
+              column >= (values.first as List).length) {
+            throw GugaUiProtocolException(
+              'matrix 标记索引超出范围',
+              code: 'runtime',
+              nodeId: node.id,
+            );
+          }
+          out
+            ..add(row)
+            ..add(column);
+        }
+      case 'graph':
+        final byId = {
+          for (final vertex in p['nodes'] as List)
+            (vertex as Map)['id'] as String: vertex,
+        };
+        for (final edge in (p['edges'] as List?) ?? const []) {
+          final from = byId[(edge as Map)['from']] as Map;
+          final to = byId[edge['to']] as Map;
+          final length = math.sqrt(
+            math.pow((from['x'] as num) - (to['x'] as num), 2) +
+                math.pow((from['y'] as num) - (to['y'] as num), 2),
+          );
+          if (!length.isFinite || length < 0.025) {
+            throw GugaUiProtocolException(
+              'graph 的边端点重合，无法安全绘制',
+              code: 'runtime',
+              nodeId: node.id,
+            );
+          }
+        }
+        for (final vertex in p['nodes'] as List) {
+          final state = (vertex as Map)['state'];
+          if (state != null) {
+            final value = evaluator.evaluate(state);
+            if (value is! String || !gugaCellStates.contains(value)) {
+              throw GugaUiProtocolException(
+                'graph 顶点状态非法',
+                code: 'runtime',
+                nodeId: node.id,
+              );
+            }
+            out.add(value);
+          }
         }
       case 'diagram':
         final count = evaluator.evaluate(p['count']);
@@ -547,3 +740,32 @@ List<Object?> evaluateDisplayValues(
   }
   return out;
 }
+
+/// 在状态与计算值快照 [base] 上求数值；给了 [x] 时把它作为自变量 x（覆盖同名状态）。
+/// 除零、开方负数等求值失败或结果非有限数时返回 null，绘图时据此断线。
+double? gugaSampleFn(Object? expr, Map<String, Object> base, [double? x]) {
+  try {
+    final v = GugaExprEvaluator(
+      stateValues: x == null ? base : {...base, 'x': x},
+      computedDefs: const {},
+    ).evaluate(expr);
+    return v is num && v.isFinite ? v.toDouble() : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 把文字里的 `<<name>>`（可带 `:color`）替换为快照中的当前值，数字最多两位小数。
+String gugaFillText(String text, Map<String, Object> base) => text
+    .replaceAllMapped(RegExp(r'<<([A-Za-z][A-Za-z0-9_]*)(?::[a-z]+)?>>'), (m) {
+      final v = base[m[1]];
+      if (v is num) {
+        final d = v.toDouble();
+        if ((d - d.roundToDouble()).abs() < 1e-9) return '${d.round()}';
+        return d
+            .toStringAsFixed(2)
+            .replaceFirst(RegExp(r'0+$'), '')
+            .replaceFirst(RegExp(r'\.$'), '');
+      }
+      return v == null ? '' : '$v';
+    });

@@ -218,7 +218,10 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   final label = TextEditingController(), window = TextEditingController();
   String effort = 'auto';
   String uiMode = 'auto';
-  bool hidden = true, testing = false, fetching = false;
+  bool hidden = true,
+      testing = false,
+      fetching = false,
+      detectingWindow = false;
 
   /// 测试连接的结果，显示在「测试连接」那一行右边；改了地址或 Key 就清掉。
   String? tested;
@@ -385,6 +388,30 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       if (mounted) showDockToast(context, e.message);
     } finally {
       if (mounted && fetching) setState(() => fetching = false);
+    }
+  }
+
+  /// 通过当前模型自报窗口长度，结果仍需由用户核对。
+  Future<void> detectContextWindow() async {
+    FocusScope.of(context).unfocus();
+    if (connectionProblem case final p?) return showDockToast(context, p);
+    setState(() => detectingWindow = true);
+    try {
+      final detected = await askAiContextWindow(
+        http ??= HttpClient()..connectionTimeout = const Duration(seconds: 15),
+        current,
+      );
+      if (!mounted) return;
+      if (detected == null) {
+        showDockToast(context, '模型无法可靠报告上下文长度，请手动填写');
+      } else {
+        setState(() => window.text = detected.toString());
+        showDockToast(context, '模型报告 $detected Token，请核对后保存');
+      }
+    } on AiEndpointException catch (e) {
+      if (mounted) showDockToast(context, e.message);
+    } finally {
+      if (mounted) setState(() => detectingWindow = false);
     }
   }
 
@@ -736,7 +763,22 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                         : model.text.trim(),
                     fetching ? null : pickModel,
                   ),
-                  field(window, '上下文窗口', type: TextInputType.number),
+                  field(
+                    window,
+                    '上下文窗口',
+                    type: TextInputType.number,
+                    suffix: IconButton(
+                      tooltip: '询问模型',
+                      onPressed: detectingWindow ? null : detectContextWindow,
+                      icon: detectingWindow
+                          ? const SizedBox(
+                              width: 17,
+                              height: 17,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.auto_awesome_outlined, size: 19),
+                    ),
+                  ),
                   valueRow(
                     '默认思考强度',
                     effortLabels[effortOptions(current).contains(effort)
@@ -756,7 +798,8 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                 padding: const EdgeInsets.fromLTRB(32, 6, 32, 0),
                 child: Text(
                   'API Key 只保存在这台设备的系统钥匙串里。对话、附件、摘要和按需查询的课表会发送到所选接口。'
-                  '上下文窗口单位为 Token；思考选项按模型名推断，接口不支持时请选自动；轻量模型可将生成式界面设为「基础」。',
+                  '上下文窗口单位为 Token，可手动填写或询问模型（会额外发送一次请求，模型自报值需核对）。'
+                  '思考选项按模型名推断，接口不支持时请选自动；轻量模型可将生成式界面设为「基础」。',
                   style: TextStyle(
                     fontSize: 11.8,
                     height: 1.45,

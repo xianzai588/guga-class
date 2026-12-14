@@ -538,7 +538,7 @@ void main() {
     test('统一 Schema 与注册表、提示词规则保持同源一致', () {
       final registry = createDefaultGugaComponentRegistry();
       expect(gugaUiKnownTypes, gugaSchemas.keys.toSet());
-      expect(gugaUiKnownTypes.length, 19);
+      expect(gugaUiKnownTypes.length, 30);
       for (final entry in gugaSchemas.entries) {
         final spec = registry.lookup(entry.key);
         expect(spec, isNotNull);
@@ -565,8 +565,11 @@ void main() {
       final reviewPrompt = GugaUiPromptBuilder.build('做一个可调滑块的复习规划器');
       expect(reviewPrompt, contains('个性化复习规划器'));
 
-      final unseenPrompt = GugaUiPromptBuilder.build('做二次函数交互可视化');
-      expect(unseenPrompt, contains(GugaUiPromptBuilder.minimal.trim()));
+      final unseenPrompt = GugaUiPromptBuilder.build('做复利交互可视化');
+      expect(unseenPrompt, isNot(contains(GugaUiPromptBuilder.minimal.trim())));
+      expect(unseenPrompt, contains('没有专用示例'));
+      final quadraticPrompt = GugaUiPromptBuilder.build('做二次函数交互可视化');
+      expect(quadraticPrompt, contains(gugaUiExampleQuadratic.trim()));
 
       final compactPrompt = GugaUiPromptBuilder.build(
         '做一个交互式复习规划器',

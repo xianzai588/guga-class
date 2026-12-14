@@ -186,6 +186,7 @@ class MemoryService {
     required MemoryPolicy policy,
     required List<Map<String, dynamic>> operations,
     String userText = '',
+    DateTime? spokenAt,
     bool Function()? stillActive,
     bool deleteAll = false,
     required bool isExplicitUserRequest,
@@ -239,10 +240,10 @@ class MemoryService {
             )) {
           return invalid;
         }
-        final auto =
-            !isExplicitUserRequest &&
-            policy.autoMemory &&
-            supportedByUser(text, userText);
+        final quote = !isExplicitUserRequest && policy.autoMemory
+            ? evidenceQuote(text, userText, spokenAt: spokenAt ?? clock)
+            : null;
+        final auto = quote != null;
         if (!auto && !isExplicitUserRequest) ask = true;
         final draft = MemoryDraft(
           category: category,
@@ -257,8 +258,8 @@ class MemoryService {
           evidence: auto
               ? MemoryEvidence(
                   sessionId: sid,
-                  quote: evidenceQuote(text, userText),
-                  timestamp: clock.millisecondsSinceEpoch,
+                  quote: quote,
+                  timestamp: (spokenAt ?? clock).millisecondsSinceEpoch,
                 )
               : null,
           source: auto ? MemorySource.auto : MemorySource.explicit,

@@ -8,6 +8,7 @@ import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
+import 'package:guga_schedule/features/ai/memory/memory_filter.dart';
 import 'package:guga_schedule/features/ai/memory/memory_protocol.dart';
 import 'package:guga_schedule/features/ai/memory/memory_recall.dart';
 import 'package:guga_schedule/features/ai/memory/memory_service.dart';
@@ -421,6 +422,197 @@ void main() {
     expect(evidenceQuote('喜欢用番茄钟学习', '我喜欢用番茄钟学习吗？'), isNull);
   });
 
+  test('3.0.3 原始响应中的作息和考研目标在同一原句中精确对齐', () {
+    final spokenAt = DateTime(2026, 12, 13);
+    const routine = '我每天晚上 11 点半前必须睡觉，平时晚自习一般去图书馆。给我两条高效背单词的小建议吧。';
+    const goal = '我是大三软件工程本科生，准备明年考研计算机专业。复习数据结构应该先抓哪块？';
+    expect(evidenceQuote('每天必须在晚上23:30前睡觉。', routine), startsWith('我每天晚上'));
+    for (final text in [
+      '每天必须在早上23:30前睡觉。',
+      '每天必须在晚上23:30后睡觉。',
+      '每天必须在晚上23:00前睡觉。',
+    ]) {
+      expect(evidenceQuote(text, routine), isNull, reason: text);
+    }
+    const candidate = '用户计划于2027年参加计算机专业研究生入学考试。';
+    expect(
+      evidenceQuote(candidate, goal, spokenAt: spokenAt),
+      contains('明年考研计算机专业'),
+    );
+    expect(evidenceQuote(candidate, goal), isNull);
+    for (final text in [
+      candidate.replaceFirst('2027', '2028'),
+      candidate.replaceFirst('计算机', '金融'),
+      candidate.replaceFirst('计划', '不计划'),
+    ]) {
+      expect(
+        evidenceQuote(text, goal, spokenAt: spokenAt),
+        isNull,
+        reason: text,
+      );
+    }
+  });
+
+  test('一条纠正提及两个旧偏好时只更新对应的刷题语言', () async {
+    final previous = <MemoryItem>[];
+    for (final text in ['用户仅在做数据分析时使用 Python。', '用户平时刷算法题基本使用 C++。']) {
+      final result = await store.upsert(
+        MemoryDraft(
+          category: MemoryCategory.preference,
+          text: text,
+          source: MemorySource.auto,
+        ),
+      );
+      previous.add(result.saved!);
+    }
+    final correction = authorizedMemoryPayloads(
+      '{"memory":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"用户刷算法题和做数据分析时使用 Python，刷算法题不再使用 C++。","replaces":"刷算法题基本使用 C++；仅在做数据分析时使用 Python"}]}',
+      userText: '记住，我刷算法题现在改用 Python 了，不再用 C++。',
+      workspaceId: 'A',
+      allowAuto: true,
+    );
+    final result = await store.upsert(
+      correction.manual.single,
+      sessionId: 'new',
+    );
+    final after = await store.load();
+    expect(after, hasLength(2));
+    expect(result.saved?.id, previous.last.id);
+    expect(result.saved?.history.single.text, previous.last.text);
+    expect(
+      after.singleWhere((e) => e.id == previous.first.id).text,
+      previous.first.text,
+    );
+  });
+
+  test('实网报告中的作息、相对日期与技术偏好纠正都保留原文证据', () {
+    const routine = '我每天晚上 11 点半前必须睡觉，平时晚自习一般去图书馆。给我两条高效背单词的小建议吧。';
+    expect(
+      evidenceQuote('晚上 11 点半前睡觉', routine),
+      '我每天晚上 11 点半前必须睡觉，平时晚自习一般去图书馆',
+    );
+    expect(evidenceQuote('晚自习习惯去图书馆', routine), '我每天晚上 11 点半前必须睡觉，平时晚自习一般去图书馆');
+
+    const goal = '我是大三软件工程本科生，准备明年考研计算机专业。复习数据结构应该先抓哪块？';
+    expect(evidenceQuote('大三软件工程本科生', goal), contains('我是大三软件工程本科生'));
+    expect(evidenceQuote('准备明年考研计算机专业', goal), contains('准备明年考研计算机专业'));
+    expect(evidenceQuote('准备 2027 年研究生入学考试计算机专业', goal), isNull);
+
+    expect(evidenceQuote('晚上 11 点半后睡觉', routine), isNull);
+    expect(evidenceQuote('每天 23:30 前入睡', routine), startsWith('我每天晚上'));
+    expect(evidenceQuote('每天 23:00 前入睡', routine), isNull);
+    expect(evidenceQuote('每天 23:30 前必须入睡', '我每天晚上 11 点半前睡觉。'), isNull);
+    expect(evidenceQuote('大三软件工程专业本科生', goal), startsWith('我是大三'));
+    expect(evidenceQuote('大四软件工程专业本科生', goal), isNull);
+    final time = DateTime(2026, 12, 31, 23, 59);
+    expect(
+      evidenceQuote('准备 2027 年研究生入学考试计算机专业', goal, spokenAt: time),
+      contains('明年考研'),
+    );
+    expect(
+      evidenceQuote('准备 2028 年研究生入学考试计算机专业', goal, spokenAt: time),
+      isNull,
+    );
+    expect(evidenceQuote('准备 2027 年研究生入学考试金融专业', goal, spokenAt: time), isNull);
+    expect(evidenceQuote('准备明年考研计算机专业', '如果$goal'), isNull);
+    const oldText = '算法题优先使用 C++';
+    const newText = '我刷算法题现在改用 Python 了，不再用 C++。';
+    final prior = consolidateMemory(
+      const [],
+      const MemoryDraft(
+        category: MemoryCategory.preference,
+        text: oldText,
+        source: MemorySource.auto,
+      ),
+    );
+    expect(
+      evidenceQuote('算法题改用 Python，不再使用 C++', newText),
+      '我刷算法题现在改用 Python 了，不再用 C++',
+    );
+    expect(evidenceQuote('算法题改用 C++，不再使用 Python', newText), isNull);
+    expect(evidenceQuote('算法题使用 C++', newText), isNull);
+    expect(evidenceQuote('算法题改用 Python', '我刷算法题不改用 Python。'), isNull);
+    expect(evidenceQuote('算法题使用 Python', '我刷算法题不再用 Python。'), isNull);
+    final corrected = consolidateMemory(
+      prior.items,
+      const MemoryDraft(
+        category: MemoryCategory.preference,
+        text: '算法题改用 Python，不再使用 C++',
+        source: MemorySource.auto,
+      ),
+    );
+    expect(corrected.updatedExisting, isTrue);
+    expect(corrected.items, hasLength(1));
+    expect(corrected.items.single.text, '算法题改用 Python，不再使用 C++');
+    expect(corrected.items.single.history.first.text, oldText);
+  });
+
+  test('刷题语言的纠正只在同一主体、条件和作用域内生效', () {
+    expect(extractMemorySlots('刷题时我用 Google 搜索').semanticKey, isNull);
+    expect(extractMemorySlots('周末刷题，数据分析用 Python').semanticKey, isNull);
+    expect(extractMemorySlots('平时刷算法题用 Java').qualifier, isNull);
+    const update = MemoryDraft(
+      category: MemoryCategory.preference,
+      text: '算法题改用 Python',
+      source: MemorySource.auto,
+    );
+    for (final entry in [
+      MemoryItem.create(
+        category: MemoryCategory.preference,
+        text: '算法题改用 Python',
+        subject: 'other',
+        source: MemorySource.auto,
+      ),
+      MemoryItem.create(
+        category: MemoryCategory.preference,
+        text: '周末算法题改用 Python',
+        source: MemorySource.auto,
+      ),
+      MemoryItem.create(
+        category: MemoryCategory.preference,
+        text: '算法题优先使用 C++',
+        scope: MemoryScope.workspace,
+        workspaceId: 'A',
+        source: MemorySource.auto,
+      ),
+      MemoryItem.create(
+        category: MemoryCategory.preference,
+        text: '算法题优先使用 C++',
+        source: MemorySource.manual,
+      ),
+    ]) {
+      final result = consolidateMemory([entry], update);
+      expect(
+        result.items.singleWhere((e) => e.id == entry.id).text,
+        entry.text,
+      );
+      expect(result.updatedExisting, isFalse);
+    }
+    final prior = MemoryItem.create(
+      category: MemoryCategory.preference,
+      text: '算法题优先使用 C++',
+      source: MemorySource.auto,
+    );
+    expect(
+      consolidateMemory(
+        [prior],
+        const MemoryDraft(
+          category: MemoryCategory.preference,
+          text: '算法题也会用 Python',
+          source: MemorySource.auto,
+        ),
+      ).items,
+      hasLength(2),
+    );
+    final locked = MemoryItem.create(
+      category: MemoryCategory.preference,
+      text: prior.text,
+      source: MemorySource.auto,
+      locked: true,
+    );
+    expect(consolidateMemory([locked], update).blockedByLock, isTrue);
+  });
+
   test('周期整理命中提示词预算时前向推进游标，不跳过未处理消息', () async {
     final longSession = ChatSession('A')
       ..messages = [
@@ -555,6 +747,31 @@ void main() {
       expect(evidenceQuote('快排平均时间复杂度', mixedTurn), isNull);
     });
 
+    test('跨年返回的原生工具以用户发言时间核验明年，保存时间独立计算', () async {
+      final spoken = DateTime(2026, 12, 31, 23, 59);
+      final saved = DateTime(2027, 1, 1, 0, 1);
+      final result = await executeMemoryTool(
+        service: MemoryService(store: store),
+        policy: policy(),
+        name: 'update_memory',
+        rawArgs: {
+          'operations': [
+            {'op': 'add', 'category': 'goal', 'text': '准备 2027 年研究生入学考试计算机专业'},
+          ],
+        },
+        userText: '我准备明年考研计算机专业。',
+        isExplicitUserRequest: false,
+        spokenAt: spoken,
+        now: saved,
+        sessionId: session.id,
+      );
+      expect(jsonDecode(result)['ok'], isTrue);
+      final item = (await store.load(now: saved)).single;
+      expect(item.evidence?.timestamp, spoken.millisecondsSinceEpoch);
+      expect(item.evidence?.quote, '我准备明年考研计算机专业');
+      expect(item.created, saved.millisecondsSinceEpoch);
+    });
+
     test('自然对话批量评测集：多事实提取、反例拒绝、偏好纠正与跨会话召回', () async {
       final service = MemoryService(store: store);
       const userLine = '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用。';
@@ -619,6 +836,42 @@ void main() {
         limit: 4,
       );
       expect(recalled.any((e) => e.text.contains('C++')), isTrue);
+
+      // 原生工具自动提取后，跨会话的 JSON 纠正也须复用原条目。
+      final previous = items.singleWhere((e) => e.text.contains('C++'));
+      final correction = authorizedMemoryPayloads(
+        '{"memory":[{"category":"preference","path":"user/preferences/programming","scope":"global","text":"算法题优先使用 Python"}]}',
+        userText: '记住，我刷算法题现在改用 Python 了，不再用 C++。',
+        allowAuto: true,
+        workspaceId: 'A',
+      );
+      final result = await store.upsert(
+        correction.manual.single,
+        sessionId: 'new-session-2',
+      );
+      expect(result.updatedExisting, isTrue);
+      final reloaded = await store.load();
+      expect(reloaded, hasLength(2));
+      final changed = reloaded.singleWhere((e) => e.id == previous.id);
+      expect(changed.text, '算法题优先使用 Python');
+      expect(changed.evidence?.quote, isNull);
+      expect(changed.evidence?.sessionId, 'new-session-2');
+      expect(changed.history.first.text, previous.text);
+      expect(changed.revision, previous.revision + 1);
+      expect(
+        reloaded.singleWhere((e) => e.id != changed.id).text,
+        '数据分析任务使用 Python',
+      );
+      final after = await service.search(
+        policy: policy(sid: 'session-3'),
+        query: '算法题 语言',
+        limit: 4,
+      );
+      expect(after.any((e) => e.text.contains('C++')), isFalse);
+      expect(
+        after.any((e) => e.id == previous.id && e.text.contains('Python')),
+        isTrue,
+      );
     });
 
     if (aiBuiltinEnabled) {

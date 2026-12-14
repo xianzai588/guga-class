@@ -10,7 +10,7 @@ import '../../workspaces/transfer.dart';
 import '../../workspaces/workspace.dart';
 import 'protocol.dart';
 import 'registry.dart';
-import 'renderer.dart' show gugaSeriesColor;
+import 'renderer.dart' show gugaSeriesColor, gugaTextColor;
 import 'teaching.dart';
 
 /// 本机数据组件：timeline（考试时间线）、week_grid（周课表 + 调课预览）。
@@ -36,25 +36,37 @@ class GugaExamEntry {
     required this.daysLeft,
     required this.ongoing,
     required this.clashes,
+    required this.overlaps,
     this.gapDays,
   });
 
   final LocalExam exam;
+  String get locationLabel =>
+      exam.location.trim().isEmpty ? '地点未录入' : exam.location.trim();
   final int daysLeft;
   final bool ongoing;
 
   /// 与之时间重叠的其他考试名称。
   final List<String> clashes;
+  final List<GugaExamOverlap> overlaps;
 
   /// 距下一场考试之间完整空出的天数；没有下一场或相邻日期时为 null。
   final int? gapDays;
 }
 
+class GugaExamOverlap {
+  const GugaExamOverlap({
+    required this.start,
+    required this.end,
+    required this.withName,
+  });
+  final String start, end, withName;
+}
+
 class GugaDensityDay {
-  const GugaDensityDay(this.date, this.count, this.clash);
+  const GugaDensityDay(this.date, this.count);
   final DateTime date;
   final int count;
-  final bool clash;
 }
 
 class GugaTimelineModel {
@@ -103,9 +115,22 @@ GugaTimelineModel buildExamTimeline(
   final clock = now ?? DateTime.now();
   final entries = <GugaExamEntry>[];
   for (final (i, e) in list.indexed) {
-    final clashes = [
-      for (final o in list)
-        if (!identical(o, e) && overlap(e, o)) o.name,
+    final clashes = <String>[];
+    final grouped = <(String, String), Set<String>>{};
+    for (final other in list) {
+      if (identical(other, e) || !overlap(e, other)) continue;
+      clashes.add(other.name);
+      final start = e.startMinute >= other.startMinute ? e.start : other.start;
+      final end = e.endMinute <= other.endMinute ? e.end : other.end;
+      (grouped[(start, end)] ??= <String>{}).add(other.name);
+    }
+    final overlaps = [
+      for (final pair in grouped.entries)
+        GugaExamOverlap(
+          start: pair.key.$1,
+          end: pair.key.$2,
+          withName: pair.value.join('、'),
+        ),
     ];
     int? gap;
     if (i + 1 < list.length) {
@@ -121,6 +146,7 @@ GugaTimelineModel buildExamTimeline(
         daysLeft: e.daysUntil(base),
         ongoing: e.isOngoing(clock),
         clashes: clashes,
+        overlaps: overlaps,
         gapDays: gap,
       ),
     );
@@ -133,9 +159,7 @@ GugaTimelineModel buildExamTimeline(
       for (final x in entries)
         if (x.exam.date == key) x,
     ];
-    days.add(
-      GugaDensityDay(d, same.length, same.any((x) => x.clashes.isNotEmpty)),
-    );
+    days.add(GugaDensityDay(d, same.length));
   }
   return GugaTimelineModel(
     today: base,
@@ -203,16 +227,10 @@ class _TimelineView extends StatelessWidget {
     if (model.entries.isEmpty) {
       return const _LocalNotice('这段时间没有考试安排');
     }
-    final blue = gugaSeriesColor('blue', dark: dark);
-    final purple = gugaSeriesColor('purple', dark: dark);
-    final red = gugaSeriesColor('red', dark: dark);
-    final green = gugaSeriesColor('green', dark: dark);
-    final colors = [
-      for (final (i, e) in model.entries.indexed)
-        e.clashes.isNotEmpty ? 'red' : (i.isEven ? 'blue' : 'purple'),
-    ];
+    final green = gugaTextColor('green', dark: dark);
     final examColor = {
-      for (final (i, e) in model.entries.indexed) e.exam.date: colors[i],
+      for (final (i, entry) in model.entries.indexed)
+        entry.exam.date: i.isEven ? 'blue' : 'purple',
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -254,11 +272,7 @@ class _TimelineView extends StatelessWidget {
           _ExamRow(
             entry: e,
             chip: _chip(e),
-            accent: switch (colors[i]) {
-              'red' => red,
-              'purple' => purple,
-              _ => blue,
-            },
+            role: i.isEven ? 'blue' : 'purple',
             dark: dark,
             onTap: () => render.dispatcher.dispatch(
               context: context,
@@ -296,7 +310,7 @@ class _DensityStrip extends StatelessWidget {
                   mainAxisAlignment: MainAxisAlignment.end,
                   children: [
                     Container(
-                      height: d.count == 0 ? 6 : (d.clash ? 34 : 24),
+                      height: d.count == 0 ? 6 : 16 + 4.0 * d.count.clamp(1, 4),
                       decoration: BoxDecoration(
                         color: d.count == 0
                             ? ios.fill
@@ -343,31 +357,39 @@ class _ExamRow extends StatelessWidget {
   const _ExamRow({
     required this.entry,
     required this.chip,
-    required this.accent,
+    required this.role,
     required this.dark,
     required this.onTap,
   });
 
   final GugaExamEntry entry;
   final String chip;
-  final Color accent;
+  final String role;
   final bool dark;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
     final ios = IosColors.of(context);
-    final red = gugaSeriesColor('red', dark: dark);
+    final accent = gugaSeriesColor(role, dark: dark);
+    final red = gugaTextColor('red', dark: dark);
     final e = entry.exam;
     final day = e.parsedDate;
     final meta = [
-      '${e.start}–${e.end}',
-      if (e.location.isNotEmpty) e.location,
+      '考试 ${e.start}–${e.end}',
+      entry.locationLabel,
       if (e.seat.isNotEmpty) '座位 ${e.seat}',
     ].join(' · ');
+    final conflicts = entry.overlaps
+        .map((o) => '${o.start} 到 ${o.end} 与 ${o.withName}')
+        .join('，');
     return Semantics(
+      container: true,
+      excludeSemantics: true,
       button: true,
-      label: '${e.name} ${e.date} $meta，点按查看详情',
+      onTap: onTap,
+      label:
+          '${e.name} ${e.date} $meta${conflicts.isEmpty ? '' : '，冲突时段：$conflicts'}，点按查看详情',
       child: GestureDetector(
         onTap: onTap,
         behavior: HitTestBehavior.opaque,
@@ -401,15 +423,18 @@ class _ExamRow extends StatelessWidget {
                       vertical: 1,
                     ),
                     decoration: BoxDecoration(
-                      color: accent.withValues(alpha: dark ? .2 : .12),
+                      color: gugaTint(role, dark: dark),
                       borderRadius: BorderRadius.circular(99),
                     ),
-                    child: Text(
-                      chip,
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: accent,
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        chip,
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: gugaTextColor(role, dark: dark),
+                        ),
                       ),
                     ),
                   ),
@@ -469,11 +494,16 @@ class _ExamRow extends StatelessWidget {
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              color: red.withValues(alpha: dark ? .2 : .1),
+                              color: gugaTint('red', dark: dark),
                               borderRadius: BorderRadius.circular(8),
                             ),
                             child: Text(
-                              '时间冲突 · 与「${entry.clashes.join('、')}」重叠',
+                              entry.overlaps
+                                  .map(
+                                    (o) =>
+                                        '${o.start}–${o.end} 冲突 · 与「${o.withName}」重叠',
+                                  )
+                                  .join('；'),
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w600,
@@ -506,12 +536,13 @@ class GugaWeekBlock {
     required this.title,
     required this.kind,
     this.sub,
+    this.examTime,
     this.color = 'blue',
   });
 
   final int col, row1, row2;
   final String title;
-  final String? sub;
+  final String? sub, examTime;
   final GugaWeekKind kind;
   final String color;
 }
@@ -642,8 +673,9 @@ GugaWeekModel buildWeekGrid(
         row2: r2,
         title: '考试',
         sub: e.name,
+        examTime: '${e.start}–${e.end}',
         kind: GugaWeekKind.exam,
-        color: 'red',
+        color: 'blue',
       ),
     );
   }
@@ -764,7 +796,41 @@ class _WeekGridView extends StatelessWidget {
   const _WeekGridView({required this.model});
   final GugaWeekModel model;
 
-  static const _left = 22.0, _head = 42.0, _rowH = 22.0;
+  static const _left = 22.0, _head = 50.0, _rowH = 24.0;
+
+  bool get _overlapping {
+    final taken = <(int, int)>{};
+    for (final b in model.blocks) {
+      for (var section = b.row1; section <= b.row2; section++) {
+        if (!taken.add((b.col, section))) return true;
+      }
+    }
+    return false;
+  }
+
+  // 多项共用同一格或字号放大时，按日期列出完整记录，避免叠盖。
+  Widget _agenda() => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      for (final (col, day) in model.days.indexed)
+        for (final b in model.blocks.where((b) => b.col == col))
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Text(
+              [
+                '${day.month} 月 ${day.day} 日',
+                if (b.kind != GugaWeekKind.exam) '第 ${b.row1}–${b.row2} 节',
+                if (b.kind == GugaWeekKind.ghost) '原来的安排',
+                if (b.kind == GugaWeekKind.moved) '调整后',
+                b.title,
+                if (b.sub != null && !['', '原', '新'].contains(b.sub)) b.sub!,
+                if (b.examTime != null) b.examTime!,
+              ].join(' · '),
+            ),
+          ),
+      if (model.note != null) Text(model.note!),
+    ],
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -775,6 +841,12 @@ class _WeekGridView extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, box) {
         final colW = (box.maxWidth - _left) / 7;
+        if (model.blocks.isNotEmpty &&
+            (_overlapping ||
+                MediaQuery.textScalerOf(context).scale(11) > 13 ||
+                colW < 32)) {
+          return _agenda();
+        }
         final height = _head + model.rows * _rowH;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -802,41 +874,44 @@ class _WeekGridView extends StatelessWidget {
                       width: colW,
                       top: 2,
                       height: _head - 6,
-                      child: Column(
-                        children: [
-                          Text(
-                            timetableWeekdayNames[i],
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: ios.secondary,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Container(
-                            width: 22,
-                            height: 22,
-                            alignment: Alignment.center,
-                            decoration: i == model.todayCol
-                                ? BoxDecoration(
-                                    color: blue,
-                                    shape: BoxShape.circle,
-                                  )
-                                : null,
-                            child: Text(
-                              '${model.days[i].day}',
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Column(
+                          children: [
+                            Text(
+                              timetableWeekdayNames[i],
                               style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w600,
-                                color: i == model.todayCol
-                                    ? (dark
-                                          ? const Color(0xFF0F141C)
-                                          : Colors.white)
-                                    : ink,
-                                fontFeatures: _tabular,
+                                fontSize: 11,
+                                color: ios.secondary,
                               ),
                             ),
-                          ),
-                        ],
+                            const SizedBox(height: 2),
+                            Container(
+                              width: 22,
+                              height: 22,
+                              alignment: Alignment.center,
+                              decoration: i == model.todayCol
+                                  ? BoxDecoration(
+                                      color: blue,
+                                      shape: BoxShape.circle,
+                                    )
+                                  : null,
+                              child: Text(
+                                '${model.days[i].day}',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: i == model.todayCol
+                                      ? (dark
+                                            ? const Color(0xFF0F141C)
+                                            : Colors.white)
+                                      : ink,
+                                  fontFeatures: _tabular,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   for (final b in model.blocks)
@@ -930,19 +1005,29 @@ class _WeekBlockView extends StatelessWidget {
     final tint = gugaTint(block.color, dark: dark);
     final (Color fill, Color fg, BoxBorder? border) = switch (block.kind) {
       GugaWeekKind.exam => (
-        color.withValues(alpha: dark ? .22 : .1),
-        color,
+        tint,
+        gugaTextColor(block.color, dark: dark),
         Border.all(color: color, width: 1.5),
       ),
-      GugaWeekKind.ghost => (Colors.transparent, color, null),
+      GugaWeekKind.ghost => (
+        Colors.transparent,
+        gugaTextColor(block.color, dark: dark),
+        null,
+      ),
       GugaWeekKind.moved => (
         color,
         dark ? const Color(0xFF0F141C) : Colors.white,
         null,
       ),
-      GugaWeekKind.course => (tint, color, null),
+      GugaWeekKind.course => (
+        tint,
+        gugaTextColor(block.color, dark: dark),
+        null,
+      ),
     };
-    final lines = ((block.row2 - block.row1 + 1) * 22 - 3) ~/ 11;
+    final lines =
+        ((block.row2 - block.row1 + 1) * 24 - 10) ~/
+        MediaQuery.textScalerOf(context).scale(12.5);
     final content = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
       child: Column(

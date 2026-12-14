@@ -2916,6 +2916,119 @@ html.js-ready .phone-settings-view:not(.is-active) {
   font-size: var(--text-sm);
 }
 
+/* Documentation is a help surface first. Keep its search, chapter links and
+   long-form reading hierarchy legible without changing the main site system. */
+.docs-hero {
+  padding-top: 108px;
+  padding-bottom: 34px;
+}
+
+.docs-hero-inner {
+  align-items: center;
+  gap: clamp(32px, 6vw, 84px);
+}
+
+.docs-hero-copy {
+  gap: 12px;
+}
+
+.docs-title-row {
+  gap: 16px;
+}
+
+.docs-title-row h1 {
+  font-size: clamp(2.25rem, 4vw, 3.25rem);
+  line-height: 1.12;
+  letter-spacing: -0.045em;
+}
+
+.docs-hero-copy .hero-lead {
+  max-width: 48ch;
+  font-size: 1rem;
+  line-height: 1.75;
+  color: var(--color-ink-2);
+}
+
+.docs-search-area {
+  gap: 12px;
+}
+
+.docs-search-area .search-input {
+  min-height: 50px;
+  font-size: 0.9375rem;
+}
+
+.docs-quick-tags {
+  gap: 8px;
+}
+
+.docs-tag-label {
+  margin-right: 2px;
+}
+
+.docs-shell {
+  grid-template-columns: minmax(0, 230px) minmax(0, 1fr);
+  gap: clamp(24px, 3.5vw, 48px);
+  padding-top: 32px;
+}
+
+.docs-sidebar {
+  top: 84px;
+}
+
+.docs-nav-card {
+  padding: 16px 12px;
+  box-shadow: 0 5px 18px rgb(23 38 62 / 4%);
+}
+
+.docs-nav a {
+  min-height: 42px;
+}
+
+.doc-section {
+  padding: clamp(24px, 3.2vw, 38px);
+  border-radius: 20px;
+  box-shadow: 0 7px 26px rgb(23 38 62 / 4%);
+  gap: 20px;
+}
+
+.doc-section h2 {
+  font-size: clamp(1.55rem, 2.4vw, 1.9rem);
+  letter-spacing: -0.035em;
+  padding-bottom: 14px;
+}
+
+.doc-section h3 {
+  margin-top: 8px;
+  margin-bottom: -8px;
+  font-size: 1.125rem;
+  letter-spacing: -0.02em;
+}
+
+.doc-section p,
+.doc-list {
+  font-size: 0.9375rem;
+  line-height: 1.82;
+}
+
+.doc-list {
+  gap: 9px;
+  padding-left: 1.35rem;
+}
+
+.doc-table th,
+.doc-table td {
+  padding-block: 13px;
+  line-height: 1.65;
+}
+
+.doc-section :focus-visible,
+.docs-nav a:focus-visible,
+.docs-quick-tags button:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--color-accent-text) 65%, white);
+  outline-offset: 3px;
+}
+
 /* --------------------------------------------------------------------------
  * Responsive Breakpoints
  * -------------------------------------------------------------------------- */
@@ -2953,7 +3066,22 @@ html.js-ready .phone-settings-view:not(.is-active) {
   }
 
   .docs-sidebar {
-    position: static;
+    position: sticky;
+    z-index: 8;
+    top: 70px;
+    margin-inline: -4px;
+  }
+
+  .docs-nav-card {
+    padding: 10px 12px;
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--color-surface) 92%, transparent);
+    backdrop-filter: blur(18px) saturate(1.2);
+    -webkit-backdrop-filter: blur(18px) saturate(1.2);
+  }
+
+  .docs-nav-heading {
+    display: none;
   }
 
   .docs-side-help {
@@ -2962,7 +3090,20 @@ html.js-ready .phone-settings-view:not(.is-active) {
 
   .docs-nav {
     flex-direction: row;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    gap: 6px;
+    overscroll-behavior-inline: contain;
+  }
+
+  .docs-nav::-webkit-scrollbar {
+    display: none;
+  }
+
+  .docs-nav a {
+    white-space: nowrap;
+    min-height: 38px;
   }
 
   .hero {
@@ -2974,6 +3115,23 @@ html.js-ready .phone-settings-view:not(.is-active) {
   .bento-grid,
   .pillars-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .theater-grid {
+    gap: 28px;
+  }
+
+  .theater-copy {
+    min-width: 0;
+  }
+
+  .theater-story,
+  .theater-summary,
+  .story-points,
+  .story-points li,
+  .story-points span {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
 
   .hero-top {
@@ -3022,6 +3180,156 @@ html.js-ready .phone-settings-view:not(.is-active) {
 
   .footer-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 46rem) {
+  .theater .container {
+    width: min(100% - 32px, 520px);
+  }
+
+  .theater {
+    padding-top: 88px;
+    padding-bottom: 52px;
+    overflow: hidden;
+  }
+
+  .theater-head {
+    margin-bottom: 26px;
+  }
+
+  .theater-head h2 {
+    max-width: 16ch;
+    font-size: clamp(1.65rem, 7vw, 2.2rem);
+    line-height: 1.28;
+    overflow-wrap: anywhere;
+  }
+
+  .theater-lead {
+    max-width: 100%;
+    font-size: 0.9rem;
+    line-height: 1.75;
+  }
+
+  .theater-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 22px;
+  }
+
+  .theater-device-col {
+    width: 100%;
+  }
+
+  .theater-phone {
+    width: min(100%, 344px);
+    border-radius: 32px;
+  }
+
+  .dock-hint {
+    max-width: 34ch;
+    text-align: center;
+    font-size: 0.75rem;
+    line-height: 1.55;
+  }
+
+  .theater-story h3 {
+    font-size: 1.15rem;
+    line-height: 1.4;
+  }
+
+  .theater-summary {
+    font-size: 0.9rem;
+    line-height: 1.75;
+  }
+
+  .story-points {
+    width: 100%;
+  }
+
+  .story-points li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px;
+    padding-block: 12px;
+  }
+
+  .story-points strong,
+  .story-points span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .docs-hero {
+    padding-top: 100px;
+    padding-bottom: 26px;
+  }
+
+  .docs-hero-inner {
+    gap: 20px;
+  }
+
+  .docs-title-row {
+    gap: 12px;
+  }
+
+  .docs-hero-icon {
+    width: 46px;
+    height: 46px;
+    border-radius: 13px;
+  }
+
+  .docs-title-row h1 {
+    font-size: clamp(1.8rem, 8vw, 2.4rem);
+  }
+
+  .docs-hero-copy .hero-lead {
+    font-size: 0.9rem;
+  }
+
+  .docs-quick-tags {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 2px 2px 6px;
+    scrollbar-width: none;
+  }
+
+  .docs-quick-tags::-webkit-scrollbar {
+    display: none;
+  }
+
+  .docs-tag-label {
+    white-space: nowrap;
+  }
+
+  .docs-quick-tags .filter-pill {
+    flex-shrink: 0;
+  }
+
+  .docs-shell {
+    gap: 16px;
+    padding-top: 16px;
+  }
+
+  .doc-section {
+    padding: 22px 18px;
+    gap: 16px;
+    border-radius: 17px;
+  }
+
+  .doc-section h2 {
+    font-size: 1.45rem;
+  }
+
+  .doc-section h3 {
+    font-size: 1.05rem;
+  }
+
+  .doc-section p,
+  .doc-list {
+    font-size: 0.9rem;
+  }
+
+  .doc-table {
+    min-width: 620px;
   }
 }
 

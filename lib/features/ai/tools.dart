@@ -5,6 +5,7 @@ import '../workspaces/workspace.dart';
 import 'security/capabilities.dart';
 import 'session.dart';
 import 'skills.dart';
+import 'generative_ui/prompt.dart';
 
 const toolNames = {
   'get_schedule': '查询课程',
@@ -56,6 +57,7 @@ String agentPrompt(
     if (memorySection.isNotEmpty) memorySection,
     if (memoryProtocol.isNotEmpty) memoryProtocol,
     if (cardProtocol.isNotEmpty) cardProtocol,
+    if (generativeUiProtocol.isNotEmpty) gugaUiAutoDecisionPrompt,
     if (generativeUiProtocol.isNotEmpty) generativeUiProtocol,
     if (!functions && allowedTools.isNotEmpty)
       '查询时只返回 {"tool":"${allowedTools.first}","from":"YYYY-MM-DD","to":"YYYY-MM-DD"}。可用工具：${{for (final name in allowedTools) name: toolNames[name]}}，默认未来7天，最多31天，统计默认全学期。',

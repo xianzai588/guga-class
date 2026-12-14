@@ -161,6 +161,22 @@ Future<String> askAiEndpoint(
   }
 }
 
+/// 让模型报告自身上下文窗口。该值来自模型自报，服务端不提供元数据时只能作为参考。
+Future<int?> askAiContextWindow(HttpClient client, AiEndpoint endpoint) async {
+  final response = await askAiEndpoint(
+    client,
+    endpoint,
+    '请报告你当前模型单次请求可接收的最大上下文窗口，单位为 token。'
+    '只返回 JSON 对象，格式为 {"context_window_tokens":整数}。'
+    '若你无法确定，请返回 {"context_window_tokens":null}。不要猜测。',
+  );
+  final match = RegExp(
+    r'\{[^{}]*"context_window_tokens"\s*:\s*(\d+)[^{}]*\}',
+  ).firstMatch(response);
+  final value = int.tryParse(match?.group(1) ?? '');
+  return value != null && value >= 1024 && value <= 10000000 ? value : null;
+}
+
 class AiEndpointException implements Exception {
   const AiEndpointException(this.message);
   final String message;
