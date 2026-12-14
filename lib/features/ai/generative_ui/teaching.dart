@@ -11,9 +11,12 @@ import '../../../ios.dart';
 import '../answer_format.dart';
 import 'expression.dart';
 import 'lookup.dart';
+import 'tree_layout.dart';
 import 'protocol.dart';
 import 'registry.dart';
 import 'renderer.dart' show gugaSeriesColor, gugaTextColor;
+
+part 'tree_view.dart';
 
 /// 讲解类组件：cells（数组格子）、stepper（步骤播放器）、math（公式）、code（代码）、diagram（台阶图）。
 /// 视觉参数对应 output/design/guga-ui-components.html v1 设计稿。
@@ -127,6 +130,21 @@ Widget buildGugaCells(
         range = (from: lo, to: hi, color: (r['color'] as String?) ?? 'blue');
       }
     }
+  }
+  final tree = TreeLayout.fromCells(p);
+  if (tree != null &&
+      arcs.every(
+        (a) => tree.parents[a.from] == a.to || tree.parents[a.to] == a.from,
+      )) {
+    final original = GugaExprEvaluator(
+      stateValues: {
+        for (final e in c.document.header.state.entries) e.key: e.value.initial,
+      },
+      computedDefs: c.document.header.computed,
+    );
+    return _TreeView(tree, items, strings('captions'), strings('states'), [
+      for (final e in p['items'] as List) gugaDisplay(original.evaluate(e)),
+    ]);
   }
   final where = [
     for (final m in marks) '${m.label} 在 ${m.at}',
@@ -484,8 +502,7 @@ class _ArcsPainter extends CustomPainter {
       old.arcs != arcs || old.centers != centers || old.dark != dark;
 }
 
-// ───────────────────────── stepper ─────────────────────────
-
+/// 目标在本机修改，只有再次提问才会将最新数值放入本会话的图解摘要。
 Widget buildGugaLookup(
   BuildContext context,
   GugaUiNodeRecord node,
@@ -493,94 +510,213 @@ Widget buildGugaLookup(
 ) {
   final props = node.props, controller = render.controller;
   final binary = props['method'] == 'binary';
-  final values = lookupValues(props['items'],props['method']);
+  final values = lookupValues(props['items'], props['method']);
   final stepKey = props['bind'] as String;
   final targetKey = props['target']['ref'] as String;
   final target = (controller.get(targetKey) as num).toInt();
-  final frames = lookupTrace(values,target,binary:binary);
-  final index = ((controller.get(stepKey) as num).toInt()-1).clamp(0,frames.length-1);
+  final initial = (controller.document.header.state[targetKey]!.initial as num)
+      .toInt();
+  final indexFrom = lookupIndexFrom(props);
+  final frames = lookupTrace(values, target, binary: binary, indexFrom: indexFrom);
+  final index = ((controller.get(stepKey) as num).toInt() - 1).clamp(
+    0,
+    frames.length - 1,
+  );
   final frame = frames[index];
-  final ios=IosColors.of(context);
-  final dark=_dark(context);
+  final ios = IosColors.of(context);
+  final dark = _dark(context);
   void change(int value) {
     if (!context.mounted) return;
-    controller.set(stepKey,1);
-    controller.set(targetKey,value);
+    controller.set(stepKey, 1);
+    controller.set(targetKey, value);
   }
 
   Future<void> edit() async {
-    var value='$target';
+    var value = '$target';
     final next = await showDialog<int>(
-      context:context,
-      builder:(dialog)=> StatefulBuilder(builder:(context, set) {
-        final result=int.tryParse(value);
-        final valid=result!=null && result.abs()<=lookupLimit;
-        return AlertDialog(
-          title:const Text('查找目标'),
-          content:TextFormField(
-            initialValue:value,autofocus:true,
-            keyboardType:const TextInputType.numberWithOptions(signed:true),
-            onChanged:(v)=>set(()=>value=v.trim()),
-            textInputAction: TextInputAction.done,
-            onFieldSubmitted:(_){ if(valid) Navigator.pop(dialog,result);},
-            decoration:InputDecoration(errorText:valid?null:'请输入不超过六位的整数'),
-          ),
-          actions:[
-            TextButton(onPressed:()=>Navigator.pop(dialog), child:const Text('取消')),
-            TextButton(onPressed:valid?()=>Navigator.pop(dialog,result):null, child:const Text('重新查找')),
-          ],
-        );
-      }),
+      context: context,
+      builder: (dialog) => StatefulBuilder(
+        builder: (context, set) {
+          final result = int.tryParse(value);
+          final valid = result != null && result.abs() <= lookupLimit;
+          return AlertDialog(
+            title: const Text('查找目标'),
+            content: TextFormField(
+              initialValue: value,
+              autofocus: true,
+              keyboardType: const TextInputType.numberWithOptions(signed: true),
+              onChanged: (v) => set(() => value = v.trim()),
+              textInputAction: TextInputAction.done,
+              onFieldSubmitted: (_) {
+                if (valid) Navigator.pop(dialog, result);
+              },
+              decoration: InputDecoration(
+                errorText: valid ? null : '请输入不超过六位的整数',
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialog),
+                child: const Text('取消'),
+              ),
+              TextButton(
+                onPressed: valid ? () => Navigator.pop(dialog, result) : null,
+                child: const Text('重新查找'),
+              ),
+            ],
+          );
+        },
+      ),
     );
-    if(next!=null && context.mounted) change(next);
+    if (next != null && context.mounted) change(next);
   }
 
   final states = [
-    for (var i=0;i<values.length;i++)
-      if(i<frame.left || i>frame.right) 'skip'
-      else if(i==frame.current) frame.hit?'pick':binary?'mid':'cur'
-      else if(binary && i==frame.left) 'srcA'
-      else if(binary && i==frame.right) 'srcB'
-      else 'done',
+    for (var i = 0; i < values.length; i++)
+      if (i < frame.left || i > frame.right)
+        'skip'
+      else if (i == frame.current)
+        frame.hit
+            ? 'pick'
+            : binary
+            ? 'mid'
+            : 'cur'
+      else if (binary && i == frame.left)
+        'srcA'
+      else if (binary && i == frame.right)
+        'srcB'
+      else
+        'done',
   ];
-  final cells=GugaUiNodeRecord(id:'values',type:'cells',props:{
-    'items': values,'states':states,
-    'range':{'from':frame.left,'to':frame.right},
-    if (!frame.empty) 'marks':[
-      if(binary && frame.left==frame.right)
-        {'at':frame.left, 'label':'L = R','color':frame.hit?'green':'gray'}
-      else if(binary) ...[
-        {'at':frame.left,'label':'L','color':frame.hit && frame.current==frame.left?'green':'blue'},
-        {'at':frame.right,'label':'R','color':frame.hit && frame.current==frame.right?'green':'purple'},
-      ],
-      {'at':frame.current,'label':binary?'mid':'i','top':true,'color':frame.hit?'green':'orange'},
-    ],
-  });
+  final cells = GugaUiNodeRecord(
+    id: 'values',
+    type: 'cells',
+    props: {
+      'items': values,
+      'states': states,
+      'indexFrom': indexFrom,
+      'range': {'from': frame.left, 'to': frame.right},
+      if (!frame.empty)
+        'marks': [
+          if (binary && frame.left == frame.right)
+            {
+              'at': frame.left,
+              'label': 'L = R',
+              'color': frame.hit ? 'green' : 'gray',
+            }
+          else if (binary) ...[
+            {
+              'at': frame.left,
+              'label': 'L',
+              'color': frame.hit && frame.current == frame.left
+                  ? 'green'
+                  : 'blue',
+            },
+            {
+              'at': frame.right,
+              'label': 'R',
+              'color': frame.hit && frame.current == frame.right
+                  ? 'green'
+                  : 'purple',
+            },
+          ],
+          {
+            'at': frame.current,
+            'label': binary ? 'mid' : 'i',
+            'top': true,
+            'color': frame.hit ? 'green' : 'orange',
+          },
+        ],
+    },
+  );
   return Column(
-    mainAxisSize:MainAxisSize.min,
-    crossAxisAlignment:CrossAxisAlignment.stretch,
-    children:[
-      Row(children:[
-        Expanded(child:Text('查找目标',style:TextStyle(fontSize:14,color:ios.secondary))),
-        IconButton(tooltip:'减小目标',onPressed:target> -lookupLimit?()=>change(target-1):null,icon:const Icon(Icons.remove_rounded,size:19)),
-        OutlinedButton(
-          key:ValueKey('lookup-target-$targetKey'), onPressed:edit,
-          style:OutlinedButton.styleFrom(minimumSize:const Size(62,44),padding:const EdgeInsets.symmetric(horizontal:10),side:BorderSide(color:ios.separator)),
-          child:Text('$target',semanticsLabel:'目标值 $target，轻点编辑',style:TextStyle(color:gugaTextColor('blue',dark:dark),fontWeight:FontWeight.w600,fontFeatures:_tabular))),
-        IconButton(tooltip:'增大目标',onPressed:target<lookupLimit?()=>change(target+1):null,icon:const Icon(Icons.add_rounded,size:19)),
-      ]),
-      const SizedBox(height:10),
-      buildGugaCells(context,cells,render),
-      const SizedBox(height:12),
-      Text(frame.note, style:TextStyle(height:1.5,fontSize:15,color:frame.hit?gugaTextColor('green',dark:dark):null)),
-      if(frames.length>1) ...[
-        const SizedBox(height:12),
-        _StepperView(node:GugaUiNodeRecord(id:'progress',type:'stepper',props:{'bind':stepKey,'label':'第','unit':'步'}),
-          render:render,count:frames.length,explanation:frame.note),
+    mainAxisSize: MainAxisSize.min,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              '查找目标',
+              style: TextStyle(fontSize: 14, color: ios.secondary),
+            ),
+          ),
+          IconButton(
+            tooltip: '减小目标',
+            onPressed: target > -lookupLimit ? () => change(target - 1) : null,
+            icon: const Icon(Icons.remove_rounded, size: 19),
+          ),
+          OutlinedButton(
+            key: ValueKey('lookup-target-$targetKey'),
+            onPressed: edit,
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(62, 44),
+              padding: const EdgeInsets.symmetric(horizontal: 10),
+              side: BorderSide(color: ios.separator),
+            ),
+            child: Text(
+              '$target',
+              semanticsLabel: '目标值 $target，轻点编辑',
+              style: TextStyle(
+                color: gugaTextColor('blue', dark: dark),
+                fontWeight: FontWeight.w600,
+                fontFeatures: _tabular,
+              ),
+            ),
+          ),
+          IconButton(
+            tooltip: '增大目标',
+            onPressed: target < lookupLimit ? () => change(target + 1) : null,
+            icon: const Icon(Icons.add_rounded, size: 19),
+          ),
+        ],
+      ),
+      if (initial != target)
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: ValueKey('lookup-reset-$targetKey'),
+            onPressed: () => change(initial),
+            icon: const Icon(Icons.restart_alt_rounded, size: 17),
+            label: Text(
+              '恢复原例中的目标 $initial',
+              style: const TextStyle(fontSize: 13),
+            ),
+            style: TextButton.styleFrom(
+              foregroundColor: ios.secondary,
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+            ),
+          ),
+        ),
+      const SizedBox(height: 10),
+      buildGugaCells(context, cells, render),
+      const SizedBox(height: 12),
+      Text(
+        frame.note,
+        style: TextStyle(
+          height: 1.5,
+          fontSize: 15,
+          color: frame.hit ? gugaTextColor('green', dark: dark) : null,
+        ),
+      ),
+      if (frames.length > 1) ...[
+        const SizedBox(height: 12),
+        _StepperView(
+          node: GugaUiNodeRecord(
+            id: 'progress',
+            type: 'stepper',
+            props: {'bind': stepKey, 'label': '第', 'unit': '步'},
+          ),
+          render: render,
+          count: frames.length,
+          explanation: frame.note,
+        ),
       ],
     ],
   );
 }
+
+// ───────────────────────── stepper ─────────────────────────
 
 Widget buildGugaStepper(
   BuildContext context,
@@ -589,7 +725,12 @@ Widget buildGugaStepper(
 ) => _StepperView(node: node, render: render);
 
 class _StepperView extends StatefulWidget {
-  const _StepperView({required this.node, required this.render, this.count, this.explanation});
+  const _StepperView({
+    required this.node,
+    required this.render,
+    this.count,
+    this.explanation,
+  });
   final int? count;
   final String? explanation;
   final GugaUiNodeRecord node;
@@ -676,7 +817,8 @@ class _StepperViewState extends State<_StepperView>
   String get _bind => widget.node.props['bind'] as String;
   GugaStateDef get _def =>
       widget.render.controller.document.header.state[_bind]!;
-  int get _count => widget.count ?? ((_def.max! - _def.min!) / _def.step!).round() + 1;
+  int get _count =>
+      widget.count ?? ((_def.max! - _def.min!) / _def.step!).round() + 1;
   int get _index {
     final v = (widget.render.controller.get(_bind) as num).toDouble();
     return ((v - _def.min!) / _def.step!).round().clamp(0, _count - 1);
@@ -820,7 +962,7 @@ class _StepperViewState extends State<_StepperView>
               ),
               Expanded(
                 child: Text(
-                  gugaDisplay(_def.min! + (n-1)*_def.step!),
+                  gugaDisplay(_def.min! + (n - 1) * _def.step!),
                   textAlign: TextAlign.right,
                   style: tickStyle,
                 ),
@@ -1125,6 +1267,7 @@ Widget buildGugaCode(
   final ios = IosColors.of(context);
   final ink = Theme.of(context).colorScheme.onSurface;
   final lang = (node.props['lang'] as String).toLowerCase();
+  final colors = codeBlockColors(dark);
   final source = (node.props['source'] as String).trimRight();
   final lines = source.split('\n');
   final marks = <int>{};
@@ -1158,14 +1301,14 @@ Widget buildGugaCode(
   return Container(
     clipBehavior: Clip.antiAlias,
     decoration: BoxDecoration(
-      color: dark ? const Color(0xFF191C21) : const Color(0xFFF4F4F5),
+      color: colors.surface,
       borderRadius: BorderRadius.circular(14),
     ),
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
-          color: dark ? const Color(0xFF23272E) : const Color(0xFFEBEBED),
+          color: colors.edge,
           padding: const EdgeInsets.only(left: 12),
           child: Row(
             children: [

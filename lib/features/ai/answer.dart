@@ -263,27 +263,27 @@ class _HtmlSheetState extends State<_HtmlSheet> {
 }
 
 Future<void> confirmAnswerLink(BuildContext context, String? url) async {
-            if (url == null || Uri.tryParse(url)?.scheme != 'https') return;
-            final open = await showCupertinoDialog<bool>(
-              context: context,
-              builder: (ctx) => CupertinoAlertDialog(
-                title: const Text('使用浏览器打开？'),
-                content: Text(url),
-                actions: [
-                  CupertinoDialogAction(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('取消'),
-                  ),
-                  CupertinoDialogAction(
-                    isDefaultAction: true,
-                    onPressed: () => Navigator.pop(ctx, true),
-                    child: const Text('打开'),
-                  ),
-                ],
-              ),
-            );
-            if (open == true && context.mounted) openExternalLink(context, url);
-          }
+  if (url == null || Uri.tryParse(url)?.scheme != 'https') return;
+  final open = await showCupertinoDialog<bool>(
+    context: context,
+    builder: (ctx) => CupertinoAlertDialog(
+      title: const Text('使用浏览器打开？'),
+      content: Text(url),
+      actions: [
+        CupertinoDialogAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('取消'),
+        ),
+        CupertinoDialogAction(
+          isDefaultAction: true,
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('打开'),
+        ),
+      ],
+    ),
+  );
+  if (open == true && context.mounted) openExternalLink(context, url);
+}
 
 /// 一条回复：Markdown 正文、浅色代码卡、原生业务卡（guga-card）、生成式交互组件（guga-ui）、HTML 交付卡。
 class Answer extends StatelessWidget {
@@ -293,7 +293,11 @@ class Answer extends StatelessWidget {
     this.streaming = false,
     this.cardBuilder,
     this.uiBuilder,
+    this.verifiedLinks,
   });
+
+  /// 联网综合回答只允许打开本轮检索返回的结构化来源。
+  final Set<String>? verifiedLinks;
   final bool streaming;
   final String text;
   final Widget Function(String body, WidgetBuilder fallback)? cardBuilder;
@@ -361,7 +365,11 @@ class Answer extends StatelessWidget {
           selectable: !streaming,
           styleSheet: style,
           sizedImageBuilder: (config) => Text(config.alt ?? '图片已阻止'),
-          onTapLink: (label, url, title) => confirmAnswerLink(context, url),
+          onTapLink: (label, url, title) {
+            if (verifiedLinks == null || verifiedLinks!.contains(url)) {
+              confirmAnswerLink(context, url);
+            }
+          },
         ),
       );
     }
@@ -392,7 +400,7 @@ class Answer extends StatelessWidget {
         return;
       }
       children.add(
-        lang == 'html'
+        lang == 'html' && verifiedLinks == null
             ? PageCard(body, streaming: streaming || blockStreaming)
             : CodeCard(lang, body),
       );
@@ -440,7 +448,7 @@ class Answer extends StatelessWidget {
   }
 }
 
-/// 代码卡：浅色圆角，左上语言名，右上复制；长代码先收起，点「展开」看全部。
+/// 代码卡使用中性灰底，左上显示语言，右上提供复制，长代码可以展开。
 class CodeCard extends StatefulWidget {
   const CodeCard(this.lang, this.body, {super.key});
   final String lang, body;
@@ -465,6 +473,7 @@ class _CodeCardState extends State<CodeCard> {
   Widget build(BuildContext context) {
     final ios = IosColors.of(context);
     final scheme = Theme.of(context).colorScheme;
+    final colors = codeBlockColors(ios.dark);
     if (cachedDark != ios.dark) {
       cached = null;
       cachedDark = ios.dark;
@@ -490,10 +499,8 @@ class _CodeCardState extends State<CodeCard> {
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: ios.dark ? const Color(0xff192230) : const Color(0xffF5F7FB),
-        border: Border.all(
-          color: ios.dark ? ios.separator : const Color(0xffE3E9F1),
-        ),
+        color: colors.surface,
+        border: Border.all(color: colors.edge),
         borderRadius: BorderRadius.circular(16),
       ),
       child: Column(
@@ -520,7 +527,7 @@ class _CodeCardState extends State<CodeCard> {
               const SizedBox(width: 4),
             ],
           ),
-          const Divider(height: 1, thickness: .5),
+          Divider(height: 1, thickness: .5, color: colors.edge),
           const SizedBox(height: 10),
           text,
           if (long)

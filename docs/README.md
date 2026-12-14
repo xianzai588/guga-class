@@ -7,6 +7,8 @@
 | 要做什么 | 从哪里看 |
 |---|---|
 | 查存储、学校登录、文件导入、AI 识别和记忆权限 | [技术说明](technical-notes.md) |
+| 了解多轮工具调用、联网权限、来源与过程面板 | [咕嘎 Agent 运行时](ai-agent-runtime.md) |
+| 核对正式聊天入口、发布范围与证据 | [Agent Runtime 1.0 公开验收规范](ai-agent-acceptance.md) |
 | 选择可视化组件，核对颜色与文案 | [可视化回答总标准](ai-visual-standard.md) |
 | 改协议、渲染、交互或失败处理 | [智能回答界面规范](guga-intelligent-ui-specification.md)第 5–8 节。第 9 节列实施状态，第 10 节列验收方法 |
 | 逐项验收教学卡片和本机课表 | [P1 验收清单](guga-ui-p1-acceptance.md)和[分项结果、截图与设备记录](guga-ui-p1-results.md)，按 A–E 编号查找 |
@@ -24,19 +26,23 @@
 | 逐步讲解 | 过程演示要求步进器，参数探索可用滑块。代码行号能随步骤前进、回退，越界被拒绝，旧整数高亮可回放 | [讲解组件](../test/ai_teaching_components_test.dart)、[回答修复](../test/ai_visual_answer_test.dart) |
 | 播放与辅助操作 | 切后台、滚出视口或手动调节时暂停。键盘、读屏增减和减少动态效果有组件测试 | [讲解组件](../test/ai_teaching_components_test.dart)、[P1 分项测试](../test/ai_teaching_p1.dart) |
 | 本机考试 | 显示实际重叠时段与另一科名称。首尾相接无冲突，普通考试和整天的密度条不标红，地点为空时显示“地点未录入” | [本机视图](../lib/features/ai/generative_ui/local_views.dart)、[P1 分项测试](../test/ai_teaching_p1.dart) |
-| 矩阵与图 | 网格路径计数和广度优先遍历均有示例。已测三档宽度、三档字号与浅深色共 18 种布局组合，以及状态联动、非法输入回滚与长标签回退 | [内置示例](../lib/features/ai/generative_ui/prompt.dart)、[矩阵与图测试](../test/ai_teaching_components_test.dart) |
+| 矩阵与图 | 网格路径计数和广度优先遍历均有示例。已测三档宽度、三档字号与浅深色共 18 种布局组合，以及状态联动、非法输入回滚与长标签换行 | [内置示例](../lib/features/ai/generative_ui/examples.dart)、[矩阵与图测试](../test/ai_teaching_components_test.dart)、[追问与层级图](../test/ai_inline_reply_test.dart) |
+| 联网与备赛计划 | 模拟检索响应，验证检索词确认、跨轮来源编号、课表查询、调整、冲突检查、取消和确认保存 | [运行时测试](../test/ai_agent_runtime_test.dart)、[真实聊天入口](../test/ai_lesson_test.dart)、[预览测试](../test/ai_plan_preview_test.dart) |
 | 记忆核验 | “晚上 11 点半前”能和“23:30 前”对应，前后颠倒会被拒绝。“明年”只在知道发言时间时核对具体年份。错误年级、专业和年份均拒绝 | [原文核验](../lib/features/ai/memory/memory_protocol.dart)、[自然对话回归](../test/ai_memory_review_test.dart) |
 | 偏好纠正 | 同一场景下将刷题语言由 C++ 改为 Python，沿用原条目并保留修订历史。数据分析偏好独立保存。锁定和作用域限制继续生效 | [记忆合并](../lib/features/ai/memory/memory_filter.dart)、[跨会话回归](../test/ai_memory_review_test.dart) |
 
-### 验证范围
+### 早期开发回归的验证范围
+
+以下数字来自本轮接入期间的工作区记录。冻结版本的测试和制品哈希随提交另行交付，独立验收仍待执行。
 
 | 检查 | 结果 |
 |---|---|
-| 完整版全量 | 297 项通过，0 项失败 |
-| 商店版全量 | 289 项通过，0 项失败 |
-| 界面、对话和记忆专项 | P1 指定用例 107 项、对话 27 项、记忆与权限 42 项均通过，已计入全量测试。文件范围见[复查命令](ai-interactive-replies.md#复查命令) |
+| 完整版全量 | 349 项通过，0 项失败 |
+| 商店版全量 | 343 项通过，2 项仅完整版适用的测试跳过，0 项失败 |
+| 界面、对话和记忆专项 | 已计入全量测试。文件范围见[复查命令](ai-interactive-replies.md#复查命令) |
+| 课表独立包 | 在 `packages/timetable` 运行测试，31 项通过 |
 | 应用、测试及本地包静态分析 | `dart analyze lib test packages/timetable` 与 `flutter analyze --no-pub lib test packages` 均无问题 |
-| 整个工作区静态分析 | `flutter analyze --no-pub` 未通过。29 项全部来自 Git 已忽略的本机文件，其中 `build/` 3 项、`output/` 26 项。两处错误都在 `output/301/` 的旧测试脚本中，引用了已移除的 `gugaUiProtocolPrompt` |
+| 整个工作区静态分析 | `flutter analyze --no-pub` 通过。分析范围排除 Git 已忽略的 `build/` 和 `output/`，其中包含旧版验收脚本和源码快照 |
 
 从仓库根目录复查源代码和两个版本的测试。
 

@@ -2,21 +2,34 @@ import 'dart:convert';
 
 import 'protocol.dart';
 import 'lookup.dart';
+import 'tree_layout.dart';
+import 'schema.dart';
+import 'prompt.dart' show gugaUiBasicTypes;
 
-const inlineFigureKinds = {'steps', 'bars', 'lookup', 'quiz'};
+const inlineFigureKinds = {
+  'steps',
+  'bars',
+  'lookup',
+  'quiz',
+  'tree',
+  'compose',
+};
 
 /// 模型可在解释中直接给出逐帧数据，省去重复的 JSONL 和 at 表达式。
 /// 这里没有题库、题目识别或默认算例。只编译本次回答明确给出的内容。
 String expandInlineFigure(Map<String, dynamic> record, {required bool basic}) {
   final type = record['kind'];
+  if (type == 'compose') return _compose(record, basic);
   final steps = type == 'steps';
   if (!inlineFigureKinds.contains(type)) _reject();
   _keys(record, {
-    'kind','title',
-    if (steps) ...{'labels','items','frames','operation'},
-    if (type == 'bars') ...{'labels','items','unit'},
-    if (type == 'lookup') ...{'method','items','target'},
-    if (type == 'quiz') ...{'options','answer','explain'},
+    'kind',
+    'title',
+    if (steps) ...{'labels', 'items', 'frames', 'operation', 'parents'},
+    if (type == 'tree') ...{'labels', 'items', 'parents'},
+    if (type == 'bars') ...{'labels', 'items', 'unit'},
+    if (type == 'lookup') ...{'method', 'items', 'target', 'indexFrom'},
+    if (type == 'quiz') ...{'options', 'answer', 'explain'},
   });
   final title = _text(record['title'], 80);
   final nodes = <Map<String, Object>>[];
@@ -27,26 +40,84 @@ String expandInlineFigure(Map<String, dynamic> record, {required bool basic}) {
   node('heading', 'text', {'value': title, 'style': 'heading'});
   final state = <String, Object>{};
   if (type == 'lookup') {
-    final items = lookupValues(record['items'],record['method']);
+    final items = lookupValues(record['items'], record['method']);
     final target = record['target'];
-    if(target is! int || target.abs()>lookupLimit) _reject();
-    state['step']={'type':'number','initial':1,'min':1,'max':items.length+1,'step':1};
-    state['target']={'type':'number','initial':target,'min':-lookupLimit,'max':lookupLimit,'step':1};
-    node('view','lookup',{'method':record['method'],'items':items,'target':{'ref':'target'},'bind':'step'});
-  } else if(type == 'quiz') {
-    final entries=_row(record['options']).map((e)=>'$e').toList();
+    if (target is! int || target.abs() > lookupLimit) _reject();
+    state['step'] = {
+      'type': 'number',
+      'initial': 1,
+      'min': 1,
+      'max': items.length + 1,
+      'step': 1,
+    };
+    state['target'] = {
+      'type': 'number',
+      'initial': target,
+      'min': -lookupLimit,
+      'max': lookupLimit,
+      'step': 1,
+    };
+    node('view', 'lookup', {
+      'method': record['method'],
+      'items': items,
+      if (record.containsKey('indexFrom')) 'indexFrom': lookupIndexFrom(record),
+      'target': {'ref': 'target'},
+      'bind': 'step',
+    });
+  } else if (type == 'quiz') {
+    final entries = _row(record['options']).map((e) => '$e').toList();
     final answer = record['answer'];
-    if(entries.length<2 || entries.length>5 || entries.toSet().length!=entries.length ||
-        answer is! int || answer<0 || answer>=entries.length) _reject();
-    final explain = _text(record['explain'],200);
-    state['choice']={'type':'string','options':['unset',for(var i=0;i<entries.length;i++) '$i'],'initial':'unset'};
-    node('choices','segmented',{'bind':'choice','label':'选一个答案试试','options':[
-      for(final (i,e) in entries.indexed) {'label':e,'value':'$i'},
-    ]});
-    Object selected(String value) => {'op':'eq','args':[{'ref':'choice'}, value]};
-    node('feedback','callout',{'value':{'op':'if','args':[
-      selected('unset'),'选择后查看解析。',{'op':'if','args':[selected('$answer'),'答对了。$explain','再想一想。$explain']},
-    ]}});
+    if (entries.length < 2 ||
+        entries.length > 5 ||
+        entries.toSet().length != entries.length ||
+        answer is! int ||
+        answer < 0 ||
+        answer >= entries.length) {
+      _reject();
+    }
+    final explain = _text(record['explain'], 200);
+    state['choice'] = {
+      'type': 'string',
+      'options': ['unset', for (var i = 0; i < entries.length; i++) '$i'],
+      'initial': 'unset',
+    };
+    node('choices', 'segmented', {
+      'bind': 'choice',
+      'label': '选一个答案试试',
+      'options': [
+        for (final (i, e) in entries.indexed) {'label': e, 'value': '$i'},
+      ],
+    });
+    Object selected(String value) => {
+      'op': 'eq',
+      'args': [
+        {'ref': 'choice'},
+        value,
+      ],
+    };
+    node('feedback', 'callout', {
+      'value': {
+        'op': 'if',
+        'args': [
+          selected('unset'),
+          '选择后查看解析。',
+          {
+            'op': 'if',
+            'args': [selected('$answer'), '答对了。$explain', '再想一想。$explain'],
+          },
+        ],
+      },
+    });
+  } else if (type == 'tree') {
+    final items = _row(record['items']);
+    final props = <String, Object>{
+      'items': items,
+      'parents': TreeLayout.parse(record['parents'], items.length).parents,
+      if (record.containsKey('labels'))
+        'captions': _row(record['labels'], width: items.length),
+    };
+    TreeLayout.fromCells(props);
+    node('view', 'cells', props);
   } else if (steps) {
     final raw = record['frames'];
     if (raw is! List || raw.length < 2 || raw.length > 16) _reject();
@@ -94,12 +165,17 @@ String expandInlineFigure(Map<String, dynamic> record, {required bool basic}) {
     final arcs = frames
         .map((f) => f.sources.length)
         .reduce((a, b) => a < b ? a : b);
-    node('view', 'cells', {
+    final hierarchy = record.containsKey('parents');
+    if (hierarchy && range) _reject();
+    final props = <String, Object>{
+      if (hierarchy)
+        'parents': TreeLayout.parse(record['parents'], width).parents,
       'items': [for (var i = 0; i < width; i++) at((f) => f.items[i])],
       'states': [for (var i = 0; i < width; i++) at((f) => f.states[i])],
       if (record.containsKey('labels'))
         'captions': _row(record['labels'], width: width),
-      if (!range &&
+      if (!hierarchy &&
+          !range &&
           arcs > 0 &&
           frames.every((f) => f.focus >= 0 && !f.sources.contains(f.focus)))
         'arcs': [
@@ -126,24 +202,40 @@ String expandInlineFigure(Map<String, dynamic> record, {required bool basic}) {
             },
           ],
       },
-    });
-    if(record.containsKey('operation')) {
-      final op=record['operation'];
-      if (!const {'add','sub','mul'}.contains(op)) _reject();
-      for(final f in frames) {
-        if(f.sources.length!=2 || f.focus<0 || f.sources.contains(f.focus)) _reject();
-        final a=f.items[f.sources[0]], b=f.items[f.sources[1]], y=f.items[f.focus];
-        if(a is! num || b is! num || y is! num) _reject();
-        final expected=op=='add'?a+b:op=='sub'?a-b:a.toDouble()*b;
-        if(!expected.isFinite || (expected-y).abs()>1e-8) _reject();
+    };
+    if (hierarchy) TreeLayout.fromCells(props);
+    node('view', 'cells', props);
+    if (record.containsKey('operation')) {
+      final op = record['operation'];
+      if (!const {'add', 'sub', 'mul'}.contains(op)) _reject();
+      for (final f in frames) {
+        if (f.sources.length != 2 || f.focus < 0 || f.sources.contains(f.focus)) {
+          _reject();
+        }
+        final a = f.items[f.sources[0]],
+            b = f.items[f.sources[1]],
+            y = f.items[f.focus];
+        if (a is! num || b is! num || y is! num) _reject();
+        final expected = op == 'add'
+            ? a + b
+            : op == 'sub'
+            ? a - b
+            : a.toDouble() * b;
+        if (!expected.isFinite || (expected - y).abs() > 1e-8) _reject();
       }
-      final symbol= op=='add'?'+':op=='sub'?'-':r'\times';
-      node('equation','math', {
-        'tex':'<<a:blue>> $symbol <<b:purple>> = <<result:green>>',
-        'vars':{
-          'a':at((f)=>f.items[f.sources[0]]),'b':at((f)=>f.items[f.sources[1]]),
-          'result':at((f)=>f.items[f.focus]),
-        }, 'display':'block',
+      final symbol = op == 'add'
+          ? '+'
+          : op == 'sub'
+          ? '-'
+          : r'\times';
+      node('equation', 'math', {
+        'tex': '<<a:blue>> $symbol <<b:purple>> = <<result:green>>',
+        'vars': {
+          'a': at((f) => f.items[f.sources[0]]),
+          'b': at((f) => f.items[f.sources[1]]),
+          'result': at((f) => f.items[f.focus]),
+        },
+        'display': 'block',
       });
     }
     node('note', 'callout', {'value': at((f) => f.note)});
@@ -294,4 +386,61 @@ class _Frame {
 
     return _Frame(items, List.generate(n, state), focus, sources, range, note);
   }
+}
+
+/// Compile the model's own layout, preserving all state references and order.
+/// No template selection, executable code, business actions or native data.
+String _compose(Map<String, dynamic> input, bool basic) {
+  _keys(input, {'kind', 'children', 'state', 'computed'});
+  final rows = <Map<String, dynamic>>[];
+  final state = input['state'] ?? {}, computed = input['computed'] ?? {};
+  if (state is! Map || computed is! Map) _reject();
+  List<String> children(Object? raw, int depth) {
+    if (depth > 24 || raw is! List || raw.isEmpty) _reject();
+    final ids = <String>[];
+    for (final child in raw) {
+      if (child is! Map<String, dynamic> || rows.length >= 127) _reject();
+      final type = child['type'];
+      if (type is! String ||
+          !composableNode(type) ||
+          (basic && !gugaUiBasicTypes.contains(type))) {
+        _reject();
+      }
+      final id = 'v${rows.length}';
+      ids.add(id);
+      final props = Map.of(child)..remove('type');
+      final row = <String, dynamic>{
+        'kind': 'node',
+        'id': id,
+        'type': type,
+        'props': props,
+      };
+      rows.add(row);
+      if (gugaSchemas[type]!.container) {
+        row['children'] = children(props.remove('children'), depth + 1);
+      }
+      gugaSchemas[type]!.check(props);
+    }
+    return ids;
+  }
+
+  final ids = children(input['children'], 1);
+  return [
+    {
+      'kind': 'start',
+      'version': 1,
+      'root': 'root',
+      'state': state,
+      'computed': computed,
+    },
+    {
+      'kind': 'node',
+      'id': 'root',
+      'type': 'card',
+      'props': {},
+      'children': ids,
+    },
+    ...rows,
+    {'kind': 'end'},
+  ].map(jsonEncode).join('\n');
 }

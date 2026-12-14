@@ -9,6 +9,7 @@ import 'package:guga_schedule/features/ai/generative_ui/actions.dart';
 import 'package:guga_schedule/features/ai/generative_ui/local_views.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/generative_ui/plots.dart';
+import 'package:guga_schedule/features/ai/generative_ui/examples.dart';
 import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
 import 'package:guga_schedule/features/ai/generative_ui/protocol.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
@@ -130,17 +131,19 @@ void main() {
       );
       expect(full, contains(gugaVisualStandard));
       expect(basic, contains(gugaBasicVisualStandard));
-      expect(full, contains('二分查找：找 13'));
+      expect(full, isNot(contains('二分查找：找 13')));
+      expect(full, contains('lookup'));
       expect(GugaUiPromptBuilder.build('你好'), isNot(contains('可视化总标准')));
     });
 
-    test('提示词按话题选出示例，基础模式也开放讲解组件', () {
-      expect(GugaUiPromptBuilder.example('讲讲二维动态规划的递推'), gugaUiExampleMatrix);
-      expect(GugaUiPromptBuilder.example('画图演示 BFS'), gugaUiExampleGraph);
+    test('提示词描述通用组件契约，不再按题名注入内置题目', () {
+      for (final topic in ['讲讲二维动态规划的递推','画图演示 BFS','讲讲爬楼梯的动态规划','讲讲选数不相邻']) {
+        final instructions=GugaUiPromptBuilder.build(topic,explaining:true);
+        expect(instructions,isNot(contains('"kind":"start"')));
+        expect(instructions,contains('steps'));
+      }
       expect(GugaUiPromptBuilder.requiresStepper('按时间排序列出课表'), isFalse);
       expect(GugaUiPromptBuilder.requiresStepper('讲解快速排序'), isTrue);
-      expect(GugaUiPromptBuilder.example('讲讲爬楼梯的动态规划'), gugaUiExampleStairs);
-      expect(GugaUiPromptBuilder.example('讲讲选数不相邻'), gugaUiExampleNoAdjacent);
       expect(GugaUiPromptBuilder.interactive('画一张考试时间线'), isTrue);
       expect(GugaUiPromptBuilder.interactive('画图解释二分查找算法'), isTrue);
       expect(GugaUiPromptBuilder.interactive('改一下高数考试日期'), isFalse);
@@ -276,6 +279,10 @@ void main() {
       await tester.pumpWidget(
         _host(GugaUiDocumentView(controller: ctrl), width: 320),
       );
+      expect(find.text('起始节点'),findsOneWidget);
+      expect(find.byKey(const ValueKey('graph-links')),findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('graph-connections')));
+      await tester.pumpAndSettle();
       expect(find.textContaining('起始节点 指向 B'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });

@@ -374,6 +374,26 @@ void main() {
       final model = find.byTooltip('模型与思考强度');
       final send = find.byTooltip('发送');
       expect(tester.getTopRight(model).dx, tester.getTopLeft(send).dx);
+      final list = find.byType(ListView);
+      final scroll = tester.widget<ListView>(list).controller!;
+      final latest = find.byTooltip('跳到最新回复');
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      // 跳转按钮两侧仍是可滚动的正文，列表一直铺到底栏后方。
+      expect(tester.getBottomLeft(list).dy, 760);
+      final arrow = tester.getRect(latest);
+      expect(arrow.bottom, lessThan(760 - 80));
+      await tester.dragFrom(Offset(60, arrow.center.dy), const Offset(0, -80));
+      await tester.pumpAndSettle();
+      expect(scroll.offset, greaterThan(0));
+      await tester.tap(latest);
+      await tester.pumpAndSettle();
+      expect(latest, findsNothing);
+      expect(scroll.position.extentAfter, 0);
+      expect(
+        tester.getBottomLeft(find.byTooltip('复制回答')).dy,
+        lessThan(760 - 80),
+      );
       await tester.tap(find.byKey(const ValueKey('guga-ai-input')));
       await tester.pump();
       tester.view.viewInsets = const FakeViewPadding(bottom: 300);
@@ -381,7 +401,6 @@ void main() {
       final field = find.byType(TextField);
       final composer = find.byKey(const ValueKey('guga-composer-region'));
       final pet = find.byType(GugaPet);
-      final list = find.byType(ListView);
       final rect = tester.getRect(pet);
       expect(tester.getBottomLeft(list).dy, tester.getTopLeft(composer).dy);
       expect(rect.center.dx, greaterThan(tester.getCenter(composer).dx));
@@ -418,7 +437,7 @@ void main() {
         tester.widget<GugaPetRail>(find.byType(GugaPetRail)).speech,
         isNull,
       );
-      expect(find.text('最多 10 个附件'), findsOneWidget);
+      expect(find.text('工具与附件'), findsOneWidget);
       final camera = tester.getTopLeft(find.text('相机'));
       final photos = tester.getTopLeft(find.text('照片'));
       final files = tester.getTopLeft(find.text('文件'));
@@ -430,7 +449,6 @@ void main() {
       await tester.tap(field);
       await tester.pumpAndSettle();
       // 从桌宠左侧同一高度起手，拖动应落在正文列表上。
-      final scroll = tester.widget<ListView>(list).controller!;
       scroll.jumpTo(0);
       await tester.pumpAndSettle();
       await tester.dragFrom(

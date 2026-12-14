@@ -1,0 +1,155 @@
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'agent_runtime.dart';
+import 'generative_ui/expression.dart';
+import 'generative_ui/lookup.dart';
+import 'generative_ui/lookup_anchor.dart';
+import 'generative_ui/protocol.dart';
+import 'session.dart' show Data;
+
+/// 与交互图解共用同一套受限表达式和查找轨迹。没有脚本解释器。
+final calculationTools = calculationsFor('', null);
+
+List<AgentTool> calculationsFor(
+  String question,
+  void Function(LookupAnchor)? onLookup, [
+  LookupAnchor? previous,
+]) => [
+  AgentTool(
+    toolSchema(
+      'calculate',
+      '计算数值表达式。expr 是 {"op":"add","args":[1,2]} 形式的对象，支持嵌套 add/sub/mul/div/pow/mod/sqrt/abs/min/max/sum。',
+      {
+        'expr': {'type': 'object'},
+      },
+    ),
+    '计算表达式',
+    (args) {
+      final expr = args['expr'];
+      if (args.length != 1 || expr is! Data) return toolError('请提供 expr 表达式');
+      try {
+        validateGugaExpr(expr, knownIdentifiers: const {});
+        final result = GugaExprEvaluator(
+          stateValues: const {},
+          computedDefs: const {},
+        ).evaluate(expr);
+        if (isFiniteNumber(result)) return jsonEncode({'value': result});
+      } on GugaUiProtocolException {
+        return toolError('请检查运算符、参数和数值范围');
+      }
+      return toolError('表达式必须返回有限数值');
+    },
+  ),
+  AgentTool(
+    toolSchema('describe_numbers', '计算 1–256 个数的总和、均值、中位数、极值与总体标准差。', {
+      'values': {
+        'type': 'array',
+        'minItems': 1,
+        'maxItems': 256,
+        'items': {'type': 'number'},
+      },
+    }),
+    '统计数值',
+    (args) {
+      final list = args['values'];
+      if (args.length != 1 ||
+          list is! List ||
+          list.isEmpty ||
+          list.length > 256 ||
+          list.any((v) => v is! num || !v.isFinite || v.abs() > 1e12)) {
+        return toolError('请提供 1–256 个绝对值不超过 10^12 的有限数值');
+      }
+      final values = list.cast<num>().toList()..sort();
+      final n = values.length;
+      final sum = values.fold<double>(0, (s, x) => s + x);
+      final mean = sum / n;
+      final variance =
+          values.fold<double>(0, (s, x) => s + (x - mean) * (x - mean)) / n;
+      return jsonEncode({
+        'count': n,
+        'sum': sum,
+        'mean': mean,
+        'min': values.first,
+        'max': values.last,
+        'median': (values[(n - 1) ~/ 2] + values[n ~/ 2]) / 2,
+        'populationStdDev': math.sqrt(variance),
+      });
+    },
+  ),
+  AgentTool(
+    toolSchema(
+      'lookup_trace',
+      '本机逐步执行二分或顺序查找，按约定返回下标，未命中返回 -1。原样使用 figure 作为 guga-ui，不改数据。二分要求升序，indexFrom 默认 0。',
+      {
+        'items': {
+          'type': 'array',
+          'minItems': 1,
+          'maxItems': 16,
+          'items': {'type': 'integer'},
+        },
+        'method': {
+          'type': 'string',
+          'enum': ['binary', 'linear'],
+        },
+        'target': {'type': 'integer'},
+        'indexFrom': {
+          'type': 'integer',
+          'enum': [0, 1],
+        },
+      },
+      optional: {'indexFrom'},
+    ),
+    '验证查找步骤',
+    (args) {
+      final target = args['target'];
+      if (args.keys.any(
+            (k) =>
+                !const {'items', 'method', 'target', 'indexFrom'}.contains(k),
+          ) ||
+          target is! int ||
+          target.abs() > lookupLimit) {
+        return toolError('请提供合法查找参数');
+      }
+      try {
+        final requested = LookupAnchor.fromTask(question) ?? previous;
+        final start =
+            LookupAnchor.requestedIndex(question) ?? requested?.indexFrom;
+        final anchor = LookupAnchor.checked({
+          if (start != null) 'indexFrom': start,
+          ...args,
+        });
+        if ((requested != null && !requested.same(anchor)) ||
+            (start != null && anchor.indexFrom != start)) {
+          return toolError('请核对用户原始序列、目标、查找方法和下标起点，不能替换算例');
+        }
+        final items = anchor.items;
+        final binary = args['method'] == 'binary';
+        final indexFrom = anchor.indexFrom;
+        final frames = lookupTrace(
+          items,
+          target,
+          binary: binary,
+          indexFrom: indexFrom,
+        );
+        onLookup?.call(anchor);
+        return jsonEncode({
+          'indexFrom': indexFrom,
+          'index': frames.last.hit ? frames.last.current + indexFrom : -1,
+          'steps': [
+            for (final f in frames)
+              {
+                'left': f.left + indexFrom,
+                'right': f.right + indexFrom,
+                'index': f.empty ? -1 : f.current + indexFrom,
+                'hit': f.hit,
+              },
+          ],
+          'figure': anchor.figure,
+        });
+      } on GugaUiProtocolException catch (e) {
+        return toolError(e.message);
+      }
+    },
+  ),
+];

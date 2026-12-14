@@ -90,12 +90,19 @@ Future<String> askAiEndpoint(
   String prompt, {
   List<int>? image,
   String mime = 'image/jpeg',
+  void Function()? beforeSend,
 }) async {
   try {
     return await () async {
       var effort = effortFields(e);
       while (true) {
         final req = await client.postUrl(chatCompletionsUri(e.url));
+        try {
+          beforeSend?.call();
+        } catch (_) {
+          req.abort();
+          rethrow;
+        }
         req.followRedirects = false;
         req.headers.contentType = ContentType.json;
         req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${e.key}');

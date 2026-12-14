@@ -200,6 +200,14 @@ class _AiPressableState extends State<AiPressable>
 /// 线框图标（质感 v2）：24 网格、线宽约 1.7、圆头圆角，路径照设计稿的 SVG。
 enum AiIcons {
   menu(['M4 8h16M4 16h10']),
+  copy([
+    'M9 6V5a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-1',
+    'M5 8h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z',
+  ]),
+  pencil([
+    'M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1z',
+    'M14 6l4 4',
+  ]),
   edit([
     'M12 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-6',
     'M17.5 3.5a2.1 2.1 0 0 1 3 3L12 15l-4 1 1-4z',

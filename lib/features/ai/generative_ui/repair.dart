@@ -1,11 +1,71 @@
 import 'dart:convert';
 import 'expression.dart';
+import 'inline_steps.dart';
+import 'lookup_anchor.dart';
 import 'parser.dart';
 import 'prompt.dart';
 import 'standard.dart';
 import 'protocol.dart';
 
 const uiFallback = '交互组件生成失败，请尝试简化要求或改用文字说明。';
+
+/// 题面只有一组明确的数字序列时，校对图表或第一帧显示的原始输入。
+/// 树的聚合节点、矩阵与算法的后续帧不适用这条规则。
+bool matchesFigureInput(String question, GugaUiDocument doc) {
+  if (doc.nodes.values.any(
+    (n) =>
+        n.type == 'text' &&
+        RegExp(
+          r'(?:本机|本地|客户端)(?:已)?(?:验算|核算|验证|计算得到)',
+        ).hasMatch(jsonEncode(n.props)),
+  )) {
+    return false;
+  }
+  if (!RegExp(
+    r'数组|数列|排序|序列|数据|柱状图|折线图|查找|搜索|\b(?:array|sort|search)\b',
+    caseSensitive: false,
+  ).hasMatch(question)) {
+    return true;
+  }
+  final arrays = RegExp(
+    r'[\[【]\s*(-?\d+(?:\.\d+)?(?:\s*[,，、]\s*-?\d+(?:\.\d+)?){1,31})\s*[\]】]',
+  ).allMatches(question);
+  if (arrays.length != 1) return true;
+  final original = arrays.single[1]!
+      .split(RegExp('[,，、]'))
+      .map((s) => num.parse(s.trim()))
+      .toList();
+  final eval = GugaExprEvaluator(
+    stateValues: {
+      for (final e in doc.header.state.entries) e.key: e.value.initial,
+    },
+    computedDefs: doc.header.computed,
+  );
+  for (final node in doc.nodes.values) {
+    final p = node.props;
+    final data = switch (node.type) {
+      'cells' when p['parents'] == null => p['items'],
+      'lookup' => p['items'],
+      'bar_chart' || 'donut_chart' => p['series'],
+      'line_chart' => p['points'],
+      _ => null,
+    };
+    if (data is! List) continue;
+    final values = data.map((item) {
+      final value = eval.evaluate(
+        item is Map && item.containsKey('value') ? item['value'] : item,
+      );
+      return num.tryParse(value.toString());
+    }).toList();
+    if (values.every((v) => v == null)) continue;
+    if (values.length != original.length ||
+        values.indexed.any((e) => original[e.$1] != e.$2)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 final _fence = RegExp(
   r'^```guga[-_]ui[ \t]*\r?\n([\s\S]*?)(?:^```[ \t]*\r?$|(?![\s\S]))',
   multiLine: true,
@@ -605,6 +665,7 @@ Future<String> normalizeUiAnswer(
   bool candidate = false,
   bool compact = false,
   Set<String> stableBlocks = const {},
+  LookupAnchor? verifiedLookup,
 }) async {
   candidate = candidate || hasGugaUiDecisionMarker(answer);
   answer = stripGugaUiDecisionMarker(answer);
@@ -615,8 +676,19 @@ Future<String> normalizeUiAnswer(
     compact: compact,
   );
   final basic = GugaUiPromptBuilder.usesBasic(effectiveMode, compact: compact);
+  final taskLookup = LookupAnchor.fromTask(userIntent ?? '');
+  final lookup = taskLookup ?? verifiedLookup;
+  final conflictingLookup =
+      taskLookup != null &&
+      verifiedLookup != null &&
+      !taskLookup.same(verifiedLookup);
+  bool mismatchedInput(GugaUiDocument doc) =>
+      conflictingLookup ||
+      (lookup != null && !lookup.matches(doc)) ||
+      !matchesFigureInput(userIntent ?? '', doc);
 
   bool unsafeReplacement(GugaUiDocument doc, {bool allowCopy = true}) =>
+      mismatchedInput(doc) ||
       doc.nodes.values.any(
         (n) =>
             n.isDegraded ||
@@ -637,6 +709,7 @@ Future<String> normalizeUiAnswer(
     try {
       final doc = parseGugaUiJsonl(pre);
       validateUiRuntime(doc);
+      if (mismatchedInput(doc)) return '';
       final intent = userIntent;
       if (intent != null &&
           !stableBlocks.contains(pre) &&
@@ -720,10 +793,9 @@ Future<String> normalizeUiAnswer(
   if (matches.isEmpty) {
     final raw = uiBody(s);
     if (raw == null) {
-      // 缺失组件时只发送本轮短问题，禁止携带正文、历史、工具或附件。
+      // 本机可验算的查找直接从原始参数编译。缺少可核对的数据时禁止另造算例。
       final task = _sanitizeIntent(userIntent);
       if (supplementMode == null ||
-          repair == null ||
           task == null ||
           s.isEmpty ||
           userIntent!.trim().length > 240 ||
@@ -731,7 +803,10 @@ Future<String> normalizeUiAnswer(
           !GugaUiPromptBuilder.shouldSupplement(
             task,
             s,
-            candidate: candidate,
+            candidate:
+                candidate ||
+                (verifiedLookup != null &&
+                    GugaUiPromptBuilder.explicitlyVisual(task)),
           ) ||
           RegExp(
             r'课表|记忆|附件|上面|上述|之前|刚才|这段|这个|这道|我的',
@@ -743,6 +818,27 @@ Future<String> normalizeUiAnswer(
           ).hasMatch(s)) {
         return answer;
       }
+      if (lookup != null) {
+        if (conflictingLookup ||
+            !lookup.consistentWith(s) ||
+            !allowed.contains('lookup')) {
+          return answer;
+        }
+        final fixed = expandInlineFigure(lookup.figure, basic: basic);
+        final doc = parseGugaUiJsonl(fixed);
+        validateUiRuntime(doc);
+        if (!lookup.matches(doc)) return answer;
+        return '$s\n\n${GugaUiPromptBuilder.wrap(fixed)}';
+      }
+      // 概念示意只允许无具体数字的任务。涉及算法、数组、数值或工具时不能仅凭题名补图。
+      if (repair == null ||
+          LookupAnchor.mentionsLookup(task) ||
+          GugaUiPromptBuilder.requiresStepper(task) ||
+          GugaUiPromptBuilder.requiresInteractivity(task) ||
+          RegExp(r'\d|\x60\x60\x60').hasMatch('$task\n$s') ||
+          !RegExp(r'和|与|以及|、|分别|组成|包括|分为|之间').hasMatch(s)) {
+        return answer;
+      }
       try {
         final protocol = [
           GugaUiPromptBuilder.guidance,
@@ -750,7 +846,7 @@ Future<String> normalizeUiAnswer(
         ].join('\n');
         final reply = stripGugaUiDecisionMarker(
           await repair(
-            '$protocol\n仅在组件能明显提高理解时为以下任务补充 guga-ui 围栏，不要正文或按钮。按任务选择静态图示或交互组件；只有参数探索、计算器、规划器或多步演示才要求真实控件。文字更清楚或数据不足时返回空。\n任务：${jsonEncode(task)}',
+            '$protocol\n只补充一个静态概念图。用 cells 的 items 给出至少两个相关概念的原名，标题沿用任务。不要给出数字、算例、动作、公式或额外解释。必须另选例子才能说明时返回空。\n任务：${jsonEncode(task)}',
           ),
         );
         if (!(active?.call() ?? true)) return answer;
@@ -763,35 +859,36 @@ Future<String> normalizeUiAnswer(
         final fixed = deterministicUiPreRepair(body);
         final doc = parseGugaUiJsonl(fixed);
         if (unsafeReplacement(doc, allowCopy: false) ||
-            (GugaUiPromptBuilder.requiresStepper(task) &&
-                gugaTeachingIssues(doc, stepwise: true).isNotEmpty) ||
-            (GugaUiPromptBuilder.requiresInteractivity(task)
-                ? !doc.nodes.values.any(
-                        (n) => const {
-                          'slider',
-                          'stepper',
-                          'segmented',
-                          'select',
-                          'checkbox',
-                        }.contains(n.type),
-                      ) ||
-                      !_hasDynamicDisplay(doc)
-                : !doc.nodes.values.any(
-                    (n) => const {
-                      'cells',
-                      'function_plot',
-                      'geometry',
-                      'matrix',
-                      'graph',
-                      'diagram',
-                      'table',
-                      'bar_chart',
-                      'line_chart',
-                      'donut_chart',
-                      'timeline',
-                      'week_grid',
-                    }.contains(n.type),
-                  ))) {
+            doc.header.state.isNotEmpty ||
+            doc.header.computed.isNotEmpty ||
+            doc.nodes.values.any(
+              (node) => !const {
+                'card',
+                'column',
+                'row',
+                'text',
+                'cells',
+              }.contains(node.type),
+            )) {
+          return answer;
+        }
+        // 不将正文传给模型。只接受能在原文里逐项定位的标签，拒绝新数据和附加关系。
+        final cells = doc.nodes.values.where((n) => n.type == 'cells');
+        if (cells.length != 1 ||
+            cells.single.props.keys.any((k) => k != 'items')) {
+          return answer;
+        }
+        final labels = cells.single.props['items'] as List;
+        if (labels.toSet().length < 2 ||
+            labels.any(
+              (v) => v is! String || v.trim().isEmpty || !s.contains(v),
+            ) ||
+            doc.nodes.values.where((n) => n.type == 'text').any((n) {
+              final value = n.props['value'];
+              return value is! String ||
+                  (!task.contains(value) && !s.contains(value)) ||
+                  n.props.keys.any((k) => k != 'value' && k != 'style');
+            })) {
           return answer;
         }
         validateRepairSemantics(doc, GugaUiSemanticAnchor.extract('', task));

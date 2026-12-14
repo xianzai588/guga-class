@@ -177,6 +177,7 @@ void _acceptanceTests() {
       'matrix',
       'graph',
       'stepper',
+      'lookup',
       'math',
       'code',
     ];
@@ -207,7 +208,7 @@ void _acceptanceTests() {
 
     check(basic);
     final upgrade = teachingUpgradeRequest(
-      GugaUiPromptBuilder.minimal,
+      gugaUiMinimal,
       GugaTeachingIssue.values,
       basic: true,
     );
@@ -215,7 +216,7 @@ void _acceptanceTests() {
     expect(upgrade, isNot(contains('highlight 请引用')));
     final requests = <String>[];
     for (final raw in [
-      GugaUiPromptBuilder.minimal,
+      gugaUiMinimal,
       '{"kind":"start","version":1}',
     ]) {
       await normalizeUiAnswer(
@@ -281,7 +282,7 @@ void _acceptanceTests() {
     for (final source in [
       gugaUiExampleQuadratic,
       gugaUiExamplePythagoras,
-      GugaUiPromptBuilder.minimal,
+      gugaUiMinimal,
     ]) {
       expect(
         gugaTeachingIssues(parseGugaUiJsonl(source), stepwise: false),
@@ -480,10 +481,7 @@ void _acceptanceTests() {
     }
   });
   testWidgets('D2 D3 找 12 逐帧清空并回退复原', (tester) async {
-    expect(
-      GugaUiPromptBuilder.example('二分查找目标为 12'),
-      gugaUiExampleBinarySearchMiss,
-    );
+    expect(GugaUiPromptBuilder.build('二分查找目标为 12'),isNot(contains(gugaUiExampleBinarySearchMiss.trim())));
     final ctrl = _controller(gugaUiExampleBinarySearchMiss);
     await tester.pumpWidget(_host(GugaUiDocumentView(controller: ctrl)));
     List<Color>? third;

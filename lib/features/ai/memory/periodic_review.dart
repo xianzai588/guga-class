@@ -81,6 +81,7 @@ class PeriodicMemoryReviewer {
     required AiEndpoint endpoint,
     required MemoryPolicy policy,
     required MemoryPolicy? Function() currentPolicy,
+    void Function()? beforeSend,
     DateTime? now,
   }) async {
     if (policy.activeWorkspaceId != session.term ||
@@ -154,8 +155,18 @@ class PeriodicMemoryReviewer {
         if (estimateTokens(prompt()) > maxPromptTokens) previews.removeLast();
       }
       if (!valid()) return cancelled;
-      final caller = askModel ?? askAiEndpoint;
-      final reply = await caller(client, endpoint, prompt());
+      final caller = askModel;
+      final reply = caller == null
+          ? await askAiEndpoint(
+              client,
+              endpoint,
+              prompt(),
+              beforeSend: () {
+                if (!valid()) throw const AiEndpointException('已停止');
+                beforeSend?.call();
+              },
+            )
+          : await caller(client, endpoint, prompt());
 
       if (!valid()) return cancelled;
       final parsed = parseMemoryPayloads(

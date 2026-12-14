@@ -10,6 +10,8 @@ import 'renderer.dart' show gugaSeriesColor, gugaTextColor;
 import 'schema.dart';
 import 'teaching.dart';
 
+part 'network_view.dart';
+
 /// 通用绘图组件涵盖矩阵、图与树、函数图像和几何图。
 /// 视觉参数对应 output/design/guga-ui-plot-geometry.html v1 设计稿；
 /// 坐标、刻度、零点、缩放都由本机计算，模型只给表达式。
@@ -208,11 +210,15 @@ Widget buildGugaGraph(
     child: LayoutBuilder(
       builder: (context, constraints) {
         final width = constraints.maxWidth;
-        // 画布无法容纳节点、长标签或放大文字时，保留完整的节点状态与关系。
         if (!width.isFinite ||
             !painter.fits(Size(width, width / _GraphPainter.aspect)) ||
             MediaQuery.textScalerOf(context).scale(11) > 14) {
-          return Text(description.join('\n'));
+          return _NetworkView(
+            vertices,
+            edges,
+            description,
+            width.isFinite ? width : 320,
+          );
         }
         return _PlotBox(aspect: _GraphPainter.aspect, painter: painter);
       },

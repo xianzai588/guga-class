@@ -3,10 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/ai_settings.dart';
+import 'package:guga_schedule/ai_import.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
@@ -20,6 +22,7 @@ import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/plans/study_plan_store.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 class _Store extends WorkspaceStore {
@@ -116,14 +119,21 @@ class _Request extends Fake implements HttpClientRequest {
 }
 
 class _Client extends Fake implements HttpClient {
-  _Client(this.responses);
+  _Client(this.responses, {this.paths});
+  final List<String>? paths;
   final List<_Response> responses;
   final requests = <_Request>[];
   @override
   Duration? connectionTimeout;
   @override
   Future<HttpClientRequest> postUrl(Uri url) async {
-    expect(url, Uri.parse('https://example.org/v1/chat/completions'));
+    final path = paths?[requests.length] ?? 'chat/completions';
+    expect(
+      url,
+      Uri.parse(
+        path.startsWith('https://') ? path : 'https://example.org/v1/$path',
+      ),
+    );
     final req = _Request(responses[requests.length]);
     requests.add(req);
     return req;
@@ -163,7 +173,7 @@ void _size(WidgetTester tester, Size size) {
 void main() {
   test('提问只改变能力说明和工具权限，既不选题也不注入本地演示数据', () {
     for (final topic in ['动态规划', '二分查找', '介绍一下相邻差分', '讲讲新概念']) {
-      final instructions = GugaUiPromptBuilder.forReply(topic, explaining: true);
+      final instructions = GugaUiPromptBuilder.build(topic, explaining: true);
       expect(instructions, contains('steps'));
       expect(instructions, contains('正文'));
       for (final example in LearningExample.values) {
@@ -173,10 +183,22 @@ void main() {
       expect(instructions, isNot(contains('爬楼梯')));
     }
     for (final request in ['不太懂', '换个例子', '改成 27']) {
-      expect(GugaUiPromptBuilder.explanationOnly(request, followingExplanation: true), isTrue);
+      expect(
+        GugaUiPromptBuilder.explanationOnly(
+          request,
+          followingExplanation: true,
+        ),
+        isTrue,
+      );
     }
     for (final request in ['看看我的课表', '记住我的偏好', '查询考试时间', '只用文字讲解']) {
-      expect(GugaUiPromptBuilder.explanationOnly(request, followingExplanation: true), isFalse);
+      expect(
+        GugaUiPromptBuilder.explanationOnly(
+          request,
+          followingExplanation: true,
+        ),
+        isFalse,
+      );
     }
   });
 
@@ -380,7 +402,10 @@ void main() {
         if (!first.isCompleted) first.complete();
       },
       cardProtocol: '不发送业务卡',
-      generativeUiProtocol: GugaUiPromptBuilder.forReply('你知道动态规划吗', explaining: true),
+      generativeUiProtocol: GugaUiPromptBuilder.build(
+        '你知道动态规划吗',
+        explaining: true,
+      ),
       memoryProtocol: '不发送写入协议',
       memorySection: '用户喜欢例子',
       onTool: (_) => fail('unexpected tool'),
@@ -609,10 +634,16 @@ void main() {
     await tester.tap(find.text('下一步'));
     await tester.pumpAndSettle();
     expect(find.textContaining('共 5 种'), findsOneWidget);
-    for (final tab in {'二分查找': LearningExample.binary, '二次函数': LearningExample.quadratic}.entries) {
+    for (final tab in {
+      '二分查找': LearningExample.binary,
+      '二次函数': LearningExample.quadratic,
+    }.entries) {
       await tester.tap(find.text(tab.key));
       await tester.pumpAndSettle();
-      expect(tester.widget<GugaUiRenderer>(find.byType(GugaUiRenderer)).raw, tab.value.document);
+      expect(
+        tester.widget<GugaUiRenderer>(find.byType(GugaUiRenderer)).raw,
+        tab.value.document,
+      );
       expect(tester.takeException(), isNull);
     }
     await tester.tap(find.byTooltip('关闭图解'));
@@ -625,7 +656,14 @@ void main() {
   testWidgets('预览打开时切换系统深浅色，底色跟随且保留选中的演示', (tester) async {
     _size(tester, const Size(393, 852));
     Widget preview(Brightness brightness) => _app(
-      Scaffold(body: Builder(builder:(context)=>TextButton(onPressed:()=>showLessonPreview(context),child:const Text('打开')))),
+      Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showLessonPreview(context),
+            child: const Text('打开'),
+          ),
+        ),
+      ),
       brightness: brightness,
     );
     await tester.pumpWidget(preview(Brightness.light));
@@ -641,7 +679,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(color(), isNot(light));
     expect(color(), IosColors.of(tester.element(surface)).page);
-    expect(tester.widget<GugaUiRenderer>(find.byType(GugaUiRenderer)).raw, LearningExample.binary.document);
+    expect(
+      tester.widget<GugaUiRenderer>(find.byType(GugaUiRenderer)).raw,
+      LearningExample.binary.document,
+    );
     await tester.pumpWidget(preview(Brightness.light));
     await tester.pumpAndSettle();
     expect(color(), light);
@@ -675,9 +716,11 @@ void main() {
     expect(slider, findsNothing);
     await tester.tap(model);
     await tester.pumpAndSettle();
-    for (final i in [1,2,3,4,0]) {
+    for (final i in [1, 2, 3, 4, 0]) {
       final rect = tester.getRect(slider);
-      await tester.tapAt(Offset(rect.left+16+(rect.width-32)*i/4, rect.center.dy));
+      await tester.tapAt(
+        Offset(rect.left + 16 + (rect.width - 32) * i / 4, rect.center.dy),
+      );
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 420));
       final profile = (await AiProfiles.load()).endpoint!;
@@ -708,14 +751,26 @@ void main() {
     expect(find.text('默认思考强度'), findsOneWidget);
     expect(find.text('上下文窗口'), findsNothing);
     expect(find.text('删除此接口'), findsNothing);
-    await tester.enterText(find.widgetWithText(TextField, 'gpt-6.1-sol'), 'custom-test');
+    await tester.enterText(
+      find.widgetWithText(TextField, 'gpt-6.1-sol'),
+      'custom-test',
+    );
     await tester.pumpAndSettle();
     expect(find.text('custom-test'), findsOneWidget);
     await tester.ensureVisible(find.text('高级设置'));
     await tester.tap(find.text('高级设置'));
     await tester.pumpAndSettle();
     expect(find.text('上下文窗口'), findsOneWidget);
-    await tester.ensureVisible(find.text('删除此接口'));
+    await tester.scrollUntilVisible(
+      find.text('删除此接口'),
+      180,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('删除此接口'));
     await tester.pumpAndSettle();
@@ -725,6 +780,189 @@ void main() {
     expect((await AiProfiles.load()).items, hasLength(1));
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('追问沿用图上临时目标与当前比较，请求只携带有效数据和通用绘图规范', (tester) async {
+    if (!aiBuiltinEnabled) return;
+    _size(tester, const Size(393, 920));
+    _seed();
+    final first = _Response(200), next = _Response(200);
+    final client = _Client([first, next]);
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _Overrides(client);
+    addTearDown(() => HttpOverrides.global = previous);
+    final chat = _Chat();
+    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+    await tester.pumpAndSettle();
+    Future<void> ask(String q) async {
+      await tester.enterText(find.byType(TextField), q);
+      await tester.pump();
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 360));
+    }
+
+    Future<void> respond(_Response res, String text) async {
+      res.delta(text);
+      unawaited(res.finish());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(seconds: 3));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+    }
+
+    await ask('讲解二分查找');
+    await respond(
+      first,
+      '先选中间项。\n\n```guga-ui\n{"kind":"lookup","title":"缩小范围","method":"binary","items":[2,5,11,18,29,40,54,72],"target":54}\n```\n\n继续比较。',
+    );
+    final target = find.byKey(const ValueKey('lookup-target-target'));
+    await tester.ensureVisible(target);
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '31');
+    await tester.pump();
+    await tester.tap(find.text('重新查找'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('下一步'));
+    await tester.tap(find.text('下一步'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('40 大于 31'), findsOneWidget);
+    await ask('这一步为什么往这边走？');
+    final messages = client.requests.last.body['messages'] as List;
+    expect(messages.first['content'], contains('图形表达规范'));
+    final context = messages[messages.length - 2]['content'] as String;
+    expect(context, contains('"当前目标":31'));
+    expect(context, contains('"当前步骤":2'));
+    expect(context, contains('40 大于 31'));
+    expect(context, isNot(contains('guga-ui')));
+    await respond(next, '现在的目标比 40 小，检查左半边。');
+    expect(chat.saved!.messages[1]['content'], contains('"initial":54'));
+    expect(tester.takeException(), isNull);
+  });
+
+  test('编辑消息不会恢复已经压缩或清空的上下文', () {
+    final source = ChatSession('term')
+      ..messages = [
+        {'role': 'user', 'content': '原文'},
+        {'role': 'assistant', 'content': '回答'},
+        {'role': 'user', 'content': '追问'},
+      ];
+    source.compact(2, '摘要');
+    expect(source.forkBefore(0).context, isEmpty);
+    final follow = source.forkBefore(2);
+    expect(follow.context.single['content'], contains('摘要'));
+    expect(follow.reviewedMessages, 2);
+    source.reset();
+    expect(source.forkBefore(2).context, isEmpty);
+  });
+
+  for (final temporary in [false, true]) {
+    testWidgets('用户消息能复制，编辑重发保留草稿并隔离后文 · ${temporary ? "临时" : "普通"}对话', (
+      tester,
+    ) async {
+      if (!aiBuiltinEnabled) return;
+      _size(tester, const Size(393, 940));
+      _seed();
+      final client = _Client(List.generate(4, (_) => _Response(200)));
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = _Overrides(client);
+      addTearDown(() => HttpOverrides.global = previous);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      String? clipboard;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          clipboard = call.arguments['text'] as String;
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      final chat = _Chat();
+      await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+      await tester.pumpAndSettle();
+      if (temporary) {
+        await tester.tap(find.byTooltip('更多'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('临时对话'));
+        await tester.pumpAndSettle();
+      }
+      Future<void> finish(int i) async {
+        final response = client.responses[i];
+        response.delta('第${i + 1}条回答');
+        unawaited(response.finish());
+        for (var j = 0; j < 5; j++) {
+          await tester.pump(const Duration(milliseconds: 400));
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          if (find.byTooltip('停止').evaluate().isEmpty) break;
+        }
+        await tester.pump(const Duration(seconds: 3));
+        expect(find.byTooltip('停止'), findsNothing);
+      }
+
+      for (final question in ['前文', '要修改的提问', '后续追问']) {
+        await tester.enterText(find.byType(TextField), question);
+        await tester.pump();
+        await tester.tap(find.byTooltip('发送'));
+        await tester.pump();
+        await finish(client.requests.length - 1);
+      }
+      final original = chat.saved;
+      if (!temporary) expect(original!.messages[2]['sentAt'], isA<int>());
+      expect(find.textContaining(RegExp(r'^\d\d:\d\d$')), findsNWidgets(3));
+      final copy = find.byTooltip('复制消息').at(1);
+      final edit = find.byTooltip('编辑消息').at(1);
+      expect(tester.getCenter(copy).dx, lessThan(tester.getCenter(edit).dx));
+      await tester.tap(copy);
+      await tester.pump();
+      expect(clipboard, '要修改的提问');
+      expect(find.byTooltip('已复制'), findsOneWidget);
+      await tester.enterText(find.byType(TextField), '未发的草稿');
+      await tester.pump();
+      await tester.tap(edit);
+      await tester.pumpAndSettle();
+      final editor = find.descendant(
+        of: find.byType(Dialog),
+        matching: find.byType(TextField),
+      );
+      expect(tester.widget<TextField>(editor).controller!.text, '要修改的提问');
+      await tester.enterText(editor, '   ');
+      await tester.pump();
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, '重新发送'))
+            .onPressed,
+        isNull,
+      );
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(chat.saved, same(original));
+      expect(find.text('未发的草稿'), findsOneWidget);
+      await tester.tap(edit);
+      await tester.pumpAndSettle();
+      await tester.enterText(editor, '修改后的问题');
+      await tester.pump();
+      await tester.tap(find.text('重新发送'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(client.requests, hasLength(4));
+      final body = client.requests.last.body['messages'] as List;
+      expect(body.skip(1).map((m) => m['content']), ['前文', '第1条回答', '修改后的问题']);
+      expect(jsonEncode(body), isNot(contains('sentAt')));
+      await finish(3);
+      if (temporary) {
+        expect(chat.saved, isNull);
+        expect(find.text('临时对话'), findsOneWidget);
+      } else {
+        expect(chat.saved!.id, isNot(original!.id));
+        expect(chat.saved!.messages, hasLength(4));
+        expect(original.messages, hasLength(6));
+      }
+      expect(find.text('未发的草稿'), findsOneWidget);
+      expect(find.text('后续追问'), findsNothing);
+    });
+  }
 
   testWidgets('iOS 按回答顺序显示图解，收到后文前可点，完成不重置，失败重试保留草稿', (tester) async {
     if (!aiBuiltinEnabled) return;
@@ -769,7 +1007,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(GugaUiRenderer), findsNothing);
     expect(find.textContaining('"kind"', findRichText: true), findsNothing);
-    first.delta('"frames":[{"items":[17,"?"],"focus":0,"note":"已读十七本。"},{"items":[17,24],"sources":[0],"focus":1,"note":"又读七本，一共二十四本。"}]}\n```\n');
+    first.delta(
+      '"frames":[{"items":[17,"?"],"focus":0,"note":"已读十七本。"},{"items":[17,24],"sources":[0],"focus":1,"note":"又读七本，一共二十四本。"}]}\n```\n',
+    );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byTooltip('停止'), findsOneWidget);
@@ -811,6 +1051,566 @@ void main() {
     expect(chat.saved!.messages.last.containsKey('lesson'), isFalse);
     expect(chat.saved!.messages.last['content'], '可以把它理解成记账，先算小计，再接着加。');
     expect(client.requests, hasLength(3));
+    expect(tester.takeException(), isNull);
+  });
+  for (final decline in [true, false]) {
+    testWidgets(
+      decline ? '正式聊天拒绝自动搜索后只给本地范围，不能显示伪造成功' : '正式聊天仅返回过期的转载时不能用模型给出的日期约束计划',
+      (tester) async {
+        if (!aiBuiltinEnabled) return;
+        _size(tester, const Size(393, 940));
+        _seed();
+        final first = _Response(200),
+            web = _Response(200),
+            last = _Response(200);
+        final client = _Client(
+          [first, if (!decline) web, last],
+          paths: [
+            'chat/completions',
+            if (!decline) 'responses',
+            'chat/completions',
+          ],
+        );
+        final previous = HttpOverrides.current;
+        HttpOverrides.global = _Overrides(client);
+        addTearDown(() => HttpOverrides.global = previous);
+        final chat = _Chat();
+        final plans = StudyPlanStore.ephemeral();
+        addTearDown(plans.dispose);
+        final workspace = _Store();
+        await tester.pumpWidget(
+          _app(AssistantPage(workspace, storage: chat, studyPlanStore: plans)),
+        );
+        await tester.pumpAndSettle();
+        Future<void> flush() async {
+          for (var i = 0; i < 3; i++) {
+            await tester.pump(const Duration(milliseconds: 300));
+            await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          }
+        }
+
+        await tester.enterText(
+          find.byType(TextField),
+          '看 2027 年竞赛官方通知，安排一份复习计划',
+        );
+        await tester.pump();
+        await tester.tap(find.byTooltip('发送'));
+        await flush();
+        first.chunk(
+          'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"web_search","arguments":"{\\"query\\":\\"竞赛公告\\"}"}},{"index":1,"id":"b","function":{"name":"find_free_time","arguments":"{}"}}]}}]}\n\n',
+        );
+        unawaited(first.finish());
+        await flush();
+        expect(client.requests, hasLength(1));
+        if (decline) {
+          await tester.tap(find.byTooltip('关闭搜索'));
+        } else {
+          await tester.tap(find.text('允许本次检索'));
+          await flush();
+          web.chunk('data: {"type":"response.web_search_call.completed"}\n\n');
+          web.chunk(
+            'data: {"type":"response.output_text.delta","delta":"往届报名安排。"}\n\n',
+          );
+          web.chunk(
+            'data: {"type":"response.output_text.annotation.added","annotation":{"type":"url_citation","title":"2025 年竞赛官方通知（转载）","url":"https://news.example.org/archive"}}\n\n',
+          );
+          web.chunk(
+            'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n',
+          );
+          unawaited(web.finish());
+        }
+        await flush();
+        expect(client.requests, hasLength(decline ? 2 : 3));
+        final observations = (client.requests.last.body['messages'] as List)
+            .where((m) => m['role'] == 'tool');
+        expect(
+          observations.first['content'],
+          contains(decline ? '取消了搜索' : '缺少适用'),
+        );
+        expect(observations.last['tool_call_id'], 'b');
+        last.delta(
+          '已核实官方日期 2027-04-17。\n\n```guga-card\n{"type":"study_plan","data":{"items":[{"subject":"语文","task":"阅读","date":"2027-04-16","start":"10:00","end":"11:00"}]}}\n```',
+        );
+        await flush();
+        expect(find.textContaining('已核实官方日期'), findsNothing);
+        unawaited(last.finish());
+        await flush();
+        await tester.pumpAndSettle();
+        final answer = chat.saved!.messages.last;
+        expect(answer['insufficientEvidence'], isTrue);
+        expect(answer['content'], contains('仅列出本轮按本机课程和考试计算的空档'));
+        expect(answer['content'], isNot(contains('已核实官方日期')));
+        expect(answer['content'], isNot(contains('study_plan')));
+        expect(answer['runMetrics']['searchRequests'], decline ? 0 : 1);
+        if (decline) expect(answer['tools'], ['计算空闲时间（08:00–22:00）']);
+        expect(plans.plansFor(workspace.book.active.id), isEmpty);
+      },
+    );
+  }
+
+  testWidgets('默认聊天入口依据 Responses 来源查询本机空档，预览后确认保存本轮引用', (tester) async {
+    if (!aiBuiltinEnabled) return;
+    _size(tester, const Size(393, 940));
+    FlutterSecureStorage.setMockInitialValues({
+      'ai.profiles': jsonEncode([
+        {
+          ..._profile,
+          'web_mode': 'required',
+          'tavily_key': 'tvly-legacy-not-sent',
+        },
+      ]),
+    });
+    final first = _Response(200),
+        web = _Response(200),
+        follow = _Response(200),
+        last = _Response(200);
+    final client = _Client(
+      [first, web, follow, last],
+      paths: [
+        'chat/completions',
+        'responses',
+        'chat/completions',
+        'chat/completions',
+      ],
+    );
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _Overrides(client);
+    addTearDown(() => HttpOverrides.global = previous);
+    final chat = _Chat();
+    final workspace = _Store();
+    final term = workspace.book.active..start = DateTime(2027, 3, 1);
+    parseAiReply(
+      '{"courses":[{"name":"本地课表隐私","date":"2027-03-02","start_section":1,"end_section":2}]}',
+      term,
+    ).forEach((c) => c.applyTo(term));
+    final plans = StudyPlanStore.ephemeral();
+    addTearDown(plans.dispose);
+    await tester.pumpWidget(
+      _app(AssistantPage(workspace, storage: chat, studyPlanStore: plans)),
+    );
+    await tester.pumpAndSettle();
+    Future<void> flush() async {
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+    }
+
+    Future<void> tool(_Response res, String name, Data args) async {
+      res.chunk(
+        'data: ${jsonEncode({
+          'choices': [
+            {
+              'delta': {
+                'tool_calls': [
+                  {
+                    'index': 0,
+                    'id': name,
+                    'function': {'name': name, 'arguments': jsonEncode(args)},
+                  },
+                ],
+              },
+            },
+          ],
+        })}\n\n',
+      );
+      unawaited(res.finish());
+      await flush();
+    }
+
+    await tester.enterText(
+      find.byType(TextField),
+      '查 2027 年浙江赛区官方通知，结合我的课表给出备赛计划',
+    );
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送'));
+    await flush();
+    expect(
+      client.requests.single.body['tool_choice']['function']['name'],
+      'web_search',
+    );
+    expect(
+      jsonEncode(client.requests.single.body['tools']),
+      isNot(contains('fetch_url')),
+    );
+    await tool(first, 'web_search', {'query': '比赛报名'});
+    expect(client.requests, hasLength(1));
+    await tester.enterText(
+      find.byKey(const ValueKey('web-query')),
+      '浙江赛区 2027 组委会公告',
+    );
+    await tester.pump();
+    await tester.tap(find.text('允许本次检索'));
+    await flush();
+    final request = client.requests[1];
+    expect(request.body['input'], '浙江赛区 2027 组委会公告');
+    expect(request.body.containsKey('messages'), isFalse);
+    expect(jsonEncode(request.body), isNot(contains('课表')));
+    expect(request.headers.values['authorization'], 'Bearer local');
+    const url = 'https://organizer.example.org/schedule';
+    web.chunk('data: {"type":"response.web_search_call.completed"}\n\n');
+    web.chunk(
+      'data: {"type":"response.output_text.delta","delta":"三月开始报名。"}\n\n',
+    );
+    web.chunk(
+      'data: {"type":"response.output_text.annotation.added","annotation":{"type":"url_citation","title":"2027 浙江赛区组委会通知","url":"$url"}}\n\n',
+    );
+    web.chunk(
+      'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n',
+    );
+    unawaited(web.finish());
+    await flush();
+    expect(client.requests, hasLength(3));
+    expect(
+      client.requests.last.body['messages'].last['content'],
+      contains('三月开始报名'),
+    );
+    await tool(follow, 'find_free_time', {
+      'from': '2027-03-02',
+      'to': '2027-03-02',
+    });
+    expect(client.requests, hasLength(4));
+    final observation = client.requests.last.body['messages'].last;
+    expect(observation['tool_call_id'], 'find_free_time');
+    final slots = jsonDecode(observation['content'])['2027-03-02'] as List;
+    expect(slots, isNot(contains('08:00–22:00')));
+    expect(slots.last, endsWith('–22:00'));
+    last.delta(
+      '已核实官方截止日期。\n\n```guga-card\n{"type":"study_plan","data":{"title":"备赛","items":[{"date":"2027-03-02","start":"16:00","end":"17:00","subject":"数学","task":"刷题"}]}}\n```',
+    );
+    unawaited(last.finish());
+    await flush();
+    await tester.pumpAndSettle();
+    final answer = chat.saved!.messages.last;
+    expect(answer['content'], isNot(contains('已核实官方截止日期')));
+    expect(answer['content'], contains('未核验原文'));
+    expect(answer['runMetrics']['modelRequests'], 4);
+    expect(answer['runMetrics']['searchRequests'], 1);
+    expect(answer['tools'], ['联网搜索', '计算空闲时间（08:00–22:00）']);
+    expect(plans.plansFor(term.id), isEmpty);
+    await tester.ensureVisible(find.text('预览与调整'));
+    await tester.tap(find.text('预览与调整'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('提前 15 分钟'));
+    await tester.pumpAndSettle();
+    expect(plans.plansFor(term.id), isEmpty);
+    await tester.tap(find.text('确认保存计划'));
+    await tester.pumpAndSettle();
+    final plan = plans.plansFor(term.id).single;
+    expect(plan.tasks.single.start, '15:45');
+    expect(plan.sourceUrls, [url]);
+    expect(plan.origin, contains(answer['runId']));
+    expect(client.requests, hasLength(4));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('正式入口停止时丢弃迟到的工具指令，后续对话不能把中止轮次保存下来', (tester) async {
+    if (!aiBuiltinEnabled) return;
+    _size(tester, const Size(393, 900));
+    _seed();
+    final lateReply = _Response(200), next = _Response(200);
+    final client = _Client([lateReply, next]);
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _Overrides(client);
+    addTearDown(() => HttpOverrides.global = previous);
+    final chat = _Chat();
+    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+    await tester.pumpAndSettle();
+    Future<void> send(String text) async {
+      await tester.enterText(find.byType(TextField), text);
+      await tester.pump();
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pump(const Duration(milliseconds: 450));
+    }
+
+    await send('本轮应丢弃');
+    await tester.tap(find.byTooltip('停止'));
+    lateReply.chunk(
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"w","function":{"name":"web_search","arguments":"{}"}}]}}]}\n\n',
+    );
+    unawaited(lateReply.finish());
+    await tester.pumpAndSettle();
+    expect(client.requests, hasLength(1));
+    expect(chat.saved, isNull);
+    expect(find.text('确认检索词'), findsNothing);
+    await send('第二轮');
+    expect(client.requests, hasLength(2));
+    expect(jsonEncode(client.requests.last.body), isNot(contains('本轮应丢弃')));
+    next.delta('收到');
+    unawaited(next.finish());
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    }
+    await tester.pumpAndSettle();
+    expect(chat.saved!.messages, hasLength(2));
+    expect(chat.saved!.messages.first['content'], '第二轮');
+  });
+
+  testWidgets('自动搜索、修改检索词、密钥隔离、查空档、推理折叠、预览与确认保存计划', (tester) async {
+    if (!aiBuiltinEnabled) return;
+    _size(tester, const Size(393, 940));
+    FlutterSecureStorage.setMockInitialValues({
+      'ai.profiles': jsonEncode([
+        {..._profile, 'tavily_key': 'tvly-test-only'},
+      ]),
+    });
+    final first = _Response(200),
+        search = _Response(200),
+        last = _Response(200);
+    final client = _Client(
+      [first, search, last],
+      paths: [
+        'chat/completions',
+        'https://api.tavily.com/search',
+        'chat/completions',
+      ],
+    );
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _Overrides(client);
+    addTearDown(() => HttpOverrides.global = previous);
+    final chat = _Chat();
+    final workspace = _Store();
+    final plans = StudyPlanStore.ephemeral();
+    addTearDown(plans.dispose);
+    await tester.pumpWidget(
+      _app(
+        AssistantPage(
+          workspace,
+          storage: chat,
+          studyPlanStore: plans,
+          allowTavily: true,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> frame() async {
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 450));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    }
+
+    await tester.enterText(find.byType(TextField), '参考我的课表与近期竞赛通知做备赛计划');
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送'));
+    await frame();
+    expect(client.requests, hasLength(1));
+    expect(jsonEncode(client.requests.first.body), contains('web_search'));
+    expect(jsonEncode(client.requests.first.body), isNot(contains('tvly-')));
+    first.chunk(
+      'data: {"choices":[{"delta":{"reasoning_summary":"核对公开日期"}}]}\n\n',
+    );
+    await frame();
+    expect(find.text('核对公开日期'), findsOneWidget);
+    first.chunk(
+      'data: ${jsonEncode({
+        'choices': [
+          {
+            'delta': {
+              'tool_calls': [
+                {
+                  'id': 'w',
+                  'index': 0,
+                  'function': {
+                    'name': 'web_search',
+                    'arguments': jsonEncode({'query': '待修改的关键词'}),
+                  },
+                },
+                {
+                  'id': 'free',
+                  'index': 1,
+                  'function': {
+                    'name': 'find_free_time',
+                    'arguments': jsonEncode({'from': '2026-12-20', 'to': '2026-12-20'}),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      })}\n\n',
+    );
+    unawaited(first.finish());
+    await frame();
+    await frame();
+    expect(find.text('确认检索词'), findsOneWidget);
+    expect(client.requests, hasLength(1));
+    final field = find.byKey(const ValueKey('web-query'));
+    await tester.enterText(field, '竞赛报名日期');
+    await tester.pump();
+    await tester.tap(find.text('允许本次检索'));
+    await frame();
+    await frame();
+    expect(client.requests, hasLength(2));
+    final external = client.requests[1];
+    expect(external.body, {
+      'query': '竞赛报名日期',
+      'max_results': 5,
+      'include_answer': false,
+    });
+    expect(external.followRedirects, isFalse);
+    expect(external.headers.values['authorization'], 'Bearer tvly-test-only');
+    search.chunk(
+      jsonEncode({
+        'results': [
+          {
+            'url': 'https://docs.example.org/date',
+            'title': '竞赛官网',
+            'content': '来自检索的摘要',
+          },
+          {'url': 'file:///tmp/page', 'title': '伪造来源', 'content': '不可信'},
+        ],
+      }),
+    );
+    unawaited(search.events.close());
+    await frame();
+    await frame();
+    expect(client.requests, hasLength(3));
+    final answer = client.requests.last;
+    expect(answer.headers.values['authorization'], 'Bearer local');
+    expect(jsonEncode(answer.body), contains('来自检索的摘要'));
+    final toolResults = (answer.body['messages'] as List).where(
+      (m) => m['role'] == 'tool',
+    );
+    expect(toolResults.map((m) => m['tool_call_id']), ['w', 'free']);
+    expect(toolResults.last['content'], contains('2026-12-20'));
+    expect(jsonEncode(answer.body), isNot(contains('伪造来源')));
+    last.chunk(
+      'data: {"choices":[{"delta":{"reasoning_content":"按日期安排"}}]}\n\n',
+    );
+    await frame();
+    expect(find.textContaining('按日期安排'), findsOneWidget);
+    last.delta('比赛分两轮 [1]。');
+    await frame();
+    expect(find.textContaining('按日期安排'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('agent-progress')));
+    await tester.pump();
+    expect(find.textContaining('按日期安排'), findsOneWidget);
+    last.delta(
+      '\n\n```guga-ui\n{"kind":"bars","title":"两轮课时","labels":["甲","乙"],"items":[3,4]}\n```',
+    );
+    last.delta(
+      '\n\n```guga-card\n{"type":"study_plan","data":{"title":"周末备赛","items":[{"id":"1","date":"2026-12-20","start":"15:00","end":"16:00","subject":"算法","task":"模拟赛"}]}}\n```',
+    );
+    unawaited(last.finish());
+    await frame();
+    await frame();
+    await tester.pumpAndSettle();
+    expect(find.text('竞赛官网'), findsOneWidget);
+    expect(find.text('两轮课时'), findsOneWidget);
+    expect(find.textContaining('按日期安排'), findsNothing);
+    expect(chat.saved!.messages.last['tools'], ['联网搜索', '计算空闲时间（08:00–22:00）']);
+    expect(chat.saved!.messages.last['reasoning'], '核对公开日期\n\n按日期安排');
+    expect(chat.saved!.context, isEmpty);
+    final stored = jsonEncode(chat.saved!.toJson());
+    expect(stored, isNot(contains('tvly-')));
+    expect(stored, isNot(contains('来自检索的摘要')));
+    expect(stored, isNot(contains('待修改的关键词')));
+    final id = workspace.book.active.id;
+    Future<void> openPlan() async {
+      await tester.ensureVisible(find.text('预览与调整'));
+      await tester.tap(find.text('预览与调整'));
+      await tester.pumpAndSettle();
+      expect(find.text('确认保存计划'), findsOneWidget);
+      await tester.tap(find.byTooltip('推后 15 分钟'));
+      await tester.pumpAndSettle();
+      expect(find.text('15:15–16:15'), findsOneWidget);
+    }
+
+    await openPlan();
+    await tester.tap(find.byTooltip('关闭预览'));
+    await tester.pumpAndSettle();
+    expect(plans.plansFor(id), isEmpty);
+    await openPlan();
+    await tester.tap(find.text('确认保存计划'));
+    await tester.pumpAndSettle();
+    expect(plans.plansFor(id).single.tasks.single.start, '15:15');
+    expect(client.requests, hasLength(3));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('联网指令可取消，确认只发本次文字，普通对话不会携带网页或搜索记录', (tester) async {
+    if (!aiBuiltinEnabled) return;
+    _size(tester, const Size(393, 944));
+    _seed();
+    final prior = _Response(200), web = _Response(200), follow = _Response(200);
+    final client = _Client(
+      [prior, web, follow],
+      paths: ['chat/completions', 'responses', 'chat/completions'],
+    );
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _Overrides(client);
+    addTearDown(() => HttpOverrides.global = previous);
+    final chat = _Chat();
+    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+    await tester.pumpAndSettle();
+    Future<void> ask(String q) async {
+      await tester.enterText(find.byType(TextField), q);
+      await tester.pump();
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+    }
+
+    Future<void> finish(_Response response) async {
+      unawaited(response.finish());
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+      await tester.pumpAndSettle();
+    }
+
+    await ask('请解释我的旧问题');
+    prior.delta('只属于上轮的笔记。');
+    await finish(prior);
+    const query = '请联网查开发文档';
+    await ask(query);
+    expect(find.text('搜索一次'), findsOneWidget);
+    expect(client.requests, hasLength(1));
+    await tester.tap(find.byTooltip('关闭搜索'));
+    await tester.pumpAndSettle();
+    expect(find.text(query), findsOneWidget);
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('搜索一次'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 520));
+    expect(client.requests, hasLength(2));
+    final req = client.requests.last;
+    expect(req.body['input'], query);
+    expect(req.body['stream'], true);
+    expect(req.body['store'], false);
+    expect(req.body['tool_choice'], 'required');
+    expect(req.body['reasoning'], {'effort': 'low'});
+    expect(req.body['tools'], [
+      {'type': 'web_search'},
+    ]);
+    expect(req.followRedirects, isFalse);
+    expect(jsonEncode(req.body), isNot(contains('旧问题')));
+    expect(jsonEncode(req.body), isNot(contains('上轮的笔记')));
+    expect(req.body, isNot(contains('messages')));
+    web.chunk('data: {"type":"response.web_search_call.completed"}\n\n');
+    web.chunk(
+      'data: {"type":"response.output_text.delta","delta":"来自网页的回答。"}\n\n',
+    );
+    web.chunk(
+      'data: {"type":"response.output_text.annotation.added","annotation":{"type":"url_citation","title":"示例文档","url":"https://docs.example.org/"}}\n\n',
+    );
+    web.chunk(
+      'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n',
+    );
+    await finish(web);
+    expect(find.text('示例文档'), findsOneWidget);
+    expect(chat.saved!.messages.last['excludeFromReview'], true);
+    expect(chat.saved!.messages[2]['excludeFromReview'], true);
+    await ask('再讲讲旧问题');
+    final request = jsonEncode(client.requests.last.body);
+    expect(request, contains('上轮的笔记'));
+    expect(request, isNot(contains(query)));
+    expect(request, isNot(contains('来自网页的回答')));
+    follow.delta('继续上面的解释。');
+    await finish(follow);
     expect(tester.takeException(), isNull);
   });
 }

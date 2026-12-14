@@ -347,11 +347,36 @@ class GugaUiDocumentView extends StatelessWidget {
           if (bannerNotice != null) bannerNotice!,
           if (controller.lastError != null) controller.lastError!,
         ];
+        final types = doc.nodes.values.map((n) => n.type).toSet();
+        final origin = types.contains('lookup')
+            ? '查找步骤由本机计算'
+            : types.intersection({
+                'cells',
+                'graph',
+                'matrix',
+                'diagram',
+                'bar_chart',
+                'line_chart',
+                'donut_chart',
+              }).isNotEmpty
+            ? '模型示意'
+            : null;
 
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             renderNode(doc.header.root),
+            if (origin != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 5, left: 4),
+                child: Text(
+                  origin,
+                  style: TextStyle(
+                    fontSize: 11,
+                    color: IosColors.of(context).secondary,
+                  ),
+                ),
+              ),
             if (warnings.isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 6, left: 4),

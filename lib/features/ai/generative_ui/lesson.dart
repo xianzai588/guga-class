@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'prompt.dart';
+import 'examples.dart';
 
 /// 固定示例只用于用户主动打开的体验页和旧消息回放。
 /// 在线回答的图解和插入位置由本轮模型输出决定。

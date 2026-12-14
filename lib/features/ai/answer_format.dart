@@ -48,7 +48,9 @@ String prepareAnswerMath(String input, {required bool streaming}) {
     final i = clean.lastIndexOf(pair.$1);
     if (i >= 0 && clean.length - i <= 770 && i > clean.lastIndexOf(pair.$2) &&
         !clean.substring(i).contains('`') &&
-        !clean.substring(i).contains('\n\n')) return clean.substring(0,i);
+        !clean.substring(i).contains('\n\n')) {
+      return clean.substring(0,i);
+    }
   }
   if (r'$$'.allMatches(clean).length.isOdd) {
     final i = clean.lastIndexOf(r'$$');
@@ -144,6 +146,11 @@ class FormulaBuilder extends MarkdownElementBuilder {
     );
   }
 }
+
+/// 普通回复和交互图解的代码块共享中性灰底，语法高亮独立配色。
+({Color surface, Color edge}) codeBlockColors(bool dark) => dark
+    ? const (surface: Color(0xFF242424), edge: Color(0xFF373737))
+    : const (surface: Color(0xFFF6F6F6), edge: Color(0xFFE7E7E7));
 
 final _engine = hl.Highlight()
   ..registerLanguages({

@@ -65,8 +65,8 @@ enum AiSkill {
     '复习规划',
     AiIcons.book,
     '结合考试和空档安排复习计划，不修改课表',
-    '查询未来两周的考试和空闲时间，生成一份可交互的 HTML 复习计划。',
-    '先查考试和可用时间，再分配复习与休息。按天列出时间、科目和任务，避开课程考试，按需生成离线 HTML。计划不写入课表。',
+    '查询未来两周的考试和空闲时间，生成一份可预览和保存的复习计划。',
+    '先查考试和可用时间，再安排学习与休息，避开课程考试。优先生成 study_plan 原生卡片，每项列出具体日期、起止时间、科目和任务。由用户预览确认后保存，计划不写入课表。',
     {'get_schedule', 'get_exams', 'find_free_time', 'check_conflicts'},
     maxSteps: 6,
   ),
@@ -169,8 +169,10 @@ enum AiSkill {
         return skill;
       }
     }
-    if (RegExp('课时|统计').hasMatch(text)) return stats;
-    if (RegExp('复习计划|复习安排|安排.{0,10}复习|备考计划').hasMatch(text)) return study;
+    if (RegExp('复习计划|复习安排|安排.{0,10}复习|备考计划|备赛计划|备赛安排').hasMatch(text)) {
+      return study;
+    }
+    if (RegExp('课时|统计.{0,16}(课程|课表|上课|节课)').hasMatch(text)) return stats;
     if (RegExp('调课|停课|换教室|补课通知|课.{0,8}(改到|调到|改至|调至)').hasMatch(text)) {
       return adjust;
     }
@@ -183,9 +185,7 @@ enum AiSkill {
       return exams;
     }
     if (RegExp('空闲|有空|没课|空课|空档').hasMatch(text)) return freeTime;
-    if (RegExp(
-          '日程|课表|什么课|哪些课|有课吗|上课|今天.{0,3}安排|明天.{0,3}安排',
-        ).hasMatch(text) &&
+    if (RegExp('日程|课表|什么课|哪些课|有课吗|上课|今天.{0,3}安排|明天.{0,3}安排').hasMatch(text) &&
         !RegExp('添加|删除|新增|改|取消|统计|课时').hasMatch(text)) {
       return agenda;
     }

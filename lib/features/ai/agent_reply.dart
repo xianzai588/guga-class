@@ -1,0 +1,180 @@
+import 'dart:async';
+
+import '../../ai_endpoint.dart';
+import 'agent_run.dart';
+import 'completion.dart';
+import 'generative_ui/inline_reply.dart';
+import 'generative_ui/lookup_anchor.dart';
+import 'generative_ui/prompt.dart';
+import 'generative_ui/repair.dart';
+import 'memory/memory_protocol.dart';
+import 'session.dart' show estimateTokens;
+
+/// 一次请求的展示生命周期。流式正文、工具中间轮和最终校验共用同一个解析器。
+/// 不依赖页面控件，不读取课表、历史、密钥或附件。
+class AgentReply {
+  AgentReply({required this.run, required this.active, required this.publish});
+
+  final AgentRun run;
+  final bool Function() active;
+  final void Function(AgentRunView view) publish;
+  bool Function()? withhold;
+  String _stage = '正在准备';
+  Timer? _ticker, _clock;
+  Completion? _partial;
+  bool _thinking = false;
+  InlineUiReply? _inline;
+  LookupAnchor? _computed;
+  LookupAnchor? _previous;
+  bool _ambiguous = false;
+  bool get hasFigure => _inline?.hasFigure ?? false;
+
+  void start() {
+    run.start();
+    _clock = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (run.state.body.isEmpty) refresh();
+    });
+  }
+
+  void configure({
+    required String question,
+    required bool explaining,
+    required bool basic,
+  }) {
+    _inline = InlineUiReply(
+      basic: basic,
+      question: question,
+      allowFigures: !GugaUiPromptBuilder.declined(question),
+      explaining: explaining,
+      lookup: LookupAnchor.fromTask(question),
+    );
+  }
+
+  void verifiedLookup(LookupAnchor anchor) {
+    if (_computed != null && !_computed!.same(anchor)) _ambiguous = true;
+    _computed = anchor;
+    if (!_ambiguous) _inline?.lookup ??= anchor;
+  }
+
+  void followUp(LookupAnchor? anchor) {
+    if (anchor == null || _inline?.lookup != null) return;
+    _previous = anchor;
+    _inline?.lookup = anchor;
+  }
+
+  String get visible {
+    if (withhold?.call() == true) return '';
+    final raw = _partial?.text ?? '';
+    if (_partial?.calls.isNotEmpty == true ||
+        RegExp(r'^\s*(?:\x60{3}(?:json)?\s*)?\{\s*"tool"\s*:').hasMatch(raw)) {
+      return '';
+    }
+    final text = stripStreamingMemoryProtocol(
+      stripGugaUiDecisionMarker(raw, streaming: true),
+    );
+    return _inline?.present(text, streaming: true) ?? text;
+  }
+
+  void refresh() {
+    if (!active() || run.state.ended) return;
+    final body = visible;
+    _thinking = run.state.thinking;
+    run.stage(
+      _inline?.composing == true
+          ? '正在绘制图解'
+          : body.isNotEmpty
+          ? '正在回复'
+          : run.state.thinking
+          ? '正在思考'
+          : _stage,
+    );
+    run.present(body);
+    publish(run.view);
+  }
+
+  void stage(String label) {
+    _stage = label;
+    refresh();
+  }
+
+  void nextRound() {
+    _ticker?.cancel();
+    _partial = null;
+    refresh();
+  }
+
+  void update(Completion value) {
+    _partial = value;
+    if ((run.state.body.isEmpty && value.text.isNotEmpty) ||
+        run.state.thinking != _thinking) {
+      _ticker?.cancel();
+      refresh();
+    } else if (_ticker?.isActive != true) {
+      _ticker = Timer(const Duration(milliseconds: 50), refresh);
+    }
+  }
+
+  Future<String> finalize(
+    Completion answer, {
+    required String question,
+    required bool privateInput,
+    required GugaUiMode mode,
+    required int budget,
+    required Future<String> Function(String prompt) repair,
+  }) async {
+    _ticker?.cancel();
+    _clock?.cancel();
+    _partial = answer;
+    refresh();
+    final inline = _inline!;
+    final modelText = stripGugaUiDecisionMarker(answer.text);
+    final stripped = withoutMemoryPayload(modelText);
+    final assembled = inline.present(stripped, streaming: false);
+    final candidate = hasGugaUiDecisionMarker(answer.text);
+    final verified = _ambiguous ? null : _computed;
+    final isolated =
+        !privateInput &&
+        stripped.trim() == modelText.trim() &&
+        run.state.toolNames.every((tool) => tool == 'lookup_trace') &&
+        !_ambiguous;
+    final supplement =
+        isolated &&
+        (GugaUiPromptBuilder.explicitlyVisual(question) ||
+            (inline.lookup != null &&
+                GugaUiPromptBuilder.requiresStepper(question)) ||
+            candidate ||
+            verified != null) &&
+        (!inline.explaining || inline.lookup != null);
+    final cleaned = await normalizeUiAnswer(
+      assembled,
+      candidate: candidate,
+      stableBlocks: inline.compiledBlocks,
+      mode: mode,
+      userIntent: question,
+      supplementMode: supplement ? mode : null,
+      verifiedLookup: verified ?? _previous,
+      compact: budget < 8000,
+      active: active,
+      repair: privateInput
+          ? null
+          : (prompt) async {
+              if (!active() || estimateTokens(prompt) + 512 > budget) return '';
+              run.stage('正在核对图解');
+              run.activity('请求图解校验与修复');
+              publish(run.view);
+              return repair(prompt);
+            },
+    );
+    if (!active()) throw const AiEndpointException('已停止');
+    if (inline.explaining && cleaned.isEmpty) {
+      throw const AiEndpointException('模型没有返回有效讲解，请重试');
+    }
+    run.present(cleaned);
+    return cleaned;
+  }
+
+  void close() {
+    _ticker?.cancel();
+    _clock?.cancel();
+  }
+}

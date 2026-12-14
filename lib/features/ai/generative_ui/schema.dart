@@ -140,6 +140,7 @@ const gugaSchemas = <String, GugaSchema>{
   'button': GugaSchema({'label': 'str', 'action': 'action'}),
   // 讲解组件：数组格子、步骤播放器、公式、代码、台阶图。
   'cells': GugaSchema({
+    'parents': '?[int]',
     'items': '[expr]',
     'states': '?[expr]',
     'captions': '?[expr]',
@@ -152,6 +153,7 @@ const gugaSchemas = <String, GugaSchema>{
   'lookup': GugaSchema({
     'items': '[int]',
     'method': 'linear|binary',
+    'indexFrom': '?0..1',
     'bind': 'numberId',
     'target': '{ref:numberId}',
   }, binding: GugaStateKind.number),
@@ -226,6 +228,20 @@ const Set<String> gugaUiTeachingBasicTypes = {
   'math',
   'code',
 };
+
+/// Composable diagrams do not expose commands, private data or specialised
+/// controls that already have a separate compact representation.
+bool composableNode(String type) =>
+    gugaSchemas.containsKey(type) &&
+    !const {
+      'button',
+      'timeline',
+      'week_grid',
+      'card',
+      'lookup',
+      'diagram',
+    }.contains(type);
+
 final gugaUiKnownTypes = Set<String>.unmodifiable(gugaSchemas.keys);
 final gugaUiContainerTypes = Set<String>.unmodifiable(
   gugaSchemas.keys.where((k) => gugaSchemas[k]!.container),

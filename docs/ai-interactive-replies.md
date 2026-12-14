@@ -6,7 +6,11 @@
 
 在完整版进入「咕嘎 AI」，新建对话并点「体验互动图解」。无需配置接口即可试用动态规划、二分查找和二次函数。此入口使用应用里的原生渲染器。操作演示不会创建消息、写入课表或请求模型。
 
-连接模型后，在一个新对话中按顺序发送以下两句话。
+连接模型后，试着指定一组数组和目标值，让模型逐步演示查找。移动图解控件后追问「这一步为什么这样分」。当前版本由模型选择讲法和例子，图解的出现取决于模型输出与本机校验。可展开过程面板核对实际执行的计算和查询，详见[运行时说明](ai-agent-runtime.md)。
+
+## 旧版固定示例验收记录
+
+以下记录保留当时的测试条件。当前版本已把固定示例移到手动体验入口，普通提问不保证出现特定图解或固定答案。
 
 | 操作 | 可观察的结果 |
 |---|---|
@@ -19,7 +23,7 @@
 
 在模拟器上向旧版应用提出同一个入门问题，得到正文和公式，没有可操作的图解。公式属于正文排版。旧版需要模型输出可识别且通过校验的组件，单凭 iPhone 截图无法判断当时接口是否返回过可用组件。
 
-现在[入门题匹配](../lib/features/ai/generative_ui/lesson.dart)只接管条件明确、没有自定义数据的少量入门讲解。配套的文字提示包含对应例子和讲解目标，模型无需重复生成组件。追问只看同一会话中未清空的最近一轮。带附件、具体约束或拒绝图解的请求不会套用默认示例。其他题目沿用原有生成、校验和有限修复流程。
+当时的入门题匹配只接管条件明确、没有自定义数据的少量入门讲解。配套的文字提示包含对应例子和讲解目标，模型无需重复生成组件。追问只看同一会话中未清空的最近一轮。带附件、具体约束或拒绝图解的请求不会套用默认示例。其他题目沿用原有生成、校验和有限修复流程。
 
 在网页版临时对话中试了同一组问题。首问从直觉、例子过渡到递推，追问时换成枚举和小练习。应用沿用了这种讲解顺序。网页与接口使用的模型和思考档不同，未对两者做速度排名。
 
@@ -58,7 +62,8 @@ flutter test --no-pub --dart-define=GUGA_EDITION=full
 flutter test --no-pub
 flutter test --no-pub test/ai_generative_ui_test.dart test/ai_teaching_components_test.dart test/ai_visual_answer_test.dart
 flutter test --no-pub --dart-define=GUGA_EDITION=full test/ai_lesson_test.dart test/ai_assistant_test.dart
+flutter test --no-pub --dart-define=GUGA_EDITION=full test/ai_agent_runtime_test.dart test/ai_agent_run_test.dart test/ai_web_search_test.dart test/ai_inline_reply_test.dart test/ai_plan_preview_test.dart
 flutter test --no-pub --dart-define=GUGA_EDITION=full test/ai_memory_test.dart test/ai_memory_review_test.dart test/ai_memory_portability_test.dart test/ai_security_and_memory_v2_test.dart
 ```
 
-本轮完整版 297 项、商店版 289 项通过。三个专项分别通过 107、27、42 项。应用、测试及全部本地包静态分析无诊断。直接对整个工作区执行 `flutter analyze --no-pub` 仍报告 29 项，其中 3 项在 `build/`，26 项在 `output/`，均来自已忽略的构建和历史测试文件。
+当前全量结果见[工作区复核](README.md#验证范围)。本文上面的计时、模拟器和接口数据属于早先的构建，不代表当前运行时的实网延迟。

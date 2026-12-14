@@ -91,6 +91,8 @@ Future<({Duration firstText, bool streamed})> testAiConnection(
 
 class Completion {
   String text = '', reasoning = '';
+  String summary = '';
+  String get publicReasoning => summary.isEmpty ? reasoning : summary;
   int? usage;
   final calls = <int, Data>{};
   bool finished = false, streamed = false;
@@ -127,6 +129,17 @@ class Completion {
     };
     final thought = m['reasoning_content'] ?? m['reasoning'];
     if (thought is String) reasoning += thought;
+    final reported =
+        m['reasoning_summary'] ?? (thought is Map ? thought['summary'] : null);
+    if (reported is String) summary += reported;
+    if (reported is List) {
+      summary += reported
+          .whereType<Map>()
+          .where((p) => p['type'] == 'summary_text')
+          .map((p) => p['text'])
+          .whereType<String>()
+          .join('\n');
+    }
     final tools = m['tool_calls'];
     if (tools == null) return;
     if (tools is! List) throw const FormatException('无效的工具请求');

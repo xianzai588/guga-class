@@ -114,6 +114,17 @@ class ChatSession {
   int reviewedMessages = 0;
 
   List<Data> messages = [];
+
+  /// 编辑后沿用问题之前的有效上下文。已清空或压缩的原文不能重新发给模型。
+  ChatSession forkBefore(int index) {
+    return ChatSession(term)
+      ..messages = messages.take(index).map(Data.from).toList()
+      ..summary = index < boundary ? '' : summary
+      ..boundary = min(index, boundary)
+      ..provider = index < boundary ? null : provider
+      ..reviewedMessages = index;
+  }
+
   static bool inConversation(Data m) => m['failed'] != true && m['webQuery'] != true && m['webSources'] == null;
 
   List<Data> get context => [

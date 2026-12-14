@@ -329,7 +329,7 @@ extension _Panels on _AssistantState {
     notice(next ? '已进入临时对话：不读记忆、不写记忆、不保存记录' : '已退出临时对话');
   }
 
-  GugaCardActions _cardActions() => GugaCardActions(
+  GugaCardActions _cardActions(Data message, int index) => GugaCardActions(
     onPlanFreeSlot: (slot) {
       input.text = '请把 ${slot.date} ${slot.start}–${slot.end} 这段空闲时间加入我的复习计划。';
       beginTyping();
@@ -363,39 +363,73 @@ extension _Panels on _AssistantState {
         Navigator.maybePop(context);
       }
     },
+    planButton: '预览与调整',
     onSaveStudyPlan: (spec) async {
-      final summary = [
-        spec.title,
-        for (final item in spec.items)
-          '- ${[if (item.date != null) item.date!, if (item.start != null && item.end != null) '${item.start}–${item.end}', item.subject, if (item.task.isNotEmpty && item.task != item.subject) item.task].join(' ')}',
-      ].join('\n');
-      await Clipboard.setData(ClipboardData(text: summary));
-      if (aiBuiltinEnabled) {
-        final today = DateTime.now().toIso8601String().substring(0, 10);
-        final dates = [
-          for (final item in spec.items)
-            if (item.date != null && item.date!.isNotEmpty) item.date!,
-        ]..sort();
-        final plan = StudyPlan.create(
-          workspaceId: termId,
-          title: spec.title,
-          startDate: dates.isNotEmpty ? dates.first : today,
-          endDate: dates.isNotEmpty ? dates.last : today,
-          tasks: [
-            for (final item in spec.items)
-              StudyTask.create(
-                subject: item.subject,
-                title: item.task,
-                date: item.date,
-                start: item.start,
-                end: item.end,
-                plannedMinutes: item.minutes,
-              ),
-          ],
-        );
-        await studyPlans!.savePlan(plan);
+      if (!aiBuiltinEnabled ||
+          term.id != termId ||
+          busy ||
+          message['failed'] == true) {
+        return false;
       }
-      notice('已保存到复习计划并复制到剪贴板');
+      final epoch = _memoryEpoch;
+      final revision = store.revision;
+      final elapsed = Stopwatch()..start();
+      final origin = jsonEncode([
+        message['runId'] ?? session.id,
+        index,
+        spec.cardKey,
+      ]);
+      final selected = message['planSources'];
+      final refs = [
+        if (message['webSources'] case final List raw)
+          for (final source
+              in raw.map(SearchSource.read).whereType<SearchSource>())
+            if (selected is! List || selected.contains(source.uri.toString()))
+              source.uri.toString(),
+      ];
+      final plan = await showModalBottomSheet<StudyPlan>(
+        context: context,
+        useSafeArea: true,
+        isScrollControlled: true,
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.86,
+          maxWidth: 600,
+        ),
+        builder: (_) => StudyPlanPreview(
+          plan: draftStudyPlan(spec, termId, origin: origin, sourceUrls: refs),
+          workspace: store,
+          revision: revision,
+          allowSave: !incognito,
+        ),
+      );
+      if (plan == null || !mounted || incognito || studyPlans == null) {
+        return false;
+      }
+      bool current() =>
+          mounted &&
+          widget.active &&
+          !busy &&
+          elapsed.elapsed < const Duration(minutes: 5) &&
+          identical(session.messages.elementAtOrNull(index), message) &&
+          !incognito &&
+          _memoryEpoch == epoch &&
+          term.id == termId &&
+          store.revision == revision &&
+          detectStudyPlanConflicts(plan, term).isEmpty;
+      try {
+        await studyPlans!.savePlan(plan, canCommit: current);
+      } on PlanAlreadySaved {
+        if (mounted) notice('这份计划已保存在侧栏');
+        return false;
+      } on StateError {
+        if (mounted) notice('课表或会话已变化，请重新预览计划');
+        return false;
+      } catch (_) {
+        if (mounted) notice('保存计划失败，请稍后重试');
+        return false;
+      }
+      if (mounted && epoch == _memoryEpoch) notice('已保存到复习计划，可在侧栏查看');
+      return true;
     },
     onReplanStudyPlan: (spec) {
       input.text = '请重新安排「${spec.title}」，避开现有课程冲突并调整时间段。';
@@ -403,35 +437,44 @@ extension _Panels on _AssistantState {
     },
   );
 
-  GugaActionCallbacks _uiActionCallbacks() => GugaActionCallbacks(
+  GugaActionCallbacks _uiActionCallbacks({
+    bool researched = false,
+  }) => GugaActionCallbacks(
     onStatus: notice,
-    onSendPrompt: (promptText) async {
-      if (busy ||
-          _preparing ||
-          external ||
-          input.text.isNotEmpty ||
-          files.isNotEmpty) {
-        return false;
-      }
-      input.text = promptText;
-      return request(fromCard: true);
-    },
-    onOpenSchedule: (date) async {
-      final parsed = date == null ? null : DateTime.tryParse(date);
-      if (widget.onOpenSchedule == null || (date != null && parsed == null)) {
-        return false;
-      }
-      widget.onOpenSchedule!(parsed);
-      return true;
-    },
-    onOpenExam: (examId) async {
-      final target = term.exams
-          .where((e) => examId == null || e.id == examId)
-          .firstOrNull;
-      if (target == null || widget.onOpenExam == null) return false;
-      widget.onOpenExam!(target);
-      return true;
-    },
+    onSendPrompt: researched
+        ? null
+        : (promptText) async {
+            if (busy ||
+                _preparing ||
+                external ||
+                input.text.isNotEmpty ||
+                files.isNotEmpty) {
+              return false;
+            }
+            input.text = promptText;
+            return request(fromCard: true);
+          },
+    onOpenSchedule: researched
+        ? null
+        : (date) async {
+            final parsed = date == null ? null : DateTime.tryParse(date);
+            if (widget.onOpenSchedule == null ||
+                (date != null && parsed == null)) {
+              return false;
+            }
+            widget.onOpenSchedule!(parsed);
+            return true;
+          },
+    onOpenExam: researched
+        ? null
+        : (examId) async {
+            final target = term.exams
+                .where((e) => examId == null || e.id == examId)
+                .firstOrNull;
+            if (target == null || widget.onOpenExam == null) return false;
+            widget.onOpenExam!(target);
+            return true;
+          },
     onPreviewPlan: (draft) async {
       await showCupertinoDialog<void>(
         context: context,
@@ -447,40 +490,58 @@ extension _Panels on _AssistantState {
         ),
       );
     },
-    onSavePlan: (draft) async {
-      if (studyPlans == null || incognito || term.id != termId) return false;
-      final epoch = _memoryEpoch;
-      final ok = await confirm('保存复习计划', '${draft.title}\n${draft.preview}');
-      if (!ok || !mounted || epoch != _memoryEpoch || term.id != termId) {
-        return false;
-      }
-      final today = DateTime.now();
-      final startDate = today.toIso8601String().substring(0, 10);
-      final endDate = DateTime(
-        today.year,
-        today.month,
-        today.day + draft.days - 1,
-      ).toIso8601String().substring(0, 10);
-      final tasks = [
-        for (final task in draft.tasks)
-          StudyTask.create(
-            subject: task.subject,
-            title: task.title,
-            plannedMinutes: task.minutes,
-          ),
-      ];
-      await studyPlans!.savePlan(
-        StudyPlan.create(
-          workspaceId: termId,
-          title: draft.title,
-          startDate: startDate,
-          endDate: endDate,
-          tasks: tasks,
-        ),
-      );
-      if (mounted) notice('已保存到复习计划，可在侧栏「复习计划」查看');
-      return true;
-    },
+    onSavePlan: researched
+        ? null
+        : (draft) async {
+            if (busy || studyPlans == null || incognito || term.id != termId) {
+              return false;
+            }
+            final epoch = _memoryEpoch;
+            final revision = store.revision;
+            final elapsed = Stopwatch()..start();
+            final ok = await confirm(
+              '保存复习计划',
+              '${draft.title}\n${draft.preview}',
+            );
+            if (!ok || !mounted || epoch != _memoryEpoch || term.id != termId) {
+              return false;
+            }
+            final today = DateTime.now();
+            final startDate = today.toIso8601String().substring(0, 10);
+            final endDate = DateTime(
+              today.year,
+              today.month,
+              today.day + draft.days - 1,
+            ).toIso8601String().substring(0, 10);
+            final tasks = [
+              for (final task in draft.tasks)
+                StudyTask.create(
+                  subject: task.subject,
+                  title: task.title,
+                  plannedMinutes: task.minutes,
+                ),
+            ];
+            await studyPlans!.savePlan(
+              StudyPlan.create(
+                workspaceId: termId,
+                title: draft.title,
+                startDate: startDate,
+                endDate: endDate,
+                tasks: tasks,
+              ),
+              canCommit: () =>
+                  mounted &&
+                  widget.active &&
+                  !busy &&
+                  elapsed.elapsed < const Duration(minutes: 5) &&
+                  epoch == _memoryEpoch &&
+                  !incognito &&
+                  term.id == termId &&
+                  revision == store.revision,
+            );
+            if (mounted) notice('已保存到复习计划，可在侧栏「复习计划」查看');
+            return true;
+          },
   );
 
   void hidePet() {

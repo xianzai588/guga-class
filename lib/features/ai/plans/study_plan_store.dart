@@ -6,6 +6,10 @@ import 'package:path_provider/path_provider.dart';
 
 import 'study_plan_model.dart';
 
+class PlanAlreadySaved implements Exception {
+  const PlanAlreadySaved();
+}
+
 /// 独立复习计划与任务业务存储（ApplicationSupportDirectory/ai_plans/plans.json）。
 /// 不使用长期记忆替代业务数据，也不混入课表分享文件；任务完成状态一律由本地数据决定。
 class StudyPlanStore extends ChangeNotifier {
@@ -22,12 +26,10 @@ class StudyPlanStore extends ChangeNotifier {
   List<StudyPlan> plansFor(
     String workspaceId, {
     bool includeArchived = false,
-  }) =>
-      [
-        for (final p in _plans)
-          if (p.workspaceId == workspaceId && (includeArchived || !p.archived))
-            p,
-      ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+  }) => [
+    for (final p in _plans)
+      if (p.workspaceId == workspaceId && (includeArchived || !p.archived)) p,
+  ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
 
   StudyPlan? byId(String id) {
     for (final p in _plans) {
@@ -49,16 +51,23 @@ class StudyPlanStore extends ChangeNotifier {
     return task;
   }
 
-  Future<void> _persist() async {
+  Future<void> _persist({
+    bool Function()? canCommit,
+    List<StudyPlan>? next,
+  }) async {
     if (ephemeral) return;
     final f = await file();
     await f.parent.create(recursive: true);
     final payload = jsonEncode({
       'v': 1,
-      'plans': [for (final p in _plans) p.toJson()],
+      'plans': [for (final p in next ?? _plans) p.toJson()],
     });
     final pending = File('${f.path}.tmp');
     await pending.writeAsString(payload, flush: true);
+    if (canCommit != null && !canCommit()) {
+      await pending.delete();
+      throw StateError('确认已过期');
+    }
     await pending.rename(f.path);
   }
 
@@ -82,17 +91,32 @@ class StudyPlanStore extends ChangeNotifier {
     } catch (_) {}
   });
 
-  Future<StudyPlan> savePlan(StudyPlan plan) => _serialize(() async {
-    final idx = _plans.indexWhere((p) => p.id == plan.id);
-    if (idx >= 0) {
-      _plans[idx] = plan;
-    } else {
-      _plans.add(plan);
-    }
-    await _persist();
-    notifyListeners();
-    return plan;
-  });
+  Future<StudyPlan> savePlan(StudyPlan plan, {bool Function()? canCommit}) =>
+      _serialize(() async {
+        if (canCommit != null && !canCommit()) throw StateError('计划预览已失效');
+        if (plan.origin != null &&
+            _plans.any(
+              (p) =>
+                  p.workspaceId == plan.workspaceId &&
+                  p.origin == plan.origin &&
+                  (p.id != plan.id || canCommit != null),
+            )) {
+          throw const PlanAlreadySaved();
+        }
+        final idx = _plans.indexWhere((p) => p.id == plan.id);
+        final next = [..._plans];
+        if (idx >= 0) {
+          next[idx] = plan;
+        } else {
+          next.add(plan);
+        }
+        await _persist(next: next, canCommit: canCommit);
+        _plans
+          ..clear()
+          ..addAll(next);
+        notifyListeners();
+        return plan;
+      });
 
   Future<StudyPlan?> toggleTask(
     String planId,

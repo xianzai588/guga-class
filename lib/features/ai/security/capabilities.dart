@@ -56,7 +56,7 @@ class AiCapabilityPolicy {
             allows(AiCapability.readSchedule) &&
             allows(AiCapability.readExams),
       'check_conflicts' =>
-        allows(AiCapability.readSchedule) || allows(AiCapability.readExams),
+        allows(AiCapability.readSchedule) && allows(AiCapability.readExams),
       _ => false,
     };
   }

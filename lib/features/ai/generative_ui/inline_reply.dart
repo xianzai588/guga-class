@@ -1,9 +1,11 @@
 import 'dart:convert';
 
 import 'inline_steps.dart';
+import 'lookup_anchor.dart';
 import 'parser.dart';
 import 'prompt.dart';
 import 'repair.dart';
+import 'text_diagram.dart';
 
 final _block = RegExp(
   r'^[ \t]{0,3}```([^\r\n`]*)\r?\n([\s\S]*?)(^[ \t]{0,3}```[ \t]*\r?$|(?![\s\S]))',
@@ -15,9 +17,22 @@ final _partialHeader = RegExp(
 );
 final _newParagraph = RegExp(r'\r?\n[ \t]*\r?\n');
 final _rawDocument = RegExp(
-  r'^(?:guga[-_]ui\s*)?\{\s*"kind"\s*:\s*"(?:start|steps|bars|lookup|quiz)"',
+  r'^(?:guga[-_]ui\s*)?\{\s*"kind"\s*:\s*"(?:start|steps|bars|lookup|quiz|tree|compose)"',
   caseSensitive: false,
 );
+
+bool _pendingDocument(String text) {
+  final prefix = text
+      .toLowerCase()
+      .replaceAll('_', '-')
+      .replaceAll(RegExp(r'\s+'), '');
+  if ('guga-ui'.startsWith(prefix)) return true;
+  final body = prefix.replaceFirst(RegExp(r'^guga-ui'), '');
+  return {
+    'start',
+    ...inlineFigureKinds,
+  }.any((kind) => '{"kind":"$kind"'.startsWith(body));
+}
 
 /// 一轮回答共用一个实例。只有输出到相应位置的图解才会出现，正文和图解
 /// 位置来自同一条流。缓存已经验证的块，后续每个字都不必重新解析所有帧。
@@ -26,11 +41,44 @@ class InlineUiReply {
     required this.basic,
     required this.allowFigures,
     required this.explaining,
+    this.question = '',
+    this.lookup,
   });
 
+  LookupAnchor? lookup;
+  final String question;
   final bool basic, allowFigures, explaining;
   final _validated = <String, String?>{};
   final compiledBlocks = <String>{};
+  final _drawings = <String, String?>{};
+
+  String? _drawing(String body) => _drawings.putIfAbsent(body, () {
+    final diagram = readTextDiagram(body);
+    return diagram == null ? null : _validate(jsonEncode(diagram));
+  });
+
+  /// Re-render eligible old messages without changing their saved contents or
+  /// renumbering any existing interactive cards.
+  String replayDrawings(String answer) {
+    if (!allowFigures ||
+        !explaining ||
+        !answer.contains('```') ||
+        answer.contains('```guga')) {
+      return answer;
+    }
+    return answer.replaceAllMapped(_block, (m) {
+      if (m[3]!.isEmpty || !_textFence(m[1]!)) return m[0]!;
+      return _drawing(m[2]!) ?? m[0]!;
+    });
+  }
+
+  static bool _textFence(String label) => const {
+    '',
+    'text',
+    'plaintext',
+    'ascii',
+  }.contains(label.trim().toLowerCase());
+
   bool composing = false;
   bool hasFigure = false;
 
@@ -53,7 +101,15 @@ class InlineUiReply {
       doc = deterministicUiPreRepair(doc);
       final parsed = parseGugaUiJsonl(doc);
       validateUiRuntime(parsed);
-      if (basic && parsed.nodes.values.any((n) => !gugaUiBasicTypes.contains(n.type))) return null;
+      if (!matchesFigureInput(question, parsed) ||
+          (lookup != null && !lookup!.matches(parsed))) {
+        return null;
+      }
+      if (compiled && parsed.nodes.values.any((n) => n.isDegraded)) return null;
+      if (basic &&
+          parsed.nodes.values.any((n) => !gugaUiBasicTypes.contains(n.type))) {
+        return null;
+      }
       if (explaining &&
           parsed.nodes.values.any(
             (n) =>
@@ -77,7 +133,7 @@ class InlineUiReply {
     final text = streaming ? input : input.trimRight();
     if (text.isEmpty) return '';
     final out = StringBuffer();
-    final leading=<String>[];
+    final leading = <String>[];
     void figure(String raw, bool closed) {
       if (!allowFigures) return;
       if (streaming && !closed) {
@@ -88,16 +144,22 @@ class InlineUiReply {
       final valid = _validated.putIfAbsent(content, () => _validate(content));
       if (valid == null) {
         if (streaming) return;
+        if (lookup != null) {
+          // 矛盾的查找图不进入历史。最终校验只会按已确认的数据本地重建。
+          return;
+        }
         // 紧凑帧中的非法数据不能变成动作，普通 JSONL 仍走原有修复流程。
         if (explaining ||
-            RegExp(r'"kind"\s*:\s*"(?:steps|bars|lookup|quiz)"').hasMatch(content)) {
+            RegExp(
+              r'"kind"\s*:\s*"(?:steps|bars|lookup|quiz|tree|compose)"',
+            ).hasMatch(content)) {
           out.write(uiFallback);
         } else {
           out.write(GugaUiPromptBuilder.wrap(content));
         }
         return;
       }
-      if (explaining && out.toString().trim().isEmpty) {
+      if (out.toString().trim().isEmpty) {
         leading.add(valid);
       } else {
         out.write(valid);
@@ -105,8 +167,12 @@ class InlineUiReply {
       }
     }
 
-    if (_rawDocument.hasMatch(text.trimLeft())) {
-      figure(text.trimLeft(), false);
+    final lead = text.trimLeft();
+    if (_rawDocument.hasMatch(lead)) {
+      figure(lead.substring(lead.indexOf('{')), false);
+    } else if (streaming && lead.length <= 80 && _pendingDocument(lead)) {
+      composing = true;
+      return '';
     } else {
       var cursor = 0;
       for (final m in _block.allMatches(text)) {
@@ -114,7 +180,21 @@ class InlineUiReply {
         final lang = m[1]!.trim().toLowerCase().replaceAll('_', '-');
         if (lang == 'guga-ui') {
           figure(m[2]!, m[3]!.isNotEmpty);
-        } else if (lang != 'guga-card' || !explaining) {
+        } else if (allowFigures && explaining && _textFence(lang)) {
+          if (streaming && m[3]!.isEmpty) {
+            composing = true;
+          } else {
+            final drawing = m[3]!.isNotEmpty ? _drawing(m[2]!) : null;
+            if (drawing == null) {
+              out.write(m[0]);
+            } else if (out.toString().trim().isEmpty) {
+              leading.add(drawing);
+            } else {
+              hasFigure = true;
+              out.write(drawing);
+            }
+          }
+        } else if (lang != 'guga-card' || (allowFigures && !explaining)) {
           out.write(m[0]);
         }
         cursor = m.end;
@@ -125,10 +205,18 @@ class InlineUiReply {
         final header = _partialHeader.allMatches(tail).lastOrNull;
         if (header != null && header.end == tail.length) {
           final pending = header[1]!
+              .trimRight()
               .toLowerCase()
               .replaceAll('_', '-')
               .replaceFirst(RegExp(r'^```[ \t]*'), '```');
-          if ('```guga-ui'.startsWith(pending) ||
+          if ((explaining &&
+                  allowFigures &&
+                  const [
+                    '```text',
+                    '```plaintext',
+                    '```ascii',
+                  ].any((lang) => lang.startsWith(pending))) ||
+              '```guga-ui'.startsWith(pending) ||
               '```guga-card'.startsWith(pending)) {
             tail = tail.substring(0, header.start);
           }

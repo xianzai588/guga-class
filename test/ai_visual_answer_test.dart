@@ -6,6 +6,7 @@ import 'package:guga_schedule/features/ai/answer_format.dart';
 import 'package:guga_schedule/features/ai/generative_ui/expression.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/generative_ui/protocol.dart';
+import 'package:guga_schedule/features/ai/generative_ui/examples.dart';
 import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/repair.dart';
@@ -170,7 +171,7 @@ $gugaUiDecisionMarker''';
       expect(GugaUiPromptBuilder.interactive(query), isFalse, reason: query);
     }
   });
-  test('缺图只补一次，保留正文，拒绝无关模板、敏感内容、失败与取消', () async {
+  test('算法缺少锚点时不另造算例，概念补图只尝试一次且不能加入原文没有的标签', () async {
     const query = '讲讲爬楼梯的动态规划';
     var calls = 0;
     Future<String> run(
@@ -190,7 +191,9 @@ $gugaUiDecisionMarker''';
       },
     );
     final demo = steps.replaceFirst('"slider"', '"stepper"');
-    final result = await run('私有正文', demo);
+    expect(await run('私有正文', demo), '私有正文');
+    expect(calls, 0);
+    final result = await run('私有正文\n\n${GugaUiPromptBuilder.wrap(demo)}', demo);
     expect(result, startsWith('私有正文'));
     expect(uiBody(result), demo.trim());
     expect(await run(result, steps), result);
@@ -199,14 +202,22 @@ $gugaUiDecisionMarker''';
       expect(await run('私有正文', steps, task: task), '私有正文');
     }
     expect(await run('私有正文', steps, active: false), '私有正文');
-    expect(calls, 1);
+    expect(calls, 0);
+    const topic = '画图说明热电效应';
+    const prose = '私有正文含热端和冷端。';
     for (final bad in [
       'broken',
-      steps, // 只有滑块的结果不能补作过程演示。
-      GugaUiPromptBuilder.minimal,
+      steps,
+      gugaUiMinimal,
       steps.replaceFirst('"green"', '"unknown"'),
+      '''
+{"kind":"start","version":1,"root":"r","state":{},"computed":{}}
+{"kind":"node","id":"r","type":"card","props":{},"children":["h","n"]}
+{"kind":"node","id":"h","type":"text","props":{"value":"热电效应","style":"heading"}}
+{"kind":"node","id":"n","type":"cells","props":{"items":["热端","第三种材料"]}}
+{"kind":"end"}''',
     ]) {
-      expect(await run('私有正文', bad), '私有正文');
+      expect(await run(prose, bad, task:topic), prose);
     }
     expect(calls, 5);
   });
@@ -267,6 +278,18 @@ $gugaUiDecisionMarker''';
       expect(t.takeException(), isNull);
       expect(find.byType(Math), findsOneWidget);
       expect(find.byType(CodeCard), findsOneWidget);
+      final card = t.widget<Container>(
+        find.descendant(
+          of: find.byType(CodeCard),
+          matching: find.byType(Container),
+        ).first,
+      );
+      final frame = card.decoration! as BoxDecoration;
+      for (final color in [frame.color!, frame.border!.top.color]) {
+        expect(color.r, color.g);
+        expect(color.g, color.b);
+      }
+      expect(frame.color!.computeLuminance() < .5, dark);
       if (!dark) {
         await t.tap(find.byTooltip('下一步'));
         await t.pumpAndSettle();

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'expression.dart';
 import 'protocol.dart';
 import 'lookup.dart';
+import 'tree_layout.dart';
 
 import 'schema.dart';
 export 'schema.dart';
@@ -446,6 +447,12 @@ class GugaUiStreamParser {
             );
           }
         }
+        if(props.containsKey('parents')){
+          if(['range','marks','indexFrom','arcs'].any(props.containsKey)){
+            throw GugaUiProtocolException('树形节点 $id 不能同时使用数组标记');
+          }
+          TreeLayout.fromCells(props);
+        }
         final cellArcs = props['arcs'];
         if (props.containsKey('arcs')) {
           if (cellArcs is! List || cellArcs.length > 8) {
@@ -513,6 +520,7 @@ class GugaUiStreamParser {
         }
       case 'lookup':
         final values = lookupValues(props['items'], props['method']);
+        lookupIndexFrom(props);
         checkBind(GugaStateKind.number);
         final step = header.state[props['bind']]!;
         final target = props['target'];

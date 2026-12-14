@@ -106,10 +106,7 @@ class StudyTask {
 }
 
 class StudyPlanRevision {
-  const StudyPlanRevision({
-    required this.timestamp,
-    required this.summary,
-  });
+  const StudyPlanRevision({required this.timestamp, required this.summary});
 
   factory StudyPlanRevision.fromJson(Map<String, dynamic> data) =>
       StudyPlanRevision(
@@ -120,10 +117,7 @@ class StudyPlanRevision {
   final int timestamp;
   final String summary;
 
-  Map<String, dynamic> toJson() => {
-    'timestamp': timestamp,
-    'summary': summary,
-  };
+  Map<String, dynamic> toJson() => {'timestamp': timestamp, 'summary': summary};
 }
 
 class StudyPlan {
@@ -134,6 +128,8 @@ class StudyPlan {
     required this.startDate,
     required this.endDate,
     required this.tasks,
+    this.origin,
+    this.sourceUrls = const [],
     this.archived = false,
     this.revisions = const [],
     required this.createdAt,
@@ -146,24 +142,37 @@ class StudyPlan {
     required String startDate,
     required String endDate,
     required List<StudyTask> tasks,
+    String? origin,
+    List<String> sourceUrls = const [],
     DateTime? now,
   }) {
     final ts = (now ?? DateTime.now()).millisecondsSinceEpoch;
     return StudyPlan(
       id: const Uuid().v4(),
+      origin: origin,
+      sourceUrls: List.unmodifiable(sourceUrls),
       workspaceId: workspaceId,
       title: title.trim().isEmpty ? '复习计划' : title.trim(),
       startDate: startDate,
       endDate: endDate,
       tasks: List<StudyTask>.unmodifiable(tasks),
       archived: false,
-      revisions: [StudyPlanRevision(timestamp: ts, summary: '创建计划（${tasks.length} 项任务）')],
+      revisions: [
+        StudyPlanRevision(timestamp: ts, summary: '创建计划（${tasks.length} 项任务）'),
+      ],
       createdAt: ts,
       updatedAt: ts,
     );
   }
 
   factory StudyPlan.fromJson(Map<String, dynamic> data) => StudyPlan(
+    origin: data['origin'] as String?,
+    sourceUrls: data['sourceUrls'] is List
+        ? (data['sourceUrls'] as List)
+              .whereType<String>()
+              .take(16)
+              .toList(growable: false)
+        : const [],
     id: '${data['id'] ?? ''}',
     workspaceId: '${data['workspaceId'] ?? ''}',
     title: '${data['title'] ?? '复习计划'}',
@@ -184,6 +193,8 @@ class StudyPlan {
 
   final String id;
   final String workspaceId;
+  final String? origin;
+  final List<String> sourceUrls;
   final String title;
   final String startDate;
   final String endDate;
@@ -222,6 +233,8 @@ class StudyPlan {
     }
     return StudyPlan(
       id: id,
+      origin: origin,
+      sourceUrls: sourceUrls,
       workspaceId: workspaceId,
       title: (title ?? this.title).trim(),
       startDate: startDate ?? this.startDate,
@@ -237,6 +250,8 @@ class StudyPlan {
   Map<String, dynamic> toJson() => {
     'id': id,
     'workspaceId': workspaceId,
+    if (origin != null) 'origin': origin,
+    if (sourceUrls.isNotEmpty) 'sourceUrls': sourceUrls,
     'title': title,
     'startDate': startDate,
     'endDate': endDate,

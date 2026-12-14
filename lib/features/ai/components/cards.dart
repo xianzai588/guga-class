@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -14,13 +15,15 @@ class GugaCardActions {
     this.onOpenExam,
     this.onOpenSchedule,
     this.onSaveStudyPlan,
+    this.planButton = '保存计划',
     this.onReplanStudyPlan,
   });
 
   final void Function(FreeSlotEntry slot)? onPlanFreeSlot;
   final void Function(LocalExam exam)? onOpenExam;
   final void Function(String date)? onOpenSchedule;
-  final void Function(StudyPlanCardSpec spec)? onSaveStudyPlan;
+  final FutureOr<bool> Function(StudyPlanCardSpec spec)? onSaveStudyPlan;
+  final String planButton;
   final void Function(StudyPlanCardSpec spec)? onReplanStudyPlan;
 }
 
@@ -93,7 +96,11 @@ class _CardShell extends StatelessWidget {
 }
 
 class FreeTimeCard extends StatelessWidget {
-  const FreeTimeCard(this.spec, {super.key, this.actions = const GugaCardActions()});
+  const FreeTimeCard(
+    this.spec, {
+    super.key,
+    this.actions = const GugaCardActions(),
+  });
 
   final FreeTimeCardSpec spec;
   final GugaCardActions actions;
@@ -121,7 +128,8 @@ class FreeTimeCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 for (final (i, slot) in spec.slots.indexed) ...[
-                  if (i > 0) Divider(height: .5, thickness: .5, color: ios.separator),
+                  if (i > 0)
+                    Divider(height: .5, thickness: .5, color: ios.separator),
                   InkWell(
                     borderRadius: BorderRadius.circular(10),
                     onTap: actions.onPlanFreeSlot == null
@@ -218,7 +226,8 @@ class ExamCountdownCard extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 for (final (i, entry) in spec.exams.indexed) ...[
-                  if (i > 0) Divider(height: .5, thickness: .5, color: ios.separator),
+                  if (i > 0)
+                    Divider(height: .5, thickness: .5, color: ios.separator),
                   InkWell(
                     borderRadius: BorderRadius.circular(10),
                     onTap: actions.onOpenExam == null
@@ -257,7 +266,8 @@ class ExamCountdownCard extends StatelessWidget {
                           const SizedBox(width: 8),
                           Builder(
                             builder: (_) {
-                              final urgent = entry.ongoing || entry.daysLeft <= 1;
+                              final urgent =
+                                  entry.ongoing || entry.daysLeft <= 1;
                               final soon = !urgent && entry.daysLeft <= 7;
                               final color = urgent
                                   ? red
@@ -309,7 +319,11 @@ class ExamCountdownCard extends StatelessWidget {
 }
 
 class ScheduleCard extends StatelessWidget {
-  const ScheduleCard(this.spec, {super.key, this.actions = const GugaCardActions()});
+  const ScheduleCard(
+    this.spec, {
+    super.key,
+    this.actions = const GugaCardActions(),
+  });
 
   final ScheduleCardSpec spec;
   final GugaCardActions actions;
@@ -340,7 +354,8 @@ class ScheduleCard extends StatelessWidget {
             )
           else
             for (final (i, item) in spec.entries.indexed) ...[
-              if (i > 0) Divider(height: .5, thickness: .5, color: ios.separator),
+              if (i > 0)
+                Divider(height: .5, thickness: .5, color: ios.separator),
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 8),
                 child: Row(
@@ -359,7 +374,10 @@ class ScheduleCard extends StatelessWidget {
                           ),
                           Text(
                             item.end,
-                            style: TextStyle(fontSize: 11.5, color: ios.secondary),
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: ios.secondary,
+                            ),
                           ),
                         ],
                       ),
@@ -384,7 +402,8 @@ class ScheduleCard extends StatelessWidget {
                               fontWeight: FontWeight.w600,
                             ),
                           ),
-                          if (item.subtitle != null && item.subtitle!.isNotEmpty)
+                          if (item.subtitle != null &&
+                              item.subtitle!.isNotEmpty)
                             Text(
                               item.subtitle!,
                               style: TextStyle(
@@ -462,6 +481,17 @@ class StudyPlanCard extends StatefulWidget {
 
 class _StudyPlanCardState extends State<StudyPlanCard> {
   bool saved = false;
+  bool saving = false;
+
+  Future<void> save() async {
+    if (saving || saved) return;
+    setState(() => saving = true);
+    try {
+      saved = await widget.actions.onSaveStudyPlan!(widget.spec);
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -496,7 +526,8 @@ class _StudyPlanCardState extends State<StudyPlanCard> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               for (final (i, item) in widget.spec.items.indexed) ...[
-                if (i > 0) Divider(height: .5, thickness: .5, color: ios.separator),
+                if (i > 0)
+                  Divider(height: .5, thickness: .5, color: ios.separator),
                 Builder(
                   builder: (_) {
                     final checked = widget.state.isCheckedScoped(
@@ -624,11 +655,10 @@ class _StudyPlanCardState extends State<StudyPlanCard> {
                               foregroundColor: paper,
                               shape: const StadiumBorder(),
                             ),
-                            onPressed: () {
-                              widget.actions.onSaveStudyPlan!(widget.spec);
-                              setState(() => saved = true);
-                            },
-                            child: Text(saved ? '已保存' : '保存计划'),
+                            onPressed: saved || saving ? null : save,
+                            child: Text(
+                              saved ? '已保存' : widget.actions.planButton,
+                            ),
                           ),
                         ),
                       ),
@@ -700,7 +730,8 @@ class ChecklistCard extends StatelessWidget {
               ),
               const SizedBox(height: 6),
               for (final (i, item) in spec.items.indexed) ...[
-                if (i > 0) Divider(height: .5, thickness: .5, color: ios.separator),
+                if (i > 0)
+                  Divider(height: .5, thickness: .5, color: ios.separator),
                 Builder(
                   builder: (_) {
                     final checked = state.isCheckedScoped(
