@@ -1,10 +1,48 @@
 import 'schema.dart';
 import 'expression.dart';
 
+/// 按接口配置选择生成式 UI 能力模式，不按模型名称永久写死能力等级。
+enum GugaUiMode {
+  auto('自动'),
+  basic('基础'),
+  full('完整');
+
+  const GugaUiMode(this.label);
+  final String label;
+
+  static GugaUiMode parse(String? raw) => switch (raw) {
+    'basic' => GugaUiMode.basic,
+    'full' => GugaUiMode.full,
+    _ => GugaUiMode.auto,
+  };
+}
+
+const Set<String> gugaUiBasicTypes = {
+  'card',
+  'column',
+  'row',
+  'grid',
+  'divider',
+  'text',
+  'metric',
+  'progress',
+  'callout',
+  'table',
+  'slider',
+  'segmented',
+  'checkbox',
+  'bar_chart',
+  'button',
+};
+
 class GugaUiPromptBuilder {
   static const brief = '一般聊天只用自然语言。用户明确要求交互时可用正文 guga-ui 围栏，不可将它当作工具调用。';
   static bool interactive(String text) => RegExp(
     r'交互|拖动|滑块|模拟器|计算器|规划器|可调|图表|可视化|对比表|guga-ui',
+    caseSensitive: false,
+  ).hasMatch(text);
+  static bool isComplexTask(String text) => RegExp(
+    r'背包|动态规划|算法|反推|二次函数|分步|模拟演示|递归|排序',
     caseSensitive: false,
   ).hasMatch(text);
   static String example(String text) {
@@ -19,15 +57,40 @@ class GugaUiPromptBuilder {
     return minimal;
   }
 
-  static String build(String text, {bool compact = false}) => !interactive(text)
-      ? brief
-      : '$rules\n以下仅示范结构，按实际任务重新设计，不照搬业务。\n${wrap(compact ? minimal : example(text))}';
+  static String build(
+    String text, {
+    bool compact = false,
+    GugaUiMode mode = GugaUiMode.auto,
+  }) {
+    if (!interactive(text)) return brief;
+    final useBasic =
+        mode == GugaUiMode.basic || (mode == GugaUiMode.auto && compact);
+    if (useBasic) {
+      final complexityHint = isComplexTask(text)
+          ? '当前为基础交互模式：若涉及多步复杂算法，请优先用清晰文字、静态表格或单步指标演示，避免编写深层嵌套表达式。'
+          : '当前为基础交互模式：优先使用卡片、指标、表格、单步滑块或固定量程柱状图。';
+      return [
+        basicRules,
+        complexityHint,
+        '以下仅示范结构，严禁照搬示例中的变量名、标签或公式，请严格按用户要求设计。',
+        wrap(minimal),
+      ].join('\n');
+    }
+    final sample = (compact && mode != GugaUiMode.full)
+        ? minimal
+        : example(text);
+    return '$rules\n以下仅示范 JSONL 结构，严禁照搬示例中的变量名（如 gradeA/creditsA）、标题或公式，必须严格遵循用户指定的变量名、取值范围与计算公式。\n${wrap(sample)}';
+  }
+
   static String wrap(String doc) => '```guga-ui\n${doc.trim()}\n```';
-  static String get rules => [
+  static String get basicRules => _rulesFor(gugaUiBasicTypes);
+  static String get rules => _rulesFor(gugaSchemas.keys);
+  static String _rulesFor(Iterable<String> types) => [
     '只在正文输出一个 ```guga-ui 围栏，绝非函数。内为严格 JSONL，每条记录一行，无注释。先 start(version=1,root,state,computed)，再 node(id,type,props)，最后 {"kind":"end"}。id 英文字母开头，仅英文数字下划线，唯一，所有节点从 root 可达。仅 +children 容器在 props 外列子节点 ID，叶子严禁 children。card/column/row 的 props 必须是 {}，标题另用 text。',
     '状态示例 {"x":{"type":"number","initial":2,"min":1,"max":8,"step":1},"mode":{"type":"string","initial":"a","options":["a","b"]},"rest":{"type":"boolean","initial":true}}。bind 是状态名字符串。computed 为名称到 expr 的映射。expr 仅标量、{"ref":"x"} 或 {"op":"mul","args":[{"ref":"x"},2]}。操作 ${allowedGugaOps.join(",")}，if/clamp 三参，round/not 一参，sum/min/max 多参，其余二参。禁用 JS 和公式字符串。',
     'props 仅允许如下字段，? 表示选填。series=[{"label":"时间","value":{"ref":"x"},"color":"blue"}]，color 仅 ${gugaUiAllowedColors.join(",")}。',
-    for (final e in gugaSchemas.entries) e.value.describe(e.key),
+    for (final k in types)
+      if (gugaSchemas[k] case final schema?) schema.describe(k),
     '动作 action.type 仅 ${gugaUiAllowedActions.join(",")}。copy 需 fields，set_state 需 bind,value，send_prompt 需 template，open_schedule 可给 date，open_exam 可给 examId，计划需 plan={"title":"复习","days":7,"tasks":[{"subject":"高数","title":"练习","minutes":45}]}。',
     '选择可改变结果的控件，首屏突出关键指标，单位一致，避免小屏横向堆叠。时长变化用 scale=fixed 且 max 为覆盖所有可达值的正数，比较比例用 relative 不带 max。实际教务数据必须先查询。最多128节点、64变量、深度24。',
   ].join('\n');

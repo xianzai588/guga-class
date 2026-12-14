@@ -519,4 +519,169 @@ void main() {
       '这次没有可显示的回复。',
     );
   });
+
+  group('AI 3.0.3：自然对话多事实保守核验、原生工具回执与输出预算降级', () {
+    test('单句提取多条带条件偏好并共享原文证据，严格拒绝跨分句拼凑、否定反转与弱重合', () {
+      const sentence = '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用。';
+      expect(
+        evidenceQuote('算法题优先使用 C++', sentence),
+        '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用',
+      );
+      expect(
+        evidenceQuote('数据分析任务使用 Python', sentence),
+        '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用',
+      );
+
+      // 反例：跨分句错误拼凑、捏造技术栈、否定反转、弱关键词重合均必须拒绝
+      expect(evidenceQuote('算法题优先使用 Python', sentence), isNull);
+      expect(evidenceQuote('平时用 Java 写后端', sentence), isNull);
+      expect(evidenceQuote('数据分析不使用 Python', sentence), isNull);
+      expect(evidenceQuote('算法题使用 Python', '我从来不用 Python 刷算法题。'), isNull);
+      expect(evidenceQuote('考研目标是计算机', '今天复习了计算机。'), isNull);
+
+      // 跨逗号同一条件的自然表达
+      expect(evidenceQuote('晚自习习惯去图书馆', '平时晚自习，我一般去图书馆。'), '平时晚自习，我一般去图书馆');
+
+      // 陈述句后紧跟问句的自然对话：陈述句事实可提取，问句本身仍拒绝
+      const mixedTurn = '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用。快排平均时间复杂度是多少？';
+      expect(
+        evidenceQuote('刷算法题时基本使用 C++', mixedTurn),
+        '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用',
+      );
+      expect(
+        evidenceQuote('仅在做数据分析时使用 Python', mixedTurn),
+        '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用',
+      );
+      expect(evidenceQuote('快排平均时间复杂度', mixedTurn), isNull);
+    });
+
+    test('自然对话批量评测集：多事实提取、反例拒绝、偏好纠正与跨会话召回', () async {
+      final service = MemoryService(store: store);
+      const userLine = '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用。';
+      var toolSaved = 0;
+      final outJson = await executeMemoryTool(
+        service: service,
+        policy: policy(),
+        name: 'update_memory',
+        rawArgs: {
+          'operations': [
+            {
+              'op': 'add',
+              'type': 'user',
+              'category': 'preference',
+              'path': 'user/preferences/programming',
+              'scope': 'global',
+              'text': '算法题优先使用 C++',
+            },
+            {
+              'op': 'add',
+              'type': 'user',
+              'category': 'preference',
+              'path': 'user/preferences/data-analysis',
+              'scope': 'global',
+              'text': '数据分析任务使用 Python',
+            },
+          ],
+        },
+        isExplicitUserRequest: false,
+        userText: userLine,
+        sessionId: session.id,
+        onMemorySaved: (n) => toolSaved += n,
+      );
+      expect(jsonDecode(outJson)['ok'], isTrue);
+      expect(toolSaved, 2);
+      expect(
+        emptyReplyFallback(
+          savedCount: toolSaved,
+          pendingConfirmations: 0,
+          hadMemoryPayload: false,
+        ),
+        '已保存 2 条记忆。',
+      );
+
+      final items = await store.load();
+      expect(items, hasLength(2));
+      expect(items.map((e) => e.path).toSet(), {
+        'user/preferences/programming',
+        'user/preferences/data-analysis',
+      });
+      expect(
+        items.every(
+          (e) => e.evidence?.quote == '我平时刷算法题基本都用 C++，Python 只有做数据分析的时候才用',
+        ),
+        isTrue,
+      );
+
+      // 新会话跨会话召回
+      final recalled = await service.search(
+        policy: policy(sid: 'new-session-2'),
+        query: '算法题 语言',
+        limit: 4,
+      );
+      expect(recalled.any((e) => e.text.contains('C++')), isTrue);
+    });
+
+    if (aiBuiltinEnabled) {
+      test('runAgent 交互请求携带 max_tokens 且服务端拒绝时自动降级重试', () async {
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        final client = HttpClient();
+        addTearDown(() async {
+          client.close(force: true);
+          await server.close(force: true);
+        });
+        final seenMaxTokens = <Object?>[];
+        server.listen((req) async {
+          final body =
+              jsonDecode(await utf8.decoder.bind(req).join())
+                  as Map<String, dynamic>;
+          seenMaxTokens.add(body['max_tokens']);
+          if (seenMaxTokens.length == 1) {
+            req.response.statusCode = 400;
+            req.response.write(
+              '{"error":{"message":"unsupported parameter max_tokens"}}',
+            );
+            await req.response.close();
+            return;
+          }
+          req.response.headers.contentType = ContentType(
+            'text',
+            'event-stream',
+            charset: 'utf-8',
+          );
+          req.response.write(
+            'data: ${jsonEncode({
+              'choices': [
+                {
+                  'delta': {'content': '收到'},
+                },
+              ],
+            })}\n\n',
+          );
+          req.response.write('data: [DONE]\n\n');
+          await req.response.close();
+        });
+        var replyText = '';
+        await runAgent(
+          client,
+          (
+            url: 'http://127.0.0.1:${server.port}/v1',
+            key: 'test',
+            model: 'loopback',
+            effort: null,
+          ),
+          LocalTerm.create('模拟课表'),
+          [
+            {'role': 'user', 'content': '做一个滑块演示'},
+          ],
+          userText: '做一个滑块演示',
+          maxTokens: 4096,
+          update: (c) => replyText = c.text,
+          onTool: (_) {},
+          budget: 32000,
+        );
+        expect(seenMaxTokens, [4096, null]);
+        expect(replyText, '收到');
+      });
+    }
+  });
 }

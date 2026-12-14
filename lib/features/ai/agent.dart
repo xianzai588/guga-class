@@ -163,6 +163,8 @@ Future<void> runAgent(
   MemoryPolicy? memoryPolicy,
   String? sessionId,
   void Function(PendingMemoryConfirmation)? onPendingMemoryConfirmation,
+  void Function(int count)? onMemorySaved,
+  int? maxTokens,
 }) async {
   final request = messages.where((m) => m['role'] == 'user').lastOrNull;
   final skill =
@@ -172,6 +174,7 @@ Future<void> runAgent(
   final quota = MemoryToolBudget();
   onSkill?.call(skill);
   bool functions = true, usage = true;
+  var activeMaxTokens = maxTokens;
   var failedToolRounds = 0;
   final history = <Data>[...messages];
   for (var round = 0; round < skill.maxSteps;) {
@@ -220,6 +223,7 @@ Future<void> runAgent(
           'model': e.model,
           'messages': prompt,
           'stream': true,
+          if (activeMaxTokens != null) 'max_tokens': activeMaxTokens,
           if (usage) 'stream_options': {'include_usage': true},
           if (functions && schemas != null && schemas.isNotEmpty)
             'tools': schemas,
@@ -238,6 +242,10 @@ Future<void> runAgent(
       if ([400, 422].contains(response.statusCode)) {
         if (usage && error.contains('stream_options')) {
           usage = false;
+          continue;
+        }
+        if (activeMaxTokens != null && error.contains('max_tokens')) {
+          activeMaxTokens = null;
           continue;
         }
         if (functions &&
@@ -319,6 +327,7 @@ Future<void> runAgent(
             sessionId: sessionId,
             onTool: trackTool,
             onPendingConfirmation: onPendingMemoryConfirmation,
+            onMemorySaved: onMemorySaved,
           );
         } else {
           output = executeQuery(

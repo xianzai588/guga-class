@@ -29,6 +29,7 @@ class MemoryMutationOutcome {
     required this.ok,
     required this.message,
     this.affectedIds = const [],
+    this.savedCount = 0,
     this.requiresConfirmation = false,
     this.pendingConfirmation,
   });
@@ -36,6 +37,7 @@ class MemoryMutationOutcome {
   final bool ok;
   final String message;
   final List<String> affectedIds;
+  final int savedCount;
   final bool requiresConfirmation;
   final PendingMemoryConfirmation? pendingConfirmation;
 }
@@ -171,10 +173,12 @@ class MemoryService {
       now: now,
     );
     if (!ok) return invalid;
+    final saved = pending._changes.values.where((v) => v != null).length;
     return MemoryMutationOutcome(
       ok: true,
       message: '已更新 ${pending._changes.length} 条记忆',
       affectedIds: pending._changes.keys.toList(),
+      savedCount: saved,
     );
   }
 
@@ -248,7 +252,7 @@ class MemoryService {
               ? policy.activeWorkspaceId
               : null,
           text: text,
-          path: auto ? null : path,
+          path: path,
           days: op['days'] as int?,
           evidence: auto
               ? MemoryEvidence(

@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'ai_endpoint.dart';
+import 'features/ai/generative_ui/prompt.dart';
 import 'glass_dock.dart';
 import 'ios.dart';
 
@@ -42,6 +43,7 @@ class AiProfiles {
 
   Map<String, dynamic> get active => items.firstOrNull ?? {};
   int get limit => active['limit'] ?? 32000;
+  GugaUiMode get uiMode => GugaUiMode.parse(active['ui_mode'] as String?);
   AiEndpoint? get endpoint {
     if (active['url'] is! String ||
         active['model'] is! String ||
@@ -215,6 +217,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   final key = TextEditingController();
   final label = TextEditingController(), window = TextEditingController();
   String effort = 'auto';
+  String uiMode = 'auto';
   bool hidden = true, testing = false, fetching = false;
 
   /// 测试连接的结果，显示在「测试连接」那一行右边；改了地址或 Key 就清掉。
@@ -233,6 +236,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     key.text = m['key'] ?? '';
     window.text = (m['limit'] ?? 32000).toString();
     effort = m['effort'] ?? 'auto';
+    uiMode = GugaUiMode.parse(m['ui_mode'] as String?).name;
     models = List<String>.from(m['models'] ?? []);
     hidden = true;
     tested = null;
@@ -303,6 +307,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       'model': e.model,
       'models': models,
       'effort': effort,
+      'ui_mode': uiMode,
       'limit': limit,
     });
     selected = 0;
@@ -588,6 +593,35 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     if (v != null && mounted) setState(() => effort = v);
   }
 
+  Future<void> pickUiMode() async {
+    final v = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: IosColors.of(context).page,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final m in GugaUiMode.values)
+              ListTile(
+                title: Text(m.label),
+                subtitle: Text(switch (m) {
+                  GugaUiMode.auto => '按任务与上下文自动选择交互复杂度',
+                  GugaUiMode.basic => '优先基础展示与简单滑块联动，适合轻量模型',
+                  GugaUiMode.full => '启用全部 19 种组件与复杂计算可视化',
+                }),
+                trailing: m.name == uiMode
+                    ? const Icon(Icons.check_rounded)
+                    : null,
+                onTap: () => Navigator.pop(ctx, m.name),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (v != null && mounted) setState(() => uiMode = v);
+  }
+
   @override
   Widget build(BuildContext context) {
     final ios = IosColors.of(context);
@@ -711,13 +745,18 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                         '自动',
                     pickEffort,
                   ),
+                  valueRow(
+                    '生成式界面模式',
+                    GugaUiMode.parse(uiMode).label,
+                    pickUiMode,
+                  ),
                 ],
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(32, 6, 32, 0),
                 child: Text(
                   'API Key 只保存在这台设备的系统钥匙串里。对话、附件、摘要和按需查询的课表会发送到所选接口。'
-                  '上下文窗口单位为 Token；思考选项按模型名推断，接口不支持时请选自动。',
+                  '上下文窗口单位为 Token；思考选项按模型名推断，接口不支持时请选自动；轻量模型可将生成式界面设为「基础」。',
                   style: TextStyle(
                     fontSize: 11.8,
                     height: 1.45,

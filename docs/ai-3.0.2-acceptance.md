@@ -1,6 +1,6 @@
 # 咕嘎 AI 3.0.2 生成式 UI 与模型兼容性升级验收记录
 
-2026-12-13，基于 `release/v1.0-baseline` 分支提交 `102fc16`，在 Windows 环境使用 Flutter 3.41.8 与 Dart 3.11.5 完成实现、双版全量测试、四模型 120 样本实网评测与 Android arm64 Release 双版构建审计。以下数据均对应当前本地工作区，未提交、未推送、未发布。
+2026-12-13，基于 `release/v1.0-baseline` 分支提交 `102fc16`，在 Windows 环境使用 Flutter 3.41.8 与 Dart 3.11.5 完成实现、双版全量测试、四模型 120 样本实网评测与 Android arm64 Release 双版构建审计。上述 17 个文件变动已合入提交 `8a204e3`（`release/v1.0-baseline`），暂未正式发布。
 
 ## 一、核心升级内容
 

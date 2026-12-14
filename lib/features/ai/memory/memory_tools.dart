@@ -202,6 +202,7 @@ Future<String> executeMemoryTool({
   String? sessionId,
   void Function(String label)? onTool,
   void Function(PendingMemoryConfirmation pending)? onPendingConfirmation,
+  void Function(int count)? onMemorySaved,
   DateTime? now,
 }) async {
   final quota = budget ?? MemoryToolBudget();
@@ -338,6 +339,9 @@ Future<String> executeMemoryTool({
         if (outcome.pendingConfirmation != null) {
           onPendingConfirmation?.call(outcome.pendingConfirmation!);
         }
+        if (outcome.ok && outcome.savedCount > 0) {
+          onMemorySaved?.call(outcome.savedCount);
+        }
         if (outcome.ok) onTool?.call(memoryToolNames[name]!);
         return encode({
           'ok': outcome.ok,
@@ -360,6 +364,9 @@ Future<String> executeMemoryTool({
         );
         if (outcome.pendingConfirmation != null) {
           onPendingConfirmation?.call(outcome.pendingConfirmation!);
+        }
+        if (outcome.ok && outcome.savedCount > 0) {
+          onMemorySaved?.call(outcome.savedCount);
         }
         if (outcome.ok) onTool?.call(memoryToolNames[name]!);
         return encode({

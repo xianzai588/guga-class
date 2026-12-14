@@ -18,7 +18,7 @@ String memoryProtocolPrompt({
     '记忆工具：必要时可调用 search_memories、get_memory、list_memory_paths、read_memory_path 检索历史记忆；当用户明确说「记住…」「以后…」或纠正偏好时，优先调用 update_memory 或 forget_memory。工具不可用时使用以下兼容协议，工具已执行时不要重复输出。',
   '记忆规则：当用户明确说「记住…」「以后…」要求记住长期偏好、作息、目标、个人背景、学科主题或临时任务时（严禁记住课表/考试安排及密码、API Key、学号、身份证号、手机号、具体住址），在回答末尾单独输出一个 json 围栏块：{"memory":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"简短客观陈述","days":7}]}（category 可选 profile/preference/routine/goal/task/topic/event/project；scope 可选 global/workspace/session；仅 task/event 或短期记忆可带 days；若是在纠正旧记忆可附 "replaces":"旧关键词"）。',
   if (autoMemory)
-    '自动记忆已开启：先正常回应用户，再附内部协议，不要只回复 JSON。text 必须逐字摘录用户原文中的完整陈述句，仅当用户在自然对话中明确表达稳定的个人背景、学习偏好、作息习惯、目标或阶段进展（排除模型推测、假设场景、第三方人物、文章引用与敏感信息）时，可在回答末尾附 {"memory_candidates":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"简短客观陈述","confidence":0.85}]}，本地会严格筛选与去重。',
+    '自动记忆已开启：先正常回应用户，再附内部协议，不要只回复 JSON。仅当用户在自然对话中明确表达稳定的个人背景、带条件/适用范围的学习或工具偏好、作息习惯、目标或阶段进展（排除模型推测、假设场景、第三方人物、文章引用与敏感信息）时，可从同一句话拆分提取多条独立事实并在回答末尾附 {"memory_candidates":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"简短客观且保留适用条件/范围的陈述","confidence":0.85}]}，本地会结合用户原文证据严格核验与去重。',
 ].join('\n');
 
 bool _isMemoryJsonBlock(String body) {
@@ -360,21 +360,126 @@ bool explicitMemoryIntent(String text) =>
     ).hasMatch(text.trim()) &&
     !RegExp(r'[?？]|不要记|别记|不用记|记住了吗|记住了什么|记住的').hasMatch(text);
 
-/// 只接收用户亲口陈述的完整分句，不能通过截去否定词改变原意。
+final _negationPattern = RegExp(
+  r'不(?!仅|过|但|论|管|如|少|错|止|同|妨|然|断|停|懈|易)|没(?:有|用|去|做|在|想)|从不|从来不|讨厌|拒绝|避开|别',
+);
+final _asciiAnchorPattern = RegExp(r'[A-Za-z][A-Za-z0-9+#._-]*|\d+(?:\.\d+)?');
+final _summaryFillerPattern = RegExp(
+  r'用户|平时|基本|主要|优先|一般|通常|习惯|喜欢|偏向|偏好|使用|采用|进行|任务|场景|的时候|时候|作为|用来|用于|只在|只有|仅在|仅有|仅|只|才|都|的|了|会|在|做|用|写|刷|学|看|去|时|和|与|及|对|把|将|是',
+);
+final _optOutPattern = RegExp(r'不要记|别记|不用记');
+final _ungroundedSentencePattern = RegExp(
+  r'假如|如果|假设|例如|比如|据说|同学说|室友|朋友说|他说|她说|引用|小说|[“”「」"？?]',
+);
+
+Set<String> _asciiAnchors(String text) => {
+  for (final m in _asciiAnchorPattern.allMatches(text))
+    m.group(0)!.toLowerCase(),
+};
+
+List<String> _cjkSegments(String text) {
+  final stripped = text
+      .replaceAll(_asciiAnchorPattern, ' ')
+      .replaceAll(_summaryFillerPattern, ' ');
+  return [
+    for (final m in RegExp(r'[\u4e00-\u9fff]{2,}').allMatches(stripped))
+      m.group(0)!,
+  ];
+}
+
+bool _segmentGroundedIn(String seg, String clause) {
+  if (clause.contains(seg)) return true;
+  if (seg.length < 3) return false;
+  var hits = 0;
+  final total = seg.length - 1;
+  for (var i = 0; i < total; i++) {
+    if (clause.contains(seg.substring(i, i + 2))) hits++;
+  }
+  return hits * 2 >= total;
+}
+
+bool _clauseSupportsFact(
+  String clause,
+  Set<String> factAscii,
+  List<String> factCjk,
+  bool factNegated,
+) {
+  if (_negationPattern.hasMatch(clause) != factNegated) return false;
+  final clauseAscii = _asciiAnchors(clause);
+  for (final a in factAscii) {
+    if (!clauseAscii.contains(a)) return false;
+  }
+  var groundedCjk = 0;
+  for (final seg in factCjk) {
+    if (_segmentGroundedIn(seg, clause)) groundedCjk++;
+  }
+  if (factCjk.isNotEmpty && groundedCjk * 4 < factCjk.length * 3) {
+    return false;
+  }
+  final totalEvidence = factAscii.length + groundedCjk;
+  if (totalEvidence >= 2) return true;
+  if (groundedCjk == 1 &&
+      factCjk.length == 1 &&
+      factCjk.first.length >= 4 &&
+      clause.contains(factCjk.first)) {
+    return true;
+  }
+  return false;
+}
+
+/// 保守事实证据核验：支持原文精确匹配以及单句多事实、带条件/范围归纳的保守对齐，
+/// 严禁否定反转、跨分句实体拼凑或弱关键词重合，返回用户原始陈述句作为独立证据。
 bool supportedByUser(String candidate, String userText) =>
     evidenceQuote(candidate, userText) != null;
 String? evidenceQuote(String candidate, String userText) {
-  if (RegExp(
-    r'假如|如果|假设|例如|比如|据说|同学说|他说|她说|引用|小说|不要记|别记|不用记|[“”「」"？?]',
-  ).hasMatch(userText)) {
-    return null;
-  }
-  String clean(String s) => s.trim().replaceAll(RegExp(r'[。！!，,；;]+$'), '');
+  if (_optOutPattern.hasMatch(userText)) return null;
+  String clean(String s) => s.trim().replaceAll(RegExp(r'[。！!，,；;？?]+$'), '');
   final fact = clean(candidate);
   if (fact.length < 4) return null;
-  for (final part in userText.split(RegExp(r'[。！!；;\n]'))) {
-    final statement = clean(part);
-    if (statement == fact || statement == '我$fact') return part.trim();
+  final rawSentences = [
+    for (final m in RegExp(r'[^。！!；;\n？?]+[。！!；;\n？?]?').allMatches(userText))
+      m.group(0)!.trim(),
+  ].where((s) => s.isNotEmpty).toList();
+  final sentences = <String>[
+    for (final s in rawSentences)
+      if (!_ungroundedSentencePattern.hasMatch(s)) clean(s),
+  ].where((s) => s.isNotEmpty).toList();
+  if (sentences.isEmpty) return null;
+  for (final part in sentences) {
+    if (part == fact || part == '我$fact') return part;
+  }
+
+  final factNegated = _negationPattern.hasMatch(fact);
+  final factAscii = _asciiAnchors(fact);
+  final factCjk = _cjkSegments(fact);
+  if (factAscii.isEmpty && factCjk.isEmpty) return null;
+
+  for (final sentence in sentences) {
+    final clauses = sentence
+        .split(RegExp(r'[，,]'))
+        .map((c) => c.trim())
+        .where((c) => c.isNotEmpty)
+        .toList();
+    for (final clause in clauses) {
+      if (_clauseSupportsFact(clause, factAscii, factCjk, factNegated)) {
+        return sentence;
+      }
+    }
+    if (clauses.length > 1) {
+      final perClauseAscii = clauses
+          .map(_asciiAnchors)
+          .where((s) => s.isNotEmpty)
+          .toList();
+      final splitTechAnchors = perClauseAscii.length >= 2;
+      final uniformPolarity = clauses.every(
+        (c) => _negationPattern.hasMatch(c) == factNegated,
+      );
+      if (!splitTechAnchors &&
+          uniformPolarity &&
+          _clauseSupportsFact(sentence, factAscii, factCjk, factNegated)) {
+        return sentence;
+      }
+    }
   }
   return null;
 }
@@ -388,6 +493,7 @@ MemoryDraft groundedDraft(
 }) => MemoryDraft(
   category: d.category,
   text: d.text,
+  path: d.path,
   source: periodic ? MemorySource.periodic : MemorySource.auto,
   type: d.type,
   scope: d.scope,

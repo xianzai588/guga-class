@@ -939,6 +939,7 @@ class _AssistantState extends State<AssistantPage>
         term.id == termId &&
         endpoint == e;
     final proposed = <PendingMemoryConfirmation>[];
+    var savedCount = 0;
     final normalizedOrigin = normalizeApiOrigin(e.url);
     if (session.provider != normalizedOrigin && session.context.isNotEmpty) {
       if (!await confirm(
@@ -1109,6 +1110,7 @@ class _AssistantState extends State<AssistantPage>
         generativeUiProtocol: GugaUiPromptBuilder.build(
           userText,
           compact: profiles.limit < 8000,
+          mode: profiles.uiMode,
         ),
         memoryService: memoryService,
         userText: userText,
@@ -1116,6 +1118,8 @@ class _AssistantState extends State<AssistantPage>
         memoryPolicy: policy,
         sessionId: session.id,
         onPendingMemoryConfirmation: proposed.add,
+        onMemorySaved: (count) => savedCount += count,
+        maxTokens: GugaUiPromptBuilder.interactive(userText) ? 4096 : null,
         onSkill: (s) => usedSkill = s,
         onTool: (label) {
           trace.add('✓ $label');
@@ -1152,6 +1156,7 @@ class _AssistantState extends State<AssistantPage>
       final hadMemoryPayload = strippedContent.trim() != a.text.trim();
       final cleanedContent = await normalizeUiAnswer(
         strippedContent,
+        userIntent: userText,
         active: () => active() && !stopped && http == client,
         repair: (prompt) async {
           if (estimateTokens(prompt) + 512 > profiles.limit) return '';
@@ -1166,7 +1171,6 @@ class _AssistantState extends State<AssistantPage>
       if (!active() || stopped || http != client) {
         throw const AiEndpointException('已停止');
       }
-      var savedCount = 0;
       record('assistant', cleanedContent);
       final message = session.messages.last;
       message['tools'] = trace;

@@ -744,4 +744,154 @@ void main() {
       );
     });
   });
+
+  group('AI 3.0.3：语义与运行时防漂移验证、多围栏修复与能力分级', () {
+    test('语义验证拦截修复结果退化为无关模板，且修复提示词不含最小示例锚定', () async {
+      const brokenQuadratic = '''```guga-ui
+{"kind":"start","version":1,"root":"root","state":{"a":{"type":"number","initial":1,"min":-5,"max":5,"step":1},"x":{"type":"number","initial":2,"min":0,"max":5,"step":1}},"computed":{"y":{"op":"add","args":[{"op":"mul","args":[{"ref":"a"},{"op":"mul","args":[{"ref":"x"},{"ref":"x"}]}]},1]}}}
+{"kind":"node","id":"root","type":"card","props":{"title":"不合法标题"},"children":["s","m"]}
+{"kind":"node","id":"s","type":"slider","props":{"label":"自变量 x","bind":"x"}}
+{"kind":"node","id":"m","type":"metric","props":{"label":"二次函数值","value":{"ref":"y"}}}
+{"kind":"end"}
+```''';
+      String? capturedPrompt;
+      final drifted = await normalizeUiAnswer(
+        brokenQuadratic,
+        userIntent: '做二次函数 y=ax^2+1 交互可视化，滑块 x 范围 0 到 5',
+        repair: (prompt) async {
+          capturedPrompt = prompt;
+          return GugaUiPromptBuilder.wrap(GugaUiPromptBuilder.minimal);
+        },
+      );
+      expect(capturedPrompt, isNotNull);
+      expect(capturedPrompt, isNot(contains('"id":"box"')));
+      expect(capturedPrompt, contains('二次函数'));
+      expect(drifted, uiFallback);
+
+      final validRepaired = await normalizeUiAnswer(
+        brokenQuadratic,
+        userIntent: '做二次函数 y=ax^2+1 交互可视化，滑块 x 范围 0 到 5',
+        repair: (_) async =>
+            brokenQuadratic.replaceFirst('{"title":"不合法标题"}', '{}'),
+      );
+      expect(validRepaired, isNot(contains(uiFallback)));
+      expect(parseGugaUiJsonl(uiBody(validRepaired)!).isComplete, isTrue);
+    });
+
+    test('运行时验证拦截无联动死控件、边界除零与固定量程边界越界', () async {
+      const deadSlider = '''```guga-ui
+{"kind":"start","version":1,"root":"root","state":{"x":{"type":"number","initial":2,"min":1,"max":8,"step":1},"y":{"type":"number","initial":0,"min":0,"max":16,"step":1}},"computed":{"mul2x":{"op":"mul","args":[{"ref":"x"},2]}}}
+{"kind":"node","id":"root","type":"card","props":{},"children":["s","m"]}
+{"kind":"node","id":"s","type":"slider","props":{"label":"自变量","bind":"x"}}
+{"kind":"node","id":"m","type":"metric","props":{"label":"输出值","value":{"ref":"y"}}}
+{"kind":"end"}
+```''';
+      expect(
+        () => validateUiRuntime(parseGugaUiJsonl(uiBody(deadSlider)!)),
+        throwsA(
+          isA<GugaUiProtocolException>().having(
+            (e) => e.code,
+            'code',
+            'runtime',
+          ),
+        ),
+      );
+      expect(await normalizeUiAnswer(deadSlider), uiFallback);
+
+      const boundaryDivZero = '''```guga-ui
+{"kind":"start","version":1,"root":"root","state":{"x":{"type":"number","initial":2,"min":0,"max":5,"step":1}},"computed":{"inv":{"op":"div","args":[10,{"ref":"x"}]}}}
+{"kind":"node","id":"root","type":"card","props":{},"children":["s","m"]}
+{"kind":"node","id":"s","type":"slider","props":{"label":"除数","bind":"x"}}
+{"kind":"node","id":"m","type":"metric","props":{"label":"商","value":{"ref":"inv"}}}
+{"kind":"end"}
+```''';
+      expect(
+        () => validateUiRuntime(parseGugaUiJsonl(uiBody(boundaryDivZero)!)),
+        throwsA(isA<GugaUiProtocolException>()),
+      );
+
+      const boundaryRangeOverflow = '''```guga-ui
+{"kind":"start","version":1,"root":"root","state":{"hours":{"type":"number","initial":2,"min":1,"max":8,"step":1}},"computed":{"mins":{"op":"mul","args":[{"ref":"hours"},30]}}}
+{"kind":"node","id":"root","type":"card","props":{},"children":["s","b"]}
+{"kind":"node","id":"s","type":"slider","props":{"label":"时长","bind":"hours"}}
+{"kind":"node","id":"b","type":"bar_chart","props":{"scale":"fixed","max":100,"series":[{"label":"数学","value":{"ref":"mins"},"color":"blue"}]}}
+{"kind":"end"}
+```''';
+      expect(
+        () =>
+            validateUiRuntime(parseGugaUiJsonl(uiBody(boundaryRangeOverflow)!)),
+        throwsA(
+          isA<GugaUiProtocolException>().having((e) => e.code, 'code', 'range'),
+        ),
+      );
+    });
+
+    test('确定性补全缺失 end 记录，多 UI 围栏逐块校验且整轮最多修复一次', () async {
+      final missingEnd = GugaUiPromptBuilder.minimal.trim().replaceFirst(
+        '\n{"kind":"end"}',
+        '',
+      );
+      var calls = 0;
+      final recovered = await normalizeUiAnswer(
+        '```guga-ui\n$missingEnd\n```',
+        repair: (_) async {
+          calls++;
+          return '';
+        },
+      );
+      expect(calls, 0);
+      expect(parseGugaUiJsonl(uiBody(recovered)!).isComplete, isTrue);
+
+      const twoBroken = '''第一块：
+```guga-ui
+{"kind":"start","version":1,"root":"box","state":{"x":{"type":"number","initial":2,"min":1,"max":8,"step":1}},"computed":{"y":{"op":"mul","args":[{"ref":"x"},2]}}}
+{"kind":"node","id":"box","type":"card","props":{"title":"错1"},"children":["s","m"]}
+{"kind":"node","id":"s","type":"slider","props":{"label":"数量","bind":"x"}}
+{"kind":"node","id":"m","type":"metric","props":{"label":"结果","value":{"ref":"y"}}}
+{"kind":"end"}
+```
+第二块：
+```guga-ui
+{"kind":"start","version":1,"root":"box","state":{"x":{"type":"number","initial":2,"min":1,"max":8,"step":1}},"computed":{"y":{"op":"mul","args":[{"ref":"x"},2]}}}
+{"kind":"node","id":"box","type":"card","props":{"title":"错2"},"children":["s","m"]}
+{"kind":"node","id":"s","type":"slider","props":{"label":"数量","bind":"x"}}
+{"kind":"node","id":"m","type":"metric","props":{"label":"结果","value":{"ref":"y"}}}
+{"kind":"end"}
+```''';
+      final multiOut = await normalizeUiAnswer(
+        twoBroken,
+        repair: (_) async {
+          calls++;
+          return GugaUiPromptBuilder.wrap(GugaUiPromptBuilder.minimal);
+        },
+      );
+      expect(calls, 1);
+      expect(multiOut, contains('第一块：'));
+      expect(multiOut, contains('```guga-ui'));
+      expect(multiOut, contains('第二块：\n$uiFallback'));
+    });
+
+    test('GugaUiMode 自动/基础/完整分级与防示例锚定', () {
+      for (final mode in GugaUiMode.values) {
+        expect(
+          GugaUiPromptBuilder.build('今天天气不错，聊两句', mode: mode),
+          GugaUiPromptBuilder.brief,
+        );
+      }
+      final basicComplex = GugaUiPromptBuilder.build(
+        '做01背包算法交互演示',
+        mode: GugaUiMode.basic,
+      );
+      expect(basicComplex, contains('基础交互模式'));
+      expect(basicComplex, contains('优先用清晰文字'));
+      expect(basicComplex, isNot(contains('donut_chart{')));
+
+      final fullGpa = GugaUiPromptBuilder.build(
+        '做交互式绩点计算器',
+        mode: GugaUiMode.full,
+      );
+      expect(fullGpa, contains('严禁照搬示例中的变量名'));
+      expect(fullGpa, contains('donut_chart{'));
+    });
+  });
 }
