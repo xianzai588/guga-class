@@ -5,7 +5,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'ai_endpoint.dart';
+import 'features/ai/completion.dart';
 import 'features/ai/generative_ui/prompt.dart';
+import 'features/ai/model_picker.dart';
 import 'glass_dock.dart';
 import 'ios.dart';
 
@@ -36,7 +38,7 @@ class AiProfiles {
           'url': values['ai.url'] ?? aiDefaultUrl,
           'model': values['ai.model'] ?? aiDefaultModel,
           'key': values['ai.key'],
-          'effort': values['ai.effort'] == 'off' ? 'auto' : 'low',
+          'effort': values['ai.effort'] ?? 'low',
         },
     ]);
   }
@@ -54,7 +56,7 @@ class AiProfiles {
       url: active['url'],
       model: active['model'],
       key: active['key'],
-      effort: active['effort'],
+      effort: active['effort'] == 'auto' ? 'low' : active['effort'] ?? 'low',
     );
     final uri = Uri.tryParse(e.url);
     if (uri == null ||
@@ -67,16 +69,21 @@ class AiProfiles {
         e.key.trim().isEmpty) {
       return null;
     }
-    return (
-      url: e.url,
-      model: e.model,
-      key: e.key,
-      effort: effortOptions(e).contains(e.effort) ? e.effort : null,
-    );
+    return (url: e.url, model: e.model, key: e.key, effort: selectedEffort(e));
   }
 
-  Future<void> persist() async {
-    await _vault.write(key: 'ai.profiles', value: jsonEncode(items));
+  Future<void> _writes = Future.value();
+
+  Future<void> persist() {
+    final snapshot = jsonEncode(items);
+    final write = _writes.then((_) => _save(snapshot));
+    // 快速拖动多次也要按松手次序保存，错误由相应的调用方处理。
+    _writes = write.catchError((Object _) {});
+    return write;
+  }
+
+  Future<void> _save(String snapshot) async {
+    await _vault.write(key: 'ai.profiles', value: snapshot);
     for (final k in ['ai.url', 'ai.model', 'ai.key', 'ai.effort']) {
       await _vault.delete(key: k);
     }
@@ -216,7 +223,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   final model = TextEditingController(text: aiDefaultModel);
   final key = TextEditingController();
   final label = TextEditingController(), window = TextEditingController();
-  String effort = 'auto';
+  String effort = 'low';
   String uiMode = 'auto';
   bool hidden = true,
       testing = false,
@@ -229,6 +236,18 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   HttpClient? http;
   AiProfiles? profiles;
   int selected = -1;
+  bool advanced = false, saving = false, loadFailed = false;
+  bool get working => saving || fetching || detectingWindow || testing;
+  late String _original;
+  String get _snapshot => jsonEncode([
+    label.text,
+    url.text,
+    key.text,
+    model.text,
+    window.text,
+    effort,
+    uiMode,
+  ]);
   List<String> models = [];
   void select(int index) {
     selected = index;
@@ -238,24 +257,33 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     model.text = m['model'] ?? aiDefaultModel;
     key.text = m['key'] ?? '';
     window.text = (m['limit'] ?? 32000).toString();
-    effort = m['effort'] ?? 'auto';
+    effort = m['effort'] == 'auto' ? 'low' : m['effort'] ?? 'low';
     uiMode = GugaUiMode.parse(m['ui_mode'] as String?).name;
     models = List<String>.from(m['models'] ?? []);
     hidden = true;
+    advanced = false;
     tested = null;
+    _original = _snapshot;
   }
 
   @override
   void initState() {
     super.initState();
-    AiProfiles.load().then((v) {
+    load();
+  }
+
+  Future<void> load() async {
+    try {
+      final v = await AiProfiles.load();
       if (mounted) {
         setState(() {
           profiles = v;
           select(v.items.isEmpty ? -1 : 0);
         });
       }
-    });
+    } catch (_) {
+      if (mounted) setState(() => loadFailed = true);
+    }
   }
 
   @override
@@ -296,12 +324,13 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     if (problem case final p?) return showDockToast(context, p);
     final e = current;
     final limit = int.tryParse(window.text);
-    if (limit == null || limit < 1024) {
-      return showDockToast(context, '上下文窗口至少为 1024');
+    if (limit == null || limit < 1024 || limit > 10000000) {
+      setState(() => advanced = true);
+      return showDockToast(context, '上下文窗口应为 1024 至 10000000');
     }
-    final p = profiles!;
-    if (selected >= 0) p.items.removeAt(selected);
-    p.items.insert(0, {
+    final next = AiProfiles([...profiles!.items]);
+    if (selected >= 0) next.items.removeAt(selected);
+    next.items.insert(0, {
       'url': e.url,
       'key': e.key,
       'name': label.text.trim().isEmpty
@@ -309,22 +338,82 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
           : label.text.trim(),
       'model': e.model,
       'models': models,
-      'effort': effort,
+      'effort': selectedEffort(e),
       'ui_mode': uiMode,
       'limit': limit,
     });
-    selected = 0;
-    await p.persist();
-    if (mounted) Navigator.pop(context);
+    if (await commit(next) && mounted) Navigator.pop(context);
+  }
+
+  Future<bool> commit(AiProfiles next) async {
+    if (working) return false;
+    setState(() => saving = true);
+    try {
+      await next.persist();
+      if (mounted) {
+        setState(() {
+          profiles = next;
+          select(next.items.isEmpty ? -1 : 0);
+        });
+      }
+      return true;
+    } catch (_) {
+      if (mounted) showDockToast(context, '无法保存到系统钥匙串，请重试');
+      return false;
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
   }
 
   Future<void> clear() async {
-    if (selected < 0) return;
-    final p = profiles!;
-    p.items.removeAt(selected);
-    setState(() => select(p.items.isEmpty ? -1 : 0));
-    await p.persist();
-    if (mounted) showDockToast(context, '已移除接口');
+    if (selected < 0 || working) return;
+    final action = await showIosActions(
+      context,
+      title: '删除此接口？',
+      message: '将从这台设备移除接口和 API Key，已有对话会保留。',
+      actions: ['删除接口'],
+      destructive: {'删除接口'},
+    );
+    if (action == null || !mounted) return;
+    final next = AiProfiles([...profiles!.items]..removeAt(selected));
+    if (await commit(next) && mounted) showDockToast(context, '已移除接口');
+  }
+
+  Future<void> switchTo(int index) async {
+    if (working || selected == index) return;
+    FocusScope.of(context).unfocus();
+    if (_snapshot != _original) {
+      final discard = await showIosActions(
+        context,
+        title: '放弃未保存的修改？',
+        actions: ['放弃修改'],
+        destructive: {'放弃修改'},
+      );
+      if (discard == null || !mounted) return;
+    }
+    setState(() => select(index));
+  }
+
+  String nameOf(int index) {
+    if (index < 0) return '新接口';
+    final item = profiles!.items[index];
+    final value = (item['name'] as String?)?.trim() ?? '';
+    return value.isNotEmpty
+        ? value
+        : Uri.tryParse(item['url'] ?? '')?.host ?? '接口 ${index + 1}';
+  }
+
+  Future<void> chooseProvider() async {
+    final names = [
+      for (final i in profiles!.items.asMap().keys) '${i + 1}. ${nameOf(i)}',
+    ];
+    final v = await showIosActions(
+      context,
+      title: '选择接口',
+      actions: names,
+      selected: selected < 0 ? null : names[selected],
+    );
+    if (mounted && v != null) await switchTo(names.indexOf(v));
   }
 
   /// 用输入框里当前的值（不必先保存）发一句很短的话。
@@ -333,19 +422,20 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     if (problem case final p?) return showDockToast(context, p);
     setState(() => testing = true);
     try {
-      final timer = Stopwatch()..start();
-      final reply = await askAiEndpoint(
+      final timing = await testAiConnection(
         http ??= HttpClient()..connectionTimeout = const Duration(seconds: 15),
         current,
-        '只回复两个字：收到',
       );
       if (!mounted) return;
-      reply.trim();
       setState(() {
-        tested = '连接正常 · ${timer.elapsedMilliseconds} ms';
+        final seconds = (timing.firstText.inMilliseconds / 1000)
+            .toStringAsFixed(1);
+        tested = timing.streamed ? '流式 · 首字 $seconds 秒' : '整段 · $seconds 秒';
         testedOk = true;
       });
     } on AiEndpointException catch (e) {
+      http?.close(force: true);
+      http = null;
       if (mounted) {
         setState(() {
           tested = '连接失败';
@@ -370,6 +460,10 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
         current.key,
       );
       if (!mounted) return;
+      if (!models.any(isChatModel)) {
+        showDockToast(context, '未找到对话模型，请手动填写');
+        return;
+      }
       setState(() {
         this.models = models;
         fetching = false;
@@ -379,11 +473,18 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
         isScrollControlled: true,
         useSafeArea: true,
         showDragHandle: true,
-        backgroundColor: IosColors.of(context).page,
-        builder: (_) =>
-            _ModelSheet(models: models, selected: model.text.trim()),
+        builder: (_) => _ModelSheet(
+          models: models.where(isChatModel).toList(),
+          selected: model.text.trim(),
+        ),
       );
-      if (picked != null && mounted) setState(() => model.text = picked);
+      if (picked != null && mounted) {
+        setState(() {
+          model.text = picked;
+          tested = null;
+          effort = selectedEffort(current) ?? 'low';
+        });
+      }
     } on AiEndpointException catch (e) {
       if (mounted) showDockToast(context, e.message);
     } finally {
@@ -394,7 +495,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   /// 通过当前模型自报窗口长度，结果仍需由用户核对。
   Future<void> detectContextWindow() async {
     FocusScope.of(context).unfocus();
-    if (connectionProblem case final p?) return showDockToast(context, p);
+    if (problem case final p?) return showDockToast(context, p);
     setState(() => detectingWindow = true);
     try {
       final detected = await askAiContextWindow(
@@ -418,20 +519,29 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   Widget field(
     TextEditingController t,
     String label, {
+    required String hint,
     bool secret = false,
     TextInputType? type,
     Widget? suffix,
   }) {
     final ios = IosColors.of(context);
     return Padding(
-      padding: const EdgeInsets.only(left: 16, right: 4),
+      padding: EdgeInsets.only(left: 16, right: suffix == null ? 16 : 4),
       child: Row(
         children: [
-          Text(label, style: const TextStyle(fontSize: 16)),
-          const SizedBox(width: 16),
+          ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.sizeOf(context).width * .29,
+            ),
+            child: Text(label, style: const TextStyle(fontSize: 16.5)),
+          ),
+          const SizedBox(width: 10),
           Expanded(
             child: TextField(
               controller: t,
+              readOnly: working,
+              textInputAction: TextInputAction.done,
+              onTapOutside: (_) => FocusScope.of(context).unfocus(),
               onChanged: (v) {
                 if (t == url) {
                   if (selected >= 0 &&
@@ -443,7 +553,11 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                   }
                   models = [];
                 }
-                if (t == url || t == key) tested = null;
+                if (t == url || t == key || t == model) tested = null;
+                if (t == key) models = [];
+                if (t == model && !effortOptions(current).contains(effort)) {
+                  effort = 'low';
+                }
                 if (t == url || t == model || t == key) setState(() {});
               },
               obscureText: secret && hidden,
@@ -451,16 +565,19 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
               enableSuggestions: false,
               keyboardType: type,
               textAlign: TextAlign.end,
-              style: TextStyle(fontSize: 15, color: ios.secondary),
+              style: TextStyle(
+                fontSize: 15.5,
+                color: Theme.of(context).colorScheme.onSurface,
+              ),
               decoration: InputDecoration(
-                hintText: '未填写',
+                hintText: hint,
                 hintStyle: TextStyle(color: ios.chevron),
                 border: InputBorder.none,
                 enabledBorder: InputBorder.none,
                 focusedBorder: InputBorder.none,
                 filled: false,
                 isDense: true,
-                contentPadding: const EdgeInsets.symmetric(vertical: 14),
+                contentPadding: const EdgeInsets.symmetric(vertical: 16),
               ),
             ),
           ),
@@ -470,430 +587,264 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     );
   }
 
-  /// 圆形玻璃钮，和 AI 页顶部的按钮一致。
-  Widget glass({required Widget child, double? width}) => Container(
-    height: 44,
-    width: width,
-    decoration: BoxDecoration(
-      color: IosColors.of(context).cell,
-      borderRadius: BorderRadius.circular(22),
-      border: Border.all(width: .5, color: const Color(0x0F000000)),
-      boxShadow: const [
-        BoxShadow(
-          color: Color(0x12000000),
-          blurRadius: 16,
-          offset: Offset(0, 4),
-        ),
-      ],
-    ),
-    child: Material(type: MaterialType.transparency, child: child),
-  );
-
-  Widget header(String text) => Padding(
-    padding: const EdgeInsets.fromLTRB(32, 16, 32, 6),
-    child: Text(
-      text,
-      style: TextStyle(fontSize: 12.5, color: IosColors.of(context).secondary),
-    ),
-  );
-
-  /// 「默认模型」「默认思考强度」这类右侧取值 + 箭头的行。
-  Widget valueRow(String title, String value, VoidCallback? onTap) {
-    final ios = IosColors.of(context);
-    return InkWell(
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 14, 12, 14),
-        child: Row(
-          children: [
-            Text(title, style: const TextStyle(fontSize: 16)),
-            const SizedBox(width: 16),
-            Expanded(
-              child: Text(
-                value,
-                textAlign: TextAlign.end,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 15, color: ios.secondary),
-              ),
-            ),
-            const SizedBox(width: 4),
-            Icon(Icons.chevron_right_rounded, size: 20, color: ios.chevron),
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// 顶部横排的服务商卡片：当前选中的描蓝边，最后一张是「＋ 新接口」。
-  Widget providerCard(int i) {
-    final ios = IosColors.of(context);
-    final accent = Theme.of(context).colorScheme.primary;
-    final on = selected == i;
-    final Map<String, dynamic> p = i < 0 ? {} : profiles!.items[i];
-    final host = Uri.tryParse('${p['url'] ?? ''}')?.host ?? '';
-    final name = (p['name'] as String?)?.trim().isNotEmpty == true
-        ? p['name'] as String
-        : host.isNotEmpty
-        ? host
-        : '新接口';
-    final count = (p['models'] as List?)?.length ?? 0;
-    const tiles = [
-      Color(0xff2f7cf6),
-      Color(0xff5856d6),
-      Color(0xff34c759),
-      Color(0xffff9500),
-    ];
-    return GestureDetector(
-      onTap: () => setState(() => select(i)),
-      child: Container(
-        constraints: const BoxConstraints(minWidth: 128),
-        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-        decoration: BoxDecoration(
-          color: ios.cell,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-            width: 1.5,
-            color: on ? accent : Colors.transparent,
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: 28,
-              height: 28,
-              decoration: BoxDecoration(
-                color: tiles[(i < 0 ? 0 : i) % tiles.length],
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: const Icon(
-                Icons.dns_rounded,
-                size: 17,
-                color: Colors.white,
-              ),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              name,
-              style: const TextStyle(
-                fontSize: 14.5,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            Text(
-              i == 0
-                  ? '当前使用'
-                  : count > 0
-                  ? '$count 个模型'
-                  : i < 0
-                  ? '未保存'
-                  : '备用',
-              style: TextStyle(fontSize: 11.5, color: ios.secondary),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Future<void> pickEffort() async {
-    final options = effortOptions(current);
-    final v = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      backgroundColor: IosColors.of(context).page,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final k in options)
-              ListTile(
-                title: Text(effortLabels[k]!),
-                trailing: k == effort ? const Icon(Icons.check_rounded) : null,
-                onTap: () => Navigator.pop(ctx, k),
-              ),
-          ],
-        ),
-      ),
-    );
-    if (v != null && mounted) setState(() => effort = v);
+    final v = await showEffortPicker(context, current);
+    if (v != null && mounted) {
+      setState(() {
+        effort = v;
+        tested = null;
+      });
+    }
   }
 
   Future<void> pickUiMode() async {
-    final v = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      backgroundColor: IosColors.of(context).page,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final m in GugaUiMode.values)
-              ListTile(
-                title: Text(m.label),
-                subtitle: Text(switch (m) {
-                  GugaUiMode.auto => '按任务与上下文自动选择交互复杂度',
-                  GugaUiMode.basic => '优先基础展示与简单滑块联动，适合轻量模型',
-                  GugaUiMode.full => '启用全部 19 种组件与复杂计算可视化',
-                }),
-                trailing: m.name == uiMode
-                    ? const Icon(Icons.check_rounded)
-                    : null,
-                onTap: () => Navigator.pop(ctx, m.name),
-              ),
-          ],
-        ),
-      ),
+    final v = await showIosActions(
+      context,
+      title: '回答中的图解',
+      actions: [for (final m in GugaUiMode.values) m.label],
+      selected: GugaUiMode.parse(uiMode).label,
+      subtitles: const {
+        '自动': '按问题选择合适的图解和交互',
+        '基础': '让模型优先生成简单组件，适合轻量模型',
+        '完整': '允许模型生成更复杂的联动演示',
+      },
     );
-    if (v != null && mounted) setState(() => uiMode = v);
+    if (v != null && mounted) {
+      setState(
+        () => uiMode = GugaUiMode.values.firstWhere((m) => m.label == v).name,
+      );
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final ios = IosColors.of(context);
-    final accent = Theme.of(context).colorScheme.primary;
-    if (profiles == null) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    final top = MediaQuery.paddingOf(context).top;
+    final colors = Theme.of(context).colorScheme;
+    final accent = colors.primary;
+    final all = profiles?.items ?? const [];
+    const spinner = SizedBox.square(
+      dimension: 17,
+      child: CircularProgressIndicator(strokeWidth: 2),
+    );
     return Scaffold(
       backgroundColor: ios.page,
-      body: Stack(
-        children: [
-          ListView(
-            padding: EdgeInsets.only(top: top + 66, bottom: 32),
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            children: [
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    for (final i in [
-                      ...List.generate(profiles!.items.length, (i) => i),
-                      if (selected < 0) -1,
-                    ])
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: providerCard(i),
-                      ),
-                    if (selected >= 0)
-                      GestureDetector(
-                        onTap: () => setState(() => select(-1)),
-                        child: Container(
-                          constraints: const BoxConstraints(minWidth: 92),
-                          height: 92,
-                          alignment: Alignment.center,
-                          decoration: BoxDecoration(
-                            color: ios.cell,
-                            borderRadius: BorderRadius.circular(16),
-                          ),
-                          child: Text(
-                            '＋ 新接口',
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: accent,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              header('接口'),
-              IosGroup(
-                children: [
-                  field(label, '名称'),
-                  field(url, '地址', type: TextInputType.url),
-                  field(
-                    key,
-                    'API Key',
-                    secret: true,
-                    suffix: IconButton(
-                      tooltip: hidden ? '显示' : '隐藏',
-                      icon: Icon(
-                        hidden
-                            ? Icons.visibility_outlined
-                            : Icons.visibility_off_outlined,
-                        size: 19,
-                        color: ios.secondary,
-                      ),
-                      onPressed: () => setState(() => hidden = !hidden),
-                    ),
-                  ),
-                  InkWell(
-                    onTap: testing ? null : test,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-                      child: Row(
-                        children: [
-                          Text(
-                            testing ? '测试中…' : '测试连接',
-                            style: TextStyle(fontSize: 16, color: accent),
-                          ),
-                          const Spacer(),
-                          if (tested != null)
-                            Text(
-                              tested!,
-                              style: TextStyle(
-                                fontSize: 14.5,
-                                color: testedOk
-                                    ? const Color(0xff22a06b)
-                                    : const Color(0xffff3b30),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              header('模型'),
-              IosGroup(
-                children: [
-                  valueRow(
-                    '默认模型',
-                    fetching
-                        ? '正在获取…'
-                        : model.text.trim().isEmpty
-                        ? '选择模型'
-                        : model.text.trim(),
-                    fetching ? null : pickModel,
-                  ),
-                  field(
-                    window,
-                    '上下文窗口',
-                    type: TextInputType.number,
-                    suffix: IconButton(
-                      tooltip: '询问模型',
-                      onPressed: detectingWindow ? null : detectContextWindow,
-                      icon: detectingWindow
-                          ? const SizedBox(
-                              width: 17,
-                              height: 17,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.auto_awesome_outlined, size: 19),
-                    ),
-                  ),
-                  valueRow(
-                    '默认思考强度',
-                    effortLabels[effortOptions(current).contains(effort)
-                            ? effort
-                            : 'auto'] ??
-                        '自动',
-                    pickEffort,
-                  ),
-                  valueRow(
-                    '生成式界面模式',
-                    GugaUiMode.parse(uiMode).label,
-                    pickUiMode,
-                  ),
-                ],
-              ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(32, 6, 32, 0),
-                child: Text(
-                  'API Key 只保存在这台设备的系统钥匙串里。对话、附件、摘要和按需查询的课表会发送到所选接口。'
-                  '上下文窗口单位为 Token，可手动填写或询问模型（会额外发送一次请求，模型自报值需核对）。'
-                  '思考选项按模型名推断，接口不支持时请选自动；轻量模型可将生成式界面设为「基础」。',
-                  style: TextStyle(
-                    fontSize: 11.8,
-                    height: 1.45,
-                    color: ios.secondary,
-                  ),
-                ),
-              ),
-              if (selected >= 0) ...[
-                const SizedBox(height: 16),
-                IosGroup(
-                  children: [
-                    InkWell(
-                      onTap: clear,
-                      child: const Padding(
-                        padding: EdgeInsets.fromLTRB(16, 14, 16, 14),
-                        child: Text(
-                          '删除此接口',
-                          style: TextStyle(
-                            fontSize: 16,
-                            color: Color(0xffff3b30),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ],
-          ),
-          // 顶栏：返回圆钮、标题、保存。
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            height: top + 62,
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [ios.page, ios.page.withValues(alpha: 0)],
-                    stops: const [.6, 1],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Positioned(
-            top: top + 6,
-            left: 14,
-            right: 14,
-            child: Row(
-              children: [
-                glass(
-                  width: 44,
-                  child: IconButton(
-                    tooltip: '返回',
-                    onPressed: () => Navigator.maybePop(context),
-                    icon: const Icon(
-                      Icons.arrow_back_ios_new_rounded,
-                      size: 19,
-                    ),
-                  ),
-                ),
-                const Expanded(
-                  child: Text(
-                    'AI 接口',
-                    textAlign: TextAlign.center,
+      appBar: IosSettingsBar(
+        'AI 接口',
+        busy: saving,
+        actions: [
+          TextButton(
+            onPressed: working || profiles == null ? null : save,
+            child: saving
+                ? spinner
+                : const Text(
+                    '保存',
                     style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
                   ),
-                ),
-                glass(
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(22),
-                    onTap: save,
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 16),
-                      child: Center(
-                        child: Text(
-                          '保存',
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w600,
+          ),
+        ],
+      ),
+      body: SafeArea(
+        top: false,
+        child: profiles == null
+            ? Center(
+                child: loadFailed
+                    ? TextButton(
+                        onPressed: load,
+                        child: const Text('无法读取系统钥匙串，点此重试'),
+                      )
+                    : const CircularProgressIndicator(),
+              )
+            : ListView(
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
+                padding: const EdgeInsets.only(bottom: 32),
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(36, 2, 18, 4),
+                    child: Row(
+                      children: [
+                        if (all.length > 1 || (selected < 0 && all.isNotEmpty))
+                          Expanded(
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton(
+                                style: TextButton.styleFrom(
+                                  padding: EdgeInsets.zero,
+                                ),
+                                onPressed: working ? null : chooseProvider,
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        nameOf(selected),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                    const Icon(
+                                      Icons.expand_more_rounded,
+                                      size: 18,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          )
+                        else
+                          Expanded(
+                            child: Padding(
+                              padding: const EdgeInsets.only(
+                                top: 12,
+                                bottom: 8,
+                              ),
+                              child: Text(
+                                '连接',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: ios.secondary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        if (selected >= 0)
+                          TextButton.icon(
+                            onPressed: working ? null : () => switchTo(-1),
+                            icon: const Icon(Icons.add_rounded, size: 18),
+                            label: const Text('添加接口'),
+                          ),
+                      ],
+                    ),
+                  ),
+                  IosGroup(
+                    children: [
+                      field(label, '名称', hint: '可选'),
+                      field(
+                        url,
+                        '地址',
+                        hint: 'https://…/v1',
+                        type: TextInputType.url,
+                      ),
+                      field(
+                        key,
+                        'API Key',
+                        hint: '输入密钥',
+                        secret: true,
+                        suffix: IconButton(
+                          tooltip: hidden ? '显示密钥' : '隐藏密钥',
+                          onPressed: () => setState(() => hidden = !hidden),
+                          icon: Icon(
+                            hidden
+                                ? Icons.visibility_outlined
+                                : Icons.visibility_off_outlined,
+                            color: ios.secondary,
+                            size: 20,
                           ),
                         ),
                       ),
-                    ),
+                    ],
                   ),
-                ),
-              ],
-            ),
-          ),
-        ],
+                  IosGroup(
+                    header: '模型',
+                    children: [
+                      field(
+                        model,
+                        '默认模型',
+                        hint: '填写或选取',
+                        suffix: IconButton(
+                          tooltip: '获取模型列表',
+                          onPressed: working ? null : pickModel,
+                          icon: fetching
+                              ? spinner
+                              : Icon(
+                                  Icons.unfold_more_rounded,
+                                  color: accent,
+                                  size: 22,
+                                ),
+                        ),
+                      ),
+                      if (effortOptions(current).isNotEmpty)
+                        IosRow(
+                          title: '默认思考强度',
+                          value: effortLabels[selectedEffort(current)],
+                          onTap: working ? null : pickEffort,
+                        ),
+                      IosRow(
+                        title: '测试连接',
+                        titleColor: accent,
+                        chevron: false,
+                        onTap: working ? null : test,
+                        trailing: testing
+                            ? spinner
+                            : tested == null
+                            ? null
+                            : Flexible(
+                                child: Text(
+                                  tested!,
+                                  textAlign: TextAlign.end,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: testedOk
+                                        ? ios.secondary
+                                        : colors.error,
+                                  ),
+                                ),
+                              ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 18),
+                  IosGroup(
+                    footer: '密钥仅存于本机钥匙串。对话、附件、摘要和按需查询的课表内容会发送至所选接口。',
+                    children: [
+                      IosRow(
+                        title: '高级设置',
+                        onTap: () => setState(() => advanced = !advanced),
+                        trailing: Icon(
+                          advanced
+                              ? Icons.expand_less_rounded
+                              : Icons.expand_more_rounded,
+                          color: ios.secondary,
+                          size: 22,
+                        ),
+                      ),
+                      if (advanced) ...[
+                        field(
+                          window,
+                          '上下文窗口',
+                          hint: 'Token',
+                          type: TextInputType.number,
+                        ),
+                        IosRow(
+                          title: '询问模型窗口大小',
+                          titleColor: accent,
+                          subtitle: '额外请求一次，结果需核对',
+                          chevron: false,
+                          trailing: detectingWindow ? spinner : null,
+                          onTap: working ? null : detectContextWindow,
+                        ),
+                        IosRow(
+                          title: '回答中的图解',
+                          value: GugaUiMode.parse(uiMode).label,
+                          onTap: pickUiMode,
+                        ),
+                      ],
+                    ],
+                  ),
+                  if (selected >= 0 && advanced) ...[
+                    const SizedBox(height: 18),
+                    IosGroup(
+                      children: [
+                        IosRow(
+                          title: '删除此接口',
+                          titleColor: colors.error,
+                          chevron: false,
+                          onTap: working ? null : clear,
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
       ),
     );
   }

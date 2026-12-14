@@ -1,0 +1,195 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import '../../ai_endpoint.dart';
+import 'session.dart' show Data;
+
+/// 对话、连接测试、组件修复共用相同的传输和解析方式。
+void writeStreamingRequest(
+  HttpClientRequest req,
+  AiEndpoint endpoint,
+  Data fields,
+) {
+  req.followRedirects = false;
+  req.headers.contentType = ContentType.json;
+  req.headers.set(
+    HttpHeaders.acceptHeader,
+    'text/event-stream, application/json',
+  );
+  req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+  req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${endpoint.key}');
+  req.add(
+    utf8.encode(
+      jsonEncode({'model': endpoint.model, 'stream': true, ...fields}),
+    ),
+  );
+}
+
+/// 接口返回的数据可能含密钥或原始请求，只显示本地定义的原因。
+AiEndpointException completionProblem(int status, String detail) {
+  final busy = RegExp(
+    r'overloaded|over capacity|high demand|服务繁忙|过载',
+    caseSensitive: false,
+  ).hasMatch(detail);
+  return AiEndpointException(switch (status) {
+    401 || 403 => '接口拒绝访问，请检查 API Key 和模型权限',
+    404 => '未找到接口或模型，请检查地址和模型名称',
+    429 => '请求过于频繁或额度不足，请稍后再试',
+    _ when busy => '模型服务繁忙，请稍后重试',
+    >= 500 => '模型服务暂时不可用（$status），请稍后重试',
+    200 => '模型服务中断了回答，请重试',
+    _ => '接口返回 $status，请检查模型和请求格式',
+  });
+}
+
+Future<({Duration firstText, bool streamed})> testAiConnection(
+  HttpClient client,
+  AiEndpoint endpoint,
+) async {
+  final clock = Stopwatch()..start();
+  try {
+    final req = await client.postUrl(chatCompletionsUri(endpoint.url));
+    writeStreamingRequest(req, endpoint, {
+      ...effortFields(endpoint),
+      'messages': [
+        {'role': 'user', 'content': '只回复两个字“收到”'},
+      ],
+    });
+    final response = await req.close().timeout(const Duration(seconds: 45));
+    if (response.statusCode != 200) {
+      final body = await response
+          .transform(utf8.decoder)
+          .join()
+          .timeout(const Duration(seconds: 10));
+      if (rejectsEffort(response.statusCode, body)) {
+        throw const AiEndpointException('模型不支持当前思考强度，请更换档位');
+      }
+      throw completionProblem(response.statusCode, body);
+    }
+    Duration? first;
+    final answer = await readCompletion(response, (v) {
+      if (first == null && v.text.trim().isNotEmpty) first = clock.elapsed;
+    }).timeout(const Duration(seconds: 45));
+    if (first == null || answer.calls.isNotEmpty) {
+      throw const AiEndpointException('测试没有收到有效正文，请检查模型');
+    }
+    return (firstText: first!, streamed: answer.streamed);
+  } on TimeoutException {
+    client.close(force: true);
+    throw const AiEndpointException('连接测试超时，请稍后重试');
+  } on HandshakeException {
+    throw const AiEndpointException('无法建立安全连接，请检查接口地址和证书');
+  } on SocketException {
+    throw const AiEndpointException('无法连接到 AI 服务，请检查网络和接口地址');
+  } on HttpException {
+    throw const AiEndpointException('与 AI 服务的连接中断，请稍后重试');
+  } on FormatException {
+    throw const AiEndpointException('接口返回的内容无法解析，请检查是否兼容聊天接口');
+  }
+}
+
+class Completion {
+  String text = '', reasoning = '';
+  int? usage;
+  final calls = <int, Data>{};
+  bool finished = false, streamed = false;
+  void add(Object? event) {
+    if (event is! Data) throw const FormatException('无效的回复');
+    if (event['error'] case final error?) {
+      // 部分网关在 HTTP 200 的 SSE 中发送错误，不能视为连接测试成功。
+      throw completionProblem(200, error.toString());
+    }
+    if (event['type'] == 'error') {
+      throw completionProblem(200, event['message'].toString());
+    }
+    if (event['usage'] case {'total_tokens': final int n}) usage = n;
+    final choices = event['choices'];
+    if (choices == null) return;
+    if (choices is! List) throw const FormatException('无效的回答列表');
+    if (choices.isEmpty) return;
+    final choice = choices.first;
+    if (choice is! Map) throw const FormatException('无效的回答');
+    final m = choice['delta'] ?? choice['message'];
+    if (choice['finish_reason'] == 'length') {
+      throw const AiEndpointException('输出达到限制，请缩短请求');
+    }
+    if (choice['finish_reason'] != null || choice['message'] != null) {
+      finished = true;
+    }
+    if (m == null) return;
+    if (m is! Map) throw const FormatException('无效的内容');
+    text += switch (m['content']) {
+      final String value => value,
+      final List parts =>
+        parts.whereType<Map>().map((p) => p['text']).whereType<String>().join(),
+      _ => '',
+    };
+    final thought = m['reasoning_content'] ?? m['reasoning'];
+    if (thought is String) reasoning += thought;
+    final tools = m['tool_calls'];
+    if (tools == null) return;
+    if (tools is! List) throw const FormatException('无效的工具请求');
+    for (final c in tools) {
+      if (c is! Map ||
+          (c['index'] != null && c['index'] is! int) ||
+          (c['function'] != null && c['function'] is! Map)) {
+        throw const FormatException('无效的工具参数');
+      }
+      final call = calls.putIfAbsent(
+        c['index'] ?? calls.length,
+        () => {
+          'type': 'function',
+          'function': {'name': '', 'arguments': ''},
+        },
+      );
+      if (c['id'] != null) call['id'] = c['id'];
+      for (final k in ['name', 'arguments']) {
+        final part = c['function']?[k];
+        if (part == null) continue;
+        call['function'][k] += part is String ? part : jsonEncode(part);
+      }
+    }
+  }
+}
+
+Future<Completion> readCompletion(
+  Stream<List<int>> bytes,
+  void Function(Completion) update,
+) async {
+  final result = Completion();
+  final plain = StringBuffer();
+  await for (final line
+      in bytes
+          .transform(utf8.decoder)
+          .transform(const LineSplitter())
+          .timeout(const Duration(minutes: 2))) {
+    if (!line.startsWith('data:')) {
+      if (!result.streamed &&
+          line.isNotEmpty &&
+          !line.startsWith(':') &&
+          !line.startsWith('event:')) {
+        plain.writeln(line);
+      }
+      continue;
+    }
+    result.streamed = true;
+    final data = line.substring(5).trim();
+    if (data == '[DONE]') {
+      result.finished = true;
+      break;
+    }
+    if (data.isEmpty) continue;
+    result.add(jsonDecode(data));
+    update(result);
+  }
+  if (!result.streamed && plain.toString().trim().isNotEmpty) {
+    result.add(jsonDecode(plain.toString()));
+    update(result);
+  }
+  if (!result.finished ||
+      (result.text.trim().isEmpty && result.calls.isEmpty)) {
+    throw const AiEndpointException('未收到完整回答，请重试');
+  }
+  return result;
+}

@@ -342,6 +342,18 @@ class GugaUiStateRegistry {
     return created;
   }
 
+  /// 仅面向当前对话的图解追问，禁止导出选项、任意文本或计算中间量。
+  Map<String,num> currentNumbers(String scopeKey) {
+    final controller = _controllers[scopeKey];
+    if (controller == null) return const {};
+    final snapshot = controller.snapshot;
+    return {
+      for(final entry in controller.document.header.state.entries)
+        if (entry.value.kind == GugaStateKind.number && snapshot[entry.key] is num)
+          entry.key: snapshot[entry.key] as num,
+    };
+  }
+
   void clearSession(String sessionId) {
     final toRemove = [
       for (final k in _controllers.keys)

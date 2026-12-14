@@ -65,12 +65,7 @@ class _InMemoryMemories extends MemoryStore {
     String? sessionId,
     DateTime? now,
   }) async {
-    final res = consolidateMemory(
-      items,
-      draft,
-      sessionId: sessionId,
-      now: now,
-    );
+    final res = consolidateMemory(items, draft, sessionId: sessionId, now: now);
     if (!res.rejected) {
       items
         ..clear()
@@ -252,7 +247,10 @@ void main() {
       now: now,
     );
     expect(recalled.length, lessThanOrEqualTo(8));
-    expect(estimateTokens(formatMemorySection(recalled)), lessThanOrEqualTo(500));
+    expect(
+      estimateTokens(formatMemorySection(recalled)),
+      lessThanOrEqualTo(500),
+    );
     // 置顶项优先被召回
     expect(recalled.first.pinned, isTrue);
     // 过期任务绝不被召回
@@ -320,6 +318,41 @@ void main() {
     expect(visible, contains('"courses"'));
   });
 
+  testWidgets('记忆新增只需正文，展开后收起仍可保存，关闭编辑不留悬挂焦点', (tester) async {
+    final store = _InMemoryMemories();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MemoryPage(
+          store: store,
+          autoMemory: false,
+          onAutoMemoryChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('新建记忆'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '我希望先看图解再看公式');
+    await tester.tap(find.text('更多选项'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsNWidgets(2));
+    await tester.tap(find.text('更多选项'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, '保存'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    await tester.pumpAndSettle();
+    expect(find.text('我希望先看图解再看公式'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('我希望先看图解再看公式'));
+    await tester.pumpAndSettle();
+    expect(find.text('编辑记忆'), findsOneWidget);
+    await tester.tapAt(const Offset(15, 10));
+    await tester.pumpAndSettle();
+    expect(find.text('编辑记忆'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('记忆管理页分组展示、新建与自动记忆开关', (tester) async {
     final memStore = _InMemoryMemories();
     await memStore.upsert(
@@ -344,6 +377,10 @@ void main() {
     expect(find.text('作息习惯（1）'), findsOneWidget);
     expect(find.text('中午 12:30 到 13:30 午休'), findsOneWidget);
 
+    expect(find.byKey(const ValueKey('memory-auto-switch')), findsNothing);
+    expect(find.text('数据迁移与导出'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('memory-options')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('memory-auto-switch')));
     await tester.pumpAndSettle();
     expect(auto, isTrue);
@@ -388,7 +425,9 @@ void main() {
         req.response.write(
           jsonEncode({
             'choices': [
-              {'message': {'content': '收到'}},
+              {
+                'message': {'content': '收到'},
+              },
             ],
           }),
         );
@@ -459,11 +498,7 @@ void main() {
       );
       FlutterSecureStorage.setMockInitialValues({
         'ai.profiles': jsonEncode([
-          {
-            'key': 'local',
-            'url': 'https://example.org',
-            'model': 'gpt-6',
-          },
+          {'key': 'local', 'url': 'https://example.org', 'model': 'gpt-6'},
         ]),
       });
 

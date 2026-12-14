@@ -149,6 +149,12 @@ const gugaSchemas = <String, GugaSchema>{
     'size': '?s|l',
     'indexFrom': '?0..99',
   }),
+  'lookup': GugaSchema({
+    'items': '[int]',
+    'method': 'linear|binary',
+    'bind': 'numberId',
+    'target': '{ref:numberId}',
+  }, binding: GugaStateKind.number),
   'stepper': GugaSchema({
     'label': 'str',
     'bind': 'numberId',
@@ -216,6 +222,7 @@ const Set<String> gugaUiTeachingBasicTypes = {
   'matrix',
   'graph',
   'stepper',
+  'lookup',
   'math',
   'code',
 };

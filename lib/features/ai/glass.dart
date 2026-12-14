@@ -216,7 +216,9 @@ enum AiIcons {
     'M2 5h6a4 4 0 0 1 4 4v11a3 3 0 0 0-3-3H2z',
     'M22 5h-6a4 4 0 0 0-4 4v11a3 3 0 0 1 3-3h7z',
   ]),
-  chat(['M21 11.5a8.5 8.5 0 0 1 -12.7 7.4L3 20l1.2 -4.8A8.5 8.5 0 1 1 21 11.5z']),
+  chat([
+    'M21 11.5a8.5 8.5 0 0 1 -12.7 7.4L3 20l1.2 -4.8A8.5 8.5 0 1 1 21 11.5z',
+  ]),
   calendar([
     'M6 5h12a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1 -2.5 2.5H6a2.5 2.5 0 0 1 -2.5 -2.5v-10A2.5 2.5 0 0 1 6 5z',
     'M8 3v4M16 3v4M3.5 10h17',
@@ -458,8 +460,113 @@ class AiMenuEntry<T> {
   final bool red;
 }
 
-/// 右上角「···」菜单（设计稿 7）：顶部写对话名，细线分组，删除标红放最后；
-/// 背后的页面轻微模糊、变淡。`null` 表示分隔线。
+/// 对话菜单和附件菜单共用的玻璃面板。空项在两组操作间画分隔线。
+class AiMenuPanel<T> extends StatelessWidget {
+  const AiMenuPanel({
+    super.key,
+    required this.entries,
+    required this.onSelected,
+    this.title,
+  });
+
+  final List<AiMenuEntry<T>?> entries;
+  final ValueChanged<T> onSelected;
+  final String? title;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final ink = Theme.of(context).colorScheme.onSurface;
+    final sub = dark ? const Color(0xff8e8e93) : const Color(0xff8a8a8e);
+    final sep = dark ? const Color(0x80545458) : const Color(0x213c3c43);
+    return AiGlass(
+      radius: 28,
+      menu: true,
+      child: Material(
+        type: MaterialType.transparency,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 10),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (title case final heading?)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 4, 22, 6),
+                  child: Text(
+                    heading,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13, color: sub),
+                  ),
+                ),
+              for (final e in entries)
+                if (e == null)
+                  Container(
+                    height: .5,
+                    margin: const EdgeInsets.symmetric(
+                      horizontal: 22,
+                      vertical: 6,
+                    ),
+                    color: sep,
+                  )
+                else
+                  AiPressable(
+                    scale: 1,
+                    radius: 0,
+                    onTap: () => onSelected(e.value),
+                    child: Container(
+                      constraints: const BoxConstraints(minHeight: 44),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 22,
+                        vertical: 10,
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(
+                            e.icon,
+                            size: 21,
+                            color: e.red ? const Color(0xffff3b30) : ink,
+                          ),
+                          const SizedBox(width: 14),
+                          Expanded(
+                            child: Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              children: [
+                                Text(
+                                  e.label,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    color: e.red
+                                        ? const Color(0xffff3b30)
+                                        : ink,
+                                  ),
+                                ),
+                                if (e.trailing case final hint?)
+                                  Text(
+                                    hint,
+                                    style: TextStyle(fontSize: 13, color: sub),
+                                  ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 右上角「···」菜单从按钮处展开，点外面关闭。
 Future<T?> showAiMenu<T>(
   BuildContext context, {
   required List<AiMenuEntry<T>?> entries,
@@ -477,10 +584,6 @@ Future<T?> showAiMenu<T>(
     return FadeTransition(opacity: t, child: child);
   },
   pageBuilder: (ctx, a, _) {
-    final dark = Theme.of(ctx).brightness == Brightness.dark;
-    final ink = Theme.of(ctx).colorScheme.onSurface;
-    final sub = dark ? const Color(0xff8e8e93) : const Color(0xff8a8a8e);
-    final sep = dark ? const Color(0x80545458) : const Color(0x213c3c43);
     final t = CurvedAnimation(parent: a, curve: Curves.easeOutBack);
     return Stack(
       children: [
@@ -498,86 +601,10 @@ Future<T?> showAiMenu<T>(
           child: ScaleTransition(
             scale: Tween(begin: .9, end: 1.0).animate(t),
             alignment: Alignment.topRight,
-            child: AiGlass(
-              radius: 28,
-              menu: true,
-              child: Material(
-                type: MaterialType.transparency,
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 10),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (title != null)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(22, 4, 22, 6),
-                          child: Text(
-                            title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 13, color: sub),
-                          ),
-                        ),
-                      for (final e in entries)
-                        if (e == null)
-                          Container(
-                            height: .5,
-                            margin: const EdgeInsets.symmetric(
-                              horizontal: 22,
-                              vertical: 6,
-                            ),
-                            color: sep,
-                          )
-                        else
-                          AiPressable(
-                            scale: 1,
-                            radius: 0,
-                            onTap: () => Navigator.pop(ctx, e.value),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 22,
-                                vertical: 10,
-                              ),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    e.icon,
-                                    size: 21,
-                                    color: e.red
-                                        ? const Color(0xffff3b30)
-                                        : ink,
-                                  ),
-                                  const SizedBox(width: 14),
-                                  Expanded(
-                                    child: Text(
-                                      e.label,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 16,
-                                        color: e.red
-                                            ? const Color(0xffff3b30)
-                                            : ink,
-                                      ),
-                                    ),
-                                  ),
-                                  if (e.trailing != null)
-                                    Text(
-                                      e.trailing!,
-                                      style: TextStyle(
-                                        fontSize: 13,
-                                        color: sub,
-                                      ),
-                                    ),
-                                ],
-                              ),
-                            ),
-                          ),
-                    ],
-                  ),
-                ),
-              ),
+            child: AiMenuPanel<T>(
+              title: title,
+              entries: entries,
+              onSelected: (value) => Navigator.pop(ctx, value),
             ),
           ),
         ),

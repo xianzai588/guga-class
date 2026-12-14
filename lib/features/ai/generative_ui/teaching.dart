@@ -10,6 +10,7 @@ import '../../../glass_dock.dart';
 import '../../../ios.dart';
 import '../answer_format.dart';
 import 'expression.dart';
+import 'lookup.dart';
 import 'protocol.dart';
 import 'registry.dart';
 import 'renderer.dart' show gugaSeriesColor, gugaTextColor;
@@ -485,6 +486,102 @@ class _ArcsPainter extends CustomPainter {
 
 // ───────────────────────── stepper ─────────────────────────
 
+Widget buildGugaLookup(
+  BuildContext context,
+  GugaUiNodeRecord node,
+  GugaRenderContext render,
+) {
+  final props = node.props, controller = render.controller;
+  final binary = props['method'] == 'binary';
+  final values = lookupValues(props['items'],props['method']);
+  final stepKey = props['bind'] as String;
+  final targetKey = props['target']['ref'] as String;
+  final target = (controller.get(targetKey) as num).toInt();
+  final frames = lookupTrace(values,target,binary:binary);
+  final index = ((controller.get(stepKey) as num).toInt()-1).clamp(0,frames.length-1);
+  final frame = frames[index];
+  final ios=IosColors.of(context);
+  final dark=_dark(context);
+  void change(int value) {
+    if (!context.mounted) return;
+    controller.set(stepKey,1);
+    controller.set(targetKey,value);
+  }
+
+  Future<void> edit() async {
+    var value='$target';
+    final next = await showDialog<int>(
+      context:context,
+      builder:(dialog)=> StatefulBuilder(builder:(context, set) {
+        final result=int.tryParse(value);
+        final valid=result!=null && result.abs()<=lookupLimit;
+        return AlertDialog(
+          title:const Text('查找目标'),
+          content:TextFormField(
+            initialValue:value,autofocus:true,
+            keyboardType:const TextInputType.numberWithOptions(signed:true),
+            onChanged:(v)=>set(()=>value=v.trim()),
+            textInputAction: TextInputAction.done,
+            onFieldSubmitted:(_){ if(valid) Navigator.pop(dialog,result);},
+            decoration:InputDecoration(errorText:valid?null:'请输入不超过六位的整数'),
+          ),
+          actions:[
+            TextButton(onPressed:()=>Navigator.pop(dialog), child:const Text('取消')),
+            TextButton(onPressed:valid?()=>Navigator.pop(dialog,result):null, child:const Text('重新查找')),
+          ],
+        );
+      }),
+    );
+    if(next!=null && context.mounted) change(next);
+  }
+
+  final states = [
+    for (var i=0;i<values.length;i++)
+      if(i<frame.left || i>frame.right) 'skip'
+      else if(i==frame.current) frame.hit?'pick':binary?'mid':'cur'
+      else if(binary && i==frame.left) 'srcA'
+      else if(binary && i==frame.right) 'srcB'
+      else 'done',
+  ];
+  final cells=GugaUiNodeRecord(id:'values',type:'cells',props:{
+    'items': values,'states':states,
+    'range':{'from':frame.left,'to':frame.right},
+    if (!frame.empty) 'marks':[
+      if(binary && frame.left==frame.right)
+        {'at':frame.left, 'label':'L = R','color':frame.hit?'green':'gray'}
+      else if(binary) ...[
+        {'at':frame.left,'label':'L','color':frame.hit && frame.current==frame.left?'green':'blue'},
+        {'at':frame.right,'label':'R','color':frame.hit && frame.current==frame.right?'green':'purple'},
+      ],
+      {'at':frame.current,'label':binary?'mid':'i','top':true,'color':frame.hit?'green':'orange'},
+    ],
+  });
+  return Column(
+    mainAxisSize:MainAxisSize.min,
+    crossAxisAlignment:CrossAxisAlignment.stretch,
+    children:[
+      Row(children:[
+        Expanded(child:Text('查找目标',style:TextStyle(fontSize:14,color:ios.secondary))),
+        IconButton(tooltip:'减小目标',onPressed:target> -lookupLimit?()=>change(target-1):null,icon:const Icon(Icons.remove_rounded,size:19)),
+        OutlinedButton(
+          key:ValueKey('lookup-target-$targetKey'), onPressed:edit,
+          style:OutlinedButton.styleFrom(minimumSize:const Size(62,44),padding:const EdgeInsets.symmetric(horizontal:10),side:BorderSide(color:ios.separator)),
+          child:Text('$target',semanticsLabel:'目标值 $target，轻点编辑',style:TextStyle(color:gugaTextColor('blue',dark:dark),fontWeight:FontWeight.w600,fontFeatures:_tabular))),
+        IconButton(tooltip:'增大目标',onPressed:target<lookupLimit?()=>change(target+1):null,icon:const Icon(Icons.add_rounded,size:19)),
+      ]),
+      const SizedBox(height:10),
+      buildGugaCells(context,cells,render),
+      const SizedBox(height:12),
+      Text(frame.note, style:TextStyle(height:1.5,fontSize:15,color:frame.hit?gugaTextColor('green',dark:dark):null)),
+      if(frames.length>1) ...[
+        const SizedBox(height:12),
+        _StepperView(node:GugaUiNodeRecord(id:'progress',type:'stepper',props:{'bind':stepKey,'label':'第','unit':'步'}),
+          render:render,count:frames.length,explanation:frame.note),
+      ],
+    ],
+  );
+}
+
 Widget buildGugaStepper(
   BuildContext context,
   GugaUiNodeRecord node,
@@ -492,7 +589,9 @@ Widget buildGugaStepper(
 ) => _StepperView(node: node, render: render);
 
 class _StepperView extends StatefulWidget {
-  const _StepperView({required this.node, required this.render});
+  const _StepperView({required this.node, required this.render, this.count, this.explanation});
+  final int? count;
+  final String? explanation;
   final GugaUiNodeRecord node;
   final GugaRenderContext render;
 
@@ -577,7 +676,7 @@ class _StepperViewState extends State<_StepperView>
   String get _bind => widget.node.props['bind'] as String;
   GugaStateDef get _def =>
       widget.render.controller.document.header.state[_bind]!;
-  int get _count => ((_def.max! - _def.min!) / _def.step!).round() + 1;
+  int get _count => widget.count ?? ((_def.max! - _def.min!) / _def.step!).round() + 1;
   int get _index {
     final v = (widget.render.controller.get(_bind) as num).toDouble();
     return ((v - _def.min!) / _def.step!).round().clamp(0, _count - 1);
@@ -681,7 +780,7 @@ class _StepperViewState extends State<_StepperView>
             excludeSemantics: true,
             label: [
               '$label $shown，第 ${idx + 1} 步，共 $n 步',
-              ?widget.render.stepExplanation,
+              ?(widget.explanation ?? widget.render.stepExplanation),
             ].join('。'),
             onIncrease: idx < n - 1 ? () => _goto(_index + 1) : null,
             onDecrease: idx > 0 ? () => _goto(_index - 1) : null,
@@ -721,7 +820,7 @@ class _StepperViewState extends State<_StepperView>
               ),
               Expanded(
                 child: Text(
-                  gugaDisplay(_def.max!),
+                  gugaDisplay(_def.min! + (n-1)*_def.step!),
                   textAlign: TextAlign.right,
                   style: tickStyle,
                 ),
@@ -1185,8 +1284,8 @@ Widget buildGugaDiagram(
         LayoutBuilder(
           builder: (context, box) {
             const vw = 342.0;
-            final arcTop = arrows.isEmpty ? 6.0 : 22.0 + 20.0 * arrows.length;
-            final vh = arcTop + 124;
+            final arcTop = arrows.isEmpty ? 6.0 : 17.0 + 15.0 * arrows.length;
+            final vh = arcTop + 118;
             final s = box.maxWidth / vw;
             return SizedBox(
               height: vh * s,
@@ -1270,9 +1369,10 @@ class _StairsPainter extends CustomPainter {
     final n = count + 1;
     final bw = math.min(46.0, (vw - 20) / n);
     final x0 = (vw - bw * n) / 2;
-    final base = arcTop + 116;
-    final step = math.min(22.0, 90 / count);
-    double hgt(int i) => 26 + i * step;
+    final base = arcTop + 113;
+    final startHeight = values.isEmpty ? 29.0 : 47.0;
+    final step = math.min(22.0, (113 - startHeight) / count);
+    double hgt(int i) => startHeight + i * step;
     double top(int i) => base - hgt(i);
     double cx(int i) => x0 + i * bw + bw / 2;
 
@@ -1296,7 +1396,9 @@ class _StairsPainter extends CustomPainter {
           ..style = PaintingStyle.stroke
           ..strokeWidth = token == null ? 1.2 : 1.6,
       );
-      final color = token == null ? secondary : line;
+      final color = token == null
+          ? secondary
+          : gugaTextColor(token, dark: dark);
       _text(canvas, '$i', Offset(cx(i), top(i) + 6), 16, color, bold: true);
       if (i < values.length) {
         _text(canvas, values[i], Offset(cx(i), top(i) + 26), 12, color);

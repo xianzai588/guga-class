@@ -12,6 +12,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:timetable/campus_theme.dart';
 import 'package:timetable/timetable.dart';
 
+import 'ai_endpoint.dart' show aiBuiltinEnabled;
 import 'features/ai/assistant.dart';
 import 'appearance_page.dart';
 import 'course_sheet.dart';
@@ -217,6 +218,15 @@ class _SchedulePageState extends State<SchedulePage>
 
   void message(String value) => showDockToast(context, value);
 
+  Future<void> _openAiSettings() async {
+    if (!aiBuiltinEnabled) return;
+    if (!visited.contains(2)) {
+      setState(() => visited.add(2));
+      await WidgetsBinding.instance.endOfFrame;
+    }
+    if (mounted && tab == 3) await ai.openSettings();
+  }
+
   Future<void> guarded(Future<void> Function() action) async {
     try {
       await action();
@@ -309,10 +319,8 @@ class _SchedulePageState extends State<SchedulePage>
     final saved = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (_) => ImportPage(
-          widget.store,
-          onImportFile: () => guarded(importFile),
-        ),
+        builder: (_) =>
+            ImportPage(widget.store, onImportFile: () => guarded(importFile)),
       ),
     );
     if (mounted && saved == true) select(1);
@@ -1623,6 +1631,9 @@ class _SchedulePageState extends State<SchedulePage>
                                       guard: guarded,
                                       bottomInset: inset,
                                       actions: SettingsActions(
+                                        aiSettings: aiBuiltinEnabled
+                                            ? _openAiSettings
+                                            : null,
                                         manage: manage,
                                         startDate: startDate,
                                         removed: removed,

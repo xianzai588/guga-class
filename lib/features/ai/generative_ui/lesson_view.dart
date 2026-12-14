@@ -1,0 +1,291 @@
+import 'package:flutter/cupertino.dart' show CupertinoSlidingSegmentedControl;
+import 'package:flutter/material.dart';
+
+import '../../../ios.dart';
+import 'lesson.dart';
+import 'registry.dart';
+import 'renderer.dart';
+
+/// 仅用户主动打开的本机示例。独立于聊天记录，关闭即释放状态。
+Future<void> showLessonPreview(BuildContext context) {
+  var selected = LearningExample.stairs;
+  const examples = {
+    LearningExample.stairs: '动态规划',
+    LearningExample.binary: '二分查找',
+    LearningExample.quadratic: '二次函数',
+  };
+  return showModalBottomSheet<void>(
+    context: context,
+    useSafeArea: true,
+    isScrollControlled: true,
+    backgroundColor: Colors.transparent,
+    clipBehavior: Clip.antiAlias,
+    constraints: const BoxConstraints(maxWidth: 560),
+    builder: (ctx) => StatefulBuilder(
+      builder: (context, update) {
+        final colors = IosColors.of(context);
+        return Material(
+          key: const ValueKey('lesson-preview-surface'),
+          color: colors.page,
+          child: SafeArea(
+            top: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 14),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const SizedBox(width: 48),
+                      const Expanded(
+                        child: Text(
+                          '互动图解',
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '关闭图解',
+                        onPressed: () => Navigator.of(ctx).pop(),
+                        icon: Icon(
+                          Icons.close_rounded,
+                          size: 21,
+                          color: colors.secondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  CupertinoSlidingSegmentedControl<LearningExample>(
+                    groupValue: selected,
+                    children: {
+                      for (final e in examples.entries)
+                        e.key: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 7),
+                          child: Text(
+                            e.value,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(fontSize: 14),
+                          ),
+                        ),
+                    },
+                    onValueChanged: (v) {
+                      if (v != null) update(() => selected = v);
+                    },
+                  ),
+                  const SizedBox(height: 12),
+                  Flexible(
+                    child: SingleChildScrollView(
+                      key: ValueKey(selected),
+                      child: GugaUiRenderer(
+                        raw: selected.document,
+                        scopeKey: 'preview-${selected.name}',
+                        fallback: (_) => const Text('示例暂时无法显示'),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    '示例在本机运行，不会发送消息。',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: 13, color: colors.secondary),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+  );
+}
+
+/// 仅替换内置走法枚举的呈现。模型文档沿用通用注册表，不能指定这个视图。
+final pathLessonRegistry = createDefaultGugaComponentRegistry()
+  ..register(
+    GugaComponentSpec.fromSchema('text', (context, node, render) {
+      if (node.id != 'routes') {
+        return defaultGugaComponentRegistry
+            .lookup('text')!
+            .builder(context, node, render);
+      }
+      final index = (render.controller.get('i') as num).toInt();
+      return _Routes(stairRoutes[index]);
+    }),
+  );
+
+class _Routes extends StatelessWidget {
+  const _Routes(this.routes);
+  final List<List<int>> routes;
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final secondary = IosColors.of(context).secondary;
+    Widget tile(int step) {
+      final color = step == 1 ? 'blue' : 'purple';
+      return Container(
+        alignment: Alignment.center,
+        width: step * 27,
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        decoration: BoxDecoration(
+          color: gugaSeriesColor(
+            color,
+            dark: dark,
+          ).withValues(alpha: dark ? .2 : .11),
+          borderRadius: BorderRadius.circular(7),
+        ),
+        child: Text(
+          '$step',
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: gugaTextColor(color, dark: dark),
+          ),
+        ),
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final (i, route) in routes.indexed)
+          Semantics(
+            label: '第${i + 1} 种，${route.map((v) => '走 $v 级').join('，')}',
+            excludeSemantics: true,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Row(
+                children: [
+                  SizedBox(
+                    width: 34,
+                    child: Text(
+                      '${i + 1}',
+                      style: TextStyle(
+                        color: secondary,
+                        fontSize: 13,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                  Expanded(
+                    child: Wrap(
+                      spacing: 5,
+                      runSpacing: 3,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [for (final step in route) tile(step)],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// 自测只更新当前会话的本地选项，不发送问题、不记录到学习记忆。
+class StairsCheck extends StatelessWidget {
+  const StairsCheck({super.key, required this.choice, required this.onSelect});
+  final int? choice;
+  final ValueChanged<int> onSelect;
+  @override
+  Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final ios = IosColors.of(context);
+    final accent = gugaTextColor('blue', dark: dark);
+    final feedback = switch (choice) {
+      3 => '这三种是原来的走法。现在可以从地面一步跨 3 级，还能多走一条路。',
+      4 => '答对了。原来的三种走法都保留，再加上一步跨 3 级，共有 4 种。',
+      6 => '试着按最后一步分组。走 1 级有两种，走 2 级和 3 级各有一种，总共 4 种。',
+      _ => null,
+    };
+    return Container(
+      margin: const EdgeInsets.only(top: 16, bottom: 4),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: ios.cell,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: ios.separator, width: .8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            '试一试',
+            style: TextStyle(
+              color: accent,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '如果每次可以走 1、2 或 3 级，到第 3 级有几种走法？',
+            style: TextStyle(
+              fontSize: 16,
+              height: 1.45,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              for (final n in const [3, 4, 6]) ...[
+                if (n != 3) const SizedBox(width: 8),
+                Expanded(
+                  child: Semantics(
+                    selected: choice == n,
+                    child: OutlinedButton(
+                      key: ValueKey('stairs-answer-$n'),
+                      onPressed: () => onSelect(n),
+                      style: OutlinedButton.styleFrom(
+                        minimumSize: const Size(0, 46),
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(13),
+                        ),
+                        backgroundColor: choice == n
+                            ? accent.withValues(alpha: .09)
+                            : null,
+                        foregroundColor: choice == n
+                            ? accent
+                            : Theme.of(context).colorScheme.onSurface,
+                        side: BorderSide(
+                          color: choice == n ? accent : ios.separator,
+                        ),
+                      ),
+                      child: Text('$n 种'),
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+          if (feedback != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 12),
+              child: Semantics(
+                liveRegion: true,
+                child: Text(
+                  feedback,
+                  style: TextStyle(
+                    fontSize: 14,
+                    height: 1.5,
+                    color: gugaTextColor(
+                      choice == 4 ? 'green' : 'orange',
+                      dark: dark,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}

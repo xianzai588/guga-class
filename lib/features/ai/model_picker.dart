@@ -4,27 +4,124 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../ai_endpoint.dart';
 import '../../ios.dart';
+import 'glass.dart';
 
-/// 各档思考强度的一行说明，配置面板和滑杆共用。
 /// 列表里显示的模型名：去掉「deepseek-ai/」这类服务商前缀。
 String shortModel(String model) {
   final name = model.split('/').last.trim();
   return name.isEmpty ? model : name;
 }
 
-const effortNotes = {
-  'auto': '交给服务商决定',
-  'off': '不思考，直接回答，最快',
-  'low': '简单查询和改动',
-  'medium': '速度和质量兼顾',
-  'high': '复杂安排、冲突检查',
-  'xhigh': '最深入，较慢，耗费更多 Token',
-  'max': '最深入，较慢，耗费更多 Token',
+const _effortNotes = {
+  'low': '日常提问，优先响应速度',
+  'medium': '兼顾速度和回答质量',
+  'high': '适合复杂分析和多步推导',
+  'xhigh': '适合难题，耗时和用量较多',
+  'max': '最高推理强度，耗时和用量最多',
 };
 
-/// 思考强度滑杆卡：浮在输入框（或键盘）上方，键盘不收起。
-/// 顶部「⚡ 模型 档位 ›」点开配置面板；拖到最左是「关闭」，滑块变成空心圆。
-/// 「自动」不在滑杆上，在配置面板里选或「重置为默认设置」。
+Color effortColor(BuildContext context, String effort) => effort == 'max'
+    ? (IosColors.of(context).dark
+          ? const Color(0xffbb9aff)
+          : const Color(0xff8148ed))
+    : Theme.of(context).colorScheme.primary;
+
+Future<String?> _picker(
+  BuildContext context,
+  String title,
+  List<Widget> Function(BuildContext, StateSetter) rows,
+) => showDialog<String>(
+  context: context,
+  builder: (ctx) => StatefulBuilder(
+    builder: (ctx, update) => SimpleDialog(
+      constraints: const BoxConstraints(minWidth: 288, maxWidth: 336),
+      backgroundColor: IosColors.of(ctx).cell,
+      surfaceTintColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      title: Text(
+        title,
+        textAlign: TextAlign.center,
+        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+      ),
+      titlePadding: const EdgeInsets.only(top: 18),
+      contentPadding: const EdgeInsets.symmetric(vertical: 8),
+      children: rows(ctx, update),
+    ),
+  ),
+);
+
+/// AI 设置与接口编辑页共用同一套档位和说明。
+Future<String?> showEffortPicker(BuildContext context, AiEndpoint endpoint) {
+  final current = selectedEffort(endpoint);
+  return _picker(
+    context,
+    '思考强度',
+    (ctx, _) => [
+      for (final level in effortOptions(endpoint))
+        ListTile(
+          selected: level == current,
+          selectedColor: effortColor(ctx, level),
+          contentPadding: const EdgeInsets.symmetric(horizontal: 22),
+          title: Text(effortLabels[level]!),
+          subtitle: Text(
+            _effortNotes[level]!,
+            style: TextStyle(
+              color: IosColors.of(ctx).secondary,
+              fontSize: 12.5,
+            ),
+          ),
+          trailing: level == current ? const Icon(Icons.check_rounded) : null,
+          onTap: () => Navigator.pop(ctx, level),
+        ),
+    ],
+  );
+}
+
+Future<String?> showModelPicker(
+  BuildContext context,
+  String current,
+  List<String> models,
+) {
+  final groups = groupModels([current, ...models], current: current);
+  var more = false;
+  return _picker(context, '模型', (ctx, update) {
+    Widget row(String model) => ListTile(
+      title: Text(
+        shortModel(model),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+      ),
+      selected: model == current,
+      trailing: model == current ? const Icon(Icons.check_rounded) : null,
+      onTap: () => Navigator.pop(ctx, model),
+    );
+    return [
+      for (final model in groups.latest) row(model),
+      if (groups.rest.isNotEmpty) ...[
+        const Divider(height: 1, indent: 16, endIndent: 16),
+        ListTile(
+          title: const Text('更多模型'),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('${groups.rest.length}'),
+              AnimatedRotation(
+                turns: more ? .25 : 0,
+                duration: const Duration(milliseconds: 180),
+                child: const Icon(Icons.chevron_right_rounded),
+              ),
+            ],
+          ),
+          onTap: () => update(() => more = !more),
+        ),
+        if (more)
+          for (final model in groups.rest) row(model),
+      ],
+    ];
+  });
+}
+
+/// 与输入框共享焦点区域，拖动时保留键盘。
 class EffortCard extends StatefulWidget {
   const EffortCard(
     this.endpoint, {
@@ -40,230 +137,236 @@ class EffortCard extends StatefulWidget {
 }
 
 class _EffortCardState extends State<EffortCard> {
-  late String effort = widget.endpoint.effort ?? 'auto';
-
-  @override
-  void didUpdateWidget(EffortCard old) {
-    super.didUpdateWidget(old);
-    if (old.endpoint != widget.endpoint) {
-      effort = widget.endpoint.effort ?? 'auto';
-    }
-  }
+  String? preview;
 
   @override
   Widget build(BuildContext context) {
     final e = widget.endpoint;
-    final options = effortOptions(e).where((o) => o != 'auto').toList();
+    final options = effortOptions(e);
+    if (options.isEmpty) return const SizedBox.shrink();
+    final effort = options.contains(preview)
+        ? preview!
+        : selectedEffort(e) ?? options.first;
     final colors = IosColors.of(context);
-    final scheme = Theme.of(context).colorScheme;
-    final accent = scheme.primary;
-    final i = options.indexOf(effort);
-    final off = effort == 'off';
-    void commit() => widget.onChanged(effort);
-    // 设计稿 2：白卡片、圆角 28；顶部「⚡ 模型名 档位 ›」，下面一根蓝色大滑杆。
-    return Container(
-      padding: const EdgeInsets.fromLTRB(14, 14, 14, 16),
-      decoration: BoxDecoration(
-        color: colors.cell,
-        borderRadius: BorderRadius.circular(28),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: .16),
-            blurRadius: 36,
-            offset: const Offset(0, 10),
-          ),
-        ],
-      ),
-      child: Material(
-        type: MaterialType.transparency,
+    final accent = effortColor(context, effort);
+    final ultra = effort == 'max';
+    final steps = options.length - 1;
+    void commit(String level) {
+      setState(() => preview = null);
+      widget.onChanged(level);
+    }
+
+    return AiGlass(
+      raised: true,
+      radius: 20,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 6, 14, 4),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            InkWell(
+            AiPressable(
               key: const ValueKey('guga-ai-config'),
-              borderRadius: BorderRadius.circular(14),
+              tooltip: '切换模型',
+              scale: .97,
               onTap: widget.onConfig,
-              child: SizedBox(
-                height: 30,
-                child: Stack(
-                  alignment: Alignment.center,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 28),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              shortModel(e.model),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 16.5,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                          Text(
-                            ' ${effortLabels[effort] ?? effort}',
-                            style: TextStyle(
-                              fontSize: 16.5,
-                              fontWeight: FontWeight.w600,
-                              color: off ? colors.secondary : accent,
-                            ),
-                          ),
-                          Icon(
-                            Icons.chevron_right_rounded,
-                            size: 18,
-                            color: colors.secondary,
-                          ),
-                        ],
+                    Text(
+                      effortLabels[effort]!,
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w600,
+                        color: accent,
                       ),
+                    ),
+                    const SizedBox(height: 2),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            shortModel(e.model),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: colors.secondary,
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          Icons.chevron_right_rounded,
+                          size: 15,
+                          color: colors.secondary,
+                        ),
+                      ],
                     ),
                   ],
                 ),
               ),
             ),
-            const SizedBox(height: 14),
-            if (options.length < 2)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Text(
-                  '这个模型不支持调节思考强度',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: colors.secondary),
+            Semantics(
+              label: '思考强度',
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 28,
+                  trackShape: ultra
+                      ? const _ParticleTrackShape()
+                      : const RoundedRectSliderTrackShape(),
+                  activeTrackColor: accent,
+                  inactiveTrackColor: colors.fill,
+                  tickMarkShape: ultra
+                      ? SliderTickMarkShape.noTickMark
+                      : const RoundSliderTickMarkShape(tickMarkRadius: 2.3),
+                  activeTickMarkColor: const Color(0x90ffffff),
+                  inactiveTickMarkColor: colors.secondary.withValues(
+                    alpha: .42,
+                  ),
+                  thumbColor: Colors.white,
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 15,
+                    elevation: 2,
+                    pressedElevation: 3,
+                  ),
+                  overlayShape: SliderComponentShape.noOverlay,
                 ),
-              )
-            else
-              LayoutBuilder(
-                builder: (ctx, c) {
-                  const knob = 40.0, inset = 4.0;
-                  final width = c.maxWidth - knob - inset * 2;
-                  final at = i < 0 ? (options.length - 1) / 2 : i.toDouble();
-                  final x = inset + width * at / (options.length - 1);
-                  void move(double dx) {
-                    final next =
-                        (((dx - inset - knob / 2) / width) *
-                                (options.length - 1))
-                            .round()
-                            .clamp(0, options.length - 1);
-                    if (options[next] != effort) {
-                      HapticFeedback.selectionClick();
-                      setState(() => effort = options[next]);
-                    }
-                  }
-
-                  return Semantics(
-                    label: '思考强度',
-                    value: effortLabels[effort],
-                    increasedValue: i < options.length - 1
-                        ? effortLabels[options[i + 1]]
-                        : null,
-                    decreasedValue: i > 0 ? effortLabels[options[i - 1]] : null,
-                    onIncrease: i == options.length - 1
-                        ? null
-                        : () {
-                            setState(() => effort = options[i + 1]);
-                            commit();
-                          },
-                    onDecrease: i <= 0
-                        ? null
-                        : () {
-                            setState(() => effort = options[i - 1]);
-                            commit();
-                          },
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTapUp: (d) {
-                        move(d.localPosition.dx);
-                        commit();
-                      },
-                      onHorizontalDragUpdate: (d) => move(d.localPosition.dx),
-                      onHorizontalDragEnd: (_) => commit(),
-                      child: Container(
-                        height: 48,
-                        decoration: BoxDecoration(
-                          color: colors.fill,
-                          borderRadius: BorderRadius.circular(24),
-                        ),
-                        child: Stack(
-                          children: [
-                            if (!off && i >= 0)
-                              AnimatedPositioned(
-                                duration: const Duration(milliseconds: 120),
-                                left: inset,
-                                top: inset,
-                                bottom: inset,
-                                width: x - inset + knob,
-                                child: DecoratedBox(
-                                  decoration: BoxDecoration(
-                                    color: accent.withValues(alpha: .9),
-                                    borderRadius: BorderRadius.circular(20),
-                                  ),
-                                ),
-                              ),
-                            for (var j = 0; j < options.length; j++)
-                              Positioned(
-                                left:
-                                    inset +
-                                    knob / 2 -
-                                    3 +
-                                    width * j / (options.length - 1),
-                                top: 21,
-                                child: Container(
-                                  width: 6,
-                                  height: 6,
-                                  decoration: BoxDecoration(
-                                    shape: BoxShape.circle,
-                                    color: j <= i && !off
-                                        ? Colors.white.withValues(alpha: .55)
-                                        : colors.chevron,
-                                  ),
-                                ),
-                              ),
-                            AnimatedPositioned(
-                              duration: const Duration(milliseconds: 120),
-                              left: x,
-                              top: inset,
-                              child: Container(
-                                width: knob,
-                                height: knob,
-                                decoration: off
-                                    ? BoxDecoration(
-                                        shape: BoxShape.circle,
-                                        border: Border.all(
-                                          color: accent.withValues(alpha: .9),
-                                          width: 2.5,
-                                        ),
-                                      )
-                                    : BoxDecoration(
-                                        color: Colors.white,
-                                        shape: BoxShape.circle,
-                                        boxShadow: [
-                                          BoxShadow(
-                                            color: Colors.black.withValues(
-                                              alpha: .22,
-                                            ),
-                                            blurRadius: 8,
-                                            offset: const Offset(0, 2),
-                                          ),
-                                        ],
-                                      ),
-                              ),
-                            ),
-                          ],
-                        ),
+                child: SizedBox(
+                  height: 44,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (ultra) const IgnorePointer(child: _UltraTrack()),
+                      Slider(
+                        padding: EdgeInsets.zero,
+                        max: steps.toDouble(),
+                        divisions: steps,
+                        value: options.indexOf(effort).toDouble(),
+                        semanticFormatterCallback: (v) =>
+                            effortLabels[options[v.round()]]!,
+                        onChanged: (v) {
+                          HapticFeedback.selectionClick();
+                          setState(() => preview = options[v.round()]);
+                        },
+                        onChangeEnd: (v) => commit(options[v.round()]),
                       ),
-                    ),
-                  );
-                },
+                    ],
+                  ),
+                ),
               ),
+            ),
           ],
         ),
       ),
     );
   }
+}
+
+/// 轨道由下层绘制。保留圆角轨道的几何尺寸，避免透明轨道让滑块越过末端。
+class _ParticleTrackShape extends RoundedRectSliderTrackShape {
+  const _ParticleTrackShape();
+
+  @override
+  void paint(
+    PaintingContext context,
+    Offset offset, {
+    required RenderBox parentBox,
+    required SliderThemeData sliderTheme,
+    required Animation<double> enableAnimation,
+    required TextDirection textDirection,
+    required Offset thumbCenter,
+    Offset? secondaryOffset,
+    bool isDiscrete = false,
+    bool isEnabled = false,
+    double additionalActiveTrackHeight = 2,
+  }) {}
+}
+
+/// 仅在 Ultra 档挂载。粒子单独重绘，不重建滑杆、弹窗或后面的对话。
+class _UltraTrack extends StatefulWidget {
+  const _UltraTrack();
+
+  @override
+  State<_UltraTrack> createState() => _UltraTrackState();
+}
+
+class _UltraTrackState extends State<_UltraTrack>
+    with SingleTickerProviderStateMixin {
+  late final clock = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 18),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      clock.stop();
+    } else if (!clock.isAnimating) {
+      clock.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    clock.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      RepaintBoundary(child: CustomPaint(painter: _UltraPainter(clock)));
+}
+
+class _UltraPainter extends CustomPainter {
+  _UltraPainter(this.clock) : super(repaint: clock);
+  final Animation<double> clock;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Rect.fromLTWH(0, (size.height - 28) / 2, size.width, 28);
+    const gradient = LinearGradient(
+      colors: [
+        Color(0xff2247dd),
+        Color(0xff7661fc),
+        Color(0xffad80ff),
+        Color(0xff7158f9),
+      ],
+    );
+    final track = RRect.fromRectAndRadius(rect, const Radius.circular(14));
+    canvas.drawRRect(track, Paint()..shader = gradient.createShader(rect));
+    canvas.save();
+    canvas.clipRRect(track);
+    final t = clock.value;
+    final angle = t * 2 * math.pi;
+    final star = Paint();
+    // 每层在一个周期内走整数圈，位置和亮度在循环边界连续。
+    for (var i = 0; i < 32; i++) {
+      final phase = i * 2.4;
+      final x = (i * .618034 + t * (1 + i % 2)) % 1;
+      final y =
+          .18 + (i * .414214 % 1) * .64 + .11 * math.sin(angle * 3 + phase);
+      final glow = .5 + .5 * math.sin(angle * (5 + i % 4) + phase);
+      final center = Offset(
+        rect.left + rect.width * x,
+        rect.top + rect.height * y,
+      );
+      final radius = .55 + .16 * (i % 4) + .26 * glow;
+      if (i % 4 == 3) {
+        star.color = Colors.white.withValues(alpha: .12 * glow);
+        canvas.drawCircle(center, radius * 2.3, star);
+      }
+      star.color = Colors.white.withValues(alpha: .18 + .74 * glow);
+      canvas.drawCircle(center, radius, star);
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_UltraPainter oldDelegate) => oldDelegate.clock != clock;
 }
 
 /// 服务商的模型列表里混着向量、重排、语音、画图模型，聊天用不了，选模型时先去掉。

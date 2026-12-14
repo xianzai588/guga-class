@@ -8,6 +8,7 @@ import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
+import 'package:guga_schedule/features/ai/mascot.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/tools.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
@@ -16,9 +17,23 @@ class _LocalHttp extends HttpOverrides {}
 
 class _MemoryChat extends ChatStorage {
   @override
+  Future<Data> prefs() async => {};
+  @override
   Future<List<ChatSession>> list(String? term) async => [];
   @override
   Future<void> save(ChatSession s, {bool delete = false}) async {}
+}
+
+class _HistoryChat extends _MemoryChat {
+  @override
+  Future<List<ChatSession>> list(String? term) async => [
+    ChatSession(term!)
+      ..title = '二分查找'
+      ..messages.add({
+        'role': 'assistant',
+        'content': List.filled(25, '查找范围减半，再比较中间的数。').join('\n\n'),
+      }),
+  ];
 }
 
 class _MemoryStore extends WorkspaceStore {
@@ -183,7 +198,7 @@ void main() {
     await storage.save(saved, delete: true);
     expect(await storage.list('a'), isEmpty);
   });
-  test('思考模式关闭按服务商映射', () {
+  test('旧关闭档迁移到轻度，未选择思考档的未知接口不传参数', () {
     expect(
       effortFields((
         url: 'https://api.deepseek.com',
@@ -192,7 +207,8 @@ void main() {
         effort: 'off',
       )),
       {
-        'thinking': {'type': 'disabled'},
+        'thinking': {'type': 'enabled'},
+        'reasoning_effort': 'low',
       },
     );
     expect(
@@ -246,15 +262,195 @@ void main() {
       contains('sandbox="allow-scripts"'),
     );
   });
+  testWidgets('收起输入框时，附件小窗跟随底栏，可用返回键关闭', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 704);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    FlutterSecureStorage.setMockInitialValues({});
+    final dock = AiDock();
+    addTearDown(dock.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Stack(
+          children: [
+            AssistantPage(
+              _MemoryStore(),
+              storage: _MemoryChat(),
+              dock: dock,
+              bottomInset: 80,
+            ),
+            Positioned(
+              left: 88,
+              right: 16,
+              bottom: 16,
+              height: 64,
+              child: ListenableBuilder(
+                listenable: dock,
+                builder: (ctx, _) => dock.bar(ctx),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final add = find.byTooltip('添加附件');
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    final menu = find.byKey(const ValueKey('guga-attachment-menu'));
+    expect(tester.getBottomLeft(menu).dy, lessThan(tester.getTopLeft(add).dy));
+    expect(find.text('最多 10 个附件'), findsOneWidget);
+    expect(find.text('仅限文本'), findsOneWidget);
+    expect(find.text('文件'), findsOneWidget);
+    expect(find.text('相机'), findsNothing);
+    expect(find.text('照片'), findsNothing);
+    expect(dock.typing, isFalse);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    // 小窗关闭后，陪伴形象重新出现并在 200 ms 后开始跳跃。
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.pumpAndSettle();
+    expect(menu, findsNothing);
+    if (aiBuiltinEnabled) {
+      final settings = dock.openSettings();
+      await tester.pumpAndSettle();
+      expect(find.text('AI 设置'), findsOneWidget);
+      expect(find.text('管理接口与 API Key'), findsOneWidget);
+      expect(find.byType(BottomSheet), findsNothing);
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
+      await settings;
+    }
+  });
   if (aiBuiltinEnabled) {
+    testWidgets('追问时小咕嘎浮在输入框上沿，不占正文高度，模型紧靠发送键', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(360, 760);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetViewInsets);
+      FlutterSecureStorage.setMockInitialValues({
+        'ai.profiles': jsonEncode([
+          {
+            'key': 'local',
+            'url': 'https://example.org',
+            'model': 'gpt-6.1-sol',
+          },
+        ]),
+      });
+      final dock = AiDock();
+      addTearDown(dock.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Stack(
+            children: [
+              AssistantPage(
+                _MemoryStore(),
+                storage: _HistoryChat(),
+                dock: dock,
+                bottomInset: 80,
+              ),
+              Positioned(
+                left: 88,
+                right: 16,
+                bottom: 16,
+                height: 64,
+                child: ListenableBuilder(
+                  listenable: dock,
+                  builder: (ctx, _) =>
+                      dock.typing ? const SizedBox.shrink() : dock.bar(ctx),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('对话列表'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('二分查找'));
+      await tester.pumpAndSettle();
+      final model = find.byTooltip('模型与思考强度');
+      final send = find.byTooltip('发送');
+      expect(tester.getTopRight(model).dx, tester.getTopLeft(send).dx);
+      await tester.tap(find.byKey(const ValueKey('guga-ai-input')));
+      await tester.pump();
+      tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+      await tester.pumpAndSettle();
+      final field = find.byType(TextField);
+      final composer = find.byKey(const ValueKey('guga-composer-region'));
+      final pet = find.byType(GugaPet);
+      final list = find.byType(ListView);
+      final rect = tester.getRect(pet);
+      expect(tester.getBottomLeft(list).dy, tester.getTopLeft(composer).dy);
+      expect(rect.center.dx, greaterThan(tester.getCenter(composer).dx));
+      expect(rect.bottom, closeTo(tester.getTopLeft(composer).dy, 3));
+      expect(tester.getTopLeft(send).dx - tester.getTopRight(model).dx, 4);
+      expect(
+        tester.getCenter(model).dx,
+        greaterThan(tester.getCenter(composer).dx),
+      );
+      expect(
+        tester.getCenter(find.byTooltip('添加附件')).dx,
+        lessThan(tester.getCenter(composer).dx),
+      );
+      final singleLine = tester.getSize(list).height;
+      await tester.enterText(field, '第一行\n第二行\n第三行');
+      await tester.pumpAndSettle();
+      expect(tester.getSize(list).height, lessThan(singleLine));
+      expect(tester.getBottomLeft(list).dy, tester.getTopLeft(composer).dy);
+      expect(
+        tester.getBottomLeft(pet).dy,
+        closeTo(tester.getTopLeft(composer).dy, 3),
+      );
+      await tester.tap(pet);
+      await tester.pump();
+      expect(
+        tester.widget<GugaPetRail>(find.byType(GugaPetRail)).speech,
+        isNotNull,
+      );
+      expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+      await tester.tap(find.byTooltip('添加附件'));
+      await tester.pumpAndSettle();
+      expect(pet, findsNothing);
+      expect(
+        tester.widget<GugaPetRail>(find.byType(GugaPetRail)).speech,
+        isNull,
+      );
+      expect(find.text('最多 10 个附件'), findsOneWidget);
+      final camera = tester.getTopLeft(find.text('相机'));
+      final photos = tester.getTopLeft(find.text('照片'));
+      final files = tester.getTopLeft(find.text('文件'));
+      expect(camera.dx, photos.dx);
+      expect(photos.dx, files.dx);
+      expect(photos.dy - camera.dy, greaterThanOrEqualTo(44));
+      expect(files.dy - photos.dy, greaterThanOrEqualTo(44));
+      expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      // 从桌宠左侧同一高度起手，拖动应落在正文列表上。
+      final scroll = tester.widget<ListView>(list).controller!;
+      scroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      await tester.dragFrom(
+        Offset(70, tester.getCenter(pet).dy),
+        const Offset(0, -100),
+      );
+      await tester.pumpAndSettle();
+      expect(scroll.offset, greaterThan(0));
+      await tester.pump(const Duration(seconds: 4));
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('模型弹层切换强度和模型、设置不丢草稿', (tester) async {
       FlutterSecureStorage.setMockInitialValues({
         'ai.profiles': jsonEncode([
           {
             'key': 'local',
             'url': 'https://example.org',
-            'model': 'gpt-6',
-            'models': ['gpt-6', 'other'],
+            'model': 'gpt-6.3-astra',
+            'models': ['gpt-6.3-astra', 'gpt-5.4'],
             'effort': 'medium',
           },
         ]),
@@ -265,25 +461,53 @@ void main() {
       );
       await tester.pumpAndSettle();
       await tester.enterText(find.byType(TextField), '草稿');
-      // 输入框上的「⚡ 中」弹出强度滑杆卡，键盘不收。
+      // 输入框上的模型名弹出强度滑杆卡。
+      expect(
+        tester.getTopLeft(find.byTooltip('发送')).dx -
+            tester.getTopRight(find.byTooltip('模型与思考强度')).dx,
+        4,
+      );
       await tester.tap(find.byTooltip('模型与思考强度'));
       await tester.pumpAndSettle();
       final slider = find.bySemanticsLabel('思考强度');
       await tester.tapAt(tester.getTopRight(slider) + const Offset(-12, 22));
-      await tester.pumpAndSettle();
-      expect(find.textContaining('Ultra'), findsWidgets);
+      // Ultra 的粒子持续播放，等滑块就位即可。
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.text('Ultra'), findsOneWidget);
       // 卡片顶部直接选模型，完整配置从对话列表进入。
       await tester.tap(find.byKey(const ValueKey('guga-ai-config')));
       await tester.pumpAndSettle();
-      expect(find.text('gpt-6'), findsWidgets);
-      await tester.tap(find.text('other'));
+      expect(find.byType(SimpleDialog), findsOneWidget);
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(find.text('gpt-6.3-astra'), findsWidgets);
+      await tester.tap(find.text('更多模型'));
       await tester.pumpAndSettle();
-      expect(find.text('other'), findsWidgets);
+      await tester.tap(find.text('gpt-5.4'));
+      await tester.pumpAndSettle();
+      expect(find.text('gpt-5.4'), findsWidgets);
+      expect(find.textContaining('Ultra'), findsNothing);
+      expect(find.textContaining('极高'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('guga-ai-sidebar')));
       await tester.pumpAndSettle();
       await tester.tap(find.byTooltip('配置'));
       await tester.pumpAndSettle();
-      expect(find.text('other'), findsWidgets);
+      expect(find.text('AI 设置'), findsOneWidget);
+      expect(find.byType(BottomSheet), findsNothing);
+      expect(find.text('gpt-5.4'), findsWidgets);
+      await tester.tap(find.text('思考强度'));
+      await tester.pumpAndSettle();
+      expect(find.text('不思考'), findsNothing);
+      expect(find.text('Ultra'), findsNothing);
+      await tester.tap(find.text('中'));
+      await tester.pumpAndSettle();
+      expect(find.text('中'), findsOneWidget);
+      await tester.tap(find.text('能力权限'));
+      await tester.pumpAndSettle();
+      expect(find.byType(BottomSheet), findsNothing);
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
+      expect(find.text('AI 设置'), findsOneWidget);
       await tester.ensureVisible(find.text('管理接口与 API Key'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('管理接口与 API Key'));
@@ -291,7 +515,11 @@ void main() {
       expect(find.text('保存'), findsOneWidget);
       await tester.tap(find.text('保存'));
       await tester.pumpAndSettle();
+      expect(find.text('AI 设置'), findsOneWidget);
+      await tester.tap(find.byTooltip('返回'));
+      await tester.pumpAndSettle();
       expect(find.text('草稿'), findsOneWidget);
+      expect(find.text(' 中'), findsOneWidget);
     });
   }
 }

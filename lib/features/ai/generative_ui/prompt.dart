@@ -6,9 +6,23 @@ import 'standard.dart';
 
 const String gugaUiDecisionMarker = '[[GUGA_UI_CANDIDATE]]';
 
-/// The marker is stripped by the app before rendering or persisting model output.
+/// 保留旧候选标记的读取兼容。新请求直接把图解写进当前解释段落。
 const String gugaUiAutoDecisionPrompt =
-    'For explanations, comparisons, mechanisms, processes, structures, steps, relationships, or data, independently decide whether a native diagram or interactive component would materially improve understanding. If so, and supported by reliable information, append this exact marker on its own final line: $gugaUiDecisionMarker. The marker is an internal protocol. Never explain, quote, or otherwise expose it. Prefer concise prose for simple facts, definitions, casual chat, requests for text/code only, missing key information, or topics where a component adds little. Never invent data, variables, schedules, or proof just to request a component. The marker does not authorize tools or data changes.';
+    '根据本轮问题与上下文选择表达方式。简单事实、寒暄、纯文字或纯代码要求不出图。'
+    '图确实有帮助时，在正文讲到具体数据或关键变化的位置插入 ```guga-ui 围栏，闭合后继续解释结果和原因。不同段落可以分别插图，避免重复。'
+    '先用完整的自然段建立直觉并引入本次例子，不要用卡片开场，不要把图堆到文末。不要输出占位标签。';
+
+const String _inlineFigures =
+    '围栏为独立行 ```guga-ui，下一行写一个严格 JSON 对象，再独立一行 ```，前后各留空行。'
+    '要演示在整数序列中定位数值时优先用 kind="lookup"，字段为 title、items(1至16个不超过六位的整数)、target(整数)、method("linear"顺序或"binary"升序二分)。目标可改，客户端实时算出每一步，无需写帧，标题不写死目标。'
+    '过程和状态变化用 kind="steps"，字段为 title(简洁标题)、frames(2至16帧)、可选的 labels(每格的短标签)。'
+    '每帧是对象，items 为1至16个短字符串或数字组成的等长数组，note 用一句话讲这步及原因，focus 是当前格的零基下标。'
+    '可选 sources 为最多两个来源下标，range 为当前闭区间[左下标,右下标]，命中时可设 hit=true。所有帧都有 range 或都不写。区间为空时省略 focus。'
+    '若数组固定可只在顶层写一次 items。每步必须改变画面，计算中的未知值写"?"。'
+    '若每帧均由两个来源格计算出当前格的数字，可在顶层写 operation="add"或"sub"或"mul"同步显示算式，数值须全部正确。'
+    '需要学生练习时可在解释后用 kind="quiz" 做一道自测，title 为题干，options 为2到5个短选项，answer 为正确选项零基下标，explain 解释原因。不要每次都出题。'
+    '单纯数值比较可用 kind="bars"，字段为 title、labels、items(与 labels 等长的非负数数组)、可选 unit。'
+    '字段名使用英文双引号，面向学生的文字使用提问语言，不添加动作或链接。';
 
 bool hasGugaUiDecisionMarker(String text) =>
     text.trimRight().split('\n').last.trim() == gugaUiDecisionMarker;
@@ -64,7 +78,78 @@ const Set<String> gugaUiBasicTypes = {
 
 class GugaUiPromptBuilder {
   static const brief =
-      r'普通聊天、简短事实和简单定义优先自然语言。用户询问原理、过程、结构、步骤、比较或数据关系时，自行判断公式、静态图示或交互卡片能否明显提升理解；不必等用户点名“可视化”，不要求每题都生成卡片。guga-ui 是正文格式，不可将它当作工具调用。未注入完整 guga-ui 协议时，不要输出 guga-ui 围栏。数学公式用 \( ... \) 或 \[ ... \]。';
+      r'普通聊天、简短事实和简单定义优先自然语言。只在画面能明确提高理解时使用下述格式。数学公式用 \( ... \) 或 \[ ... \]。'
+      '$_inlineFigures';
+
+  /// 仅决定是否可以省略课表工具和记忆写入提示，不决定答案的例子或插图。
+  static bool explanationOnly(
+    String text, {
+    required bool followingExplanation,
+  }) {
+    if (text.isEmpty ||
+        declined(text) ||
+        RegExp(
+          r'记住|记忆|忘掉|偏好|课程表|课表|调课|上课|课时|考试|复习计划|我的安排|附件|引入工具|查一下|保存到|网页|html|guga-|作息|导入|日程|提醒|我喜欢|我的名字|我叫|我是|请记录|remember|schedule|remind',
+          caseSensitive: false,
+        ).hasMatch(text) ||
+        RegExp(_nonUiIntent, caseSensitive: false).hasMatch(text)) {
+      return false;
+    }
+    if (followingExplanation &&
+        RegExp(
+          r'不太懂|不明白|没太懂|没懂|没明白|看不懂|听不懂|没听懂|没看懂|再说|再讲|再举|继续讲|换个|换成|改成|那如果|那要是|通俗|简单点|怎么来的|这一步|上一步|具体一点|举例|why|another example',
+          caseSensitive: false,
+        ).hasMatch(text)) {
+      return true;
+    }
+    return (isTeachingTask(text) || interactive(text)) &&
+      !RegExp(r'帮我写|安排|规划器|制定|课程|教室|任务清单|安排表|我今天|我的|文件|翻译|润色|帮我做').hasMatch(text);
+  }
+
+  static bool explicitlyVisual(String text) =>
+      !declined(text) &&
+      RegExp(_explicitVisual, caseSensitive: false).hasMatch(text);
+
+  /// 自由选择示例与表达，避免真实对话收到与用户条件冲突的完整演示数据。
+  static String forReply(
+    String text, {
+    required bool explaining,
+    GugaUiMode mode = GugaUiMode.auto,
+    bool compact = false,
+  }) {
+    if (declined(text)) return '用户要求只用文字、公式或代码回答。不要生成图解或组件。$math';
+    final detailed = RegExp(
+      r'矩阵|网格|二维|二叉树|图遍历|广度优先|深度优先|\b(?:bfs|dfs)\b|几何|勾股|三角形|函数|曲线|抛物线|导数|参数|滑块|可调|坐标|柱状图|折线图|占比|饼图|圆形|图像|时间线|规划器|计算器|模拟器|guga-ui|编程|高亮|geometry|quadratic|plot|calculator|graph|slider',
+      caseSensitive: false,
+    ).hasMatch(text);
+    if (explaining && !detailed) {
+      return [
+        gugaUiAutoDecisionPrompt,
+        '你自行设计最能解释问题的例子。优先采用用户提供的数据，明确区分自选的教学示例。'
+            '解释有多步变化的过程时，通常在第一次比较、推导或演算处选合适的控件让学生能逐步尝试。'
+            '用前文建立的问题引入图，图后解释关键一步、规律或限制，避免逐帧照读。没有必要演示时正常回答。'
+            '如用户追问不懂，针对卡住的地方重新解释，不照搬上次的例子或强行出图。'
+            '输出前核对每步数值、下标和结论。不能可靠演示时直接用文字。',
+        _inlineFigures,
+        math,
+      ].join('\n');
+    }
+    if (!detailed && !interactive(text) && !isVisualTask(text)) {
+      return '$gugaUiAutoDecisionPrompt\n$brief';
+    }
+    final basic = usesBasic(mode, compact: compact);
+    return [
+      gugaUiAutoDecisionPrompt,
+      guidance,
+      math,
+      basic ? gugaBasicVisualStandard : gugaVisualStandard,
+      basic ? basicRules : rules,
+      '只输出与本轮任务直接相关的节点，示例数据由你根据用户的问题选择并核对。先用正文引出要观察的变化或关系，围栏结束后继续讲清理由。'
+          '若只需逐帧演示一维序列或数值比较，允许用下列简写替代整段 JSONL，二选一。',
+      _inlineFigures,
+    ].join('\n');
+  }
+
   static const _diagramIntent =
       r'函数图像|函数的图像|几何图|图表|可视化|画(?:个|出|一张)?图|visuali[sz]e';
   static const _explicitVisual =
@@ -96,7 +181,7 @@ class GugaUiPromptBuilder {
       r'由.{1,18}(?:组成|构成|决定)|(?:变化|影响|关系).{0,16}(?:因此|所以|可以看出)|'
       r'(?:分为|包括|包含|依次|分别是|循环经过|转化为|流向).{1,24}(?:阶段|步骤|状态|部分|条件|结果)';
   static bool declined(String text) => RegExp(
-    r'(?:不要|不用|无需|别|禁止|不需要|不想要|不必)(?:再|给我|做|使用|生成|展示|提供|用|画|任何|添加|显示|输出|的|来|\s)*(?:图|表格|可视化|交互|演示|动画|卡片|UI)|(?:纯|仅|只)(?:要|需|用|给我|给|返回|提供|输出|看|写)?\s*(?:纯|python|java|c\+\+|js|dart)?\s*(?:文字|文本|代码|答案|公式|结论)|text only|code only|no (?:visuals?|charts?|diagrams?|interactive)|without (?:a |any )?(?:visuals?|charts?|diagrams?|interactive)',
+    r'(?:不要|不用|无需|别|禁止|不需要|不想要|不必)(?:再|给我|做|使用|生成|展示|提供|用|画|任何|添加|显示|输出|的|来|\s)*(?:图|表格|可视化|交互|演示|动画|卡片|组件|UI)|(?:纯|仅|只)(?:要|需|用|给我|给|返回|提供|输出|看|写)?\s*(?:纯|python|java|c\+\+|js|dart)?\s*(?:文字|文本|代码|答案|公式|结论)|text only|code only|no (?:visuals?|charts?|diagrams?|interactive)|without (?:a |any )?(?:visuals?|charts?|diagrams?|interactive)',
     caseSensitive: false,
   ).hasMatch(text);
 
@@ -114,7 +199,9 @@ class GugaUiPromptBuilder {
     );
     return (topic.hasMatch(text) &&
             (RegExp(_educationIntent, caseSensitive: false).hasMatch(text) ||
-                RegExp(r'是什么|什么意思|怎么做|如何做|几种走法|多少种走法').hasMatch(text) ||
+                RegExp(
+                  r'你?知道|你?了解|是什么|什么意思|怎么做|如何做|几种走法|多少种走法',
+                ).hasMatch(text) ||
                 topic.stringMatch(text) == text.trim())) ||
         RegExp(_educationIntent, caseSensitive: false).hasMatch(text) ||
         RegExp(
@@ -347,7 +434,7 @@ class GugaUiPromptBuilder {
   }
 
   static String _rulesFor(Iterable<String> types, {bool basic = false}) => [
-    '只在正文输出一个 ```guga-ui 围栏，绝非函数。内为严格 JSONL，每条记录一行，无注释。先 start(version=1,root,state,computed)，再 node(id,type,props)，最后 {"kind":"end"}。id 英文字母开头，仅英文数字下划线，唯一，所有节点从 root 可达。仅 +children 容器在 props 外列子节点 ID，叶子严禁 children。card/column/row 的 props 必须是 {}，标题另用 text。',
+    '每张图独占一个 ```guga-ui 围栏，绝非函数。内为严格 JSONL，每条记录一行，无注释。先 start(version=1,root,state,computed)，再 node(id,type,props)，最后 {"kind":"end"}。id 英文字母开头，仅英文数字下划线，唯一，所有节点从 root 可达。仅 +children 容器在 props 外列子节点 ID，叶子严禁 children。card/column/row 的 props 必须是 {}，标题另用 text。',
     '状态示例 {"x":{"type":"number","initial":2,"min":1,"max":8,"step":1},"mode":{"type":"string","initial":"a","options":["a","b"]},"rest":{"type":"boolean","initial":true}}。bind 是状态名字符串。computed 为名称到 expr 的映射。expr 仅标量、{"ref":"x"} 或 {"op":"mul","args":[{"ref":"x"},2]}。操作 ${allowedGugaOps.join(",")}，if/clamp 三参，round/not/abs/floor/ceil/sqrt 一参，sqrt 非负，pow 为实数幂，mod 为非负余数且除数非零，sum/min/max 多参，at 按零基整数索引选择后续值（最多31项），例如 {"op":"at","args":[{"ref":"i"},4,6,9]} 在 i=0..2 时依次返回4、6、9，其余二参。禁用 JS 和公式字符串。',
     'props 仅允许如下字段，? 表示选填。series=[{"label":"时间","value":{"ref":"x"},"color":"blue"}]，color 仅 ${gugaUiAllowedColors.join(",")}。',
     for (final k in types) _describe(k, basic),
@@ -495,7 +582,7 @@ const String gugaUiExampleStairs = r'''
 {"kind":"node","id":"h","type":"text","props":{"value":"爬楼梯：到第 n 级有几种走法","style":"heading","subtitle":"一次走 1 级或 2 级，逐级累加"}}
 {"kind":"node","id":"stairs","type":"diagram","props":{"kind":"stairs","count":5,"cur":{"ref":"i"},"values":[{"op":"if","args":[{"op":"lte","args":[0,{"ref":"i"}]},1,"?"]},{"op":"if","args":[{"op":"lte","args":[1,{"ref":"i"}]},1,"?"]},{"op":"if","args":[{"op":"lte","args":[2,{"ref":"i"}]},2,"?"]},{"op":"if","args":[{"op":"lte","args":[3,{"ref":"i"}]},3,"?"]},{"op":"if","args":[{"op":"lte","args":[4,{"ref":"i"}]},5,"?"]},{"op":"if","args":[{"op":"lte","args":[5,{"ref":"i"}]},8,"?"]}],"arrows":[{"from":{"op":"sub","args":[{"ref":"i"},1]},"to":{"ref":"i"},"label":"走一级","color":"blue"},{"from":{"op":"sub","args":[{"ref":"i"},2]},"to":{"ref":"i"},"label":"走两级","color":"purple"}]}}
 {"kind":"node","id":"step","type":"stepper","props":{"label":"计算到第","bind":"i","unit":"级"}}
-{"kind":"node","id":"cells","type":"cells","props":{"items":[{"op":"if","args":[{"op":"lte","args":[0,{"ref":"i"}]},1,"?"]},{"op":"if","args":[{"op":"lte","args":[1,{"ref":"i"}]},1,"?"]},{"op":"if","args":[{"op":"lte","args":[2,{"ref":"i"}]},2,"?"]},{"op":"if","args":[{"op":"lte","args":[3,{"ref":"i"}]},3,"?"]},{"op":"if","args":[{"op":"lte","args":[4,{"ref":"i"}]},5,"?"]},{"op":"if","args":[{"op":"lte","args":[5,{"ref":"i"}]},8,"?"]}],"states":[{"op":"if","args":[{"op":"gt","args":[0,{"ref":"i"}]},"pend",{"op":"if","args":[{"op":"eq","args":[0,{"ref":"i"}]},"cur",{"op":"if","args":[{"op":"eq","args":[0,{"op":"sub","args":[{"ref":"i"},1]}]},"srcA",{"op":"if","args":[{"op":"eq","args":[0,{"op":"sub","args":[{"ref":"i"},2]}]},"srcA","done"]}]}]}]},{"op":"if","args":[{"op":"gt","args":[1,{"ref":"i"}]},"pend",{"op":"if","args":[{"op":"eq","args":[1,{"ref":"i"}]},"cur",{"op":"if","args":[{"op":"eq","args":[1,{"op":"sub","args":[{"ref":"i"},1]}]},"srcA",{"op":"if","args":[{"op":"eq","args":[1,{"op":"sub","args":[{"ref":"i"},2]}]},"srcA","done"]}]}]}]},{"op":"if","args":[{"op":"gt","args":[2,{"ref":"i"}]},"pend",{"op":"if","args":[{"op":"eq","args":[2,{"ref":"i"}]},"cur",{"op":"if","args":[{"op":"eq","args":[2,{"op":"sub","args":[{"ref":"i"},1]}]},"srcA",{"op":"if","args":[{"op":"eq","args":[2,{"op":"sub","args":[{"ref":"i"},2]}]},"srcA","done"]}]}]}]},{"op":"if","args":[{"op":"gt","args":[3,{"ref":"i"}]},"pend",{"op":"if","args":[{"op":"eq","args":[3,{"ref":"i"}]},"cur",{"op":"if","args":[{"op":"eq","args":[3,{"op":"sub","args":[{"ref":"i"},1]}]},"srcA",{"op":"if","args":[{"op":"eq","args":[3,{"op":"sub","args":[{"ref":"i"},2]}]},"srcA","done"]}]}]}]},{"op":"if","args":[{"op":"gt","args":[4,{"ref":"i"}]},"pend",{"op":"if","args":[{"op":"eq","args":[4,{"ref":"i"}]},"cur",{"op":"if","args":[{"op":"eq","args":[4,{"op":"sub","args":[{"ref":"i"},1]}]},"srcA",{"op":"if","args":[{"op":"eq","args":[4,{"op":"sub","args":[{"ref":"i"},2]}]},"srcA","done"]}]}]}]},{"op":"if","args":[{"op":"gt","args":[5,{"ref":"i"}]},"pend",{"op":"if","args":[{"op":"eq","args":[5,{"ref":"i"}]},"cur",{"op":"if","args":[{"op":"eq","args":[5,{"op":"sub","args":[{"ref":"i"},1]}]},"srcA",{"op":"if","args":[{"op":"eq","args":[5,{"op":"sub","args":[{"ref":"i"},2]}]},"srcA","done"]}]}]}]}],"arcs":[{"from":{"op":"sub","args":[{"ref":"i"},2]},"to":{"ref":"i"},"color":"blue"},{"from":{"op":"sub","args":[{"ref":"i"},1]},"to":{"ref":"i"},"color":"green"}],"size":"l"}}
+{"kind":"node","id":"cells","type":"cells","props":{"items":[{"op":"if","args":[{"op":"lte","args":[0,{"ref":"i"}]},1,"?"]},{"op":"if","args":[{"op":"lte","args":[1,{"ref":"i"}]},1,"?"]},{"op":"if","args":[{"op":"lte","args":[2,{"ref":"i"}]},2,"?"]},{"op":"if","args":[{"op":"lte","args":[3,{"ref":"i"}]},3,"?"]},{"op":"if","args":[{"op":"lte","args":[4,{"ref":"i"}]},5,"?"]},{"op":"if","args":[{"op":"lte","args":[5,{"ref":"i"}]},8,"?"]}],"states":[{"op":"if","args":[{"op":"gt","args":[0,{"ref":"i"}]},"pend",{"op":"if","args":[{"op":"eq","args":[0,{"ref":"i"}]},"cur",{"op":"if","args":[{"op":"eq","args":[0,{"op":"sub","args":[{"ref":"i"},1]}]},"srcA",{"op":"if","args":[{"op":"eq","args":[0,{"op":"sub","args":[{"ref":"i"},2]}]},"srcB","done"]}]}]}]},{"op":"if","args":[{"op":"gt","args":[1,{"ref":"i"}]},"pend",{"op":"if","args":[{"op":"eq","args":[1,{"ref":"i"}]},"cur",{"op":"if","args":[{"op":"eq","args":[1,{"op":"sub","args":[{"ref":"i"},1]}]},"srcA",{"op":"if","args":[{"op":"eq","args":[1,{"op":"sub","args":[{"ref":"i"},2]}]},"srcB","done"]}]}]}]},{"op":"if","args":[{"op":"gt","args":[2,{"ref":"i"}]},"pend",{"op":"if","args":[{"op":"eq","args":[2,{"ref":"i"}]},"cur",{"op":"if","args":[{"op":"eq","args":[2,{"op":"sub","args":[{"ref":"i"},1]}]},"srcA",{"op":"if","args":[{"op":"eq","args":[2,{"op":"sub","args":[{"ref":"i"},2]}]},"srcB","done"]}]}]}]},{"op":"if","args":[{"op":"gt","args":[3,{"ref":"i"}]},"pend",{"op":"if","args":[{"op":"eq","args":[3,{"ref":"i"}]},"cur",{"op":"if","args":[{"op":"eq","args":[3,{"op":"sub","args":[{"ref":"i"},1]}]},"srcA",{"op":"if","args":[{"op":"eq","args":[3,{"op":"sub","args":[{"ref":"i"},2]}]},"srcB","done"]}]}]}]},{"op":"if","args":[{"op":"gt","args":[4,{"ref":"i"}]},"pend",{"op":"if","args":[{"op":"eq","args":[4,{"ref":"i"}]},"cur",{"op":"if","args":[{"op":"eq","args":[4,{"op":"sub","args":[{"ref":"i"},1]}]},"srcA",{"op":"if","args":[{"op":"eq","args":[4,{"op":"sub","args":[{"ref":"i"},2]}]},"srcB","done"]}]}]}]},{"op":"if","args":[{"op":"gt","args":[5,{"ref":"i"}]},"pend",{"op":"if","args":[{"op":"eq","args":[5,{"ref":"i"}]},"cur",{"op":"if","args":[{"op":"eq","args":[5,{"op":"sub","args":[{"ref":"i"},1]}]},"srcA",{"op":"if","args":[{"op":"eq","args":[5,{"op":"sub","args":[{"ref":"i"},2]}]},"srcB","done"]}]}]}]}],"arcs":[{"from":{"op":"sub","args":[{"ref":"i"},2]},"to":{"ref":"i"},"color":"blue"},{"from":{"op":"sub","args":[{"ref":"i"},1]},"to":{"ref":"i"},"color":"green"}],"size":"l"}}
 {"kind":"node","id":"eq","type":"math","props":{"tex":"dp[<<i>>] = <<a:blue>> + <<b:purple>> = <<cur:green>>","vars":{"i":{"ref":"i"},"a":{"ref":"a"},"b":{"ref":"b"},"cur":{"ref":"cur"}},"display":"block"}}
 {"kind":"node","id":"code","type":"code","props":{"lang":"python","source":"def climb(n):\n    dp = [1, 1]\n    for i in range(2, n + 1):\n        dp.append(dp[i - 1] + dp[i - 2])\n    return dp[n]","highlight":[{"op":"if","args":[{"op":"eq","args":[{"ref":"i"},5]},5,4]}]}}
 {"kind":"node","id":"foot","type":"text","props":{"value":"点“下一步”或拖动圆点，台阶、格子、公式与代码同步变化；dp[0]=dp[1]=1 是边界。","style":"caption"}}

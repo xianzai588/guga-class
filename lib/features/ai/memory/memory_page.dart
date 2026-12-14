@@ -9,7 +9,6 @@ import 'package:share_plus/share_plus.dart';
 
 import '../../../glass_dock.dart';
 import '../../../ios.dart';
-import '../glass.dart';
 import '../security/memory_policy.dart';
 import 'memory_filter.dart';
 import 'memory_model.dart';
@@ -20,10 +19,7 @@ import 'periodic_review.dart';
 const memoryPrivacyNote =
     '自动记忆与周期整理分别设置，默认关闭。周期整理仅在前台达到设定轮数后，将近期用户原话与当前可见的相关记忆发送给已始终授权的接口，另计用量。本次允许仅覆盖当前请求和工具调用。密码、密钥、学号、身份证、手机号与具体住址在本地过滤丢弃；课表与考试不写入记忆；删除记忆与删除聊天记录是独立操作，清理本机数据不能删除第三方 AI 服务商已保存的内容。';
 
-typedef _PendingDelete = ({
-  MemoryItem item,
-  Future<void> Function() commit,
-});
+typedef _PendingDelete = ({MemoryItem item, Future<void> Function() commit});
 
 /// 记忆管理页（入口在侧栏「记忆」，仅完整版编入）。
 /// 支持总开关、自动记忆、周期整理、核心用户画像与情景路径浏览、搜索筛选、
@@ -83,6 +79,7 @@ class _MemoryPageState extends State<MemoryPage>
   String _sourceFilter = 'all'; // all / manual / auto
   String? _pathFilter;
   bool _selecting = false;
+  bool _filtersOpen = false, _optionsOpen = false;
   final Set<String> _selectedIds = {};
 
   _PendingDelete? _pending;
@@ -126,7 +123,9 @@ class _MemoryPageState extends State<MemoryPage>
       if (!mounted) return;
       setState(() {
         _loadResult = MemoryLoadResult(
-          status: loaded.isEmpty ? MemoryStoreStatus.empty : MemoryStoreStatus.ok,
+          status: loaded.isEmpty
+              ? MemoryStoreStatus.empty
+              : MemoryStoreStatus.ok,
           items: loaded,
         );
         _items = loaded;
@@ -144,10 +143,7 @@ class _MemoryPageState extends State<MemoryPage>
     }
     _commitDelete();
     setState(() {
-      _pending = (
-        item: item,
-        commit: () => widget.store.remove(item.id),
-      );
+      _pending = (item: item, commit: () => widget.store.remove(item.id));
       _undoLabel = item.text;
       _restoredId = null;
     });
@@ -248,7 +244,9 @@ class _MemoryPageState extends State<MemoryPage>
   }
 
   Future<void> _pickPeriodicReview() async {
-    final labels = [for (final n in periodicReviewOptions) periodicReviewLabel(n)];
+    final labels = [
+      for (final n in periodicReviewOptions) periodicReviewLabel(n),
+    ];
     final selected = periodicReviewLabel(_periodicTurns);
     final v = await showIosActions(
       context,
@@ -280,21 +278,23 @@ class _MemoryPageState extends State<MemoryPage>
     var scope = existing?.scope ?? MemoryScope.global;
     var pinned = existing?.pinned ?? false;
     var locked = existing?.locked ?? false;
+    var details = false;
     String? error;
 
+    // pop 的结果先于退场动画返回，控件完全离开视图后才可释放输入控制器。
+    Future<Object?>? closed;
     final saved = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) {
+        closed ??= ModalRoute.of(ctx)?.completed;
         final ios = IosColors.of(ctx);
         final ink = Theme.of(ctx).colorScheme.onSurface;
         final night = Theme.of(ctx).brightness == Brightness.dark;
         return Padding(
-          padding: EdgeInsets.only(
-            bottom: MediaQuery.viewInsetsOf(ctx).bottom,
-          ),
+          padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
           child: StatefulBuilder(
             builder: (c, update) => ClipRRect(
               borderRadius: const BorderRadius.vertical(
@@ -324,7 +324,7 @@ class _MemoryPageState extends State<MemoryPage>
                           ),
                         ),
                         Text(
-                          existing == null ? '新建记忆' : '记忆详情与编辑',
+                          existing == null ? '新建记忆' : '编辑记忆',
                           textAlign: TextAlign.center,
                           style: const TextStyle(
                             fontSize: 17,
@@ -352,7 +352,7 @@ class _MemoryPageState extends State<MemoryPage>
                               isCollapsed: true,
                               border: InputBorder.none,
                               counterText: '',
-                              hintText: '例如：工作日早上 7 点起床，回答尽量简短',
+                              hintText: '例如，我喜欢先看例子，再看公式',
                               hintStyle: TextStyle(color: ios.secondary),
                             ),
                           ),
@@ -369,79 +369,6 @@ class _MemoryPageState extends State<MemoryPage>
                             ),
                           ),
                         const SizedBox(height: 12),
-                        // 记忆层次（核心 / 情景）
-                        CupertinoSlidingSegmentedControl<MemoryType>(
-                          groupValue: type,
-                          children: const {
-                            MemoryType.user: Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 12),
-                              child: Text('核心记忆'),
-                            ),
-                            MemoryType.context: Padding(
-                              padding: EdgeInsets.symmetric(horizontal: 12),
-                              child: Text('情景记忆'),
-                            ),
-                          },
-                          onValueChanged: (v) {
-                            if (v != null) update(() => type = v);
-                          },
-                        ),
-                        const SizedBox(height: 12),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            for (final cat in MemoryCategory.values)
-                              ChoiceChip(
-                                label: Text(cat.title),
-                                selected: category == cat,
-                                onSelected: (_) => update(() {
-                                  final prevDefault = category.defaultPath;
-                                  category = cat;
-                                  type = cat.defaultType;
-                                  if (pathCtrl.text.trim() == prevDefault ||
-                                      pathCtrl.text.trim().isEmpty) {
-                                    pathCtrl.text = cat.defaultPath;
-                                  }
-                                }),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 14,
-                            vertical: 10,
-                          ),
-                          decoration: BoxDecoration(
-                            color: ios.cell,
-                            borderRadius: BorderRadius.circular(18),
-                          ),
-                          child: Row(
-                            children: [
-                              Text(
-                                '路径',
-                                style: TextStyle(
-                                  fontSize: 14.5,
-                                  color: ios.secondary,
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: TextField(
-                                  controller: pathCtrl,
-                                  style: TextStyle(fontSize: 14.5, color: ink),
-                                  decoration: InputDecoration(
-                                    isCollapsed: true,
-                                    border: InputBorder.none,
-                                    hintText: category.defaultPath,
-                                    hintStyle: TextStyle(color: ios.secondary),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
                         if (widget.activeWorkspaceId != null) ...[
                           const SizedBox(height: 10),
                           CupertinoSlidingSegmentedControl<MemoryScope>(
@@ -464,99 +391,196 @@ class _MemoryPageState extends State<MemoryPage>
                           ),
                         ],
                         const SizedBox(height: 12),
-                        Container(
-                          decoration: BoxDecoration(
-                            color: ios.cell,
-                            borderRadius: BorderRadius.circular(18),
-                          ),
-                          child: Column(
-                            children: [
-                              IosRow(
-                                title: '置顶记忆',
-                                subtitle: '对话时优先召回',
-                                trailing: IosSwitch(
-                                  value: pinned,
-                                  onChanged: (v) => update(() => pinned = v),
-                                ),
-                              ),
-                              Divider(
-                                height: .5,
-                                indent: 16,
-                                color: ios.separator,
-                              ),
-                              IosRow(
-                                title: '锁定记忆',
-                                subtitle: '禁止自动记忆或工具静默覆盖',
-                                trailing: IosSwitch(
-                                  value: locked,
-                                  onChanged: (v) => update(() => locked = v),
-                                ),
-                              ),
-                            ],
+                        Material(
+                          color: ios.cell,
+                          borderRadius: BorderRadius.circular(14),
+                          clipBehavior: Clip.antiAlias,
+                          child: IosRow(
+                            title: '更多选项',
+                            value: category.title,
+                            trailing: Icon(
+                              details
+                                  ? Icons.expand_less_rounded
+                                  : Icons.expand_more_rounded,
+                              color: ios.secondary,
+                            ),
+                            onTap: () => update(() => details = !details),
                           ),
                         ),
-                        if (existing != null) ...[
+                        if (details) ...[
+                          const SizedBox(height: 12),
+                          // 记忆层次（核心 / 情景）
+                          CupertinoSlidingSegmentedControl<MemoryType>(
+                            groupValue: type,
+                            children: const {
+                              MemoryType.user: Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 12),
+                                child: Text('核心记忆'),
+                              ),
+                              MemoryType.context: Padding(
+                                padding: EdgeInsets.symmetric(horizontal: 12),
+                                child: Text('情景记忆'),
+                              ),
+                            },
+                            onValueChanged: (v) {
+                              if (v != null) update(() => type = v);
+                            },
+                          ),
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              for (final cat in MemoryCategory.values)
+                                ChoiceChip(
+                                  label: Text(cat.title),
+                                  selected: category == cat,
+                                  onSelected: (_) => update(() {
+                                    final prevDefault = category.defaultPath;
+                                    category = cat;
+                                    type = cat.defaultType;
+                                    if (pathCtrl.text.trim() == prevDefault ||
+                                        pathCtrl.text.trim().isEmpty) {
+                                      pathCtrl.text = cat.defaultPath;
+                                    }
+                                  }),
+                                ),
+                            ],
+                          ),
                           const SizedBox(height: 12),
                           Container(
-                            padding: const EdgeInsets.all(12),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: ios.cell,
+                              borderRadius: BorderRadius.circular(18),
+                            ),
+                            child: Row(
+                              children: [
+                                Text(
+                                  '路径',
+                                  style: TextStyle(
+                                    fontSize: 14.5,
+                                    color: ios.secondary,
+                                  ),
+                                ),
+                                const SizedBox(width: 12),
+                                Expanded(
+                                  child: TextField(
+                                    controller: pathCtrl,
+                                    style: TextStyle(
+                                      fontSize: 14.5,
+                                      color: ink,
+                                    ),
+                                    decoration: InputDecoration(
+                                      isCollapsed: true,
+                                      border: InputBorder.none,
+                                      hintText: category.defaultPath,
+                                      hintStyle: TextStyle(
+                                        color: ios.secondary,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          Container(
                             decoration: BoxDecoration(
                               color: ios.cell,
                               borderRadius: BorderRadius.circular(18),
                             ),
                             child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Text(
-                                  '来源与元数据',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: ios.secondary,
+                                IosRow(
+                                  title: '置顶记忆',
+                                  subtitle: '对话时优先召回',
+                                  trailing: IosSwitch(
+                                    value: pinned,
+                                    onChanged: (v) => update(() => pinned = v),
                                   ),
                                 ),
-                                const SizedBox(height: 4),
-                                Text(
-                                  '来源：${existing.source.label} · 修订 v${existing.revision} · 已引用 ${existing.useCount} 次',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    color: ios.secondary,
+                                Divider(
+                                  height: .5,
+                                  indent: 16,
+                                  color: ios.separator,
+                                ),
+                                IosRow(
+                                  title: '锁定记忆',
+                                  subtitle: '禁止自动记忆或工具静默覆盖',
+                                  trailing: IosSwitch(
+                                    value: locked,
+                                    onChanged: (v) => update(() => locked = v),
                                   ),
                                 ),
-                                if (existing.evidence?.reason != null)
+                              ],
+                            ),
+                          ),
+                          if (existing != null) ...[
+                            const SizedBox(height: 12),
+                            Container(
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: ios.cell,
+                                borderRadius: BorderRadius.circular(18),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
                                   Text(
-                                    '记录原因：${existing.evidence!.reason}',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      color: ios.secondary,
-                                    ),
-                                  ),
-                                if (existing.history.isNotEmpty) ...[
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    '修改历史（最近 ${existing.history.length} 次）',
+                                    '来源与元数据',
                                     style: TextStyle(
                                       fontSize: 12.5,
                                       fontWeight: FontWeight.w600,
                                       color: ios.secondary,
                                     ),
                                   ),
-                                  for (final h in existing.history.reversed.take(
-                                    3,
-                                  ))
-                                    Padding(
-                                      padding: const EdgeInsets.only(top: 3),
-                                      child: Text(
-                                        'v${h.revision}（${h.source.label}）：${h.text}',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          color: ios.secondary,
-                                        ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    '来源：${existing.source.label} · 修订 v${existing.revision} · 已引用 ${existing.useCount} 次',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      color: ios.secondary,
+                                    ),
+                                  ),
+                                  if (existing.evidence?.reason != null)
+                                    Text(
+                                      '记录原因：${existing.evidence!.reason}',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        color: ios.secondary,
                                       ),
                                     ),
+                                  if (existing.history.isNotEmpty) ...[
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      '修改历史（最近 ${existing.history.length} 次）',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: ios.secondary,
+                                      ),
+                                    ),
+                                    for (final h
+                                        in existing.history.reversed.take(3))
+                                      Padding(
+                                        padding: const EdgeInsets.only(top: 3),
+                                        child: Text(
+                                          'v${h.revision}（${h.source.label}）：${h.text}',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: ios.secondary,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
                                 ],
-                              ],
+                              ),
                             ),
-                          ),
+                          ],
                         ],
                         const SizedBox(height: 16),
                         SizedBox(
@@ -575,8 +599,7 @@ class _MemoryPageState extends State<MemoryPage>
                               }
                               if (containsForbiddenMemory(text)) {
                                 update(
-                                  () => error =
-                                      '不能保存密码、密钥、学号、身份证、手机号或具体住址',
+                                  () => error = '不能保存密码、密钥、学号、身份证、手机号或具体住址',
                                 );
                                 return;
                               }
@@ -656,6 +679,7 @@ class _MemoryPageState extends State<MemoryPage>
         );
       },
     );
+    await closed;
     ctrl.dispose();
     pathCtrl.dispose();
     if (saved == true && mounted) {
@@ -695,94 +719,99 @@ class _MemoryPageState extends State<MemoryPage>
       return;
     }
     final passCtrl = TextEditingController();
+    Future<Object?>? closed;
     var working = false;
     String? err;
     final exported = await showCupertinoDialog<String>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (c, update) {
-          final strength = evaluatePassphraseStrength(passCtrl.text);
-          final strengthLabel = switch (strength) {
-            PassphraseStrength.weak => '口令偏弱，建议使用 14 位以上或生成随机恢复码',
-            PassphraseStrength.medium => '口令强度中等',
-            PassphraseStrength.strong => '口令强度高',
-          };
-          return CupertinoAlertDialog(
-            title: const Text('设置迁移口令'),
-            content: Column(
-              children: [
-                const SizedBox(height: 8),
-                const Text('将使用 Argon2id + AES-256-GCM 独立加密，不导出设备密钥。'),
-                const SizedBox(height: 10),
-                CupertinoTextField(
-                  controller: passCtrl,
-                  placeholder: '输入迁移口令',
-                  onChanged: (_) => update(() => err = null),
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  strengthLabel,
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: strength == PassphraseStrength.weak
-                        ? const Color(0xffff9500)
-                        : const Color(0xff1f8f3f),
+      builder: (ctx) {
+        closed ??= ModalRoute.of(ctx)?.completed;
+        return StatefulBuilder(
+          builder: (c, update) {
+            final strength = evaluatePassphraseStrength(passCtrl.text);
+            final strengthLabel = switch (strength) {
+              PassphraseStrength.weak => '口令偏弱，建议使用 14 位以上或生成随机恢复码',
+              PassphraseStrength.medium => '口令强度中等',
+              PassphraseStrength.strong => '口令强度高',
+            };
+            return CupertinoAlertDialog(
+              title: const Text('设置迁移口令'),
+              content: Column(
+                children: [
+                  const SizedBox(height: 8),
+                  const Text('将使用 Argon2id + AES-256-GCM 独立加密，不导出设备密钥。'),
+                  const SizedBox(height: 10),
+                  CupertinoTextField(
+                    controller: passCtrl,
+                    placeholder: '输入迁移口令',
+                    onChanged: (_) => update(() => err = null),
                   ),
-                ),
-                CupertinoButton(
-                  padding: const EdgeInsets.only(top: 4),
-                  onPressed: () => update(() {
-                    passCtrl.text = generateRecoveryPassphrase();
-                    err = null;
-                  }),
-                  child: const Text('生成高强度恢复码'),
-                ),
-                if (err != null)
+                  const SizedBox(height: 6),
                   Text(
-                    err!,
-                    style: const TextStyle(
+                    strengthLabel,
+                    style: TextStyle(
                       fontSize: 12,
-                      color: Color(0xffff3b30),
+                      color: strength == PassphraseStrength.weak
+                          ? const Color(0xffff9500)
+                          : const Color(0xff1f8f3f),
                     ),
                   ),
+                  CupertinoButton(
+                    padding: const EdgeInsets.only(top: 4),
+                    onPressed: () => update(() {
+                      passCtrl.text = generateRecoveryPassphrase();
+                      err = null;
+                    }),
+                    child: const Text('生成高强度恢复码'),
+                  ),
+                  if (err != null)
+                    Text(
+                      err!,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xffff3b30),
+                      ),
+                    ),
+                ],
+              ),
+              actions: [
+                CupertinoDialogAction(
+                  onPressed: working ? null : () => Navigator.pop(ctx),
+                  child: const Text('取消'),
+                ),
+                CupertinoDialogAction(
+                  isDefaultAction: true,
+                  onPressed: working
+                      ? null
+                      : () async {
+                          final p = passCtrl.text.trim();
+                          if (p.length < 6) {
+                            update(() => err = '口令至少需要 6 个字符');
+                            return;
+                          }
+                          update(() => working = true);
+                          try {
+                            final archive = await exportMemoryArchive(
+                              items: _items,
+                              passphrase: p,
+                            );
+                            if (ctx.mounted) Navigator.pop(ctx, archive);
+                          } catch (e) {
+                            update(() {
+                              working = false;
+                              err = '$e';
+                            });
+                          }
+                        },
+                  child: Text(working ? '加密中…' : '导出'),
+                ),
               ],
-            ),
-            actions: [
-              CupertinoDialogAction(
-                onPressed: working ? null : () => Navigator.pop(ctx),
-                child: const Text('取消'),
-              ),
-              CupertinoDialogAction(
-                isDefaultAction: true,
-                onPressed: working
-                    ? null
-                    : () async {
-                        final p = passCtrl.text.trim();
-                        if (p.length < 6) {
-                          update(() => err = '口令至少需要 6 个字符');
-                          return;
-                        }
-                        update(() => working = true);
-                        try {
-                          final archive = await exportMemoryArchive(
-                            items: _items,
-                            passphrase: p,
-                          );
-                          if (ctx.mounted) Navigator.pop(ctx, archive);
-                        } catch (e) {
-                          update(() {
-                            working = false;
-                            err = '$e';
-                          });
-                        }
-                      },
-                child: Text(working ? '加密中…' : '导出'),
-              ),
-            ],
-          );
-        },
-      ),
+            );
+          },
+        );
+      },
     );
+    await closed;
     passCtrl.dispose();
     if (exported == null || !mounted) return;
     final filename = suggestedMemoryArchiveFilename();
@@ -806,64 +835,69 @@ class _MemoryPageState extends State<MemoryPage>
     if (!mounted) return;
 
     final passCtrl = TextEditingController();
+    Future<Object?>? closed;
     var working = false;
     String? err;
     final decrypted = await showCupertinoDialog<DecryptedMemoryArchive>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (c, update) => CupertinoAlertDialog(
-          title: const Text('输入迁移口令'),
-          content: Column(
-            children: [
-              const SizedBox(height: 8),
-              CupertinoTextField(
-                controller: passCtrl,
-                obscureText: true,
-                placeholder: '迁移包口令',
-                onChanged: (_) => update(() => err = null),
-              ),
-              if (err != null) ...[
-                const SizedBox(height: 6),
-                Text(
-                  err!,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    color: Color(0xffff3b30),
-                  ),
+      builder: (ctx) {
+        closed ??= ModalRoute.of(ctx)?.completed;
+        return StatefulBuilder(
+          builder: (c, update) => CupertinoAlertDialog(
+            title: const Text('输入迁移口令'),
+            content: Column(
+              children: [
+                const SizedBox(height: 8),
+                CupertinoTextField(
+                  controller: passCtrl,
+                  obscureText: true,
+                  placeholder: '迁移包口令',
+                  onChanged: (_) => update(() => err = null),
                 ),
+                if (err != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    err!,
+                    style: const TextStyle(
+                      fontSize: 12,
+                      color: Color(0xffff3b30),
+                    ),
+                  ),
+                ],
               ],
+            ),
+            actions: [
+              CupertinoDialogAction(
+                onPressed: working ? null : () => Navigator.pop(ctx),
+                child: const Text('取消'),
+              ),
+              CupertinoDialogAction(
+                isDefaultAction: true,
+                onPressed: working
+                    ? null
+                    : () async {
+                        update(() => working = true);
+                        try {
+                          final res = await decryptMemoryArchive(
+                            rawContent: raw,
+                            passphrase: passCtrl.text.trim(),
+                          );
+                          if (ctx.mounted) Navigator.pop(ctx, res);
+                        } catch (e) {
+                          update(() {
+                            working = false;
+                            err = '$e';
+                          });
+                        }
+                      },
+                child: Text(working ? '解密中…' : '验证并预览'),
+              ),
             ],
           ),
-          actions: [
-            CupertinoDialogAction(
-              onPressed: working ? null : () => Navigator.pop(ctx),
-              child: const Text('取消'),
-            ),
-            CupertinoDialogAction(
-              isDefaultAction: true,
-              onPressed: working
-                  ? null
-                  : () async {
-                      update(() => working = true);
-                      try {
-                        final res = await decryptMemoryArchive(
-                          rawContent: raw,
-                          passphrase: passCtrl.text.trim(),
-                        );
-                        if (ctx.mounted) Navigator.pop(ctx, res);
-                      } catch (e) {
-                        update(() {
-                          working = false;
-                          err = '$e';
-                        });
-                      }
-                    },
-              child: Text(working ? '解密中…' : '验证并预览'),
-            ),
-          ],
-        ),
-      ),
+        );
+      },
     );
+    await closed;
     passCtrl.dispose();
     if (decrypted == null || !mounted) return;
 
@@ -905,10 +939,7 @@ class _MemoryPageState extends State<MemoryPage>
     );
     if (confirmed != true || !mounted) return;
 
-    final merged = applyMemoryImportMerge(
-      existing: _items,
-      preview: preview,
-    );
+    final merged = applyMemoryImportMerge(existing: _items, preview: preview);
     await widget.store.commitImported(merged);
     await _reload();
     if (mounted) showDockToast(context, '已合并导入 ${preview.addCount} 条记忆');
@@ -952,7 +983,7 @@ class _MemoryPageState extends State<MemoryPage>
   }
 
   String _subtitle(MemoryItem item) {
-    final parts = <String>[item.source.label, item.path];
+    final parts = <String>[item.source.label];
     if (item.scope == MemoryScope.workspace) {
       final wsName = widget.workspaceNames[item.workspaceId] ?? '当前课表';
       parts.add(wsName);
@@ -972,9 +1003,13 @@ class _MemoryPageState extends State<MemoryPage>
   Widget build(BuildContext context) {
     final ios = IosColors.of(context);
     final ink = Theme.of(context).colorScheme.onSurface;
-    final top = MediaQuery.paddingOf(context).top;
     final bottom = MediaQuery.paddingOf(context).bottom;
     final q = _query.trim().toLowerCase();
+    final filtered =
+        _typeFilter != null ||
+        _scopeFilter != null ||
+        _pathFilter != null ||
+        _sourceFilter != 'all';
     final readOnly = _loadResult?.readOnlyProtected == true;
 
     final allPaths = <String>{for (final m in _items) m.path}.toList()..sort();
@@ -1011,13 +1046,51 @@ class _MemoryPageState extends State<MemoryPage>
 
     return Scaffold(
       backgroundColor: ios.page,
+      appBar: IosSettingsBar(
+        _selecting ? '选择记忆' : '管理记忆',
+        onBack: !_selecting
+            ? null
+            : () => setState(() {
+                _selecting = false;
+                _selectedIds.clear();
+              }),
+        actions: [
+          if (_selecting)
+            TextButton(
+              onPressed: _selectedIds.isEmpty ? null : _deleteSelected,
+              style: TextButton.styleFrom(
+                foregroundColor: Theme.of(context).colorScheme.error,
+              ),
+              child: Text('删除 (${_selectedIds.length})'),
+            )
+          else ...[
+            IconButton(
+              tooltip: '更多设置',
+              key: const ValueKey('memory-options'),
+              onPressed: () => setState(() {
+                _optionsOpen = !_optionsOpen;
+                _filtersOpen = false;
+              }),
+              icon: Icon(
+                _optionsOpen ? Icons.close_rounded : Icons.more_horiz_rounded,
+              ),
+            ),
+            if (!readOnly)
+              IconButton(
+                tooltip: '新建记忆',
+                icon: const Icon(Icons.add_rounded),
+                onPressed: () => _editSheet(),
+              ),
+          ],
+        ],
+      ),
       body: Stack(
         children: [
           GestureDetector(
             behavior: HitTestBehavior.translucent,
             onTap: _swipe.close,
             child: ListView(
-              padding: EdgeInsets.only(top: top + 62, bottom: bottom + 96),
+              padding: EdgeInsets.only(top: 8, bottom: bottom + 96),
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               children: [
                 if (readOnly)
@@ -1036,8 +1109,7 @@ class _MemoryPageState extends State<MemoryPage>
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            _loadResult?.errorMessage ??
-                                '记忆库处于只读保护态，已阻止覆盖原文件',
+                            _loadResult?.errorMessage ?? '记忆库处于只读保护态，已阻止覆盖原文件',
                             style: const TextStyle(
                               fontSize: 13.5,
                               fontWeight: FontWeight.w600,
@@ -1063,192 +1135,248 @@ class _MemoryPageState extends State<MemoryPage>
                       ),
                     ),
                   ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
-                  child: CupertinoSearchTextField(
-                    placeholder: '搜索记忆或路径',
-                    prefixIcon: Icon(
-                      Icons.search_rounded,
-                      size: 19,
-                      color: ios.secondary,
-                    ),
-                    suffixIcon: const Icon(Icons.cancel_rounded, size: 18),
-                    style: TextStyle(fontSize: 15, color: ink),
-                    onChanged: (v) => setState(() => _query = v),
-                  ),
-                ),
-                // 双层筛选：全部 / 核心用户画像 / 情景记忆
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
-                  child: CupertinoSlidingSegmentedControl<int>(
-                    groupValue: _typeFilter == null
-                        ? 0
-                        : _typeFilter == MemoryType.user
-                        ? 1
-                        : 2,
-                    children: const {
-                      0: Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 10),
-                        child: Text('全部'),
-                      ),
-                      1: Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 10),
-                        child: Text('核心画像'),
-                      ),
-                      2: Padding(
-                        padding: EdgeInsets.symmetric(horizontal: 10),
-                        child: Text('情景记忆'),
-                      ),
-                    },
-                    onValueChanged: (v) => setState(() {
-                      _typeFilter = v == 1
-                          ? MemoryType.user
-                          : v == 2
-                          ? MemoryType.context
-                          : null;
-                    }),
-                  ),
-                ),
-                // 作用域、来源与路径筛选条
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                  child: Row(
-                    children: [
-                      FilterChip(
-                        label: const Text('全局'),
-                        selected: _scopeFilter == MemoryScope.global,
-                        onSelected: (on) => setState(
-                          () => _scopeFilter = on ? MemoryScope.global : null,
+                if (_items.isNotEmpty || q.isNotEmpty || filtered)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 10, 4),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: CupertinoSearchTextField(
+                            placeholder: '搜索记忆',
+                            style: TextStyle(fontSize: 15, color: ink),
+                            onChanged: (v) => setState(() => _query = v),
+                          ),
                         ),
-                      ),
-                      const SizedBox(width: 6),
-                      FilterChip(
-                        label: const Text('当前课表'),
-                        selected: _scopeFilter == MemoryScope.workspace,
-                        onSelected: (on) => setState(
-                          () =>
-                              _scopeFilter = on ? MemoryScope.workspace : null,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      FilterChip(
-                        label: const Text('手动'),
-                        selected: _sourceFilter == 'manual',
-                        onSelected: (on) => setState(
-                          () => _sourceFilter = on ? 'manual' : 'all',
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      FilterChip(
-                        label: const Text('自动'),
-                        selected: _sourceFilter == 'auto',
-                        onSelected: (on) =>
-                            setState(() => _sourceFilter = on ? 'auto' : 'all'),
-                      ),
-                      for (final path in allPaths.take(8)) ...[
-                        const SizedBox(width: 6),
-                        FilterChip(
-                          label: Text(path),
-                          selected: _pathFilter == path,
-                          onSelected: (on) =>
-                              setState(() => _pathFilter = on ? path : null),
+                        IconButton(
+                          tooltip: '筛选记忆',
+                          isSelected: _filtersOpen || filtered,
+                          icon: Icon(
+                            Icons.filter_list_rounded,
+                            color: _filtersOpen || filtered
+                                ? Theme.of(context).colorScheme.primary
+                                : ios.secondary,
+                          ),
+                          onPressed: () => setState(() {
+                            _filtersOpen = !_filtersOpen;
+                            _optionsOpen = false;
+                          }),
                         ),
                       ],
-                    ],
+                    ),
                   ),
-                ),
-                IosGroup(
-                  footer: memoryPrivacyNote,
-                  children: [
-                    if (widget.onMemoryEnabledChanged != null)
+                if (_filtersOpen) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 2, 16, 8),
+                    child: CupertinoSlidingSegmentedControl<int>(
+                      groupValue: _typeFilter == null
+                          ? 0
+                          : _typeFilter == MemoryType.user
+                          ? 1
+                          : 2,
+                      children: const {
+                        0: Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 10),
+                          child: Text('全部'),
+                        ),
+                        1: Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 10),
+                          child: Text('核心画像'),
+                        ),
+                        2: Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 10),
+                          child: Text('情景记忆'),
+                        ),
+                      },
+                      onValueChanged: (v) => setState(() {
+                        _typeFilter = v == 1
+                            ? MemoryType.user
+                            : v == 2
+                            ? MemoryType.context
+                            : null;
+                      }),
+                    ),
+                  ),
+                  // 作用域、来源与路径筛选条
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: Row(
+                      children: [
+                        FilterChip(
+                          label: const Text('全局'),
+                          selected: _scopeFilter == MemoryScope.global,
+                          onSelected: (on) => setState(
+                            () => _scopeFilter = on ? MemoryScope.global : null,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        FilterChip(
+                          label: const Text('当前课表'),
+                          selected: _scopeFilter == MemoryScope.workspace,
+                          onSelected: (on) => setState(
+                            () => _scopeFilter = on
+                                ? MemoryScope.workspace
+                                : null,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        FilterChip(
+                          label: const Text('手动'),
+                          selected: _sourceFilter == 'manual',
+                          onSelected: (on) => setState(
+                            () => _sourceFilter = on ? 'manual' : 'all',
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        FilterChip(
+                          label: const Text('自动'),
+                          selected: _sourceFilter == 'auto',
+                          onSelected: (on) => setState(
+                            () => _sourceFilter = on ? 'auto' : 'all',
+                          ),
+                        ),
+                        for (final path in allPaths.take(8)) ...[
+                          const SizedBox(width: 6),
+                          FilterChip(
+                            label: Text(path),
+                            selected: _pathFilter == path,
+                            onSelected: (on) =>
+                                setState(() => _pathFilter = on ? path : null),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+                if (filtered)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 16),
+                      child: TextButton(
+                        onPressed: () => setState(() {
+                          _typeFilter = null;
+                          _scopeFilter = null;
+                          _pathFilter = null;
+                          _sourceFilter = 'all';
+                        }),
+                        child: const Text('清除筛选'),
+                      ),
+                    ),
+                  ),
+                if (_optionsOpen && !_selecting)
+                  IosGroup(
+                    header: '记忆设置',
+                    footer: '自动记忆和周期整理默认关闭。周期整理会额外调用已授权的接口。',
+                    children: [
+                      if (widget.onMemoryEnabledChanged != null)
+                        IosRow(
+                          title: '记忆',
+                          subtitle: '关闭后停止读写，保留现有数据可随时管理',
+                          trailing: IosSwitch(
+                            key: const ValueKey('memory-master-switch'),
+                            value: _memoryEnabled,
+                            onChanged: (v) {
+                              setState(() => _memoryEnabled = v);
+                              widget.onMemoryEnabledChanged?.call(v);
+                            },
+                          ),
+                        ),
                       IosRow(
-                        title: '启用长期记忆',
-                        subtitle: '关闭后停止读写，保留现有数据可随时管理',
+                        title: '自动记忆',
+                        subtitle: '关闭不影响读取已有记忆',
                         trailing: IosSwitch(
-                          key: const ValueKey('memory-master-switch'),
-                          value: _memoryEnabled,
+                          key: const ValueKey('memory-auto-switch'),
+                          value: _autoMemory,
                           onChanged: (v) {
-                            setState(() => _memoryEnabled = v);
-                            widget.onMemoryEnabledChanged?.call(v);
+                            setState(() => _autoMemory = v);
+                            widget.onAutoMemoryChanged(v);
                           },
                         ),
                       ),
-                    IosRow(
-                      title: '自动记忆',
-                      subtitle: '关闭不影响读取已有记忆',
-                      trailing: IosSwitch(
-                        key: const ValueKey('memory-auto-switch'),
-                        value: _autoMemory,
-                        onChanged: (v) {
-                          setState(() => _autoMemory = v);
-                          widget.onAutoMemoryChanged(v);
-                        },
-                      ),
-                    ),
-                    if (widget.consents != null)
                       IosRow(
-                        title: '重置服务商记忆授权',
-                        onTap: () async {
-                          final choice = await showIosActions(
-                            context,
-                            title: '重置所有服务商的记忆授权？',
-                            message: '将清除允许与拒绝记录。下次发送记忆前会重新询问。',
-                            actions: const ['重置授权'],
-                          );
-                          if (choice != '重置授权' || !context.mounted) return;
-                          widget.consents!.revokeAll();
-                          widget.onConsentsChanged?.call();
-                          showDockToast(context, '已重置授权');
-                        },
+                        title: '记忆与隐私',
+                        onTap: () => showCupertinoDialog<void>(
+                          context: context,
+                          builder: (ctx) => CupertinoAlertDialog(
+                            title: const Text('记忆与隐私'),
+                            content: const Text(memoryPrivacyNote),
+                            actions: [
+                              CupertinoDialogAction(
+                                onPressed: () => Navigator.pop(ctx),
+                                child: const Text('关闭'),
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                    if (widget.onPeriodicReviewChanged != null)
+                      if (widget.consents != null)
+                        IosRow(
+                          title: '重置服务商记忆授权',
+                          onTap: () async {
+                            final choice = await showIosActions(
+                              context,
+                              title: '重置所有服务商的记忆授权？',
+                              message: '将清除允许与拒绝记录。下次发送记忆前会重新询问。',
+                              actions: const ['重置授权'],
+                            );
+                            if (choice != '重置授权' || !context.mounted) return;
+                            widget.consents!.revokeAll();
+                            widget.onConsentsChanged?.call();
+                            showDockToast(context, '已重置授权');
+                          },
+                        ),
+                      if (widget.onPeriodicReviewChanged != null)
+                        IosRow(
+                          title: '周期对话整理',
+                          value: periodicReviewLabel(_periodicTurns),
+                          onTap: _pickPeriodicReview,
+                        ),
                       IosRow(
-                        title: '周期对话整理',
-                        value: periodicReviewLabel(_periodicTurns),
-                        onTap: _pickPeriodicReview,
+                        title: '数据迁移与导出',
+                        value: '.gugamem',
+                        onTap: _showPortabilitySheet,
                       ),
-                    IosRow(
-                      title: '数据迁移与导出',
-                      value: '.gugamem',
-                      onTap: _showPortabilitySheet,
-                    ),
-                    if (_items.isNotEmpty)
-                      IosRow(
-                        title: _selecting ? '退出批量选择' : '批量管理 / 清空',
-                        titleColor: _selecting
-                            ? Theme.of(context).colorScheme.primary
-                            : const Color(0xffff3b30),
-                        chevron: false,
-                        onTap: () async {
-                          if (_selecting) {
-                            setState(() {
-                              _selecting = false;
-                              _selectedIds.clear();
-                            });
-                            return;
-                          }
-                          final action = await showIosActions(
-                            context,
-                            title: '管理记忆',
-                            actions: const ['批量删除', '清空全部记忆'],
-                            destructive: const {'清空全部记忆'},
-                          );
-                          if (action == '批量删除') {
-                            setState(() => _selecting = true);
-                          } else if (action == '清空全部记忆') {
-                            await _clearAllMemories();
-                          }
-                        },
-                      ),
-                  ],
-                ),
+                      if (_items.isNotEmpty)
+                        IosRow(
+                          title: _selecting ? '退出批量选择' : '批量管理 / 清空',
+                          titleColor: _selecting
+                              ? Theme.of(context).colorScheme.primary
+                              : const Color(0xffff3b30),
+                          chevron: false,
+                          onTap: () async {
+                            if (_selecting) {
+                              setState(() {
+                                _selecting = false;
+                                _selectedIds.clear();
+                              });
+                              return;
+                            }
+                            final action = await showIosActions(
+                              context,
+                              title: '管理记忆',
+                              actions: const ['批量删除', '清空全部记忆'],
+                              destructive: const {'清空全部记忆'},
+                            );
+                            if (action == '批量删除') {
+                              if (!mounted) return;
+                              setState(() {
+                                _selecting = true;
+                                _optionsOpen = false;
+                              });
+                            } else if (action == '清空全部记忆') {
+                              await _clearAllMemories();
+                            }
+                          },
+                        ),
+                    ],
+                  ),
                 if (_loading)
                   const Padding(
                     padding: EdgeInsets.only(top: 48),
                     child: Center(child: CupertinoActivityIndicator()),
                   )
-                else if (grouped.isEmpty)
+                else if (grouped.isEmpty && !_optionsOpen && !readOnly)
                   Padding(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 28,
@@ -1256,36 +1384,54 @@ class _MemoryPageState extends State<MemoryPage>
                     ),
                     child: Column(
                       children: [
-                        Text(
-                          q.isEmpty &&
-                                  _typeFilter == null &&
-                                  _scopeFilter == null &&
-                                  _pathFilter == null
-                              ? '还没有长期记忆'
-                              : '没有找到匹配的记忆',
-                          style: TextStyle(
-                            fontSize: 15.5,
-                            fontWeight: FontWeight.w500,
-                            color: ios.secondary,
+                        Container(
+                          width: 58,
+                          height: 58,
+                          decoration: BoxDecoration(
+                            color: ios.cell,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Icon(
+                            filtered || q.isNotEmpty
+                                ? Icons.search_rounded
+                                : Icons.bookmark_border_rounded,
+                            color: Theme.of(context).colorScheme.primary,
+                            size: 30,
                           ),
                         ),
-                        if (q.isEmpty) ...[
+                        const SizedBox(height: 16),
+                        Text(
+                          q.isEmpty && !filtered ? '还没有记忆' : '没有找到匹配的记忆',
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w600,
+                            color: ink,
+                          ),
+                        ),
+                        if (q.isEmpty && !filtered && !readOnly) ...[
                           const SizedBox(height: 6),
                           Text(
-                            '对话里说「记住…」「以后…」会自动记下，也可以点右上角手动添加',
+                            _memoryEnabled
+                                ? '你可以告诉咕嘎「记住我喜欢先看例子」，也可以手动添加。'
+                                : '记忆已关闭，仍可手动管理。',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 13,
                               color: ios.secondary,
                             ),
                           ),
+                          const SizedBox(height: 14),
+                          TextButton.icon(
+                            icon: const Icon(Icons.add_rounded, size: 18),
+                            label: const Text('添加记忆'),
+                            onPressed: () => _editSheet(),
+                          ),
                         ],
                       ],
                     ),
                   )
                 else
-                  for (final MapEntry(key: cat, value: list)
-                      in grouped.entries)
+                  for (final MapEntry(key: cat, value: list) in grouped.entries)
                     IosGroup(
                       header: '${cat.title}（${list.length}）',
                       children: [
@@ -1321,96 +1467,6 @@ class _MemoryPageState extends State<MemoryPage>
                                 ),
                       ],
                     ),
-              ],
-            ),
-          ),
-          // 顶部渐隐
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            height: top + 60,
-            child: IgnorePointer(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [ios.page, ios.page.withValues(alpha: 0)],
-                    stops: const [.6, 1],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          // 悬浮顶栏
-          Positioned(
-            top: top + 6,
-            left: 14,
-            right: 14,
-            child: Row(
-              children: [
-                AiPressable(
-                  tooltip: '返回',
-                  onTap: () => Navigator.maybePop(context),
-                  child: const SizedBox.square(
-                    dimension: 44,
-                    child: AiGlass(
-                      radius: 22,
-                      child: Center(
-                        child: Icon(
-                          Icons.arrow_back_ios_new_rounded,
-                          size: 19,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                const Expanded(
-                  child: Text(
-                    '记忆',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                  ),
-                ),
-                if (_selecting)
-                  AiPressable(
-                    tooltip: '删除选中',
-                    onTap: _selectedIds.isEmpty ? null : _deleteSelected,
-                    child: SizedBox(
-                      height: 44,
-                      child: AiGlass(
-                        radius: 22,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          child: Center(
-                            child: Text(
-                              '删除(${_selectedIds.length})',
-                              style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                color: _selectedIds.isEmpty
-                                    ? ios.secondary
-                                    : const Color(0xffff3b30),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                  )
-                else
-                  AiPressable(
-                    tooltip: '新建记忆',
-                    onTap: () => _editSheet(),
-                    child: SizedBox.square(
-                      dimension: 44,
-                      child: AiGlass(
-                        radius: 22,
-                        child: Center(child: AiIcon(AiIcons.plus, color: ink)),
-                      ),
-                    ),
-                  ),
               ],
             ),
           ),

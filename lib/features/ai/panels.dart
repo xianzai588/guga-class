@@ -525,157 +525,35 @@ extension _Panels on _AssistantState {
     if (v != null) await savePet(v == '不显示' ? 'off' : 'guga');
   }
 
-  /// 「配置」：接口、模型、强度、陪伴形象，管理接口与 API Key 的入口。
-  Future<void> configSheet() async {
-    if (!aiBuiltinEnabled) return;
-    Future<void> change(StateSetter update, void Function() fn) async {
-      fn();
-      await profiles.persist();
-      if (mounted) await loadSettings();
-      update(() {});
-    }
-
-    var manage = false;
-    await frosted<void>((ctx, update) {
-      final e = endpoint;
-      final ios = IosColors.of(ctx);
-      return [
-        sheetTitle('配置'),
-        if (e != null)
-          IosGroup(
-            footer: '强度越高，想得越久，Token 用量也越多。',
-            children: [
-              IosRow(
-                title: '接口',
-                value: profileName(profiles.active, 0),
-                onTap: () async {
-                  final names = [
-                    for (final (i, p) in profiles.items.indexed)
-                      '${i + 1}. ${profileName(p, i)}',
-                  ];
-                  final v = await showIosActions(
-                    ctx,
-                    title: '接口',
-                    actions: names,
-                    selected: names.first,
-                  );
-                  final i = v == null ? -1 : names.indexOf(v);
-                  if (i > 0) {
-                    await change(update, () {
-                      profiles.items.insert(0, profiles.items.removeAt(i));
-                    });
-                  }
-                },
-              ),
-              IosRow(
-                title: '模型',
-                value: shortModel(e.model),
-                onTap: () async {
-                  await chooseModel();
-                  update(() {});
-                },
-              ),
-              IosRow(
-                title: '强度',
-                value: effortLabels[e.effort ?? 'auto'],
-                onTap: () async {
-                  final options = effortOptions(e);
-                  final labels = {
-                    for (final o in options) effortLabels[o] ?? o: o,
-                  };
-                  final v = await showIosActions(
-                    ctx,
-                    title: '思考强度',
-                    actions: labels.keys.toList(),
-                    selected: effortLabels[e.effort ?? 'auto'],
-                    subtitles: {
-                      for (final MapEntry(:key, :value) in labels.entries)
-                        key: effortNotes[value] ?? '',
-                    },
-                  );
-                  if (v != null) {
-                    await change(
-                      update,
-                      () => profiles.active['effort'] = labels[v],
-                    );
-                  }
-                },
-              ),
-            ],
+  Future<void> _settingsPage(
+    String title,
+    List<Widget> Function(BuildContext, StateSetter) rows,
+  ) => Navigator.push<void>(
+    context,
+    CupertinoPageRoute<void>(
+      builder: (ctx) => Scaffold(
+        backgroundColor: IosColors.of(ctx).page,
+        appBar: IosSettingsBar(title, actions: const []),
+        body: SafeArea(
+          top: false,
+          child: StatefulBuilder(
+            builder: (ctx, update) => ListView(
+              padding: const EdgeInsets.only(bottom: 32),
+              children: rows(ctx, update),
+            ),
           ),
-        IosGroup(
-          footer: '坐在输入框上，跟着回复换动作。只在 AI 页显示。',
-          children: [
-            IosRow(
-              leading: const SizedBox(
-                width: 38,
-                child: Center(
-                  child: GugaPet(
-                    mood: PetMood.sleep,
-                    size: 30,
-                    interactive: false,
-                  ),
-                ),
-              ),
-              title: '陪伴形象',
-              value: pet == 'off' ? '不显示' : '小咕嘎',
-              onTap: () async {
-                await choosePet(ctx);
-                update(() {});
-              },
-            ),
-          ],
         ),
+      ),
+    ),
+  );
+
+  Future<void> _capabilities() async {
+    await _settingsPage(
+      '能力权限',
+      (ctx, update) => [
+        const SizedBox(height: 16),
         IosGroup(
-          footer: memoryPrivacyNote,
-          children: [
-            IosRow(
-              title: '启用长期记忆',
-              trailing: IosSwitch(
-                value: memoryEnabled,
-                onChanged: (v) async {
-                  await saveMemoryEnabled(v);
-                  update(() {});
-                },
-              ),
-            ),
-            IosRow(
-              title: '自动记忆',
-              trailing: IosSwitch(
-                value: autoMemory,
-                onChanged: (v) async {
-                  await saveAutoMemory(v);
-                  update(() {});
-                },
-              ),
-            ),
-            IosRow(
-              title: '周期对话整理',
-              value: periodicReviewLabel(periodicReviewTurns),
-              onTap: () async {
-                final labels = [
-                  for (final n in periodicReviewOptions) periodicReviewLabel(n),
-                ];
-                final chosen = await showIosActions(
-                  ctx,
-                  title: '周期性对话审查',
-                  message: '仅在前台使用 AI 时按设定轮数异步整理，会额外调用当前接口。',
-                  actions: labels,
-                  selected: periodicReviewLabel(periodicReviewTurns),
-                );
-                if (chosen != null) {
-                  final idx = labels.indexOf(chosen);
-                  if (idx >= 0) {
-                    await savePeriodicReviewTurns(periodicReviewOptions[idx]);
-                    update(() {});
-                  }
-                }
-              },
-            ),
-          ],
-        ),
-        IosGroup(
-          header: '能力权限（自由对话同样受限）',
+          footer: '这些权限同样适用于自由对话。课表变更仍需你确认。',
           children: [
             for (final cap in AiCapability.values)
               IosRow(
@@ -695,135 +573,161 @@ extension _Panels on _AssistantState {
                     await saveCapabilityPolicy(
                       AiCapabilityPolicy(disabled: next),
                     );
-                    update(() {});
+                    if (ctx.mounted) update(() {});
                   },
                 ),
               ),
           ],
         ),
-        // 两个操作放进同一组，和上面的分组隔开，不再贴在一起。
+      ],
+    );
+  }
+
+  Future<void> configPage() async {
+    if (!aiBuiltinEnabled) return;
+    Future<void> change(
+      BuildContext ctx,
+      StateSetter update,
+      void Function() fn,
+    ) async {
+      if (!ctx.mounted || !mounted) return;
+      fn();
+      try {
+        await profiles.persist();
+      } catch (_) {
+        notice('未能保存设置，请重试');
+      }
+      if (mounted) await loadSettings();
+      if (ctx.mounted) update(() {});
+    }
+
+    await _settingsPage('AI 设置', (ctx, update) {
+      final e = endpoint;
+      Future<void> open(Future<void> Function() page) async {
+        await page();
+        if (ctx.mounted) update(() {});
+      }
+
+      return [
+        IosGroup(
+          header: '对话',
+          children: [
+            if (e != null) ...[
+              if (profiles.items.length > 1)
+                IosRow(
+                  icon: Icons.dns_rounded,
+                  title: '接口',
+                  value: profileName(profiles.active, 0),
+                  onTap: () async {
+                    final names = [
+                      for (final (i, p) in profiles.items.indexed)
+                        '${i + 1}. ${profileName(p, i)}',
+                    ];
+                    final v = await showIosActions(
+                      ctx,
+                      title: '接口',
+                      actions: names,
+                      selected: names.first,
+                    );
+                    final i = v == null ? -1 : names.indexOf(v);
+                    if (i > 0 && ctx.mounted) {
+                      await change(ctx, update, () {
+                        profiles.items.insert(0, profiles.items.removeAt(i));
+                      });
+                    }
+                  },
+                ),
+              IosRow(
+                icon: Icons.bubble_chart_rounded,
+                title: '模型',
+                value: shortModel(e.model),
+                onTap: () => open(chooseModel),
+              ),
+              if (effortOptions(e).isNotEmpty)
+                IosRow(
+                  icon: Icons.tune_rounded,
+                  title: '思考强度',
+                  value: effortLabels[selectedEffort(e)],
+                  onTap: () async {
+                    final v = await showEffortPicker(ctx, e);
+                    if (v != null && ctx.mounted) {
+                      await open(() => saveEffort(v));
+                    }
+                  },
+                ),
+            ],
+            IosRow(
+              icon: Icons.key_rounded,
+              title: '管理接口与 API Key',
+              onTap: () => open(settings),
+            ),
+          ],
+        ),
+        IosGroup(
+          header: '个性化',
+          children: [
+            IosRow(
+              icon: Icons.bookmark_rounded,
+              tint: const Color(0xff7061cf),
+              title: '记忆',
+              trailing: IosSwitch(
+                key: const ValueKey('config-memory-switch'),
+                value: memoryEnabled,
+                onChanged: (v) async {
+                  await saveMemoryEnabled(v);
+                  if (ctx.mounted) update(() {});
+                },
+              ),
+            ),
+            IosRow(
+              icon: Icons.collections_bookmark_rounded,
+              tint: const Color(0xff7061cf),
+              title: '管理记忆',
+              onTap: () => open(memoryManager),
+            ),
+            IosRow(
+              leading: const SizedBox(
+                width: 38,
+                child: Center(
+                  child: GugaPet(
+                    mood: PetMood.sleep,
+                    size: 30,
+                    interactive: false,
+                  ),
+                ),
+              ),
+              title: '陪伴形象',
+              value: pet == 'off' ? '不显示' : '小咕嘎',
+              onTap: () => open(() => choosePet(ctx)),
+            ),
+          ],
+        ),
         const SizedBox(height: 16),
         IosGroup(
           children: [
             IosRow(
-              title: '管理接口与 API Key',
-              onTap: () {
-                manage = true;
-                Navigator.pop(ctx);
-              },
+              icon: Icons.shield_outlined,
+              tint: const Color(0xff35836d),
+              title: '能力权限',
+              onTap: _capabilities,
             ),
-            if (e != null)
-              IosRow(
-                title: '思考强度恢复自动',
-                titleColor: Theme.of(ctx).colorScheme.primary,
-                chevron: false,
-                onTap: () => change(update, () {
-                  profiles.active['effort'] = 'auto';
-                }),
-              ),
           ],
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-          child: SizedBox(
-            height: 50,
-            child: FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: Theme.of(ctx).colorScheme.onSurface,
-                foregroundColor: Theme.of(ctx).brightness == Brightness.dark
-                    ? ios.page
-                    : Colors.white,
-                shape: const StadiumBorder(),
-              ),
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text(
-                '完成',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-              ),
-            ),
-          ),
         ),
       ];
     });
-    if (manage && mounted) await settings();
   }
 
-  /// 选模型（学 Claude 的模型菜单）：每个系列只列最新的一个，其余收在「更多模型」里；
-  /// 向量、语音、画图这类聊天用不了的模型不列。
   Future<void> chooseModel() async {
     final e = endpoint;
     if (e == null) return;
-    final groups = groupModels([
+    final v = await showModelPicker(
+      context,
       e.model,
-      ...List<String>.from(profiles.active['models'] ?? []),
-    ], current: e.model);
-    var more = false;
-    final v = await frosted<String>((ctx, update) {
-      final ios = IosColors.of(ctx);
-      Widget row(String m) => InkWell(
-        onTap: () => Navigator.pop(ctx, m),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
-          child: Row(
-            children: [
-              Expanded(
-                child: Text(
-                  shortModel(m),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: m == e.model ? FontWeight.w600 : null,
-                  ),
-                ),
-              ),
-              if (m == e.model)
-                Icon(
-                  Icons.check_rounded,
-                  size: 20,
-                  color: Theme.of(ctx).colorScheme.primary,
-                ),
-            ],
-          ),
-        ),
-      );
-      return [
-        sheetTitle('模型'),
-        for (final m in groups.latest) row(m),
-        if (groups.rest.isNotEmpty) ...[
-          Divider(height: 12, indent: 22, endIndent: 22, color: ios.separator),
-          InkWell(
-            onTap: () => update(() => more = !more),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
-              child: Row(
-                children: [
-                  const Expanded(
-                    child: Text('更多模型', style: TextStyle(fontSize: 16)),
-                  ),
-                  Text(
-                    '${groups.rest.length}',
-                    style: TextStyle(fontSize: 14, color: ios.secondary),
-                  ),
-                  AnimatedRotation(
-                    turns: more ? .25 : 0,
-                    duration: const Duration(milliseconds: 180),
-                    child: Icon(
-                      Icons.chevron_right_rounded,
-                      color: ios.secondary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          if (more)
-            for (final m in groups.rest) row(m),
-        ],
-      ];
-    });
+      List<String>.from(profiles.active['models'] ?? []),
+    );
     if (v == null || v == e.model || !mounted) return;
     profiles.active['model'] = v;
+    profiles.active['effort'] = profiles.endpoint?.effort;
     await profiles.persist();
     if (mounted) await loadSettings();
   }
@@ -1121,7 +1025,7 @@ extension _Panels on _AssistantState {
       case 'skills':
         await skillManager();
       case 'config':
-        await configSheet();
+        await _openSettings();
       case 'pet':
         await choosePet(context);
       case 'prompt':
@@ -1445,7 +1349,7 @@ extension _Panels on _AssistantState {
                                     aiBuiltinEnabled ? '配置' : '陪伴形象',
                                     () => go(
                                       aiBuiltinEnabled
-                                          ? configSheet
+                                          ? _openSettings
                                           : () => choosePet(context),
                                     ),
                                   ),

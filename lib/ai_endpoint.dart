@@ -8,7 +8,7 @@ import 'edition.dart';
 /// 完整版也不带任何密钥：接口地址、模型和 API Key 由用户在「AI 接口」里自己填（见 ai_settings.dart）。
 const aiBuiltinEnabled = fullEdition;
 
-/// [effort] 给推理模型的思考强度（如 low），null 时不发这个参数，不支持它的模型也能用。
+/// [effort] 给推理模型的思考强度（如 low），支持的模型默认 low，非推理模型不发送该参数。
 typedef AiEndpoint = ({String url, String model, String key, String? effort});
 
 /// 地址可以写基础地址（…/v1）或完整地址（…/chat/completions）。
@@ -31,6 +31,7 @@ Future<List<String>> listAiModels(
   try {
     return await () async {
       final req = await client.getUrl(Uri.parse('$base/models'));
+      req.followRedirects = false;
       req.headers.set(HttpHeaders.authorizationHeader, 'Bearer $key');
       final res = await req.close();
       final body = await res.transform(utf8.decoder).join();
@@ -41,11 +42,11 @@ Future<List<String>> listAiModels(
         data = null;
       }
       if (res.statusCode != 200) {
-        final message = switch (data) {
+        final message = _redact(switch (data) {
           {'error': {'message': final String m}} => m,
           {'error': final String m} => m,
-          _ => body.length > 120 ? body.substring(0, 120) : body,
-        };
+          _ => body,
+        }, key);
         throw AiEndpointException(switch (res.statusCode) {
           401 || 403 => 'API Key 无效或没有权限（${res.statusCode}）：$message',
           404 => '这个服务不提供模型列表（404），请手动填写模型名',
@@ -92,65 +93,73 @@ Future<String> askAiEndpoint(
 }) async {
   try {
     return await () async {
-      final req = await client.postUrl(chatCompletionsUri(e.url));
-      req.headers.contentType = ContentType.json;
-      req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${e.key}');
-      req.add(
-        utf8.encode(
-          jsonEncode({
-            'model': e.model,
-            ...effortFields(e),
-            'messages': [
-              {
-                'role': 'user',
-                'content': image == null
-                    ? prompt
-                    : [
-                        {'type': 'text', 'text': prompt},
-                        {
-                          'type': 'image_url',
-                          'image_url': {
-                            'url': 'data:$mime;base64,${base64Encode(image)}',
+      var effort = effortFields(e);
+      while (true) {
+        final req = await client.postUrl(chatCompletionsUri(e.url));
+        req.followRedirects = false;
+        req.headers.contentType = ContentType.json;
+        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${e.key}');
+        req.add(
+          utf8.encode(
+            jsonEncode({
+              'model': e.model,
+              ...effort,
+              'messages': [
+                {
+                  'role': 'user',
+                  'content': image == null
+                      ? prompt
+                      : [
+                          {'type': 'text', 'text': prompt},
+                          {
+                            'type': 'image_url',
+                            'image_url': {
+                              'url': 'data:$mime;base64,${base64Encode(image)}',
+                            },
                           },
-                        },
-                      ],
-              },
-            ],
-          }),
-        ),
-      );
-      final res = await req.close();
-      final body = await res.transform(utf8.decoder).join();
-      Object? data;
-      try {
-        data = jsonDecode(body);
-      } on FormatException {
-        data = null;
-      }
-      if (res.statusCode != 200) {
-        final message = switch (data) {
-          {'error': {'message': final String m}} => m,
-          {'error': final String m} => m,
-          _ => body.length > 200 ? body.substring(0, 200) : body,
+                        ],
+                },
+              ],
+            }),
+          ),
+        );
+        final res = await req.close();
+        final body = await res.transform(utf8.decoder).join();
+        if (effort.isNotEmpty && rejectsEffort(res.statusCode, body)) {
+          effort = {};
+          continue;
+        }
+        Object? data;
+        try {
+          data = jsonDecode(body);
+        } on FormatException {
+          data = null;
+        }
+        if (res.statusCode != 200) {
+          final message = _redact(switch (data) {
+            {'error': {'message': final String m}} => m,
+            {'error': final String m} => m,
+            _ => body,
+          }, e.key);
+          throw AiEndpointException(switch (res.statusCode) {
+            401 || 403 => 'AI 服务拒绝了请求（${res.statusCode}）：$message',
+            404 => 'AI 服务地址或模型不可用（404）：$message',
+            429 => 'AI 服务额度用完或请求太频繁（429），请稍后再试',
+            _ => 'AI 服务返回 ${res.statusCode}：$message',
+          });
+        }
+        // 少数兼容接口把内容拆成多段 {type: text}。
+        final content = switch (data) {
+          {'choices': [{'message': {'content': final String c}}, ...]} => c,
+          {'choices': [{'message': {'content': final List parts}}, ...]} =>
+            parts.map((p) => p is Map ? p['text'] ?? '' : '').join(),
+          _ => null,
         };
-        throw AiEndpointException(switch (res.statusCode) {
-          401 || 403 => 'AI 服务拒绝了请求（${res.statusCode}）：$message',
-          404 => 'AI 服务地址或模型不可用（404）：$message',
-          429 => 'AI 服务额度用完或请求太频繁（429），请稍后再试',
-          _ => 'AI 服务返回 ${res.statusCode}：$message',
-        });
+        if (content == null || content.trim().isEmpty) {
+          throw const AiEndpointException('AI 服务没有返回文字，请换张图或改用复制提示词');
+        }
+        return content;
       }
-      // 少数兼容接口把内容拆成多段 {type: text}。
-      final content = switch (data) {
-        {'choices': [{'message': {'content': final String c}}, ...]} => c,
-        {'choices': [{'message': {'content': final List parts}}, ...]} =>
-          parts.map((p) => p is Map ? p['text'] ?? '' : '').join(),
-        _ => null,
-      };
-      if (content == null || content.trim().isEmpty) {
-        throw const AiEndpointException('AI 服务没有返回文字，请换张图或改用复制提示词');
-      }
-      return content;
     }().timeout(const Duration(seconds: 120));
   } on TimeoutException {
     throw const AiEndpointException('AI 服务两分钟没有回复，请稍后重试');
@@ -177,6 +186,15 @@ Future<int?> askAiContextWindow(HttpClient client, AiEndpoint endpoint) async {
   return value != null && value >= 1024 && value <= 10000000 ? value : null;
 }
 
+String _redact(String message, String key) {
+  final safe = (key.isEmpty ? message : message.replaceAll(key, '***'))
+      .replaceAll(
+        RegExp(r'(?:sk-|Bearer\s+)[^\s"<>]+', caseSensitive: false),
+        '***',
+      );
+  return safe.length > 160 ? '${safe.substring(0, 160)}…' : safe;
+}
+
 class AiEndpointException implements Exception {
   const AiEndpointException(this.message);
   final String message;
@@ -185,47 +203,98 @@ class AiEndpointException implements Exception {
 }
 
 const effortLabels = {
-  'auto': '自动',
-  'off': '不思考',
-  'low': '低',
+  'low': '轻度',
   'medium': '中',
   'high': '高',
-  'xhigh': 'Ultra',
-  'max': '最高',
+  'xhigh': '极高',
+  'max': 'Ultra',
 };
+const _standardEfforts = ['low', 'medium', 'high'];
+const _extendedEfforts = [..._standardEfforts, 'xhigh'];
+const _allEfforts = [..._extendedEfforts, 'max'];
+const _maxModels = {
+  'gpt-5.6',
+  'gpt-5.6-sol',
+  'gpt-5.6-terra',
+  'gpt-5.6-luna',
+  'gpt-6-astra',
+  'gpt-6-sol',
+  'gpt-6-luna',
+  'gpt-6.1-sol',
+  'gpt-6.1-terra',
+  'gpt-6.2-astra',
+  'gpt-6.2-sol',
+  'gpt-6.3-astra',
+};
+
 bool deepSeek(AiEndpoint e) =>
     Uri.tryParse(e.url)?.host == 'api.deepseek.com' ||
     e.model.toLowerCase().contains('deepseek');
+String _modelId(AiEndpoint e) => e.model
+    .split('/')
+    .last
+    .trim()
+    .toLowerCase()
+    .replaceFirst(RegExp(r'-(?:\d{4}-\d{2}-\d{2}|latest)$'), '');
+
+/// 只为已知支持 max 的型号提供 Ultra。兼容接口的服务商前缀和日期快照不影响匹配。
 List<String> effortOptions(AiEndpoint e) {
-  if (deepSeek(e)) return ['auto', 'off', 'low', 'high', 'max'];
-  if (RegExp(
-    r'^(gpt-4|gpt-3|embedding)',
-    caseSensitive: false,
-  ).hasMatch(e.model)) {
-    return ['auto'];
+  final id = _modelId(e);
+  if (id.isEmpty ||
+      RegExp(r'^(gpt-4|gpt-3|embedding|text-embedding)').hasMatch(id) ||
+      id.endsWith('-chat') ||
+      id == 'deepseek-reasoner' ||
+      id.startsWith('deepseek-r1') ||
+      id.startsWith('deepseek-v3')) {
+    return const [];
   }
-  return [
-    'auto',
-    if (RegExp(
-      r'^gpt-(5\.[1-9]|[6-9])',
-      caseSensitive: false,
-    ).hasMatch(e.model))
-      'off',
-    'low',
-    'medium',
-    'high',
-    if (e.model.startsWith('gpt-')) 'xhigh',
-  ];
+  if (_maxModels.contains(id)) return _allEfforts;
+  if (RegExp(r'^deepseek-(?:v4(?:\.1)?-)?(?:flash|pro)$').hasMatch(id)) {
+    return const ['low', 'high', 'max'];
+  }
+  if (RegExp(r'^gpt-5\.[245]-pro$').hasMatch(id)) {
+    return const ['medium', 'high', 'xhigh'];
+  }
+  if (RegExp(r'^gpt-5\.[2-5](?:-(?:mini|nano|codex))?$').hasMatch(id) ||
+      id == 'gpt-5.1-codex-max') {
+    return _extendedEfforts;
+  }
+  return _standardEfforts;
 }
 
-Map<String, dynamic> effortFields(AiEndpoint e) {
-  final v = e.effort;
-  if (v == null || v == 'auto' || !effortOptions(e).contains(v)) return {};
-  if (deepSeek(e)) {
-    return {
-      'thinking': {'type': v == 'off' ? 'disabled' : 'enabled'},
-      if (v != 'off') 'reasoning_effort': v,
-    };
+/// 旧版关闭思考的配置从轻度起步，已知的非推理模型仍不传参数。
+String? selectedEffort(AiEndpoint e) {
+  final choices = effortOptions(e);
+  if (choices.isEmpty) return null;
+  if (choices.contains(e.effort)) return e.effort;
+  // 已存强度超出新模型的范围时，取它能提供的最高档。
+  if (e.effort == 'max') return choices.last;
+  if (e.effort == 'medium' || e.effort == 'xhigh') return 'high';
+  if (e.effort == 'off' ||
+      deepSeek(e) ||
+      RegExp(r'^(gpt-\d|o[134])').hasMatch(_modelId(e))) {
+    return choices.first;
   }
-  return {'reasoning_effort': v == 'off' ? 'none' : v};
+  return null;
+}
+
+// 仅在请求被明确拒绝时降级。不因超时、鉴权或限流重发问题。
+bool rejectsEffort(int status, String body) =>
+    (status == 400 || status == 422) &&
+    RegExp(
+      r'\b(reasoning(?:[_ ]effort)?|thinking)\b',
+      caseSensitive: false,
+    ).hasMatch(body) &&
+    RegExp(
+      r'unsupported|not (supported|allowed|permitted)|does not support|only supports?|unknown|unrecognized|invalid|unexpected|extra inputs|不支持|无效|不允许',
+      caseSensitive: false,
+    ).hasMatch(body);
+
+Map<String, dynamic> effortFields(AiEndpoint e) {
+  final v = selectedEffort(e);
+  if (v == null) return {};
+  return {
+    if (deepSeek(e)) 'thinking': {'type': 'enabled'},
+    'reasoning_effort': v,
+  };
 }

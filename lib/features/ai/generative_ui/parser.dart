@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'expression.dart';
 import 'protocol.dart';
+import 'lookup.dart';
 
 import 'schema.dart';
 export 'schema.dart';
@@ -509,6 +510,21 @@ class GugaUiStreamParser {
               'cells 节点 $id 的 indexFrom 必须为 0–99 整数',
             );
           }
+        }
+      case 'lookup':
+        final values = lookupValues(props['items'], props['method']);
+        checkBind(GugaStateKind.number);
+        final step = header.state[props['bind']]!;
+        final target = props['target'];
+        if (target is! Map || target.length != 1 || !isSafeGugaId(target['ref']) ||
+            target['ref'] == props['bind'] || step.min != 1 || step.max != values.length + 1 ||
+            step.step != 1 || step.initial != 1) {
+          throw const GugaUiProtocolException('查找需要独立的目标值和从 1 开始的步骤');
+        }
+        final value = header.state[target['ref']];
+        if (value == null || value.kind != GugaStateKind.number ||
+            value.min != -lookupLimit || value.max != lookupLimit || value.step != 1) {
+          throw const GugaUiProtocolException('查找目标需要有效整数范围');
         }
       case 'stepper':
         checkStr('label', required: true);

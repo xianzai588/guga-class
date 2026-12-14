@@ -604,6 +604,7 @@ Future<String> normalizeUiAnswer(
   GugaUiMode? mode,
   bool candidate = false,
   bool compact = false,
+  Set<String> stableBlocks = const {},
 }) async {
   candidate = candidate || hasGugaUiDecisionMarker(answer);
   answer = stripGugaUiDecisionMarker(answer);
@@ -638,6 +639,7 @@ Future<String> normalizeUiAnswer(
       validateUiRuntime(doc);
       final intent = userIntent;
       if (intent != null &&
+          !stableBlocks.contains(pre) &&
           repair != null &&
           repairsUsed == 0 &&
           isGugaTeachingTask(intent) &&
@@ -742,12 +744,10 @@ Future<String> normalizeUiAnswer(
         return answer;
       }
       try {
-        final protocol = GugaUiPromptBuilder.build(
-          task,
-          mode: supplementMode,
-          allowAutomaticCandidate: candidate,
-          compact: compact,
-        );
+        final protocol = [
+          GugaUiPromptBuilder.guidance,
+          basic ? GugaUiPromptBuilder.basicRules : GugaUiPromptBuilder.rules,
+        ].join('\n');
         final reply = stripGugaUiDecisionMarker(
           await repair(
             '$protocol\n仅在组件能明显提高理解时为以下任务补充 guga-ui 围栏，不要正文或按钮。按任务选择静态图示或交互组件；只有参数探索、计算器、规划器或多步演示才要求真实控件。文字更清楚或数据不足时返回空。\n任务：${jsonEncode(task)}',

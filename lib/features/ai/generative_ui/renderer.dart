@@ -66,6 +66,7 @@ GugaComponentRegistry createDefaultGugaComponentRegistry() {
     GugaComponentSpec.fromSchema('button', _buildButton),
     GugaComponentSpec.fromSchema('cells', buildGugaCells),
     GugaComponentSpec.fromSchema('stepper', buildGugaStepper),
+    GugaComponentSpec.fromSchema('lookup', buildGugaLookup),
     GugaComponentSpec.fromSchema('math', buildGugaMath),
     GugaComponentSpec.fromSchema('code', buildGugaCode),
     GugaComponentSpec.fromSchema('diagram', buildGugaDiagram),

@@ -52,6 +52,33 @@ String withoutPayload(String text) {
   return text;
 }
 
+final _rawUi = RegExp(
+  r'^\s*(?:guga[-_]ui\s*)?(\{[^\n]*"kind"\s*:\s*"start"[\s\S]*)$',
+);
+final _openComponent = RegExp(
+  r'^```guga[-_](ui|card)[ \t]*\r?\n([\s\S]*)$',
+  multiLine: true,
+  caseSensitive: false,
+);
+
+/// 复制人能阅读的回答。常规代码、公式和 HTML 原样保留。
+String copyableReply(String text) {
+  if (_rawUi.hasMatch(text)) return '[互动图解]';
+  final prose = withoutPayload(text);
+  if (prose.isEmpty && text.isNotEmpty) return '[课表变更]';
+  String label(String kind) =>
+      kind.toLowerCase().endsWith('ui') ? '[互动图解]' : '[互动卡片]';
+  return prose
+      .replaceAllMapped(fences, (m) {
+        final lang = m[1]!.trim().toLowerCase();
+        return RegExp(r'^guga[-_](ui|card)$').hasMatch(lang)
+            ? label(lang)
+            : m[0]!;
+      })
+      .replaceFirstMapped(_openComponent, (m) => label(m[1]!))
+      .trim();
+}
+
 /// HTML 里的标题：先找 <title>，再找第一个 <h1>。
 String htmlTitle(String html) {
   for (final tag in ['title', 'h1']) {
@@ -235,6 +262,29 @@ class _HtmlSheetState extends State<_HtmlSheet> {
   }
 }
 
+Future<void> confirmAnswerLink(BuildContext context, String? url) async {
+            if (url == null || Uri.tryParse(url)?.scheme != 'https') return;
+            final open = await showCupertinoDialog<bool>(
+              context: context,
+              builder: (ctx) => CupertinoAlertDialog(
+                title: const Text('使用浏览器打开？'),
+                content: Text(url),
+                actions: [
+                  CupertinoDialogAction(
+                    onPressed: () => Navigator.pop(ctx),
+                    child: const Text('取消'),
+                  ),
+                  CupertinoDialogAction(
+                    isDefaultAction: true,
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('打开'),
+                  ),
+                ],
+              ),
+            );
+            if (open == true && context.mounted) openExternalLink(context, url);
+          }
+
 /// 一条回复：Markdown 正文、浅色代码卡、原生业务卡（guga-card）、生成式交互组件（guga-ui）、HTML 交付卡。
 class Answer extends StatelessWidget {
   const Answer(
@@ -301,52 +351,44 @@ class Answer extends StatelessWidget {
     final children = <Widget>[];
     final style = sheet(context);
     void markdown(String s) {
+      s = prepareAnswerMath(s, streaming: streaming);
       if (s.trim().isEmpty) return;
       children.add(
         MarkdownBody(
           data: s.trim(),
-          inlineSyntaxes: [FormulaSyntax()],
+          inlineSyntaxes: [FormulaSyntax(), CjkStrongSyntax()],
           builders: {'formula': FormulaBuilder()},
           selectable: !streaming,
           styleSheet: style,
           sizedImageBuilder: (config) => Text(config.alt ?? '图片已阻止'),
-          onTapLink: (label, url, title) async {
-            if (url == null || Uri.tryParse(url)?.scheme != 'https') return;
-            final open = await showCupertinoDialog<bool>(
-              context: context,
-              builder: (ctx) => CupertinoAlertDialog(
-                title: const Text('使用浏览器打开？'),
-                content: Text(url),
-                actions: [
-                  CupertinoDialogAction(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('取消'),
-                  ),
-                  CupertinoDialogAction(
-                    isDefaultAction: true,
-                    onPressed: () => Navigator.pop(ctx, true),
-                    child: const Text('打开'),
-                  ),
-                ],
-              ),
-            );
-            if (open == true && context.mounted) openExternalLink(context, url);
-          },
+          onTapLink: (label, url, title) => confirmAnswerLink(context, url),
         ),
       );
     }
 
     var uiBlockIndex = 0;
     void code(String lang, String body, {bool blockStreaming = false}) {
-      if (lang == 'guga-ui' && uiBuilder != null) {
+      if ((lang == 'guga-ui' || lang == 'guga_ui') && uiBuilder != null) {
         final idx = uiBlockIndex++;
         children.add(
-          uiBuilder!(body, idx, blockStreaming, (_) => CodeCard(lang, body)),
+          uiBuilder!(
+            body,
+            idx,
+            blockStreaming,
+            (_) => const Text('图解暂时无法显示，请参考文字说明。'),
+          ),
         );
         return;
       }
-      if (lang == 'guga-card' && cardBuilder != null) {
-        children.add(cardBuilder!(body, (_) => CodeCard(lang, body)));
+      if ((lang == 'guga-card' || lang == 'guga_card') &&
+          (cardBuilder != null || uiBuilder != null)) {
+        if (streaming) {
+          children.add(const Text('正在整理卡片…'));
+        } else if (cardBuilder != null) {
+          children.add(cardBuilder!(body, (_) => CodeCard(lang, body)));
+        } else {
+          children.add(const Text('卡片暂时无法显示，请参考文字说明。'));
+        }
         return;
       }
       children.add(
@@ -356,7 +398,10 @@ class Answer extends StatelessWidget {
       );
     }
 
-    if (RegExp(
+    final rawUi = uiBuilder == null ? null : _rawUi.firstMatch(text);
+    if (rawUi != null) {
+      code('guga-ui', rawUi[1]!, blockStreaming: streaming);
+    } else if (RegExp(
       r'^\s*<(?:!doctype html|html)',
       caseSensitive: false,
     ).hasMatch(text)) {
@@ -369,17 +414,16 @@ class Answer extends StatelessWidget {
         start = match.end;
       }
       final tail = text.substring(start);
-      if (streaming && uiBuilder != null) {
-        final openUi = RegExp(
-          r'^```guga-ui[ \t]*\r?\n([\s\S]*)$',
-          multiLine: true,
-        ).firstMatch(tail);
-        if (openUi != null) {
-          markdown(tail.substring(0, openUi.start));
-          code('guga-ui', openUi[1]!, blockStreaming: true);
-        } else {
-          markdown(tail);
-        }
+      final open = uiBuilder != null || cardBuilder != null
+          ? _openComponent.firstMatch(tail)
+          : null;
+      if (open != null) {
+        markdown(tail.substring(0, open.start));
+        code(
+          'guga-${open[1]!.toLowerCase()}',
+          open[2]!,
+          blockStreaming: streaming,
+        );
       } else {
         markdown(tail);
       }

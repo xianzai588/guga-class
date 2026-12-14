@@ -43,6 +43,7 @@ enum GugaTeachingIssue {
 
 const _visualTypes = {
   'cells',
+  'lookup',
   'function_plot',
   'geometry',
   'diagram',
@@ -71,7 +72,7 @@ List<GugaTeachingIssue> gugaTeachingIssues(
   if (stepwise) {
     final stepBindings = {
       for (final node in nodes)
-        if (node.type == 'stepper') node.props['bind'] as String,
+        if (node.type == 'stepper' || node.type == 'lookup') node.props['bind'] as String,
     };
     if (stepBindings.isEmpty) {
       issues.add(GugaTeachingIssue.noStepper);

@@ -6,6 +6,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
 import 'package:guga_schedule/features/ai/glass.dart';
+import 'package:guga_schedule/features/ai/model_picker.dart';
 import 'package:guga_schedule/ios.dart';
 
 Future<({Uint8List bytes, int width})> pixels(
@@ -36,6 +37,70 @@ Color pixel(({Uint8List bytes, int width}) frame, int x, int y) {
 }
 
 void main() {
+  testWidgets('Ultra 粒子只在滑轨里移动，减弱动态效果或切回普通档会停止', (tester) async {
+    final key = GlobalKey();
+    Future<void> show(String level, {bool reduce = false}) => tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: MediaQueryData(disableAnimations: reduce),
+          child: Material(
+            child: Center(
+              child: RepaintBoundary(
+                key: key,
+                child: SizedBox(
+                  width: 296,
+                  child: EffortCard(
+                    (
+                      url: 'https://example.org',
+                      key: 'local',
+                      model: 'gpt-6.3-astra',
+                      effort: level,
+                    ),
+                    onChanged: (_) {},
+                    onConfig: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await show('max');
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byIcon(Icons.bolt_outlined), findsNothing);
+    expect(find.byIcon(Icons.all_inclusive_rounded), findsNothing);
+    final track = tester.getRect(find.byType(Slider));
+    final header = tester.getRect(find.byKey(const ValueKey('guga-ai-config')));
+    expect(track.left, header.left);
+    expect(track.right, header.right);
+    final first = await pixels(tester, key);
+    await tester.pump(const Duration(milliseconds: 500));
+    final later = await pixels(tester, key);
+    final center =
+        tester.getCenter(find.byType(Slider)).dy -
+        tester.getTopLeft(find.byKey(key)).dy;
+    var changed = 0;
+    for (var i = 0; i < first.bytes.length; i += 4) {
+      if (first.bytes[i] == later.bytes[i]) continue;
+      final y = i ~/ (first.width * 4);
+      expect((y - center).abs(), lessThanOrEqualTo(15));
+      changed++;
+    }
+    expect(changed, greaterThan(20));
+    await show('max', reduce: true);
+    await tester.pumpAndSettle();
+    final still = await pixels(tester, key);
+    await tester.pump(const Duration(milliseconds: 600));
+    expect((await pixels(tester, key)).bytes, orderedEquals(still.bytes));
+    await show('max');
+    await tester.pump();
+    expect(tester.binding.hasScheduledFrame, isTrue);
+    await show('xhigh');
+    await tester.pumpAndSettle();
+    expect(find.text('极高'), findsOneWidget);
+  });
+
   for (final brightness in Brightness.values) {
     testWidgets('侧栏圆角露出同色底面，弹层仍有黑色衬底：${brightness.name}', (tester) async {
       tester.view.physicalSize = const Size(400, 800);

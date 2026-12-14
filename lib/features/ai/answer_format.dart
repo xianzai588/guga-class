@@ -12,6 +12,51 @@ import 'package:highlight/languages/typescript.dart';
 import 'package:highlight/languages/sql.dart';
 import 'package:highlight/languages/json.dart';
 
+/// 中文标点与下一个汉字之间没有空格时，通用 Markdown 分隔符规则
+/// 会把「**这里结束。**接着说」显示为星号。仅补齐这类中文边界。
+class CjkStrongSyntax extends md.InlineSyntax {
+  CjkStrongSyntax()
+    : super(
+        r'(?<=[\u3400-\u9fffA-Za-z0-9])\*\*([，。！？：；、“”《》「」【】（）…—][^*\n]{0,767})\*\*(?!\*)|'
+        r'\*\*((?!\s)[^*\n]{0,767}[，。！？：；、“”《》「」【】（）…—])\*\*(?=[\u3400-\u9fffA-Za-z0-9])',
+        startCharacter: 0x2a,
+      );
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    final raw = match[1] ?? match[2]!;
+    parser.addNode(md.Element('strong', parser.document.parseInline(raw)));
+    return true;
+  }
+}
+
+// 独立显示的多行等式中，「=」等行会被 Markdown 先解释为标题。
+// 仅折叠数学块的换行，保留围栏、行内代码和 LaTeX 的双反斜线。
+final _displayMath = RegExp(
+  r'`[^`\n]*`|\\\[([\s\S]{1,768}?)\\\]|\$\$([\s\S]{1,768}?)\$\$',
+);
+
+String prepareAnswerMath(String input, {required bool streaming}) {
+  if (!input.contains(r'\') && !input.contains(r'$$')) return input;
+  final clean = input.replaceAllMapped(_displayMath, (m) {
+    if (m[1] == null && m[2] == null) return m[0]!;
+    return m[0]!.replaceAll(RegExp(r'[ \t]*\r?\n[ \t]*'), ' ');
+  });
+  if (!streaming) return clean;
+  // 公式还没闭合时暂存这一小段，前文仍逐字显示。
+  for (final pair in const [(r'\[',r'\]'),(r'\(',r'\)')]) {
+    final i = clean.lastIndexOf(pair.$1);
+    if (i >= 0 && clean.length - i <= 770 && i > clean.lastIndexOf(pair.$2) &&
+        !clean.substring(i).contains('`') &&
+        !clean.substring(i).contains('\n\n')) return clean.substring(0,i);
+  }
+  if (r'$$'.allMatches(clean).length.isOdd) {
+    final i = clean.lastIndexOf(r'$$');
+    if (clean.length - i <= 770 && !clean.substring(i).contains('`')) return clean.substring(0,i);
+  }
+  return clean;
+}
+
 class FormulaSyntax extends md.InlineSyntax {
   FormulaSyntax()
     : super(
@@ -28,6 +73,14 @@ class FormulaSyntax extends md.InlineSyntax {
     if ((match[3] != null || match[4] != null) &&
         RegExp(r'^[a-zA-Z]$').hasMatch(value)) {
       parser.addNode(md.Element.text('em', value));
+      return true;
+    }
+    // 短数组下标和简单算式保持在同一段落，避免标点单独换行。
+    if ((match[3] != null || match[4] != null) &&
+        value.length <= 54 &&
+        RegExp(r'^[a-zA-Z0-9 .,+*=()<>/%\[\]\-−≥≤]+$').hasMatch(value) &&
+        !value.contains('*') && !value.contains('/')) {
+      parser.addNode(md.Text(value));
       return true;
     }
     final element = md.Element.text('formula', value);
@@ -55,6 +108,9 @@ class FormulaBuilder extends MarkdownElementBuilder {
         ).hasMatch(source)) {
       return Text(source);
     }
+    final plainText = source.replaceAllMapped(RegExp(r'\\text\{([^{}]+)\}'), (m) => m[1]!);
+    final prose = display && plainText != source &&
+        !RegExp(r'[\\{}^_]').hasMatch(plainText) && RegExp(r'[\u3400-\u9fff]').hasMatch(plainText);
     final math = Math.tex(
       source,
       mathStyle: display ? MathStyle.display : MathStyle.text,
@@ -79,7 +135,9 @@ class FormulaBuilder extends MarkdownElementBuilder {
               borderRadius: BorderRadius.circular(12),
             )
           : null,
-      child: SingleChildScrollView(
+      child: prose ? Text(plainText, textAlign: TextAlign.center,
+          style: const TextStyle(fontSize: 16, height: 1.5, fontWeight:FontWeight.w500)) :
+        SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         child: math,
       ),

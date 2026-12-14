@@ -10,6 +10,7 @@
 | 选择可视化组件，核对颜色与文案 | [可视化回答总标准](ai-visual-standard.md) |
 | 改协议、渲染、交互或失败处理 | [智能回答界面规范](guga-intelligent-ui-specification.md)第 5–8 节。第 9 节列实施状态，第 10 节列验收方法 |
 | 逐项验收教学卡片和本机课表 | [P1 验收清单](guga-ui-p1-acceptance.md)和[分项结果、截图与设备记录](guga-ui-p1-results.md)，按 A–E 编号查找 |
+| 验证对话中的图解、接口首段耗时和设置入口 | [互动图解与流式回复验收](ai-interactive-replies.md)，区分本机演示、模型生成、模拟器和 iOS 复核 |
 | 查新旧解析器、历史回答和本地模型抽样 | [生成式界面与记忆复核](ai-ui-memory-replay.md)，含模拟器读屏操作、修复次数和跨会话检索 |
 | 打包、签名、验证或发布学校资源 | [适配更新维护说明](adapter-updates.md) |
 | 调整首页公告和远程提示 | [公告维护说明](notice.md) |
@@ -31,10 +32,10 @@
 
 | 检查 | 结果 |
 |---|---|
-| 完整版全量 | 273 项通过，0 项失败 |
-| 商店版全量 | 268 项通过，0 项失败 |
-| 界面与记忆专项 | 界面 107 项、记忆 37 项均通过，已包含在全量测试中 |
-| 应用、测试及课表组件静态分析 | `dart analyze lib test packages/timetable` 无问题 |
+| 完整版全量 | 297 项通过，0 项失败 |
+| 商店版全量 | 289 项通过，0 项失败 |
+| 界面、对话和记忆专项 | P1 指定用例 107 项、对话 27 项、记忆与权限 42 项均通过，已计入全量测试。文件范围见[复查命令](ai-interactive-replies.md#复查命令) |
+| 应用、测试及本地包静态分析 | `dart analyze lib test packages/timetable` 与 `flutter analyze --no-pub lib test packages` 均无问题 |
 | 整个工作区静态分析 | `flutter analyze --no-pub` 未通过。29 项全部来自 Git 已忽略的本机文件，其中 `build/` 3 项、`output/` 26 项。两处错误都在 `output/301/` 的旧测试脚本中，引用了已移除的 `gugaUiProtocolPrompt` |
 
 从仓库根目录复查源代码和两个版本的测试。
