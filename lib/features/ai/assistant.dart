@@ -1157,9 +1157,16 @@ class _AssistantState extends State<AssistantPage>
       final cleanedContent = await normalizeUiAnswer(
         strippedContent,
         userIntent: userText,
+        supplementMode:
+            hasAttachments || fromCard || trace.isNotEmpty || hadMemoryPayload
+            ? null
+            : profiles.uiMode,
+        compact: profiles.limit < 8000,
         active: () => active() && !stopped && http == client,
         repair: (prompt) async {
           if (estimateTokens(prompt) + 512 > profiles.limit) return '';
+          ticker?.cancel();
+          live.value = '${stripStreamingMemoryProtocol(a.text)}\n\n正在核对交互演示…';
           return repairUiCompletion(
             client,
             e,
@@ -1668,9 +1675,19 @@ class _AssistantState extends State<AssistantPage>
         MediaQuery.sizeOf(context).height -
             MediaQuery.viewInsetsOf(context).bottom <
         450;
-    return AiGlass(
-      radius: 28,
-      raised: true,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: paper,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: ios.separator, width: .6),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x100F2545),
+            blurRadius: 20,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
       child: Material(
         type: MaterialType.transparency,
         child: Column(
@@ -2118,6 +2135,7 @@ class _AssistantState extends State<AssistantPage>
                         stateRegistry: activeUiRegistry,
                         actionCallbacks: _uiActionCallbacks(),
                         fallback: fallback,
+                        term: term,
                         streaming: blockStreaming,
                       )
                 : null,
@@ -2303,6 +2321,7 @@ class _AssistantState extends State<AssistantPage>
                                 stateRegistry: activeUiRegistry,
                                 actionCallbacks: _uiActionCallbacks(),
                                 fallback: fallback,
+                                term: term,
                                 streaming: true,
                               )
                         : null,
@@ -2559,14 +2578,17 @@ class _AssistantState extends State<AssistantPage>
     final withComposer = !docked || typing;
     final base = docked ? widget.bottomInset : media.padding.bottom;
     final lift = (withComposer && keyboard > 0 ? keyboard : base) + 8;
+    final empty = session.messages.isEmpty && http == null;
     final showPet =
+        (empty || typing) &&
         pet != 'off' &&
         !effortOpen &&
         widget.active &&
         (!docked || widget.fieldShown || typing);
     final listBottom = lift + (withComposer ? (showPet ? 168 : 120) : 52);
-    final empty = session.messages.isEmpty && http == null;
-    final pad = EdgeInsets.fromLTRB(18, top + 64, 18, listBottom);
+    final pad = empty
+        ? EdgeInsets.fromLTRB(18, top + 64, 18, listBottom)
+        : const EdgeInsets.fromLTRB(18, 12, 18, 22);
     return PopScope(
       canPop: !saving && !effortOpen && !(docked && typing),
       onPopInvokedWithResult: (didPop, _) {
@@ -2583,6 +2605,8 @@ class _AssistantState extends State<AssistantPage>
         body: Stack(
           children: [
             Positioned.fill(
+              top: empty ? 0 : top + 56,
+              bottom: empty ? 0 : listBottom,
               child: GestureDetector(
                 behavior: HitTestBehavior.translucent,
                 onTap: () {
@@ -2603,25 +2627,25 @@ class _AssistantState extends State<AssistantPage>
                       ),
               ),
             ),
-            // 顶部渐隐，内容滑到玻璃按钮底下时不和标题打架。
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              height: top + 62,
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [paper, paper.withValues(alpha: 0)],
-                      stops: const [.55, 1],
+            if (empty)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: top + 62,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [paper, paper.withValues(alpha: 0)],
+                        stops: const [.55, 1],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
             Positioned(
               top: top + 6,
               left: 14,

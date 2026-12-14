@@ -1,8 +1,16 @@
 import 'dart:math' as math;
 
 import 'protocol.dart';
+import 'schema.dart';
 
 const Set<String> allowedGugaOps = {
+  'at',
+  'abs',
+  'sqrt',
+  'pow',
+  'mod',
+  'floor',
+  'ceil',
   'add',
   'sub',
   'mul',
@@ -83,6 +91,22 @@ void validateGugaExpr(
   }
   if (args is! List || args.isEmpty || args.length > GugaUiLimits.maxOpArgs) {
     throw const GugaUiProtocolException('表达式参数列表长度非法');
+  }
+  // 静态检查所有分支，即使运行时短路也不能藏有非法参数个数。
+  final validArity = switch (op) {
+    'at' => args.length >= 2,
+    'min' || 'max' || 'sum' => true,
+    'abs' ||
+    'sqrt' ||
+    'round' ||
+    'not' ||
+    'floor' ||
+    'ceil' => args.length == 1,
+    'if' || 'clamp' => args.length == 3,
+    _ => args.length == 2,
+  };
+  if (!validArity) {
+    throw GugaUiProtocolException('操作符 $op 参数个数错误', code: 'arity');
   }
   for (final arg in args) {
     validateGugaExpr(arg, knownIdentifiers: knownIdentifiers, depth: depth + 1);
@@ -200,6 +224,39 @@ class GugaExprEvaluator {
 
     Object result;
     switch (op) {
+      case 'abs':
+        arity(1);
+        result = numArg(args.first).abs();
+      case 'floor':
+        arity(1);
+        result = numArg(args.first).floorToDouble();
+      case 'ceil':
+        arity(1);
+        result = numArg(args.first).ceilToDouble();
+      case 'sqrt':
+        arity(1);
+        final x = numArg(args.first);
+        if (x < 0) throw const GugaUiProtocolException('负数不能开平方');
+        result = math.sqrt(x);
+      case 'pow':
+        arity(2);
+        result = math.pow(numArg(args.first), numArg(args.last));
+      case 'mod':
+        arity(2);
+        final divisor = numArg(args.last);
+        if (divisor == 0) throw const GugaUiProtocolException('取模除数不能为零');
+        result = numArg(args.first) % divisor;
+      case 'at':
+        if (args.length < 2) {
+          throw const GugaUiProtocolException('at 需要索引与候选值');
+        }
+        final index = numArg(args.first);
+        if (index < 0 ||
+            index >= args.length - 1 ||
+            index != index.truncate()) {
+          throw const GugaUiProtocolException('at 索引必须是范围内的整数');
+        }
+        result = ev(args[1 + index.toInt()]);
       case 'if':
         arity(3);
         result = ev(boolArg(args[0]) ? args[1] : args[2]);
@@ -311,4 +368,182 @@ void validateBarRanges(GugaUiDocument doc, GugaExprEvaluator evaluator) {
       }
     }
   }
+}
+
+/// 所有可见表达式均须在提交新状态之前成功求值。
+List<Object?> evaluateDisplayValues(
+  GugaUiDocument doc,
+  GugaExprEvaluator evaluator,
+) {
+  final out = <Object?>[];
+  for (final node in doc.nodes.values) {
+    if (node.isDegraded) continue;
+    final p = node.props;
+    switch (node.type) {
+      case 'text':
+      case 'callout':
+        out.add(evaluator.evaluate(p['value']));
+      case 'metric':
+        final v = evaluator.evaluate(p['value']);
+        if (v is num && !v.isFinite) {
+          throw GugaUiProtocolException(
+            'metric 计算结果非法',
+            code: 'runtime',
+            nodeId: node.id,
+          );
+        }
+        out.add(v);
+      case 'progress':
+        final v = evaluator.evaluate(p['value']);
+        if (v is! num || !v.isFinite) {
+          throw GugaUiProtocolException(
+            'progress 值非法',
+            code: 'runtime',
+            nodeId: node.id,
+          );
+        }
+        out.add(v);
+        if (p.containsKey('max')) {
+          final mx = evaluator.evaluate(p['max']);
+          if (mx is! num || !mx.isFinite || mx < 0) {
+            throw GugaUiProtocolException(
+              'progress max 非法',
+              code: 'runtime',
+              nodeId: node.id,
+            );
+          }
+          out.add(mx);
+        }
+      case 'table':
+        for (final row in p['rows'] as List) {
+          for (final cell in row as List) {
+            out.add(evaluator.evaluate(cell));
+          }
+        }
+      case 'donut_chart':
+        final c = evaluator.evaluate(p['center']);
+        if (c is! num || !c.isFinite) {
+          throw GugaUiProtocolException(
+            'donut_chart 中心值非法',
+            code: 'runtime',
+            nodeId: node.id,
+          );
+        }
+        out.add(c);
+        for (final s in p['series'] as List) {
+          final v = evaluator.evaluate((s as Map)['value']);
+          if (v is! num || !v.isFinite || v < 0) {
+            throw GugaUiProtocolException(
+              'donut_chart 系列值非法',
+              code: 'runtime',
+              nodeId: node.id,
+            );
+          }
+          out.add(v);
+        }
+      case 'bar_chart':
+        for (final s in p['series'] as List) {
+          out.add(evaluator.evaluate((s as Map)['value']));
+        }
+      case 'line_chart':
+        for (final pt in p['points'] as List) {
+          final v = evaluator.evaluate((pt as Map)['value']);
+          if (v is! num || !v.isFinite) {
+            throw GugaUiProtocolException(
+              'line_chart 点位值非法',
+              code: 'runtime',
+              nodeId: node.id,
+            );
+          }
+          out.add(v);
+        }
+      case 'cells':
+        final items = p['items'] as List;
+        for (final e in items) {
+          out.add(evaluator.evaluate(e));
+        }
+        for (final e in (p['states'] as List?) ?? const []) {
+          final s = evaluator.evaluate(e);
+          if (s is! String || !gugaCellStates.contains(s)) {
+            throw GugaUiProtocolException(
+              'cells 状态必须是 ${gugaCellStates.join(",")} 之一',
+              code: 'runtime',
+              nodeId: node.id,
+            );
+          }
+          out.add(s);
+        }
+        for (final e in (p['captions'] as List?) ?? const []) {
+          out.add(evaluator.evaluate(e));
+        }
+        for (final a in (p['arcs'] as List?) ?? const []) {
+          for (final key in const ['from', 'to']) {
+            final i = evaluator.evaluate((a as Map)[key]);
+            if (i is! num || i != i.truncate() || i < 0 || i >= items.length) {
+              throw GugaUiProtocolException(
+                'cells 弧线下标必须是 0–${items.length - 1} 的整数',
+                code: 'runtime',
+                nodeId: node.id,
+              );
+            }
+            out.add(i);
+          }
+        }
+      case 'math':
+        final vars = (p['vars'] as Map?) ?? const {};
+        for (final e in vars.entries) {
+          final v = evaluator.evaluate(e.value);
+          if (v is num && !v.isFinite) {
+            throw GugaUiProtocolException(
+              'math 变量 ${e.key} 非法',
+              code: 'runtime',
+              nodeId: node.id,
+            );
+          }
+          out.add(v);
+        }
+      case 'diagram':
+        final count = evaluator.evaluate(p['count']);
+        if (count is! num ||
+            count != count.truncate() ||
+            count < 1 ||
+            count > 12) {
+          throw GugaUiProtocolException(
+            'diagram count 必须是 1–12 的整数',
+            code: 'runtime',
+            nodeId: node.id,
+          );
+        }
+        out.add(count);
+        void index(Object? expr, String what) {
+          final i = evaluator.evaluate(expr);
+          if (i is! num || i != i.truncate() || i < 0 || i > count) {
+            throw GugaUiProtocolException(
+              'diagram $what 必须是 0–${count.toInt()} 的整数',
+              code: 'runtime',
+              nodeId: node.id,
+            );
+          }
+          out.add(i);
+        }
+
+        if (p.containsKey('cur')) index(p['cur'], 'cur');
+        final values = (p['values'] as List?) ?? const [];
+        if (values.isNotEmpty && values.length != count + 1) {
+          throw GugaUiProtocolException(
+            'diagram values 需要 count+1 项',
+            code: 'runtime',
+            nodeId: node.id,
+          );
+        }
+        for (final e in values) {
+          out.add(evaluator.evaluate(e));
+        }
+        for (final a in (p['arrows'] as List?) ?? const []) {
+          index((a as Map)['from'], 'arrows.from');
+          index(a['to'], 'arrows.to');
+        }
+    }
+  }
+  return out;
 }

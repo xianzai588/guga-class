@@ -6,6 +6,16 @@ import 'protocol.dart';
 import 'schema.dart';
 export 'schema.dart';
 
+/// 严格的 YYYY-MM-DD，返回 UTC 日期；不存在的日期（如 2 月 30 日）返回 null。
+DateTime? _gugaDate(Object? raw) {
+  if (raw is! String) return null;
+  final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(raw);
+  if (m == null) return null;
+  final y = int.parse(m[1]!), mo = int.parse(m[2]!), d = int.parse(m[3]!);
+  final dt = DateTime.utc(y, mo, d);
+  return dt.year == y && dt.month == mo && dt.day == d ? dt : null;
+}
+
 /// 完整解析一段 JSONL 文本（严格校验单行重复键、Schema、表达式、引用、树环与资源上限）。
 GugaUiDocument parseGugaUiJsonl(
   String text, {
@@ -407,6 +417,206 @@ class GugaUiStreamParser {
           throw GugaUiProtocolException('text 节点 $id 的 style 非法');
         }
         checkStr('subtitle');
+        checkStr('tag');
+      case 'cells':
+        List<Object?> exprList(String field, {bool required = false}) {
+          if (!props.containsKey(field)) {
+            if (required) {
+              throw GugaUiProtocolException('cells 节点 $id 缺少 $field');
+            }
+            return const [];
+          }
+          final raw = props[field];
+          if (raw is! List || raw.isEmpty || raw.length > 16) {
+            throw GugaUiProtocolException('cells 节点 $id 的 $field 需为 1–16 项列表');
+          }
+          for (final e in raw) {
+            validateGugaExpr(e, knownIdentifiers: knownIds);
+          }
+          return raw;
+        }
+
+        final items = exprList('items', required: true);
+        for (final field in const ['states', 'captions']) {
+          final list = exprList(field);
+          if (list.isNotEmpty && list.length != items.length) {
+            throw GugaUiProtocolException(
+              'cells 节点 $id 的 $field 数量必须与 items 一致',
+            );
+          }
+        }
+        final cellArcs = props['arcs'];
+        if (props.containsKey('arcs')) {
+          if (cellArcs is! List || cellArcs.length > 8) {
+            throw GugaUiProtocolException('cells 节点 $id 的 arcs 最多 8 条');
+          }
+          for (final a in cellArcs) {
+            if (a is! Map ||
+                a.keys.any((k) => !const {'from', 'to', 'color'}.contains(k)) ||
+                !a.containsKey('from') ||
+                !a.containsKey('to') ||
+                (a.containsKey('color') &&
+                    !gugaUiAllowedColors.contains(a['color']))) {
+              throw GugaUiProtocolException('cells 节点 $id 的 arcs 元素非法');
+            }
+            validateGugaExpr(a['from'], knownIdentifiers: knownIds);
+            validateGugaExpr(a['to'], knownIdentifiers: knownIds);
+          }
+        }
+        if (props.containsKey('indexFrom')) {
+          final v = props['indexFrom'];
+          if (v is! int || v < 0 || v > 99) {
+            throw GugaUiProtocolException(
+              'cells 节点 $id 的 indexFrom 必须为 0–99 整数',
+            );
+          }
+        }
+      case 'stepper':
+        checkStr('label', required: true);
+        checkBind(gugaSchemas[type]!.binding!);
+        checkStr('unit');
+        final def = header.state[props['bind']]!;
+        final count = ((def.max! - def.min!) / def.step!).round() + 1;
+        if (count < 2 || count > 64) {
+          throw GugaUiProtocolException('stepper 节点 $id 的步数需为 2–64');
+        }
+      case 'math':
+        final tex = props['tex'];
+        if (tex is! String || tex.isEmpty || tex.length > 400) {
+          throw GugaUiProtocolException('math 节点 $id 的 tex 需为 1–400 字符');
+        }
+        if (RegExp(
+          r'\\(?:def|gdef|newcommand|renewcommand|includegraphics|href|url|rule|kern|hspace|raisebox|input|include|write|read)',
+        ).hasMatch(tex)) {
+          throw GugaUiProtocolException('math 节点 $id 含有不允许的 TeX 命令');
+        }
+        final vars = props['vars'];
+        final names = <String>{};
+        if (props.containsKey('vars')) {
+          if (vars is! Map || vars.length > 12) {
+            throw GugaUiProtocolException('math 节点 $id 的 vars 最多 12 项');
+          }
+          for (final e in vars.entries) {
+            if (!isSafeGugaId(e.key)) {
+              throw GugaUiProtocolException('math 节点 $id 的变量名非法：${e.key}');
+            }
+            validateGugaExpr(e.value, knownIdentifiers: knownIds);
+            names.add(e.key as String);
+          }
+        }
+        for (final m in RegExp(
+          r'<<([A-Za-z][A-Za-z0-9_]*)(?::([a-z]+))?>>',
+        ).allMatches(tex)) {
+          if (!names.contains(m[1])) {
+            throw GugaUiProtocolException(
+              'math 节点 $id 的占位符 ${m[1]} 未在 vars 声明',
+            );
+          }
+          if (m[2] != null && !gugaUiAllowedColors.contains(m[2])) {
+            throw GugaUiProtocolException('math 节点 $id 的占位符颜色非法：${m[2]}');
+          }
+        }
+      case 'code':
+        final lang = props['lang'];
+        final source = props['source'];
+        if (lang is! String || !RegExp(r'^[A-Za-z+#]{1,16}$').hasMatch(lang)) {
+          throw GugaUiProtocolException('code 节点 $id 的 lang 非法');
+        }
+        if (source is! String ||
+            source.trim().isEmpty ||
+            source.length > 3000 ||
+            '\n'.allMatches(source).length > 60) {
+          throw GugaUiProtocolException(
+            'code 节点 $id 的 source 需为 1–3000 字符、最多 60 行',
+          );
+        }
+        if (props.containsKey('highlight')) {
+          final h = props['highlight'];
+          final lines = '\n'.allMatches(source.trimRight()).length + 1;
+          if (h is! List ||
+              h.length > 8 ||
+              !h.every((n) => n is int && n >= 1 && n <= lines)) {
+            throw GugaUiProtocolException('code 节点 $id 的 highlight 行号非法');
+          }
+        }
+      case 'diagram':
+        if (props['kind'] != 'stairs') {
+          throw GugaUiProtocolException('diagram 节点 $id 的 kind 目前只支持 stairs');
+        }
+        validateGugaExpr(props['count'], knownIdentifiers: knownIds);
+        if (props.containsKey('cur')) {
+          validateGugaExpr(props['cur'], knownIdentifiers: knownIds);
+        }
+        if (props.containsKey('values')) {
+          final v = props['values'];
+          if (v is! List || v.isEmpty || v.length > 13) {
+            throw GugaUiProtocolException('diagram 节点 $id 的 values 最多 13 项');
+          }
+          for (final e in v) {
+            validateGugaExpr(e, knownIdentifiers: knownIds);
+          }
+        }
+        if (props.containsKey('arrows')) {
+          final a = props['arrows'];
+          if (a is! List || a.length > 4) {
+            throw GugaUiProtocolException('diagram 节点 $id 的 arrows 最多 4 条');
+          }
+          for (final item in a) {
+            if (item is! Map ||
+                item.keys.any(
+                  (k) => !const {'from', 'to', 'label', 'color'}.contains(k),
+                ) ||
+                !item.containsKey('from') ||
+                !item.containsKey('to') ||
+                (item.containsKey('label') &&
+                    (item['label'] is! String ||
+                        (item['label'] as String).length > 24)) ||
+                (item.containsKey('color') &&
+                    !gugaUiAllowedColors.contains(item['color']))) {
+              throw GugaUiProtocolException('diagram 节点 $id 的 arrows 元素非法');
+            }
+            validateGugaExpr(item['from'], knownIdentifiers: knownIds);
+            validateGugaExpr(item['to'], knownIdentifiers: knownIds);
+          }
+        }
+      case 'timeline':
+        final from = props['from'] == null ? null : _gugaDate(props['from']);
+        final to = props['to'] == null ? null : _gugaDate(props['to']);
+        if ((props.containsKey('from') && from == null) ||
+            (props.containsKey('to') && to == null)) {
+          throw GugaUiProtocolException('timeline 节点 $id 的日期需为 YYYY-MM-DD');
+        }
+        if (from != null && to != null) {
+          final span = to.difference(from).inDays;
+          if (span < 0 || span > 62) {
+            throw GugaUiProtocolException('timeline 节点 $id 的日期范围需为 0–62 天');
+          }
+        }
+        if (props.containsKey('examIds')) {
+          final ids = props['examIds'];
+          if (ids is! List ||
+              ids.length > 20 ||
+              !ids.every(
+                (e) =>
+                    e is String && RegExp(r'^[A-Za-z0-9_-]{1,64}$').hasMatch(e),
+              )) {
+            throw GugaUiProtocolException('timeline 节点 $id 的 examIds 非法');
+          }
+        }
+      case 'week_grid':
+        if (props.containsKey('date') && _gugaDate(props['date']) == null) {
+          throw GugaUiProtocolException(
+            'week_grid 节点 $id 的 date 需为 YYYY-MM-DD',
+          );
+        }
+        if (props.containsKey('changes')) {
+          final c = props['changes'];
+          if (c is! List ||
+              c.length > 6 ||
+              !c.every((e) => e is Map && e.length <= 14)) {
+            throw GugaUiProtocolException('week_grid 节点 $id 的 changes 最多 6 项');
+          }
+        }
       case 'metric':
         checkStr('label', required: true);
         if (!props.containsKey('value')) {

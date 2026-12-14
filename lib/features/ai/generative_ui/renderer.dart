@@ -5,20 +5,23 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../ios.dart';
+import '../../workspaces/workspace.dart';
 import 'actions.dart';
 import 'expression.dart';
+import 'local_views.dart';
 import 'parser.dart';
 import 'protocol.dart';
 import 'registry.dart';
 import 'state.dart';
+import 'teaching.dart';
 
 /// 调色板对齐 guga-ui-preview.html 与咕嘎 iOS/液态玻璃深浅色主题。
 Color gugaSeriesColor(String? token, {required bool dark}) => switch (token) {
-  'blue' => dark ? const Color(0xFF7EB0F7) : const Color(0xFF5488D5),
+  'blue' => dark ? const Color(0xFF7EB0F7) : const Color(0xFF346BD9),
   'teal' => dark ? const Color(0xFF4CC4AC) : const Color(0xFF36A18C),
-  'purple' => dark ? const Color(0xFFC2AEE3) : const Color(0xFFAE95D3),
+  'purple' => dark ? const Color(0xFFC2AEE3) : const Color(0xFF8266D5),
   'orange' => dark ? const Color(0xFFEBA85A) : const Color(0xFFDB923E),
-  'green' => dark ? const Color(0xFF4CD964) : const Color(0xFF28A745),
+  'green' => dark ? const Color(0xFF4CD964) : const Color(0xFF149478),
   'red' => dark ? const Color(0xFFFF6961) : const Color(0xFFD70015),
   _ => dark ? const Color(0xFFA7ADBA) : const Color(0xFF9299A6),
 };
@@ -47,6 +50,13 @@ GugaComponentRegistry createDefaultGugaComponentRegistry() {
     GugaComponentSpec.fromSchema('bar_chart', _buildBarChart),
     GugaComponentSpec.fromSchema('line_chart', _buildLineChart),
     GugaComponentSpec.fromSchema('button', _buildButton),
+    GugaComponentSpec.fromSchema('cells', buildGugaCells),
+    GugaComponentSpec.fromSchema('stepper', buildGugaStepper),
+    GugaComponentSpec.fromSchema('math', buildGugaMath),
+    GugaComponentSpec.fromSchema('code', buildGugaCode),
+    GugaComponentSpec.fromSchema('diagram', buildGugaDiagram),
+    GugaComponentSpec.fromSchema('timeline', buildGugaTimeline),
+    GugaComponentSpec.fromSchema('week_grid', buildGugaWeekGrid),
   ]);
 }
 
@@ -65,6 +75,7 @@ class GugaUiRenderer extends StatefulWidget {
     this.actionCallbacks = const GugaActionCallbacks(),
     required this.fallback,
     this.streaming = false,
+    this.term,
   });
 
   final String raw;
@@ -74,6 +85,9 @@ class GugaUiRenderer extends StatefulWidget {
   final GugaActionCallbacks actionCallbacks;
   final WidgetBuilder fallback;
   final bool streaming;
+
+  /// 本机课表，供 timeline / week_grid 取日期与课程。
+  final LocalTerm? term;
 
   @override
   State<GugaUiRenderer> createState() => _GugaUiRendererState();
@@ -153,6 +167,7 @@ class _GugaUiRendererState extends State<GugaUiRenderer> {
       dispatcher: dispatcher,
       streaming: widget.streaming,
       bannerNotice: _parseError,
+      term: widget.term,
     );
   }
 }
@@ -166,8 +181,10 @@ class GugaUiDocumentView extends StatelessWidget {
     this.dispatcher = const GugaActionDispatcher(),
     this.streaming = false,
     this.bannerNotice,
+    this.term,
   });
 
+  final LocalTerm? term;
   final GugaUiController controller;
   final GugaComponentRegistry? registry;
   final GugaActionDispatcher dispatcher;
@@ -212,6 +229,7 @@ class GugaUiDocumentView extends StatelessWidget {
                   dispatcher: dispatcher,
                   renderChild: renderNode,
                   streaming: streaming || !doc.ended,
+                  term: term,
                 ),
               );
             } catch (e) {
@@ -298,9 +316,18 @@ Widget _buildCard(
   return Container(
     padding: EdgeInsets.all(compact ? 15 : 20),
     decoration: BoxDecoration(
-      color: dark ? ios.cell : Colors.white,
+      gradient: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: dark
+            ? [const Color(0xff1B2535), ios.cell]
+            : const [Color(0xffF1F6FF), Color(0xffFAFCFF)],
+      ),
       borderRadius: BorderRadius.circular(18),
-      border: Border.all(color: ios.separator, width: .8),
+      border: Border.all(
+        color: dark ? ios.separator : const Color(0xffD9E5FA),
+        width: .9,
+      ),
       boxShadow: dark
           ? null
           : const [
@@ -481,13 +508,24 @@ Widget _buildDivider(
 
 // ───────────────────────── 展示组件 ─────────────────────────
 
+IconData? _headingIcon(String? key) => switch (key) {
+  'stairs' => Icons.stairs_rounded,
+  'array' => Icons.data_array_rounded,
+  'check' => Icons.check_circle_outline_rounded,
+  'calendar' => Icons.calendar_month_rounded,
+  'week' => Icons.view_week_rounded,
+  'chart' => Icons.bar_chart_rounded,
+  'book' => Icons.menu_book_rounded,
+  'spark' => Icons.auto_awesome_rounded,
+  _ => null,
+};
+
 Widget _buildText(
   BuildContext context,
   GugaUiNodeRecord node,
   GugaRenderContext render,
 ) {
   final ios = IosColors.of(context);
-  final dark = Theme.of(context).brightness == Brightness.dark;
   final style = node.props['style'] as String? ?? 'body';
   final subtitle = node.props['subtitle'] as String?;
   final raw = render.controller.evaluate(node.props['value']);
@@ -496,43 +534,82 @@ Widget _buildText(
       : '$raw';
 
   if (style == 'heading') {
-    final accent = gugaSeriesColor('blue', dark: dark);
-    return Semantics(
-      header: true,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(top: 2),
-            child: Icon(Icons.calendar_today_outlined, size: 21, color: accent),
+    final icon = _headingIcon(node.props['icon'] as String?);
+    final tag = node.props['tag'] as String?;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final blue = gugaSeriesColor('blue', dark: dark);
+    final title = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          text,
+          style: const TextStyle(
+            fontSize: 19,
+            fontWeight: FontWeight.w700,
+            height: 1.3,
+            letterSpacing: -.2,
           ),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  text,
-                  style: const TextStyle(
-                    fontSize: 19,
-                    fontWeight: FontWeight.w700,
-                    height: 1.25,
-                    letterSpacing: -.2,
-                  ),
-                ),
-                if (subtitle != null && subtitle.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(top: 2),
-                    child: Text(
-                      subtitle,
-                      style: TextStyle(fontSize: 13.5, color: ios.secondary),
-                    ),
-                  ),
-              ],
+        ),
+        if (subtitle != null && subtitle.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 5),
+            child: Text(
+              subtitle,
+              style: TextStyle(
+                fontSize: 13,
+                height: 1.45,
+                color: Theme.of(context).colorScheme.onSurfaceVariant,
+              ),
             ),
           ),
-        ],
-      ),
+      ],
+    );
+    return Semantics(
+      header: true,
+      child: icon == null && (tag == null || tag.isEmpty)
+          ? title
+          : Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (icon != null) ...[
+                  // 图标固定在独立槽位里，不会压到标题文字。
+                  Container(
+                    width: 34,
+                    height: 34,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: gugaTint('blue', dark: dark),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(icon, size: 20, color: blue),
+                  ),
+                  const SizedBox(width: 10),
+                ],
+                Expanded(child: title),
+                if (tag != null && tag.isNotEmpty) ...[
+                  const SizedBox(width: 8),
+                  Container(
+                    margin: const EdgeInsets.only(top: 4),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: blue.withValues(alpha: dark ? .2 : .1),
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                    child: Text(
+                      tag,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color: blue,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+            ),
     );
   }
 
@@ -837,6 +914,20 @@ Widget _buildSlider(
     return unit != null && unit.isNotEmpty ? '$s $unit' : s;
   }
 
+  void change(double raw) {
+    final snapped = (minV + ((raw - minV) / step).round() * step).clamp(
+      minV,
+      maxV,
+    );
+    if ((snapped - current).abs() > 1e-9) {
+      HapticFeedback.selectionClick();
+      try {
+        render.controller.set(bind, snapped);
+      } catch (_) {}
+    }
+  }
+
+  final discrete = step == 1 && divisions >= 2 && divisions <= 30;
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
@@ -853,12 +944,25 @@ Widget _buildSlider(
               ),
             ),
           ),
-          Text(
-            displayVal(current),
-            style: TextStyle(
-              fontSize: 15,
-              color: Theme.of(context).colorScheme.onSurface,
-              fontFeatures: _tabularFigures,
+          Flexible(
+            child: Container(
+              padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 10),
+              decoration: BoxDecoration(
+                color: gugaSeriesColor(
+                  'blue',
+                  dark: dark,
+                ).withValues(alpha: .10),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                displayVal(current),
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: gugaSeriesColor('blue', dark: dark),
+                  fontFeatures: _tabularFigures,
+                ),
+              ),
             ),
           ),
         ],
@@ -870,36 +974,65 @@ Widget _buildSlider(
         value: displayVal(current),
         child: SliderTheme(
           data: SliderTheme.of(context).copyWith(
-            trackHeight: 10,
-            activeTrackColor: ios.fill,
+            trackHeight: 6,
+            activeTrackColor: gugaSeriesColor('blue', dark: dark),
             inactiveTrackColor: ios.fill,
-            thumbColor: dark ? const Color(0xFFF5F6F8) : Colors.white,
+            thumbColor: gugaSeriesColor('blue', dark: dark),
             overlayColor: gugaSeriesColor(
               'blue',
               dark: dark,
             ).withValues(alpha: .16),
             thumbShape: const RoundSliderThumbShape(
-              enabledThumbRadius: 11,
-              elevation: 2.5,
+              enabledThumbRadius: 9,
+              elevation: 1,
             ),
             tickMarkShape: SliderTickMarkShape.noTickMark,
           ),
-          child: Slider(
-            key: ValueKey('guga-slider-$bind'),
-            value: current.clamp(minV, maxV),
-            min: minV,
-            max: maxV,
-            divisions: divisions > 0 && divisions <= 500 ? divisions : null,
-            onChanged: (raw) {
-              final snapped = (minV + ((raw - minV) / step).round() * step)
-                  .clamp(minV, maxV);
-              if ((snapped - current).abs() > 1e-9) {
-                HapticFeedback.selectionClick();
-                try {
-                  render.controller.set(bind, snapped);
-                } catch (_) {}
-              }
-            },
+          child: Row(
+            children: [
+              if (discrete)
+                IconButton(
+                  style: IconButton.styleFrom(
+                    backgroundColor: dark ? ios.fill : Colors.white,
+                    foregroundColor: gugaSeriesColor('blue', dark: dark),
+                    side: BorderSide(color: ios.separator, width: .5),
+                    minimumSize: const Size(36, 36),
+                    padding: EdgeInsets.zero,
+                  ),
+                  tooltip: '上一步',
+                  icon: const Icon(Icons.chevron_left_rounded),
+                  onPressed: current > minV
+                      ? () => change(current - step)
+                      : null,
+                ),
+              Expanded(
+                child: Slider(
+                  key: ValueKey('guga-slider-$bind'),
+                  value: current.clamp(minV, maxV),
+                  min: minV,
+                  max: maxV,
+                  divisions: divisions > 0 && divisions <= 500
+                      ? divisions
+                      : null,
+                  onChanged: change,
+                ),
+              ),
+              if (discrete)
+                IconButton(
+                  style: IconButton.styleFrom(
+                    backgroundColor: dark ? ios.fill : Colors.white,
+                    foregroundColor: gugaSeriesColor('blue', dark: dark),
+                    side: BorderSide(color: ios.separator, width: .5),
+                    minimumSize: const Size(36, 36),
+                    padding: EdgeInsets.zero,
+                  ),
+                  tooltip: '下一步',
+                  icon: const Icon(Icons.chevron_right_rounded),
+                  onPressed: current < maxV
+                      ? () => change(current + step)
+                      : null,
+                ),
+            ],
           ),
         ),
       ),
@@ -1330,7 +1463,7 @@ Widget _buildBarChart(
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(6),
                   child: Container(
-                    height: 10,
+                    height: 12,
                     color: ios.fill,
                     alignment: Alignment.centerLeft,
                     child: AnimatedFractionallySizedBox(
@@ -1347,12 +1480,20 @@ Widget _buildBarChart(
                 ),
               ),
               const SizedBox(width: 8),
-              Text(
-                '${formatGugaNumber(r.value, digits: digits)}${unit.isEmpty ? '' : ' $unit'}',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: ios.secondary,
-                  fontFeatures: _tabularFigures,
+              SizedBox(
+                width: unit.isEmpty && digits == 0 ? 44 : 72,
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerRight,
+                  child: Text(
+                    '${formatGugaNumber(r.value, digits: digits)}${unit.isEmpty ? '' : ' $unit'}',
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: Theme.of(context).colorScheme.onSurface,
+                      fontFeatures: _tabularFigures,
+                    ),
+                  ),
                 ),
               ),
             ],

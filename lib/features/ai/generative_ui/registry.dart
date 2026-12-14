@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../../workspaces/workspace.dart';
 import 'actions.dart';
 import 'protocol.dart';
 import 'state.dart';
@@ -13,12 +14,16 @@ class GugaRenderContext {
     required this.dispatcher,
     required this.renderChild,
     required this.streaming,
+    this.term,
   });
 
   final GugaUiController controller;
   final GugaActionDispatcher dispatcher;
   final GugaChildRenderer renderChild;
   final bool streaming;
+
+  /// 本机当前课表。timeline、week_grid 只从这里读取日期与时间，不信任模型给出的数据。
+  final LocalTerm? term;
 }
 
 typedef GugaComponentBuilder =

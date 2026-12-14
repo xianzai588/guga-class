@@ -143,6 +143,13 @@ Set<String> _extractTerms(String text) {
       'bar_chart',
       'line_chart',
       'button',
+      'cells',
+      'stepper',
+      'math',
+      'code',
+      'diagram',
+      'timeline',
+      'week_grid',
       'blue',
       'teal',
       'purple',
@@ -185,6 +192,12 @@ String? _sanitizeIntent(String? userIntent) {
   if (userIntent == null) return null;
   final s = userIntent.replaceAll(RegExp(r'\s+'), ' ').trim();
   if (s.isEmpty || _sensitiveBody.hasMatch(s)) return null;
+  if (RegExp(
+    r'密码|密钥|学号|电话|邮箱|手机|https?://|@|\d{8}|(?:sk|pk)-',
+    caseSensitive: false,
+  ).hasMatch(s)) {
+    return null;
+  }
   return s.length > 240 ? s.substring(0, 240) : s;
 }
 
@@ -299,97 +312,6 @@ class GugaUiSemanticAnchor {
   }
 }
 
-List<Object?> _collectDisplayValues(
-  GugaUiDocument doc,
-  GugaExprEvaluator evaluator,
-) {
-  final out = <Object?>[];
-  for (final node in doc.nodes.values) {
-    if (node.isDegraded) continue;
-    final p = node.props;
-    switch (node.type) {
-      case 'text':
-      case 'callout':
-        out.add(evaluator.evaluate(p['value']));
-      case 'metric':
-        final v = evaluator.evaluate(p['value']);
-        if (v is num && !v.isFinite) {
-          throw GugaUiProtocolException(
-            'metric 计算结果非法',
-            code: 'runtime',
-            nodeId: node.id,
-          );
-        }
-        out.add(v);
-      case 'progress':
-        final v = evaluator.evaluate(p['value']);
-        if (v is! num || !v.isFinite) {
-          throw GugaUiProtocolException(
-            'progress 值非法',
-            code: 'runtime',
-            nodeId: node.id,
-          );
-        }
-        out.add(v);
-        if (p.containsKey('max')) {
-          final mx = evaluator.evaluate(p['max']);
-          if (mx is! num || !mx.isFinite || mx < 0) {
-            throw GugaUiProtocolException(
-              'progress max 非法',
-              code: 'runtime',
-              nodeId: node.id,
-            );
-          }
-          out.add(mx);
-        }
-      case 'table':
-        for (final row in p['rows'] as List) {
-          for (final cell in row as List) {
-            out.add(evaluator.evaluate(cell));
-          }
-        }
-      case 'donut_chart':
-        final c = evaluator.evaluate(p['center']);
-        if (c is! num || !c.isFinite) {
-          throw GugaUiProtocolException(
-            'donut_chart 中心值非法',
-            code: 'runtime',
-            nodeId: node.id,
-          );
-        }
-        out.add(c);
-        for (final s in p['series'] as List) {
-          final v = evaluator.evaluate((s as Map)['value']);
-          if (v is! num || !v.isFinite || v < 0) {
-            throw GugaUiProtocolException(
-              'donut_chart 系列值非法',
-              code: 'runtime',
-              nodeId: node.id,
-            );
-          }
-          out.add(v);
-        }
-      case 'bar_chart':
-        for (final s in p['series'] as List) {
-          out.add(evaluator.evaluate((s as Map)['value']));
-        }
-      case 'line_chart':
-        for (final pt in p['points'] as List) {
-          final v = evaluator.evaluate((pt as Map)['value']);
-          if (v is! num || !v.isFinite) {
-            throw GugaUiProtocolException(
-              'line_chart 点位值非法',
-              code: 'runtime',
-              nodeId: node.id,
-            );
-          }
-          out.add(v);
-        }
-    }
-  }
-  return out;
-}
-
 bool _hasDynamicDisplay(GugaUiDocument doc) {
   for (final node in doc.nodes.values) {
     if (node.isDegraded) continue;
@@ -400,7 +322,11 @@ bool _hasDynamicDisplay(GugaUiDocument doc) {
       case 'donut_chart':
       case 'bar_chart':
       case 'line_chart':
+      case 'cells':
+      case 'diagram':
         return true;
+      case 'math':
+        if ((p['vars'] as Map?)?.isNotEmpty == true) return true;
       case 'text':
       case 'callout':
         if (p['value'] is Map) return true;
@@ -426,55 +352,97 @@ void validateUiRuntime(GugaUiDocument doc) {
   );
   baseEval.evaluateAll();
   validateBarRanges(doc, baseEval);
-  final baseSnapshot = jsonEncode(_collectDisplayValues(doc, baseEval));
+  final baseSnapshot = jsonEncode(evaluateDisplayValues(doc, baseEval));
 
   final boundStates = <String>{
     for (final node in doc.nodes.values)
       if (!node.isDegraded &&
-          const {'slider', 'segmented', 'select', 'checkbox'}
-              .contains(node.type) &&
+          const {
+            'slider',
+            'stepper',
+            'segmented',
+            'select',
+            'checkbox',
+          }.contains(node.type) &&
           node.props['bind'] is String)
         node.props['bind'] as String,
   };
   if (boundStates.isEmpty) return;
 
-  var sweeps = 0;
-  var anyChanged = false;
+  // 保持 32 次预算。小状态空间逐一验算，否则先覆盖各变量边界，再交错补测。
+  const budget = 32;
+  final samples = <String, List<Object>>{};
+  var combinations = 1;
   for (final key in boundStates) {
-    final def = doc.header.state[key];
-    if (def == null) continue;
-    final probes = <Object>[];
+    final def = doc.header.state[key]!;
+    final probes = <Object>{};
     switch (def.kind) {
       case GugaStateKind.number:
-        final lo = def.min!;
-        final hi = def.max!;
-        final step = def.step ?? 1.0;
-        final mid = lo + ((hi - lo) / 2 / step).round() * step;
-        probes.addAll({lo, mid.clamp(lo, hi), hi});
+        final lo = def.min!, hi = def.max!, step = def.step ?? 1.0;
+        final count = ((hi - lo) / step).round();
+        probes.addAll([lo, hi, lo + (count / 2).round() * step]);
+        if (count < budget) {
+          for (var i = 1; i < count; i++) {
+            probes.add(lo + i * step);
+          }
+        } else {
+          combinations = budget + 1;
+        }
       case GugaStateKind.boolean:
         probes.addAll([true, false]);
       case GugaStateKind.string:
-        probes.addAll(def.options.take(4));
+        probes.addAll(def.options);
     }
-    for (final probe in probes) {
-      if (sweeps >= 32) break;
-      sweeps++;
-      final nextVals = {...initialVals, key: probe};
-      final ev = GugaExprEvaluator(
-        stateValues: nextVals,
-        computedDefs: doc.header.computed,
-      );
-      ev.evaluateAll();
-      validateBarRanges(doc, ev);
-      final snap = jsonEncode(_collectDisplayValues(doc, ev));
-      if (snap != baseSnapshot) anyChanged = true;
+    if (combinations <= budget) combinations *= probes.length;
+    samples[key] = probes.toList();
+  }
+  var anyChanged = false;
+  void check(Map<String, Object> values) {
+    final ev = GugaExprEvaluator(
+      stateValues: values,
+      computedDefs: doc.header.computed,
+    );
+    ev.evaluateAll();
+    validateBarRanges(doc, ev);
+    if (jsonEncode(evaluateDisplayValues(doc, ev)) != baseSnapshot) {
+      anyChanged = true;
+    }
+  }
+
+  if (combinations <= budget) {
+    for (var i = 0; i < combinations; i++) {
+      var cursor = i;
+      final next = {...initialVals};
+      for (final entry in samples.entries) {
+        next[entry.key] = entry.value[cursor % entry.value.length];
+        cursor ~/= entry.value.length;
+      }
+      check(next);
+    }
+  } else {
+    var remaining = budget;
+    if (samples.length > 1) {
+      for (var i = 0; i < 2; i++) {
+        check({
+          ...initialVals,
+          for (final e in samples.entries) e.key: e.value[i % e.value.length],
+        });
+        remaining--;
+      }
+    }
+    for (var i = 0; i < budget && remaining > 0; i++) {
+      for (final entry in samples.entries) {
+        if (i >= entry.value.length ||
+            entry.value[i] == initialVals[entry.key]) {
+          continue;
+        }
+        check({...initialVals, entry.key: entry.value[i]});
+        if (--remaining == 0) break;
+      }
     }
   }
   if (_hasDynamicDisplay(doc) && !anyChanged) {
-    throw const GugaUiProtocolException(
-      '交互控件在边界测试中未联动任何展示结果',
-      code: 'runtime',
-    );
+    throw const GugaUiProtocolException('交互控件在边界测试中未联动任何展示结果', code: 'runtime');
   }
 }
 
@@ -596,8 +564,15 @@ Future<String> normalizeUiAnswer(
   Future<String> Function(String prompt)? repair,
   bool Function()? active,
   String? userIntent,
+  GugaUiMode? supplementMode,
+  bool compact = false,
 }) async {
   final s = answer.trim();
+  if (userIntent != null && GugaUiPromptBuilder.declined(userIntent)) {
+    if (_raw.hasMatch(s)) return '请重试获取纯文字回答。';
+    final prose = answer.replaceAll(_fence, '').trim();
+    return prose.isEmpty && s.isNotEmpty ? '请重试获取纯文字回答。' : prose;
+  }
   final matches = _fence.allMatches(s).toList();
   var repairsUsed = 0;
 
@@ -642,7 +617,63 @@ Future<String> normalizeUiAnswer(
 
   if (matches.isEmpty) {
     final raw = uiBody(s);
-    if (raw == null) return answer;
+    if (raw == null) {
+      // 缺失组件时只发送本轮短问题，禁止携带正文、历史、工具或附件。
+      final task = _sanitizeIntent(userIntent);
+      if (supplementMode == null ||
+          repair == null ||
+          task == null ||
+          s.isEmpty ||
+          userIntent!.trim().length > 240 ||
+          !(active?.call() ?? true) ||
+          !GugaUiPromptBuilder.interactive(task) ||
+          RegExp(
+            r'课表|记忆|附件|上面|上述|之前|刚才|这段|这个|这道|我的',
+            caseSensitive: false,
+          ).hasMatch(task) ||
+          RegExp(
+            r'guga-|<html|请(?:先)?(?:提供|补充)|信息不足|无法回答|不能帮助|还需要知道',
+            caseSensitive: false,
+          ).hasMatch(s)) {
+        return answer;
+      }
+      try {
+        final protocol = GugaUiPromptBuilder.build(
+          task,
+          mode: supplementMode,
+          compact: compact,
+        );
+        final reply = await repair(
+          '$protocol\n仅为以下任务补充一个带输入与联动结果的 guga-ui 围栏。不要正文或按钮。缺少数据时返回空。\n任务：${jsonEncode(task)}',
+        );
+        if (!(active?.call() ?? true)) return answer;
+        final body = uiBody(reply);
+        if (body == null ||
+            body.contains('```') ||
+            _sensitiveBody.hasMatch(body)) {
+          return answer;
+        }
+        final fixed = deterministicUiPreRepair(body);
+        final doc = parseGugaUiJsonl(fixed);
+        if (doc.nodes.values.any((n) => n.isDegraded || n.type == 'button') ||
+            !doc.nodes.values.any(
+              (n) => const {
+                'slider',
+                'stepper',
+                'segmented',
+                'select',
+                'checkbox',
+              }.contains(n.type),
+            ) ||
+            !_hasDynamicDisplay(doc)) {
+          return answer;
+        }
+        validateRepairSemantics(doc, GugaUiSemanticAnchor.extract('', task));
+        return '$s\n\n${GugaUiPromptBuilder.wrap(fixed)}';
+      } catch (_) {
+        return answer;
+      }
+    }
     return processBlock(raw);
   }
 

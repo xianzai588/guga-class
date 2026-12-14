@@ -36,11 +36,45 @@ const Set<String> gugaUiBasicTypes = {
 };
 
 class GugaUiPromptBuilder {
-  static const brief = '一般聊天只用自然语言。用户明确要求交互时可用正文 guga-ui 围栏，不可将它当作工具调用。';
-  static bool interactive(String text) => RegExp(
-    r'交互|拖动|滑块|模拟器|计算器|规划器|可调|图表|可视化|对比表|guga-ui',
+  static const brief =
+      r'一般聊天只用自然语言。数学公式用 \( ... \) 或 \[ ... \]。用户明确要求交互时可用正文 guga-ui 围栏，不可将它当作工具调用。';
+  static bool declined(String text) => RegExp(
+    r'(?:不要|不用|无需|别|禁止|不需要|不想要|不必)(?:再|给我|做|使用|生成|展示|提供|用|画|任何|添加|显示|输出|的|来|\s)*(?:图|表格|可视化|交互|演示|动画|卡片|UI)|(?:纯|仅|只)(?:要|需|用|给我|给|返回|提供|输出|看|写)?\s*(?:纯|python|java|c\+\+|js|dart)?\s*(?:文字|文本|代码|答案|公式|结论)|text only|code only|no (?:visuals?|charts?|diagrams?|interactive)|without (?:a |any )?(?:visuals?|charts?|diagrams?|interactive)',
     caseSensitive: false,
   ).hasMatch(text);
+
+  static bool interactive(String text) {
+    if (declined(text)) return false;
+    if (RegExp(
+      r'交互(?!设计|逻辑|体验)|拖动|滑块|模拟器|计算器|规划器|可调|图表|可视化|对比表|guga-ui|画(?:个|出|一张)?图|做.{0,6}交互|visuali[sz]e|interactive demo',
+      caseSensitive: false,
+    ).hasMatch(text)) {
+      return true;
+    }
+    if (RegExp(
+      r'报错|调试|修复|改错|翻译|润色|考试时间|几点上课|什么教室|心情|不想学|好累|好烦|背单词打卡',
+    ).hasMatch(text)) {
+      return false;
+    }
+    final topic = RegExp(
+      r'动态规划|爬楼梯|走楼梯|背包问题|递推|递归|二分查找|排序算法|快速排序|冒泡排序|归并排序|最短路径|斐波那契|二次函数|抛物线|一次函数|指数函数|一元二次方程|勾股定理|导数|概率分布|复利|等比数列|等差数列|欧几里得算法|最大公约数|辗转相除|二分法|quadratic|compound interest|pythagorean|euclidean algorithm|dynamic programming|climbing stairs|binary search|knapsack',
+      caseSensitive: false,
+    );
+    final explain = RegExp(
+      r'讲|教|推导|怎么|如何|演示|举例|理解|原理|思路|解释|学会|入门|分析|过程|变化|示范|看不懂|什么意思|是什么|几种|多少种|LeetCode|explain|how (?:to|does)',
+      caseSensitive: false,
+    );
+    return (topic.hasMatch(text) &&
+            (explain.hasMatch(text) ||
+                topic.stringMatch(text) == text.trim())) ||
+        RegExp(
+          r'(?:制定|安排|分配|规划|做|设计|拟).{0,16}(?:复习计划|学习计划|复习时间|学习时间)|(?:算|估|反推).{0,12}(?:绩点|期末.{0,4}分|加权平均)|(?:分析|比较|对比).{0,18}(?:数据|趋势|占比|分布).{0,20}\d',
+        ).hasMatch(text);
+  }
+
+  static const guidance =
+      '先用一两句说明关键关系，随后在正文给出可直接操作的 guga-ui 卡片，最后按需解释或附代码。不要只给代码。卡片标题描述不随输入改变的关系，标题和静态标签严禁写入可调参数的初值或计算结果。当前数值仅通过绑定表达式呈现；若需解释具体数字，必须明确标为“初始示例”。至少一个输入驱动可观察的结果，坐标和单位明确。计数类指标和柱图使用 digits=0，图例标签尽量不超过五个字。算法用小规模真实算例、整数步骤滑块和联动指标或柱图展示前后状态，逐步核算所有边界，禁止伪造数据。缺少必要数据先询问。';
+  static const math = r'数学公式行内用 \( ... \)，独立公式用 \[ ... \]，代码用带语言名的围栏。';
   static bool isComplexTask(String text) => RegExp(
     r'背包|动态规划|算法|反推|二次函数|分步|模拟演示|递归|排序',
     caseSensitive: false,
@@ -62,6 +96,7 @@ class GugaUiPromptBuilder {
     bool compact = false,
     GugaUiMode mode = GugaUiMode.auto,
   }) {
+    if (declined(text)) return '遵循用户的输出限制，不生成任何交互组件。$math';
     if (!interactive(text)) return brief;
     final useBasic =
         mode == GugaUiMode.basic || (mode == GugaUiMode.auto && compact);
@@ -71,6 +106,8 @@ class GugaUiPromptBuilder {
           : '当前为基础交互模式：优先使用卡片、指标、表格、单步滑块或固定量程柱状图。';
       return [
         basicRules,
+        guidance,
+        math,
         complexityHint,
         '以下仅示范结构，严禁照搬示例中的变量名、标签或公式，请严格按用户要求设计。',
         wrap(minimal),
@@ -79,7 +116,7 @@ class GugaUiPromptBuilder {
     final sample = (compact && mode != GugaUiMode.full)
         ? minimal
         : example(text);
-    return '$rules\n以下仅示范 JSONL 结构，严禁照搬示例中的变量名（如 gradeA/creditsA）、标题或公式，必须严格遵循用户指定的变量名、取值范围与计算公式。\n${wrap(sample)}';
+    return '$rules\n$guidance\n$math\n以下仅示范 JSONL 结构，严禁照搬示例中的变量名（如 gradeA/creditsA）、标题或公式，必须严格遵循用户指定的变量名、取值范围与计算公式。\n${wrap(sample)}';
   }
 
   static String wrap(String doc) => '```guga-ui\n${doc.trim()}\n```';
@@ -87,7 +124,7 @@ class GugaUiPromptBuilder {
   static String get rules => _rulesFor(gugaSchemas.keys);
   static String _rulesFor(Iterable<String> types) => [
     '只在正文输出一个 ```guga-ui 围栏，绝非函数。内为严格 JSONL，每条记录一行，无注释。先 start(version=1,root,state,computed)，再 node(id,type,props)，最后 {"kind":"end"}。id 英文字母开头，仅英文数字下划线，唯一，所有节点从 root 可达。仅 +children 容器在 props 外列子节点 ID，叶子严禁 children。card/column/row 的 props 必须是 {}，标题另用 text。',
-    '状态示例 {"x":{"type":"number","initial":2,"min":1,"max":8,"step":1},"mode":{"type":"string","initial":"a","options":["a","b"]},"rest":{"type":"boolean","initial":true}}。bind 是状态名字符串。computed 为名称到 expr 的映射。expr 仅标量、{"ref":"x"} 或 {"op":"mul","args":[{"ref":"x"},2]}。操作 ${allowedGugaOps.join(",")}，if/clamp 三参，round/not 一参，sum/min/max 多参，其余二参。禁用 JS 和公式字符串。',
+    '状态示例 {"x":{"type":"number","initial":2,"min":1,"max":8,"step":1},"mode":{"type":"string","initial":"a","options":["a","b"]},"rest":{"type":"boolean","initial":true}}。bind 是状态名字符串。computed 为名称到 expr 的映射。expr 仅标量、{"ref":"x"} 或 {"op":"mul","args":[{"ref":"x"},2]}。操作 ${allowedGugaOps.join(",")}，if/clamp 三参，round/not/abs/floor/ceil/sqrt 一参，sqrt 非负，pow 为实数幂，mod 为非负余数且除数非零，sum/min/max 多参，at 按零基整数索引选择后续值（最多31项），例如 {"op":"at","args":[{"ref":"i"},4,6,9]} 在 i=0..2 时依次返回4、6、9，其余二参。禁用 JS 和公式字符串。',
     'props 仅允许如下字段，? 表示选填。series=[{"label":"时间","value":{"ref":"x"},"color":"blue"}]，color 仅 ${gugaUiAllowedColors.join(",")}。',
     for (final k in types)
       if (gugaSchemas[k] case final schema?) schema.describe(k),

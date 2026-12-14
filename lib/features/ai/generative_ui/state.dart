@@ -67,6 +67,7 @@ class GugaUiController extends ChangeNotifier {
       computedDefs: _document.header.computed,
     );
     validateBarRanges(_document, evaluator);
+    evaluateDisplayValues(_document, evaluator);
     _snapshot = evaluator.evaluateAll();
     _syncNotifiers();
   }
@@ -145,6 +146,7 @@ class GugaUiController extends ChangeNotifier {
     final nextSnap = evaluator.evaluateAll();
 
     validateBarRanges(next, evaluator);
+    evaluateDisplayValues(next, evaluator);
     _document = next;
     _values
       ..clear()
@@ -250,6 +252,7 @@ class GugaUiController extends ChangeNotifier {
       warnings: prevDoc.warnings,
     );
     validateBarRanges(patched, evaluator);
+    evaluateDisplayValues(patched, evaluator);
     _undoStack.add(_UndoSnapshot(document: prevDoc, values: prevValues));
     if (_undoStack.length > 10) _undoStack.removeAt(0);
 

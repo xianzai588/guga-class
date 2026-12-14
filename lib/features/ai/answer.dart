@@ -9,6 +9,7 @@ import 'package:share_plus/share_plus.dart';
 import '../../about_page.dart';
 import '../../glass_dock.dart';
 import '../../ios.dart';
+import 'answer_format.dart';
 
 String previewDocument(String html) {
   const policy =
@@ -219,7 +220,11 @@ class _HtmlSheetState extends State<_HtmlSheet> {
                 const SizedBox(width: 5),
                 Text(
                   '离线沙盒运行 · 不联网、不读取文件',
-                  style: TextStyle(fontSize: 12.5, color: ios.secondary),
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
               ],
             ),
@@ -258,7 +263,7 @@ class Answer extends StatelessWidget {
     return MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
       p: body,
       listBullet: body,
-      blockSpacing: 10,
+      blockSpacing: 14,
       h1: body.copyWith(
         fontSize: 21,
         fontWeight: FontWeight.w700,
@@ -300,6 +305,8 @@ class Answer extends StatelessWidget {
       children.add(
         MarkdownBody(
           data: s.trim(),
+          inlineSyntaxes: [FormulaSyntax()],
+          builders: {'formula': FormulaBuilder()},
           selectable: !streaming,
           styleSheet: style,
           sizedImageBuilder: (config) => Text(config.alt ?? '图片已阻止'),
@@ -381,7 +388,7 @@ class Answer extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (final (i, c) in children.indexed) ...[
-          if (i > 0) const SizedBox(height: 10),
+          if (i > 0) const SizedBox(height: 16),
           c,
         ],
       ],
@@ -399,16 +406,35 @@ class CodeCard extends StatefulWidget {
 
 class _CodeCardState extends State<CodeCard> {
   bool open = false;
+  TextSpan? cached;
+  bool? cachedDark;
+  @override
+  void didUpdateWidget(CodeCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.body != widget.body || oldWidget.lang != widget.lang) {
+      cached = null;
+      open = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final ios = IosColors.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final long = '\n'.allMatches(widget.body).length > 13;
+    if (cachedDark != ios.dark) {
+      cached = null;
+      cachedDark = ios.dark;
+    }
+    final lines = widget.body.trimRight().split('\n');
+    final long = lines.length > 12;
+    final source = long && !open
+        ? lines.take(10).join('\n')
+        : widget.body.trimRight();
     final text = SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.fromLTRB(14, 2, 14, 12),
-      child: SelectableText(
-        widget.body.trimRight(),
+      child: SelectableText.rich(
+        cached ??= codeSpan(source, widget.lang, ios.dark),
         style: TextStyle(
           fontFamily: 'monospace',
           fontSize: 13,
@@ -420,7 +446,10 @@ class _CodeCardState extends State<CodeCard> {
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: ios.fill.withValues(alpha: ios.dark ? .5 : .45),
+        color: ios.dark ? const Color(0xff192230) : const Color(0xffF5F7FB),
+        border: Border.all(
+          color: ios.dark ? ios.separator : const Color(0xffE3E9F1),
+        ),
         borderRadius: BorderRadius.circular(16),
       ),
       child: Column(
@@ -435,19 +464,6 @@ class _CodeCardState extends State<CodeCard> {
                   style: TextStyle(fontSize: 12.5, color: ios.secondary),
                 ),
               ),
-              if (long)
-                IconButton(
-                  tooltip: open ? '收起' : '展开',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => setState(() => open = !open),
-                  icon: Icon(
-                    open
-                        ? Icons.close_fullscreen_rounded
-                        : Icons.open_in_full_rounded,
-                    size: 16,
-                    color: ios.secondary,
-                  ),
-                ),
               IconButton(
                 tooltip: '复制代码',
                 visualDensity: VisualDensity.compact,
@@ -460,28 +476,21 @@ class _CodeCardState extends State<CodeCard> {
               const SizedBox(width: 4),
             ],
           ),
-          if (long && !open)
-            ShaderMask(
-              blendMode: BlendMode.dstIn,
-              shaderCallback: (r) => const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                stops: [.7, 1],
-                colors: [Colors.black, Colors.transparent],
-              ).createShader(r),
-              child: SizedBox(
-                height: 240,
-                child: ClipRect(
-                  child: OverflowBox(
-                    alignment: Alignment.topLeft,
-                    maxHeight: double.infinity,
-                    child: text,
-                  ),
-                ),
+          const Divider(height: 1, thickness: .5),
+          const SizedBox(height: 10),
+          text,
+          if (long)
+            TextButton.icon(
+              onPressed: () => setState(() {
+                open = !open;
+                cached = null;
+              }),
+              icon: Icon(
+                open ? Icons.expand_less : Icons.expand_more,
+                size: 18,
               ),
-            )
-          else
-            text,
+              label: Text(open ? '收起代码' : '展开剩余 ${lines.length - 10} 行'),
+            ),
         ],
       ),
     );

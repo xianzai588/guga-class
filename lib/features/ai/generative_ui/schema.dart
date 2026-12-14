@@ -81,6 +81,8 @@ const gugaSchemas = <String, GugaSchema>{
     'value': 'expr',
     'subtitle': '?str',
     'style': '?heading|section|caption|body',
+    'icon': '?stairs|array|check|calendar|week|chart|book|spark',
+    'tag': '?str',
   }),
   'metric': GugaSchema({
     'label': 'str',
@@ -135,6 +137,55 @@ const gugaSchemas = <String, GugaSchema>{
   }),
   'line_chart': GugaSchema({..._chart, 'points': '[{label,value:expr}]'}),
   'button': GugaSchema({'label': 'str', 'action': 'action'}),
+  // 讲解组件：数组格子、步骤播放器、公式、代码、台阶图。
+  'cells': GugaSchema({
+    'items': '[expr]',
+    'states': '?[expr]',
+    'captions': '?[expr]',
+    'arcs': '?[{from:expr,to:expr,color?:color}]',
+    'size': '?s|l',
+    'indexFrom': '?0..99',
+  }),
+  'stepper': GugaSchema({
+    'label': 'str',
+    'bind': 'numberId',
+    'unit': '?str',
+  }, binding: GugaStateKind.number),
+  'math': GugaSchema({
+    'tex': 'str',
+    'vars': '?{name:expr}',
+    'display': '?inline|block',
+  }),
+  'code': GugaSchema({'lang': 'str', 'source': 'str', 'highlight': '?[int]'}),
+  'diagram': GugaSchema({
+    'kind': 'str',
+    'count': 'expr',
+    'cur': '?expr',
+    'values': '?[expr]',
+    'arrows': '?[{from:expr,to:expr,label?:str,color?:color}]',
+  }),
+  // 本机数据组件：数据由本机课表直接读取，模型只给范围，不给日期与时间。
+  'timeline': GugaSchema({'from': '?str', 'to': '?str', 'examIds': '?[str]'}),
+  'week_grid': GugaSchema({'date': '?str', 'changes': '?[change]'}),
+};
+
+/// 讲解组件的 cells 状态取值。
+const Set<String> gugaCellStates = {
+  'done',
+  'srcA',
+  'srcB',
+  'cur',
+  'pick',
+  'skip',
+  'pend',
+};
+
+/// 在基础模式也开放的讲解组件。
+const Set<String> gugaUiTeachingBasicTypes = {
+  'cells',
+  'stepper',
+  'math',
+  'code',
 };
 final gugaUiKnownTypes = Set<String>.unmodifiable(gugaSchemas.keys);
 final gugaUiContainerTypes = Set<String>.unmodifiable(
