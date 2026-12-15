@@ -105,6 +105,42 @@ void main() {
     }
   });
 
+  test('跨语言或改称呼时不让高重复背景挤走独立事件，也不使用整段已清空上下文', () async {
+    final session = ChatSession('local')
+      ..messages = [
+        {'role': 'user', 'content': 'previous location MUST_NOT_LEAVE'},
+        {'role': 'assistant', 'content': 'cleared'},
+      ]
+      ..reset();
+    for (var i = 0; i < 640; i++) {
+      final user = switch (i) {
+        0 => '我们来角色扮演，我是向导，你在异国出差。',
+        71 => 'After the detour, the meeting point has changed to Pine Lodge.',
+        221 =>
+          'After breakfast the host moved the meeting to the garden at nearby Lake House.',
+        410 =>
+          'The little blue card with our room number is in the right-hand side pocket.',
+        _ => '第 $i 天的游记，路边小贩拉起了遮阳棚，店员推荐早餐和饮品。',
+      };
+      session.messages.addAll([
+        {'role': 'user', 'content': user},
+        {'role': 'assistant', 'content': '游记里的第 $i 天就这样过去了。'},
+      ]);
+    }
+    const q = '现在的集合地点在哪里？';
+    final rows = session.context..add({'role': 'user', 'content': q});
+    final selected = await HistoryWindow(
+      q,
+      rows.length - 1,
+    ).select(rows, remaining: 1600);
+    expect(selected, containsAllInOrder([rows[142], rows[442], rows.last]));
+    expect(jsonEncode(selected), isNot(contains('MUST_NOT_LEAVE')));
+    expect(
+      estimateTokens(jsonEncode(selected.take(selected.length - 1).toList())),
+      lessThanOrEqualTo(1600),
+    );
+  });
+
   test('演绎状态不能由模型或外部记录开启，清空、编辑分支与工作区的作用域独立', () {
     final s = ChatSession('w')
       ..messages = [

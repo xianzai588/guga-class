@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:isolate';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'session.dart';
 import 'turn_shape.dart';
@@ -53,6 +54,67 @@ class _Turn {
   _Turn(this.first, this.end, this.cost);
   final int first, end, cost;
   double relevance = 0;
+}
+
+/// 题目换语言或换称呼时，字面相关度可能为零。给明显区别于重复背景的
+/// 用户发言少量空间。按相邻三个字符做近似文档频率统计，只存临时计数。
+/// 不把稀有度当成正确性，也不改写原文。普通多样化对话无需额外挑选。
+List<int> _novelTurns(_Input input, List<_Turn> turns) {
+  if (turns.length < 64) return const [];
+  const buckets = 1 << 17;
+  final frequency = Uint32List(buckets);
+  final lastSeen = Uint32List(buckets);
+  final words = Uint32List(384);
+  int collect(int index) {
+    final text = input.rows[turns[index].first].text;
+    final count = math.min(words.length, text.length - 2);
+    for (var i = 0; i < count; i++) {
+      final start = i < count ~/ 2 ? i : text.length - 2 - count + i;
+      words[i] =
+          (text.codeUnitAt(start) * 69169 +
+              text.codeUnitAt(start + 1) * 263 +
+              text.codeUnitAt(start + 2)) &
+          (buckets - 1);
+    }
+    return count;
+  }
+
+  for (var i = 0; i < turns.length; i++) {
+    final n = collect(i);
+    for (var j = 0; j < n; j++) {
+      final id = words[j];
+      if (lastSeen[id] == i + 1) continue;
+      lastSeen[id] = i + 1;
+      frequency[id]++;
+    }
+  }
+  final rarity = Float64List(turns.length);
+  double total = 0, squares = 0;
+  final rare = math.sqrt(turns.length);
+  for (var i = 0; i < turns.length; i++) {
+    final n = collect(i);
+    if (n < 1) continue;
+    var hits = 0;
+    for (var j = 0; j < n; j++) {
+      if (frequency[words[j]] < rare) hits++;
+    }
+    final score = hits / (n + 6);
+    rarity[i] = score;
+    total += score;
+    squares += score * score;
+  }
+  final mean = total / turns.length;
+  final deviation = math.sqrt(
+    math.max(0, squares / turns.length - mean * mean),
+  );
+  final cutoff = mean + math.max(.2, 2.5 * deviation);
+  return [
+    for (var i = 0; i < turns.length; i++)
+      if (rarity[i] > cutoff) i,
+  ]..sort((a, b) {
+    final byScore = rarity[b].compareTo(rarity[a]);
+    return byScore != 0 ? byScore : b.compareTo(a);
+  });
 }
 
 /// 标识符保留整词，无空格的文字取相邻字串。只为查询出现过的词统计文档频率。
@@ -201,10 +263,31 @@ List<int> _select(_Input input) {
       distinctive.length <= math.max(12, turns.length ~/ 25);
   final candidates = focused ? ranked.where(distinctive.contains) : ranked;
   final anchors = <int>[];
-  final nearby = left ~/ 3;
+  final other = left ~/ 4;
+  final nearby = left ~/ 5;
   for (final i in candidates) {
-    if (left < nearby && anchors.isNotEmpty) break;
+    if (left < nearby + other && anchors.isNotEmpty) break;
     if (take(i)) anchors.add(i);
+  }
+  var extra = math.min(other, 3072);
+  if (extra > 0) {
+    // 已有直接线索时仅补不同文字体系的候选，避免重复背景冲淡主题。
+    bool latin(String text) {
+      final letters = RegExp(r'\p{L}', unicode: true).allMatches(text);
+      return letters.where((m) => m[0]!.codeUnitAt(0) < 0x300).length * 2 >
+          letters.length;
+    }
+
+    final script = latin(input.query);
+    var added = 0;
+    for (final index in _novelTurns(input, turns)) {
+      if (picked.contains(index)) continue;
+      if (focused && latin(rows[turns[index].first].text) == script) continue;
+      if (turns[index].cost <= extra && take(index)) {
+        extra -= turns[index].cost;
+        if (++added == 4) break;
+      }
+    }
   }
   for (final i in anchors) {
     take(i + 1);
