@@ -565,7 +565,89 @@ void _turnLifecycleTests() {
   });
 }
 
+void _webEvidenceTests() {
+  for (final answer in [
+    '展期确认了 [1] [9]。',
+    '展期确认了 [来源](https://other.example.org/doc)。',
+    '展期以本轮的 [说明](https://catalog.example.org/season) 为准 [1]。',
+  ]) {
+    final valid = answer.contains('catalog.example.org');
+    testWidgets('正式入口核对真实来源和正文引用 #${answer.length}', (tester) async {
+      final chat = _Chat();
+      final first = _Response(200), web = _Response(200);
+      final flow = _ChatFlow(
+        tester,
+        [first, web, _Response(200)],
+        chat: chat,
+        paths: ['chat/completions', 'responses', 'chat/completions'],
+      );
+      await flow.start();
+      await flow.send('近期有哪些值得了解的展览？');
+      first.chunk(
+        'data: ${jsonEncode({
+          'choices': [
+            {
+              'delta': {
+                'tool_calls': [
+                  {
+                    'index': 0,
+                    'id': 'a',
+                    'function': {
+                      'name': 'web_search',
+                      'arguments': jsonEncode({'query': '近期 公开展览 展期'}),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        })}\n\n',
+      );
+      unawaited(first.finish());
+      await flow.flush(6);
+      expect(flow.client.requests, hasLength(1));
+      await tester.tap(find.text('允许本次检索'));
+      await flow.flush();
+      expect(flow.client.requests[1].body['input'], '近期 公开展览 展期');
+      const url = 'https://catalog.example.org/season';
+      web.chunk('data: {"type":"response.web_search_call.completed"}\n\n');
+      web.chunk(
+        'data: {"type":"response.output_text.delta","delta":"展览开放。"}\n\n',
+      );
+      web.chunk(
+        'data: {"type":"response.output_text.annotation.added","annotation":{"type":"url_citation","title":"展期说明","url":"$url"}}\n\n',
+      );
+      web.chunk(
+        'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n',
+      );
+      unawaited(web.finish());
+      await flow.flush(7);
+      expect(flow.client.requests, hasLength(3));
+      final last = flow.client.responses[2];
+      last.delta(answer);
+      await flow.flush(3);
+      if (!valid)
+        expect(find.textContaining('展期确认了', findRichText: true), findsNothing);
+      unawaited(last.finish());
+      await flow.flush(6);
+      await tester.pumpAndSettle();
+      final message = chat.saved!.messages.last;
+      expect((message['webSources'] as List).single['url'], url);
+      if (valid) {
+        expect(message['content'], answer);
+        expect(message['insufficientEvidence'], isNot(true));
+      } else {
+        expect(message['insufficientEvidence'], isTrue);
+        expect(message['content'], isNot(contains('展期确认了')));
+        expect(message['content'], isNot(contains('other.example.org')));
+        expect(message['planSources'] ?? [], isEmpty);
+      }
+    });
+  }
+}
+
 void _chatFlowTests() {
+  if (aiBuiltinEnabled) _webEvidenceTests();
   _preferenceFailureTests();
   _providerContextTests();
   _turnLifecycleTests();

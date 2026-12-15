@@ -141,6 +141,27 @@ Future<Completion> runAgent(
       ? research
       : null;
   final extended = budget >= 4096;
+  if (web != null) {
+    if (memorySection.isNotEmpty) web.privacy.protectText(memorySection);
+    if (local && capabilities.allows(AiCapability.readSchedule)) {
+      for (final course in term.courses) {
+        web.privacy.protectValues([
+          course.name,
+          course.teacher,
+          course.courseCode,
+          for (final meeting in course.meetings) ...[
+            meeting.teacher,
+            meeting.room,
+          ],
+        ]);
+      }
+    }
+    if (local && capabilities.allows(AiCapability.readExams)) {
+      for (final exam in term.exams) {
+        web.privacy.protectValues([exam.name, exam.location, exam.id]);
+      }
+    }
+  }
   var functions =
       !story && (local || withMemory || extended || web?.mustSearch == true);
   var usage = true;
@@ -193,7 +214,10 @@ Future<Completion> runAgent(
                 onPendingMemoryConfirmation?.call(action);
               },
               onMemorySaved: onMemorySaved,
-            );
+            ).then((result) {
+              if (!writes(name)) web?.privacy.protectText(result);
+              return result;
+            });
           }),
     if (!story && extended)
       ...calculationsFor(question, onLookup, previousLookup),
@@ -201,6 +225,7 @@ Future<Completion> runAgent(
   ];
 
   var contextLimit = budget;
+  var offered = <String>{};
   Future<Completion> model(
     List<Data> history,
     List<Data> registered,
@@ -220,9 +245,8 @@ Future<Completion> runAgent(
                 (web?.available(schema['function']['name']) ?? true))
               schema,
       ];
-      final searchAllowed = schemas.any(
-        (s) => s['function']['name'] == 'web_search',
-      );
+      offered = {for (final s in schemas) s['function']['name'] as String};
+      final searchAllowed = offered.contains('web_search');
       if (forceWeb && !searchAllowed) {
         throw const AiEndpointException('本轮没有取得可核验的来源，已停止强制联网');
       }
@@ -462,6 +486,7 @@ Future<Completion> runAgent(
     onTool: onTool,
     onStage: stage,
     model: model,
+    offered: (name) => offered.contains(name),
     validate: validate,
     run: run,
   ).execute(messages);

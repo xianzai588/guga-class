@@ -71,6 +71,7 @@ class AgentRuntime {
     required this.onStage,
     required this.model,
     required this.validate,
+    this.offered,
     this.run,
   }) : _registry = {for (final tool in tools) tool.name: tool};
 
@@ -85,6 +86,7 @@ class AgentRuntime {
   )
   model;
   final void Function(Completion answer, bool hasActions) validate;
+  final bool Function(String name)? offered;
   final AgentRun? run;
 
   void _checkActive() {
@@ -145,7 +147,8 @@ class AgentRuntime {
       }
 
       final tool = _registry[name];
-      if (tool == null || fallback && !tool.textFallback) {
+      if (tool == null ||
+          (fallback ? !tool.textFallback : offered?.call(name) == false)) {
         return reject('当前未授权该工具。请仅使用允许的工具或直接回答。');
       }
       try {

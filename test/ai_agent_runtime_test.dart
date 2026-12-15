@@ -302,6 +302,142 @@ void main() {
     expect(run.state.figures, 1);
     run.finish();
   });
+  test('确认检索词前后都隔离本轮私有信息，只有最终公开词进入供应商', () async {
+    final run = AgentRun('private')..start();
+    final p = _Search();
+    var prompts = 0;
+    final r = _research(
+      run,
+      p,
+      approve: (q) async {
+        prompts++;
+        return q == '比赛安排' ? '隐 私 偏 好 排名' : '公开评分标准';
+      },
+    );
+    await _chat(run, [
+      {
+        'tool_calls': [
+          _call('web_search', {'query': '隐私偏好 报名时间'}, id: 'p1'),
+          _call('web_search', {'query': '比赛安排'}, id: 'p2'),
+          _call('web_search', {'query': '比赛评分依据'}, id: 'p3'),
+        ],
+      },
+      {'content': '列出公开评分依据。'},
+    ], research: r);
+    expect(prompts, 2);
+    expect(p.queries, ['公开评分标准']);
+    expect(run.state.tools, ['联网搜索']);
+    run.finish();
+  });
+  test('同批中尚未向模型开放的读页工具不能借前一条搜索获得权限', () async {
+    final run = AgentRun('availability')..start();
+    final p = _Search();
+    var reads = 0;
+    final r = _research(
+      run,
+      p,
+      page: (s) async {
+        reads++;
+        return '网页内容';
+      },
+    );
+    final wire = await _chat(run, [
+      {
+        'tool_calls': [
+          _call('web_search', {'query': '公开公告'}, id: 'first'),
+          _call('fetch_url', {'source': 1}, id: 'second'),
+        ],
+      },
+      {'content': '来源见 [1]。'},
+    ], research: r);
+    expect(p.queries, ['公开公告']);
+    expect(wire.first['tools'].toString(), isNot(contains('fetch_url')));
+    expect(reads, 0);
+    expect(run.state.tools, ['联网搜索']);
+    run.finish();
+  });
+  test('改写检索条件立即取消旧依据，后续自动补查不能再偷换届次和区域', () async {
+    final run = AgentRun('revise')..start();
+    final p = _Search();
+    final review = NoticeReview('查《星屿挑战赛》2027 年浙江赛区官方报名通知并安排复习', 2027);
+    final r = AgentResearch(
+      mode: WebSearchMode.auto,
+      provider: p,
+      approveQuery: (q) async => q == '报名信息补充' ? '星屿挑战赛 2028 广东赛区 通知' : q,
+      approvePage: (_) async => false,
+      active: () => true,
+      onStage: run.stage,
+      run: run,
+      review: review,
+    );
+    addTearDown(r.close);
+    final before = SearchSource(
+      '2027 浙江赛区 星屿挑战赛 组委会报名通知',
+      Uri.https('events.example.org', '/before'),
+    );
+    p.result = WebSearchResult('正式报名时间', [before]);
+    await r.tools.first.execute({'query': '星屿挑战赛 2027 浙江赛区'});
+    expect(review.accepts(before.uri), isTrue);
+    p.result = const WebSearchResult('', []);
+    await r.tools.first.execute({'query': '报名信息补充'});
+    expect(review.missing, isTrue);
+    expect(review.accepts(before.uri), isFalse);
+    final after = SearchSource(
+      '2028 广东赛区 星屿挑战赛 组委会报名通知',
+      Uri.https('events.example.org', '/after'),
+    );
+    p.result = WebSearchResult('报名方式', [before, after]);
+    await r.tools.first.execute({'query': '星屿挑战赛 2027 浙江赛区 其他报名途径'});
+    expect(review.accepts(before.uri), isFalse);
+    expect(review.accepts(after.uri), isTrue);
+    run.finish();
+  });
+
+  test('不使用无片段的来源、不同比赛及旧查询主张锁定计划日期', () async {
+    final run = AgentRun('only-evidence')..start();
+    final p = _Search();
+    final review = NoticeReview('查《星屿挑战赛》2027 年浙江赛区官方报名通知并安排复习', 2027);
+    final r = AgentResearch(
+      mode: WebSearchMode.auto,
+      provider: p,
+      approveQuery: (q) async => q,
+      approvePage: (_) async => false,
+      active: () => true,
+      onStage: run.stage,
+      run: run,
+      review: review,
+    );
+    addTearDown(r.close);
+    final missing = SearchSource(
+      '2027 浙江赛区 星屿挑战赛 组委会报名通知',
+      Uri.https('public.example.org', '/one'),
+    );
+    final other = SearchSource(
+      '2027 浙江赛区 明日挑战赛 官方报名通知',
+      Uri.https('public.example.org', '/other'),
+    );
+    p.result = WebSearchResult(
+      '比赛报名安排',
+      [missing, other],
+      excerpts: {other.uri: '报名须知'},
+    );
+    await r.tools.first.execute({'query': '星屿挑战赛 浙江赛区 官方报名通知'});
+    expect(r.sources.map((s) => s.uri), [other.uri]);
+    expect(review.missing, isTrue);
+    expect(review.accepts(other.uri), isFalse);
+    expect(review.accepts(missing.uri), isFalse);
+    p.result = WebSearchResult(
+      '报名公告',
+      [missing],
+      excerpts: {missing.uri: '2027 报名安排'},
+    );
+    await r.tools.first.execute({'query': '星屿挑战赛 组委会 浙江赛区'});
+    expect(review.accepts(missing.uri), isTrue);
+    expect(review.missing, isFalse);
+    expect(review.accepts(other.uri), isFalse);
+    run.finish();
+  });
+
   test('检索按本轮网址编号，错误结果不会解锁强制联网，关闭后迟到的许可无效', () async {
     final run = AgentRun('test')..start();
     final provider = _Search();

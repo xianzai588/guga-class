@@ -33,28 +33,92 @@ class NoticeReview {
   bool get missing => needsReview && _candidates.isEmpty;
   bool accepts(Uri uri) => !needsReview || _candidates.contains(uri);
 
+  static Iterable<String> _subjects(String value) sync* {
+    final quoted = RegExp(r'[《“「]([^》”」]{2,60})[》”」]').allMatches(value);
+    if (quoted.isNotEmpty) {
+      for (final m in quoted) {
+        yield m[1]!;
+      }
+      return;
+    }
+    final terms = value
+        .replaceAll(_year, ' ')
+        .replaceAll(_edition, ' ')
+        .replaceAll(_region, ' ')
+        // 组合指令、时间修饰语和并列分句不属于赛事专名。
+        .replaceAll(
+          RegExp(r'参考|结合|根据|查询|搜索|查找|课表[和与]?|近期|最近|最新|本次|本届|这一届'),
+          ' ',
+        )
+        .replaceAll(RegExp(r'^(?:请|帮我|帮忙|找|查|搜索|一下|今年|明年|年|\s)+'), '');
+    for (final m in RegExp(
+      r'[\p{L}\p{N}·\-]{2,36}(?:杯|挑战赛|邀请赛|锦标赛|大赛|联赛|竞赛)',
+      unicode: true,
+    ).allMatches(terms)) {
+      yield m[0]!;
+    }
+  }
+
+  // 首次确认补全条件；只有用户修改检索词时才可覆盖已经确定的范围。
+  // 在请求之前更新，以免新的检索失败后仍用上次的通知锁定日期。
+  late String? _expected = _explicitYear(question);
+  late List<String> _editions = _matches(_edition, question);
+  late List<String> _regions = _matches(_region, question, 1);
+  late List<String> _events = _subjects(question).toList();
+
+  List<String> _matches(RegExp pattern, String value, [int group = 0]) =>
+      pattern.allMatches(value).map((m) => m[group]!).toSet().toList()..sort();
+
+  String? _explicitYear(String value) =>
+      _year.firstMatch(value)?[0] ??
+      (value.contains('明年')
+          ? '${year + 1}'
+          : value.contains('今年')
+          ? '$year'
+          : null);
+
+  void confirmQuery(String query, {required bool edited}) {
+    final before = jsonEncode([_expected, _editions, _regions, _events]);
+    List<String> update(List<String> old, List<String> next) =>
+        next.isNotEmpty && (edited || old.isEmpty) ? next : old;
+    if (edited || _expected == null) {
+      _expected = _explicitYear(query) ?? _expected;
+    }
+    _editions = update(_editions, _matches(_edition, query));
+    _regions = update(_regions, _matches(_region, query, 1));
+    _events = update(_events, _subjects(query).toList());
+    if (before != jsonEncode([_expected, _editions, _regions, _events])) {
+      _candidates.clear();
+    }
+  }
+
   void inspect(WebSearchResult result) {
-    final years = _year.allMatches(question).map((m) => m[0]!).toSet();
-    final expected =
-        years.firstOrNull ?? '${question.contains('明年') ? year + 1 : year}';
-    final editions = _edition.allMatches(question).map((m) => m[0]!);
-    final regions = _region.allMatches(question).map((m) => m[1]!);
+    if (result.text.trim().isEmpty) return;
+    final expected = _expected ?? '$year';
     for (final source in result.sources) {
+      if (SearchSource.read(source.toJson()) == null) continue;
       final title = source.title;
-      final summary = result.excerpts[source.uri] ?? result.text;
+      final summary = result.excerpts.isEmpty
+          ? result.text
+          : result.excerpts[source.uri] ?? '';
+      if (summary.trim().isEmpty) continue;
       final actual = _year.allMatches(title).map((m) => m[0]!).toSet();
       if (_weak.hasMatch(title) ||
           _weak.hasMatch(summary) ||
+          !_events.every(
+            (s) => title.toLowerCase().contains(s.toLowerCase()),
+          ) ||
           (actual.isNotEmpty && !actual.contains(expected)) ||
-          !editions.every(title.contains) ||
-          !regions.every(title.contains)) {
+          !_editions.every(title.contains) ||
+          !_regions.every(title.contains)) {
         _suspect = true;
+        _candidates.remove(source.uri);
         continue;
       }
       if (_primary.hasMatch(title) &&
           _notice.hasMatch(title) &&
           (actual.contains(expected) ||
-              (actual.isEmpty && editions.isNotEmpty))) {
+              (actual.isEmpty && _editions.isNotEmpty))) {
         _candidates.add(source.uri);
       }
     }

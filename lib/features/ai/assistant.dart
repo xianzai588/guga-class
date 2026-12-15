@@ -1650,11 +1650,16 @@ class _AssistantState extends State<AssistantPage>
       // 保存回复前先解析并彻底剥离内部记忆协议，避免明文残留到聊天记录
       final researched = research?.used == true;
       final attemptedWeb = research?.attempted == true;
-      final insufficient = review.missing || (attemptedWeb && !researched);
+      final badCitation = researched &&
+          !WebSearchResult(a.text, research!.sources).referencesMatch();
+      final insufficient =
+          review.missing || (attemptedWeb && !researched) || badCitation;
       if (insufficient || review.needsReview) {
         // 仅使用本轮的引用和本机查询。陈旧通知、检索失败或拒绝后的自由回答不可作为事实。
         a.text = [
-          if (review.needsReview)
+          if (badCitation)
+            '这段回答的引用与本轮检索结果不符，已保留实际取得的来源供核对。'
+          else if (review.needsReview)
             review.summary(research?.sources ?? const [])
           else
             '本轮未取得联网证据，不能据此给出联网结论。',
@@ -1720,7 +1725,9 @@ class _AssistantState extends State<AssistantPage>
         question['excludeFromReview'] = true;
         message['agentSearch'] = true;
         message['webSources'] = run.state.sources;
-        if (review.needsReview) {
+        if (insufficient) {
+          message['planSources'] = <String>[];
+        } else if (review.needsReview) {
           message['planSources'] = [
             for (final source in research!.sources)
               if (review.accepts(source.uri)) source.uri.toString(),

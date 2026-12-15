@@ -70,9 +70,8 @@ class ChatTurn {
         reply.refresh();
       },
     );
-    reply.withhold = () =>
-        review.needsReview ||
-        (research?.attempted == true && research?.used != true);
+    // 只有在本轮检索结束并核对引用后，才允许对话模型的正文进入可见状态。
+    reply.withhold = () => review.needsReview || research?.attempted == true;
     if (!enableResearch ||
         profiles.webMode == WebSearchMode.off ||
         declinesWeb(question)) {
@@ -101,7 +100,9 @@ class ChatTurn {
       _provider.search(query, onStage: reply.stage, active: active),
     );
     if (!active()) throw const AiEndpointException('已停止');
-    if (result.text.trim().isEmpty || result.sources.isEmpty) {
+    if (result.text.trim().isEmpty ||
+        result.sources.isEmpty ||
+        !result.referencesMatch()) {
       throw const AiEndpointException('没有可核验来源');
     }
     run.finishTool('联网搜索');

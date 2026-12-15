@@ -94,6 +94,43 @@ class WebSearchResult {
   final String text;
   final List<SearchSource> sources;
 
+  /// 只判断引用是否能追溯到本轮实际结果，不声称这些网页已经证明正文。
+  /// 代码中的索引不算脚注，外链仍须和实际收到的完整 URL 一致。
+  bool referencesMatch() {
+    final allowed = sources.map((s) => s.uri).toSet();
+    bool known(String raw) {
+      final uri = Uri.tryParse(raw);
+      return uri != null && uri.scheme == 'https' && allowed.contains(uri);
+    }
+
+    for (final link in RegExp(r'''\]\(\s*<?([^\s)>"']+)''').allMatches(text)) {
+      if (!known(link[1]!)) return false;
+    }
+    for (final match in RegExp(
+      r'''https?://[^\s\u3000<>"'\[\]()（）。，、；！？”]+''',
+      caseSensitive: false,
+    ).allMatches(text)) {
+      final raw = match[0]!;
+      if (!known(raw) && !known(raw.replaceFirst(RegExp(r'[.,;!]+$'), ''))) {
+        return false;
+      }
+    }
+    final prose = text.replaceAll(
+      RegExp(r'\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]*\x60'),
+      '',
+    );
+    for (final marker in RegExp(
+      r'[\[【]\s*(?:(?:来源|source)\s*[:：]?\s*)?(\d+(?:\s*[,、，–-]\s*\d+)*)\s*[\]】]',
+      caseSensitive: false,
+    ).allMatches(prose)) {
+      for (final n in RegExp(r'\d+').allMatches(marker[1]!)) {
+        final id = int.tryParse(n[0]!);
+        if (id == null || id < 1 || id > sources.length) return false;
+      }
+    }
+    return true;
+  }
+
   /// 独立的搜索片段以网址关联，连续搜索时用当前会话的来源编号。
   final Map<Uri, String> excerpts;
 }
