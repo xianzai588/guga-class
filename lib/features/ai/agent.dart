@@ -287,12 +287,22 @@ Future<Completion> runAgent(
         },
         ...history,
       ];
-      int promptSize() => estimateTokens(
-        jsonEncode([
-          prompt,
-          schemas,
-        ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]'),
-      );
+      int promptSize() {
+        // 仅用必然超过限额的长度下界决定是否先选取历史。最终请求始终完整复核。
+        var chars = 0;
+        for (final row in prompt) {
+          final text = row['content'];
+          if (text is String) chars += text.length;
+          if (chars > 4 * contextLimit) return contextLimit + 1;
+        }
+        return estimateTokens(
+          jsonEncode([
+            prompt,
+            schemas,
+          ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]'),
+        );
+      }
+
       var size = promptSize();
       if (size > contextLimit && teaching && generativeUiProtocol.isNotEmpty) {
         final compact = GugaUiPromptBuilder.conciseExplanation(

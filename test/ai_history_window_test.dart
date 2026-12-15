@@ -6,6 +6,32 @@ import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 
 void main() {
+  test('长会话显示的用量与实际上下文一致，重写消息或切换边界后不使用失效统计', () {
+    final s = ChatSession('w')
+      ..messages = [
+        for (int i = 0; i < 650; i++) ...[
+          {'role': 'user', 'content': '问 $i 🏝️ \n\t${'ab' * 20} $i"'},
+          {'role': 'assistant', 'content': '回答 $i ${'🐱' * 20}'},
+        ],
+      ];
+    void check() => expect(s.tokens, estimateTokens(jsonEncode(s.context)));
+    check();
+    check();
+    s.messages[4]['content'] = '换成另一个问题';
+    s.messages[3]['failed'] = true;
+    s.messages[9]['webSources'] = [];
+    s.messages[11]['status'] = '已检查';
+    s.messages[11]['applied'] = '无变更';
+    check();
+    s.messages[11]['applied'] = '又来了一次';
+    check();
+    s.compact(400, '历史摘要');
+    check();
+    s.reset();
+    check();
+    expect(s.hasContext, isFalse);
+  });
+
   test('任意上下文限额保留完整原始轮次、当前输入和本轮调用链，不能打乱先后', () async {
     final rng = Random(541218);
     for (var round = 0; round < 38; round++) {
