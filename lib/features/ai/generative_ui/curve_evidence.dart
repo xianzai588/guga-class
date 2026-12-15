@@ -68,7 +68,11 @@ class _Curve {
   num _value(num x) =>
       coefficients.reversed.fold<num>(0, (acc, c) => acc * x + c);
 
-  static _Curve? read(String task, String prose) {
+  // 自动补图只在单一函数时进行。模型已经提供对照图时，逐式核对。
+  static _Curve? read(String task, String prose) =>
+      _readAll(task, prose)?.values.singleOrNull;
+
+  static Map<String, _Curve>? _readAll(String task, String prose) {
     final text = _normalize('$task\n$prose');
     final intervals = _interval.allMatches(text).toList();
     if (intervals.isEmpty ||
@@ -90,7 +94,8 @@ class _Curve {
         )) {
       return null;
     }
-    _Curve? answer;
+    final curves = <String, _Curve>{};
+    final maxAbs = math.max(lo.abs(), hi.abs()).toDouble();
     for (final m in _formula.allMatches(text)) {
       final name = m[1]!;
       if ((m[2] != null && m[2] != variable) || name == variable) return null;
@@ -100,32 +105,31 @@ class _Curve {
           .replaceFirst(RegExp(r'[.。]$'), '');
       final body = _parse(rhs, variable);
       if (body == null) return null;
-      if (answer != null &&
-          (name != answer.name ||
-              body.indexed.any(
-                (e) => !_same(e.$2, answer!.coefficients[e.$1]),
-              ))) {
+      final previous = curves[name];
+      if (previous != null &&
+          body.indexed.any((e) => !_same(e.$2, previous.coefficients[e.$1]))) {
         return null;
       }
-      answer = _Curve(name, variable, body, lo, hi);
+      final bound = body.reversed.fold<double>(
+        0,
+        (b, c) => b * maxAbs + c.abs(),
+      );
+      if (!bound.isFinite || bound > 1e6) return null;
+      curves[name] = _Curve(name, variable, body, lo, hi);
+      if (curves.length > 3) return null;
     }
-    if (answer == null) return null;
-    final maxAbs = math.max(lo.abs(), hi.abs()).toDouble();
-    final bound = answer.coefficients.reversed.fold<double>(
-      0,
-      (b, c) => b * maxAbs + c.abs(),
-    );
-    if (!bound.isFinite || bound > 1e6) return null;
+    if (curves.isEmpty) return null;
     for (final item in _point.allMatches(text)) {
       final x = num.parse(item[2]!);
-      if (item[1] != answer.name ||
+      final answer = curves[item[1]];
+      if (answer == null ||
           x < lo ||
           x > hi ||
           !_same(answer._value(x), num.parse(item[3]!))) {
         return null;
       }
     }
-    return answer;
+    return curves;
   }
 
   static bool agrees(
@@ -141,19 +145,58 @@ class _Curve {
         return false;
       }
     }
-    final curve = read(task, prose);
-    if (curve == null) {
+    final curves = _readAll(task, prose);
+    if (curves == null) {
       // 正文与题面可分别解析，但合在一起不能得到同一个关系。
-      return read(task, '') == null && read('', prose) == null;
+      return _readAll(task, '') == null && _readAll('', prose) == null;
     }
-    if (curve.lo != range[0] || curve.hi != range[1]) return false;
-    final fns = props['fns'] as List;
-    if (fns.length != 1) return false;
-    // 对模型曲线做一致性筛查，不能据此宣称经过本地证明。
-    for (int i = 0; i <= 16; i++) {
-      final x = curve.lo + (curve.hi - curve.lo) * i / 16;
-      final v = _evaluator(doc, x).evaluate(fns.single['y']);
-      if (v is! num || !_same(v, curve._value(x))) return false;
+    final main = curves.values.first;
+    if (main.lo != range[0] || main.hi != range[1]) return false;
+    final fns = (props['fns'] as List).cast<Map>();
+    if (fns.length < curves.length) return false;
+    // 标注原函数名时必须是该条曲线与原式一致。对照线需要能独立辨认，
+    // 不能让不同曲线各对上几个采样点就算主曲线正确。
+    final labels = <String>{};
+    final named = <String, int>{};
+    for (final (index, fn) in fns.indexed) {
+      final label = (fn['label'] as String? ?? '').replaceAll(
+        RegExp(r'\s+'),
+        '',
+      );
+      if (fns.length > 1 && (label.isEmpty || !labels.add(label))) return false;
+      final lhs = label.split('=').first;
+      for (final curve in curves.values) {
+        if (lhs == curve.name || lhs == '${curve.name}(${curve.variable})') {
+          if (named.containsKey(curve.name)) return false;
+          named[curve.name] = index;
+        }
+      }
+    }
+    bool agreesWith(_Curve curve, int index) {
+      for (int i = 0; i <= 16; i++) {
+        final x = curve.lo + (curve.hi - curve.lo) * i / 16;
+        final v = _evaluator(doc, x).evaluate(fns[index]['y']);
+        if (v is! num || !_same(v, curve._value(x))) return false;
+      }
+      return true;
+    }
+
+    final available = {for (var i = 0; i < fns.length; i++) i}
+      ..removeAll(named.values);
+    for (final curve in curves.values) {
+      final fixed = named[curve.name];
+      final choices = fixed == null ? available : {fixed};
+      final index = choices.where((i) => agreesWith(curve, i)).firstOrNull;
+      if (index == null) return false;
+      available.remove(index);
+      // 渲染器将省略 y 的点绑定到首条曲线。主线在后时不能让动点沿对照线移动。
+      if (curve == main &&
+          index != 0 &&
+          ((props['points'] as List?) ?? const []).any(
+            (p) => !(p as Map).containsKey('y'),
+          )) {
+        return false;
+      }
     }
     return true;
   }

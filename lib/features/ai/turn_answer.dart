@@ -4,6 +4,7 @@ import '../workspaces/workspace.dart';
 import 'agent.dart';
 import 'chat_turn.dart';
 import 'components/renderer.dart' show gugaCardProtocolPrompt;
+import 'context_request.dart';
 import 'generative_ui/prompt.dart';
 import 'memory/memory_model.dart';
 import 'memory/memory_protocol.dart';
@@ -21,6 +22,7 @@ import 'web_search.dart';
 /// 所有后续步骤均使用同一预算、会话与取消信号，不从界面重新取得会话。
 class TurnAnswer {
   TurnAnswer({
+    required this.approveContext,
     required this.turn,
     required this.endpoint,
     required this.settings,
@@ -35,6 +37,7 @@ class TurnAnswer {
   });
 
   final ChatTurn turn;
+  final ApproveContext? approveContext;
   final AiEndpoint endpoint;
   final AiProfiles settings;
   final LocalTerm term;
@@ -102,6 +105,7 @@ class TurnAnswer {
         history.messages,
         budget: settings.limit,
         selectedSkill: decision.skill,
+        approveContext: approveContext,
         capabilities: policy.capabilities,
         memorySection: _recalled.isEmpty ? '' : formatMemorySection(_recalled),
         memoryProtocol: _allowed(MemoryOperation.explicitWrite)
@@ -192,7 +196,14 @@ class TurnAnswer {
           ],
       } else if (_attempted)
         'webQuery': true,
-      if (decision.teaching) 'explanation': true,
+      if (decision.teaching ||
+          (turn.reply.deliveredLesson &&
+              !decision.story &&
+              !contextualInput &&
+              !_attempted &&
+              state.toolNames.isEmpty &&
+              decision.skill == AiSkill.free))
+        'explanation': true,
       if (decision.story) ...{'story': true, 'excludeFromReview': true},
       if (decision.startsTopic) 'startsTopic': true,
       'tools': state.tools,
@@ -304,6 +315,7 @@ class TurnAnswer {
       turn.reply.finalize(
         answer,
         question: question,
+        standalone: decision.startsTopic,
         privateInput:
             decision.story ||
             contextualInput ||

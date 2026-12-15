@@ -21,7 +21,7 @@ final _partialHeader = RegExp(
 );
 final _newParagraph = RegExp(r'\r?\n[ \t]*\r?\n');
 final _rawDocument = RegExp(
-  r'^(?:guga[-_]ui\s*)?\{\s*"kind"\s*:\s*"(?:start|steps|bars|lookup|quiz|tree|compose)"',
+  r'^(?:guga[-_]ui\s*)?\{\s*"kind"\s*:\s*"(?:start|steps|bars|lookup|quiz|tree|compose|followups)"',
   caseSensitive: false,
 );
 
@@ -91,6 +91,37 @@ class InlineUiReply {
 
   bool composing = false;
   bool hasFigure = false;
+  String? followups;
+  final _draftBlocks = <String>{};
+
+  // 标准协议里的教学追问也只保留可见的纯文字。持久化前就去掉发送能力，
+  // 复看旧消息时不能再从模型的模板或隐藏字段发起调用。
+  String _draftOnly(String doc) {
+    if (!explaining || !doc.contains('send_prompt')) return doc;
+    return const LineSplitter()
+        .convert(doc)
+        .map((line) {
+          if (!line.contains('send_prompt')) return line;
+          final row = jsonDecode(line);
+          if (row is! Map || row['type'] != 'button') return line;
+          final props = row['props'];
+          if (props is! Map || props.length != 2 || props['label'] is! String) {
+            return line;
+          }
+          final action = props['action'];
+          if (action is! Map ||
+              action['type'] != 'send_prompt' ||
+              action.length != 2 ||
+              !isDraftQuestion(action['template'])) {
+            return line;
+          }
+          final text = action['template'];
+          props['label'] = text;
+          props['action'] = {'type': 'draft_prompt', 'text': text};
+          return jsonEncode(row);
+        })
+        .join('\n');
+  }
 
   String? _validate(String raw) {
     var checkingRuntime = false;
@@ -109,12 +140,28 @@ class InlineUiReply {
           // 多行 JSONL 交给标准解析器。
         }
       }
-      doc = deterministicUiPreRepair(doc);
+      doc = _draftOnly(deterministicUiPreRepair(doc));
       final parsed = parseGugaUiJsonl(doc);
       checkingRuntime = true;
       validateUiRuntime(parsed);
+      final buttons = parsed.nodes.values.where((n) => n.type == 'button');
+      final draftsOnly =
+          buttons.isNotEmpty &&
+          buttons.length <= 2 &&
+          buttons.every((n) => n.props['action']['type'] == 'draft_prompt') &&
+          parsed.header.state.isEmpty &&
+          parsed.header.computed.isEmpty &&
+          parsed.nodes.values.every(
+            (n) => const {
+              'card',
+              'row',
+              'column',
+              'button',
+              'text',
+            }.contains(n.type),
+          );
       if (!matchesFigureInput(question, parsed) ||
-          (lookup != null && !lookup!.matches(parsed))) {
+          (!draftsOnly && lookup != null && !lookup!.matches(parsed))) {
         diagnostics?.observed(FigureDecision.rejected, FigureReason.mismatch);
         return null;
       }
@@ -134,18 +181,21 @@ class InlineUiReply {
         return null;
       }
       if (explaining &&
-          parsed.nodes.values.any(
-            (n) =>
-                n.type == 'button' ||
-                n.type == 'timeline' ||
-                n.type == 'week_grid',
-          )) {
+          (buttons.length > 2 ||
+              buttons.any((n) => n.props['action']['type'] != 'draft_prompt') ||
+              parsed.nodes.values.any(
+                (n) => n.type == 'timeline' || n.type == 'week_grid',
+              ))) {
         diagnostics?.observed(FigureDecision.rejected, FigureReason.action);
         return null;
       }
       _documents[raw] = parsed;
-      if (compiled) compiledBlocks.add(doc.trim());
-      if (!parsed.nodes.values.any((n) => n.isDegraded)) {
+      if (draftsOnly) _draftBlocks.add(raw);
+      if (compiled ||
+          buttons.any((n) => n.props['action']['type'] == 'draft_prompt')) {
+        compiledBlocks.add(doc.trim());
+      }
+      if (!draftsOnly && !parsed.nodes.values.any((n) => n.isDegraded)) {
         diagnostics?.observed(FigureDecision.accepted);
       }
       return GugaUiPromptBuilder.wrap(doc);
@@ -185,9 +235,14 @@ class InlineUiReply {
     }
   }
 
-  String present(String input, {required bool streaming}) {
+  String present(
+    String input, {
+    required bool streaming,
+    bool separateDrafts = false,
+  }) {
     composing = false;
     hasFigure = false;
+    followups = null;
     final text = streaming ? input : input.trimRight();
     if (text.isEmpty) return '';
     final out = StringBuffer();
@@ -219,6 +274,16 @@ class InlineUiReply {
       final valid = _validated.putIfAbsent(content, () => _validate(content));
       final parsed = _documents[content];
       if (valid != null && parsed != null) {
+        // 建议不是讲解，也不能代替题目要求的图。最终在校验和补图后再拼回。
+        if (_draftBlocks.contains(content)) {
+          if (separateDrafts) {
+            followups ??= valid;
+          } else if (!streaming && followups == null) {
+            followups = valid;
+            out.write(valid);
+          }
+          return;
+        }
         try {
           if (!TeachingEvidence.agreesWithDocument(parsed, question, prose) ||
               (lookup != null &&
@@ -244,7 +309,7 @@ class InlineUiReply {
         // 紧凑帧中的非法数据不能变成动作，普通 JSONL 仍走原有修复流程。
         if (explaining ||
             RegExp(
-              r'"kind"\s*:\s*"(?:steps|bars|lookup|quiz|tree|compose)"',
+              r'"kind"\s*:\s*"(?:steps|bars|lookup|quiz|tree|compose|followups)"',
             ).hasMatch(content)) {
           out.write(uiFallback);
         } else {

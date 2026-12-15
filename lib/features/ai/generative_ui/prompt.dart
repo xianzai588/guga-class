@@ -81,7 +81,8 @@ class GugaUiPromptBuilder {
   static const answerPolicy =
       '每轮按当前问题判断目标和已有基础。明确追问沿用相关条件，另起话题时不要沿用前一任务的篇幅或格式。'
       '日常问题先给直接可用的答案。只给知识点名称也按完整入门问题处理，先建立直觉，再用一个例子解释关键因果，核对结论和边界。熟练用户优先解释难点。遵守用户的详略和输出限制。'
-      '按需选用已提供的工具。文字、公式、图表、交互和代码可以组合，选择能解释疑点的形式。交付前核对例子、数值、单位、状态依赖和图文一致性。不要输出决策过程。';
+      '先辨别当前目标是独立问题、追问、纠错还是同时有多项目标。任务提示仅是建议，即使未提示教学也可完整讲解，已掌握的步骤无需复述。'
+      '按需选用已提供的工具。文字、公式、图表、交互和代码可以组合。交付前检查每项目标是否已回答，核对例子、数值、单位、状态依赖和图文一致性。不要输出决策过程。';
   static const brief =
       '$gugaUiAutoDecisionPrompt\n图解属于回答正文，不可将它当作工具调用。'
       r'普通聊天、简短事实和简单定义优先自然语言。只在画面能明确提高理解时使用下述格式。数学公式用 \( ... \) 或 \[ ... \]。'
@@ -129,9 +130,10 @@ class GugaUiPromptBuilder {
 
   static String lessonGuidance(String text) {
     if (declined(text) || TurnShape.concise(text)) return '';
-    return '独立的新概念按学习者基础解释它解决什么问题、为什么成立、何时失效；追问直接解开卡住的那一步。'
+    return '独立的新概念按学习者基础解释它解决什么问题、为什么成立、何时失效。追问直接解开卡住的那一步。'
         '遇到多步变化时，用同一小例子逐步推演，解释初始条件、每步依据并核对结果。'
         '若跟踪状态或依赖能帮助理解，在推导处用 kind="steps" 或联动组件展示来源和变化，再解释关键一步。'
+        '正文需要明确表达结构时，可逐行写清有向关系、二维数组的行列或函数的变量和定义域。未给定的量不要猜。'
         '不必为了插图另造数据，不要只列公式或用反问代替讲解。';
   }
 
@@ -157,7 +159,7 @@ class GugaUiPromptBuilder {
     return [
       '自由设计用 kind="compose"，一个 JSON 对象，children 是组件数组，可选 state、computed 两个对象。组件写 type 和下列字段，不套 props。+children 表示可嵌套子组件数组。? 为可选。'
           'state 是变量名到定义的映射，数字定义含 type="number",initial,min,max,step，布尔含 type="boolean",initial，字符串含 type="string",initial,options。bind 写变量名。computed 是名称到表达式的映射。'
-          'expr 为常量、{"ref":"变量名"} 或 {"op":"运算名","args":[表达式,...]}。运算 ${allowedGugaOps.join(",")}，at 第一项为零基索引，if 三参。控件值须实际驱动展示。',
+          'expr 为常量、{"ref":"变量名"} 或 {"op":"运算名","args":[表达式,...]}。运算 ${allowedGugaOps.join(",")}，at 第一项为零基索引，if 三参。控件值须实际驱动展示。$gugaMathOps 多条曲线要分别标明名称，主函数放在第一条。若主线在后，点必须给出对应的 y。',
       for (final type in types)
         if (composableNode(type)) _describe(type, basic),
       'cells 的 parents 按 items 顺序给出父节点下标，根为 -1，与 range、marks、arcs 互斥。series 为含 label、value 表达式的对象数组。graph 坐标在 0 到 1 之间。cells.states 和节点状态可用 ${gugaCellStates.join(",")}。stepper 绑定整数。颜色仅 ${gugaUiAllowedColors.join(",")}。',
@@ -184,6 +186,7 @@ class GugaUiPromptBuilder {
             '根据问题自由组合图、文字、公式和交互，共享同一组状态。核对边界、单位、数值、因果和连线。图前交代观察目标，图后解释关键原因。追问时结合当前操作换角度解释。无需图时直接回答。',
         compositionRules(usesBasic(mode, compact: compact)),
         if (compact) _shortFigures else _inlineFigures,
+        '讲清后若有自然的延伸方向，可在末尾单独用一个 guga-ui 围栏写 kind="followups"，items 是一到两个可独立理解的短追问。点击仅回填输入框，不能带操作、变量或链接。不要用追问代替讲解，简短回答无需附加。',
         math,
       ].join('\n');
     }
@@ -427,11 +430,11 @@ class GugaUiPromptBuilder {
 
   static String _rulesFor(Iterable<String> types, {bool basic = false}) => [
     '每张图独占一个 ```guga-ui 围栏，绝非函数。内为严格 JSONL，每条记录一行，无注释。先 start(version=1,root,state,computed)，再 node(id,type,props)，最后 {"kind":"end"}。id 英文字母开头，仅英文数字下划线，唯一，所有节点从 root 可达。仅 +children 容器在 props 外列子节点 ID，叶子严禁 children。card/column/row 的 props 必须是 {}，标题另用 text。',
-    '状态示例 {"x":{"type":"number","initial":2,"min":1,"max":8,"step":1},"mode":{"type":"string","initial":"a","options":["a","b"]},"rest":{"type":"boolean","initial":true}}。bind 是状态名字符串。computed 为名称到 expr 的映射。expr 仅标量、{"ref":"x"} 或 {"op":"mul","args":[{"ref":"x"},2]}。操作 ${allowedGugaOps.join(",")}，if/clamp 三参，round/not/abs/floor/ceil/sqrt 一参，sqrt 非负，pow 为实数幂，mod 为非负余数且除数非零，sum/min/max 多参，at 按零基整数索引选择后续值（最多31项），例如 {"op":"at","args":[{"ref":"i"},4,6,9]} 在 i=0..2 时依次返回4、6、9，其余二参。禁用 JS 和公式字符串。',
+    '状态示例 {"x":{"type":"number","initial":2,"min":1,"max":8,"step":1},"mode":{"type":"string","initial":"a","options":["a","b"]},"rest":{"type":"boolean","initial":true}}。bind 是状态名字符串。computed 为名称到 expr 的映射。expr 仅标量、{"ref":"x"} 或 {"op":"mul","args":[{"ref":"x"},2]}。操作 ${allowedGugaOps.join(",")}，if/clamp 三参，round/not/abs/floor/ceil/sqrt 一参，sqrt 非负，pow 为实数幂，mod 为非负余数且除数非零，sum/min/max 多参，at 按零基整数索引选择后续值（最多31项），例如 {"op":"at","args":[{"ref":"i"},4,6,9]} 在 i=0..2 时依次返回4、6、9，$gugaMathOps 其余二参。禁用 JS 和公式字符串。',
     'props 仅允许如下字段，? 表示选填。series=[{"label":"时间","value":{"ref":"x"},"color":"blue"}]，color 仅 ${gugaUiAllowedColors.join(",")}。',
     for (final k in types) _describe(k, basic),
     'lookup 的 items 是 1 至 16 个不超过六位的整数，binary 要求升序。indexFrom 是下标起点 0 或 1，默认 0。bind 绑定从 1 到数组长度加一、初值 1 的整数步骤，target 的 ref 指向范围 -999999 到 999999 的整数状态。',
-    '动作 action.type 仅 ${gugaUiAllowedActions.join(",")}。copy 需 fields，set_state 需 bind,value，send_prompt 需 template，open_schedule 可给 date，open_exam 可给 examId，计划需 plan={"title":"复习","days":7,"tasks":[{"subject":"高数","title":"练习","minutes":45}]}。',
+    '动作 action.type 仅 ${gugaUiAllowedActions.join(",")}。copy 需 fields，set_state 需 bind,value，send_prompt 需 template，draft_prompt 的 text 必须与按钮文字一致且只填入草稿，open_schedule 可给 date，open_exam 可给 examId，计划需 plan={"title":"复习","days":7,"tasks":[{"subject":"高数","title":"练习","minutes":45}]}。',
     if (basic) basicTeachingRules else teachingRules,
     '选择可改变结果的控件，首屏突出关键指标，单位一致，避免小屏横向堆叠。时长变化用 scale=fixed 且 max 为覆盖所有可达值的正数，比较比例用 relative 不带 max。实际教务数据必须先查询。最多128节点、64变量、深度24。',
   ].join('\n');

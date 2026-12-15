@@ -475,7 +475,20 @@ extension _Panels on _AssistantState {
       onStatus: (text) {
         if (_messageCanAct(message, index)) notice(text);
       },
-      onSendPrompt: researched
+      onDraftPrompt: researched
+          ? null
+          : (question) {
+              if (!enabled() || external || input.text.isNotEmpty || files.isNotEmpty) {
+                return false;
+              }
+              input.value = TextEditingValue(
+                text: question,
+                selection: TextSelection.collapsed(offset: question.length),
+              );
+              beginTyping();
+              return true;
+            },
+      onSendPrompt: researched || isExplanation(message)
           ? null
           : (promptText) async {
               if (!enabled() ||

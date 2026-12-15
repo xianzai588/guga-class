@@ -1,4 +1,5 @@
 import 'generative_ui/prompt.dart';
+import 'security/capabilities.dart';
 import 'session.dart';
 import 'skills.dart';
 import 'turn_shape.dart';
@@ -106,11 +107,22 @@ class TurnDecision {
     required this.depth,
     required this.schedule,
     required this.memory,
+    required this.avoidSchedule,
+    required this.avoidMemory,
+    required this.readScopes,
+    required this.readTools,
   });
 
   final AiSkill skill;
   final ConversationScene scene;
   final bool teaching, startsTopic, schedule, memory;
+  final bool avoidSchedule, avoidMemory;
+  final Set<AiSkill> readScopes;
+  final Set<String> readTools;
+  bool allowsQuery(String name, AiCapabilityPolicy capabilities) =>
+      schedule &&
+      readTools.contains(name) &&
+      readScopes.any((scope) => capabilities.allowsTool(scope, name));
   final ReplyDepth depth;
   bool get explanationOnly => teaching && !schedule && !memory;
   bool get story => scene.story;
@@ -123,6 +135,48 @@ class TurnDecision {
     r'我的(?:安排|课|考试|日程|计划|空档)|查.{0,12}(?:课表|课程|考试|空档)|结合.{0,12}(?:课表|复习计划)|my (?:schedule|classes|exams|timetable)',
     caseSensitive: false,
   );
+  static final _noPersonal = RegExp(
+    r'不(?:要|必|用|许|需(?:要)?)|(?<![分特区类识鉴个])别|禁止|无需|勿|without|do not|don.t|never',
+    caseSensitive: false,
+  );
+  static bool _declined(String text, RegExp target) {
+    for (final m in _noPersonal.allMatches(text)) {
+      final clause = text
+          .substring(m.end, (m.end + 48).clamp(0, text.length))
+          .split(RegExp('[，,。；;！!？?\\n]'))
+          .first;
+      if (target.hasMatch(clause)) return true;
+    }
+    return false;
+  }
+
+  /// 有明确拒绝时，只保留其余分句明确要求的查询。组合查询还须满足其数据依赖。
+  static Set<String>? _restrictedQueries(String text) {
+    if (!_noPersonal.hasMatch(text)) return null;
+    final wanted = <String>{}, denied = <String>{};
+    for (final part in text.split(RegExp(r'[，,。；;！!？?\n]'))) {
+      final refusal = _noPersonal.firstMatch(part);
+      if (refusal == null) {
+        wanted.addAll(AiSkill.namedQueries(part));
+        continue;
+      }
+      wanted.addAll(AiSkill.namedQueries(part.substring(0, refusal.start)));
+      final rest = part.substring(refusal.end);
+      if (RegExp('个人资料|个人信息').hasMatch(rest)) return {};
+      denied.addAll(AiSkill.namedQueries(rest));
+    }
+    if (denied.isEmpty) return null;
+    if (denied.contains('get_schedule')) denied.add('get_statistics');
+    if (denied.contains('get_schedule') || denied.contains('get_exams')) {
+      denied.add('find_free_time');
+    }
+    return wanted..removeAll(denied);
+  }
+
+  static final _personalMemory = RegExp(
+    r'^.{0,22}(?:记忆|偏好|个人资料|个人信息|memories|memory|preferences)',
+    caseSensitive: false,
+  );
 
   factory TurnDecision.resolve({
     required String text,
@@ -131,11 +185,21 @@ class TurnDecision {
     required bool followingLesson,
     bool retry = false,
     bool contextualInput = false,
+    Set<AiSkill> disabled = const {},
   }) {
     final story = scene.story;
     final follow = followingLesson && TurnShape.refersBack(text);
     final local = skill != AiSkill.free || _scheduleRequest.hasMatch(text);
     final memory = _memoryRequest.hasMatch(text);
+    final scopes = contextualInput ? {skill} : skill.readScopes(text, disabled);
+    final restricted = _restrictedQueries(text);
+    final reads = {
+      for (final scope in scopes)
+        for (final tool in scope.allowed)
+          if (restricted == null || restricted.contains(tool)) tool,
+    };
+    final avoidSchedule = story || reads.isEmpty;
+    final avoidMemory = story || _declined(text, _personalMemory);
     final explanation =
         !contextualInput &&
         !story &&
@@ -172,8 +236,16 @@ class TurnDecision {
           : follow
           ? ReplyDepth.followUp
           : ReplyDepth.introduction,
-      schedule: !story && (!explanation || local),
-      memory: !story && (!explanation || memory),
+      avoidSchedule: avoidSchedule,
+      avoidMemory: avoidMemory,
+      schedule: !avoidSchedule && (!explanation || local),
+      readScopes: avoidSchedule
+          ? const {}
+          : Set.unmodifiable(
+              scopes.where((s) => s.allowed.any(reads.contains)),
+            ),
+      readTools: avoidSchedule ? const {} : Set.unmodifiable(reads),
+      memory: !avoidMemory && (!explanation || memory),
     );
   }
 

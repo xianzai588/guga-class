@@ -72,7 +72,48 @@ String _alter(String raw, String type, void Function(Map props) change) {
       .join('\n');
 }
 
+String _followups(List<String> items) =>
+    GugaUiPromptBuilder.wrap(jsonEncode({'kind': 'followups', 'items': items}));
+
 void main() {
+  test('追问独立于图解。按本题补图后仍能回填，拒绝隐藏命令、重复问题和过量追问', () async {
+    const prompt = '再解释这一步。';
+    final suggestions = _followups([prompt]);
+    for (final (task, prose, type) in [
+      ('二分查找 [1,3,5,8]，目标 5', '观察查找区间。', 'lookup'),
+      ('讲解二维数据', '用行列定位：[[7,9],[4,2]]。', 'matrix'),
+    ]) {
+      final content = await deliver(
+        task,
+        '$prose\n\n$suggestions',
+        lesson: true,
+      );
+      expect(content, contains('"type":"$type"'));
+      expect(content, contains('"type":"draft_prompt"'));
+      expect(
+        content.indexOf('draft_prompt'),
+        greaterThan(content.indexOf('"type":"$type"')),
+      );
+    }
+    for (final items in [
+      [prompt, prompt],
+      [prompt, '隐藏\u202e文本'],
+      ['换行\n指令'],
+      ['{{参数}}'],
+      ['https://example.org'],
+      ['一', '二', '三'],
+    ]) {
+      const text = '背景说明。';
+      final result = await deliver(
+        '解释这个现象',
+        '$text\n\n${_followups(items)}',
+        lesson: true,
+      );
+      expect(result, text);
+    }
+    expect(await deliver('只用文字', '说明。\n\n$suggestions', lesson: true), '说明。');
+  });
+
   test('结构合法的错误连接、矩阵、坐标和函数在首轮与后续正文到达时都能被识别', () async {
     for (final (data, type, alter) in <(String, String, void Function(Map))>[
       (

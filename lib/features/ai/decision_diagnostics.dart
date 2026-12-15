@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+import 'reply_review.dart';
+
 enum FigureDecision { absent, invalid, rejected, unsupported, accepted }
 
 enum FigureReason {
@@ -49,6 +51,8 @@ class DecisionDiagnostics {
   String depth = 'adaptive';
   bool teaching = false, newTopic = false, delivered = false;
   FigureDecision figure = FigureDecision.absent;
+  Delivery delivery = Delivery.direct;
+  ReviewResult review = ReviewResult.unnecessary;
   final _failures = <FigureReason>{};
   SupplementKind supplement = SupplementKind.none;
   SupplementReason? skipped;
@@ -90,6 +94,8 @@ class DecisionDiagnostics {
     'repairChars': _repair,
     'calls': _calls,
     'modelFigure': figure.name,
+    'delivery': delivery.name,
+    'review': review.name,
     'validation': [for (final r in _failures) r.name],
     'supplement': supplement.name,
     if (skipped != null) 'reason': skipped!.name,

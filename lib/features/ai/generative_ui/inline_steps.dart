@@ -13,6 +13,7 @@ const inlineFigureKinds = {
   'quiz',
   'tree',
   'compose',
+  'followups',
 };
 
 /// 模型可在解释中直接给出逐帧数据，省去重复的 JSONL 和 at 表达式。
@@ -30,8 +31,9 @@ String expandInlineFigure(Map<String, dynamic> record, {required bool basic}) {
     if (type == 'bars') ...{'labels', 'items', 'unit'},
     if (type == 'lookup') ...{'method', 'items', 'target', 'indexFrom'},
     if (type == 'quiz') ...{'options', 'answer', 'explain'},
+    if (type == 'followups') 'items',
   });
-  final title = _text(record['title'], 80);
+  final title = type == 'followups' ? '继续探索' : _text(record['title'], 80);
   final nodes = <Map<String, Object>>[];
   void node(String id, String type, Map<String, Object> props) {
     nodes.add({'kind': 'node', 'id': id, 'type': type, 'props': props});
@@ -39,7 +41,22 @@ String expandInlineFigure(Map<String, dynamic> record, {required bool basic}) {
 
   node('heading', 'text', {'value': title, 'style': 'heading'});
   final state = <String, Object>{};
-  if (type == 'lookup') {
+  if (type == 'followups') {
+    final items = record['items'];
+    if (items is! List ||
+        items.isEmpty ||
+        items.length > 2 ||
+        items.toSet().length != items.length ||
+        !items.every(isDraftQuestion)) {
+      _reject();
+    }
+    for (final (i, question) in items.indexed) {
+      node('draft$i', 'button', {
+        'label': question,
+        'action': {'type': 'draft_prompt', 'text': question},
+      });
+    }
+  } else if (type == 'lookup') {
     final items = lookupValues(record['items'], record['method']);
     final target = record['target'];
     if (target is! int || target.abs() > lookupLimit) _reject();
@@ -209,7 +226,9 @@ String expandInlineFigure(Map<String, dynamic> record, {required bool basic}) {
       final op = record['operation'];
       if (!const {'add', 'sub', 'mul'}.contains(op)) _reject();
       for (final f in frames) {
-        if (f.sources.length != 2 || f.focus < 0 || f.sources.contains(f.focus)) {
+        if (f.sources.length != 2 ||
+            f.focus < 0 ||
+            f.sources.contains(f.focus)) {
           _reject();
         }
         final a = f.items[f.sources[0]],

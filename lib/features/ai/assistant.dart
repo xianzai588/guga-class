@@ -24,11 +24,11 @@ import '../workspaces/workspace.dart';
 import 'agent_budget.dart';
 import 'agent_run.dart';
 import 'chat_turn.dart';
+import 'chat_dispatch.dart';
 import 'run_progress.dart';
-import 'research.dart' show publicKeywords;
 import 'answer.dart';
 import 'chat_timeline.dart';
-import 'components/availability_binding.dart';
+import 'components/availability_binding.dart' show availabilityRequest;
 import 'components/card_state.dart';
 import 'components/cards.dart';
 import 'components/renderer.dart';
@@ -43,7 +43,6 @@ import 'mascot.dart';
 import 'memory/memory_card.dart';
 import 'memory/memory_model.dart';
 import 'memory/memory_page.dart';
-import 'memory/memory_protocol.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
 import 'memory/periodic_review.dart';
@@ -61,19 +60,12 @@ import 'search_view.dart';
 import 'skill_manager.dart';
 import 'skills.dart';
 import 'tools.dart';
-import 'turn_decision.dart';
-import 'turn_history.dart';
-import 'turn_answer.dart';
+import 'turn_input.dart';
 import 'user_message.dart';
 
 part 'panels.dart';
 
-String _visibleReply(String text) =>
-    withoutMemoryPayload(stripGugaUiDecisionMarker(text));
-
 enum _ComposerMenu { attachments, effort }
-
-typedef _MessageEdit = ({ChatSession target, String text, bool searchOnly});
 
 enum _AttachmentSource { camera, photos, files, search }
 
@@ -266,8 +258,7 @@ class _AssistantState extends State<AssistantPage>
   double? _figureOffset;
   final live = ValueNotifier(const AgentRunView());
   static const _attachmentLimit = 10;
-  final files =
-      <({String name, Uint8List? image, String? mime, String? content})>[];
+  final files = <ChatAttachment>[];
   int get _remainingAttachments => _attachmentLimit - files.length;
   WorkspaceStore get store => widget.store;
   LocalTerm get term => store.book.active;
@@ -423,7 +414,7 @@ class _AssistantState extends State<AssistantPage>
     _preferencesReady = _loadPreferences();
     // 异步迁移旧版明文会话文件（剥离历史记忆协议与引用正文并加密落盘）
     storage.migrateLegacySessions(
-      stripInternalProtocol: aiBuiltinEnabled ? _visibleReply : null,
+      stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
     );
   }
 
@@ -657,7 +648,7 @@ class _AssistantState extends State<AssistantPage>
     if (incognito) return;
     try {
       session.sanitize(
-        stripInternalProtocol: aiBuiltinEnabled ? _visibleReply : null,
+        stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
       );
       await storage.save(session);
     } catch (_) {
@@ -989,19 +980,6 @@ class _AssistantState extends State<AssistantPage>
     }
   }
 
-  void record(String role, String text) {
-    if (session.title.isEmpty) {
-      session.title = String.fromCharCodes(
-        text.runes.take(24),
-      ).replaceAll('\n', ' ');
-    }
-    session.messages.add({
-      'role': role,
-      'content': text,
-      if (role == 'user') 'sentAt': DateTime.now().millisecondsSinceEpoch,
-    });
-  }
-
   Future<void> editMessage(int index) async {
     final owner = _memoryEpoch;
     await Future.wait([_preferencesReady, _profilesReady]);
@@ -1049,13 +1027,6 @@ class _AssistantState extends State<AssistantPage>
     );
   }
 
-  bool _containsCredential(String query) => profiles.items.any(
-    (profile) => ['key', 'tavily_key'].any((name) {
-      final value = profile[name];
-      return value is String && value.isNotEmpty && query.contains(value);
-    }),
-  );
-
   void stop() {
     _periodicReviewer?.cancel();
     _turn?.stop();
@@ -1066,7 +1037,7 @@ class _AssistantState extends State<AssistantPage>
     bool fromCard = false,
     Data? retryExplanation,
     bool singleSearch = false,
-    _MessageEdit? edit,
+    MessageEdit? edit,
   }) async {
     if (busy || _preparing || !widget.active) return false;
     _preparing = true;
@@ -1104,15 +1075,11 @@ class _AssistantState extends State<AssistantPage>
           retryExplanation == null &&
           (edit != null || files.isEmpty) &&
           (search ||
-              (profiles.webMode == WebSearchMode.auto &&
-                  !declinesWeb(question) &&
-                  explicitlyRequestsWeb(question) &&
-                  AiSkill.route(question) == AiSkill.free &&
-                  !GugaUiPromptBuilder.asksForExplanation(question) &&
-                  !ConversationScene.resolve(
-                    edit?.target ?? session,
-                    question,
-                  ).story))) {
+              TurnInput.directSearch(
+                edit?.target ?? session,
+                question,
+                profiles.webMode,
+              ))) {
         final before = session;
         final policy = profiles;
         webQuery = await askWebQuery(
@@ -1129,15 +1096,21 @@ class _AssistantState extends State<AssistantPage>
         }
       }
       if (search && webQuery == null) return false;
-      await _runRequest(
-        budget: budget,
+      final prepared = TurnInput.prepare(
+        session: session,
+        input: original,
+        files: attachments,
+        profiles: profiles,
+        disabled: disabledSkills,
+        notice: notice,
         compress: compress,
         fromCard: fromCard,
-        retryExplanation: retryExplanation,
+        retry: retryExplanation,
         webQuery: webQuery,
         edit: edit,
-        onSuccess: () => completed = true,
       );
+      if (prepared == null) return false;
+      await _runRequest(budget, prepared, () => completed = true);
       return completed;
     } finally {
       budget.cancel();
@@ -1146,73 +1119,27 @@ class _AssistantState extends State<AssistantPage>
     }
   }
 
-  Future<void> _runRequest({
-    required AgentBudget budget,
-    required bool compress,
-    required bool fromCard,
-    required Data? retryExplanation,
-    required String? webQuery,
-    required _MessageEdit? edit,
-    required VoidCallback onSuccess,
-  }) async {
+  Future<void> _runRequest(
+    AgentBudget budget,
+    TurnInput prepared,
+    VoidCallback onSuccess,
+  ) async {
     if (term.id != termId) return notice('课表已切换，请重新进入助手');
-    final spokenAt = DateTime.now();
-    final retry = retryExplanation != null;
-    final target = edit?.target ?? session;
-    final messages = target.messages;
-    if (retryExplanation != null &&
-        (!_isExplanation(retryExplanation) ||
-            retryExplanation['failed'] != true ||
-            messages.length - session.boundary < 2 ||
-            messages.last != retryExplanation ||
-            messages[messages.length - 2]['role'] != 'user' ||
-            endpoint == null)) {
-      return;
-    }
-    if (webQuery != null &&
-        (compress ||
-            !publicKeywords(webQuery, limit: 1200) ||
-            _containsCredential(webQuery) ||
-            retry ||
-            fromCard ||
-            (edit == null && files.isNotEmpty) ||
-            endpoint == null ||
-            profiles.webMode == WebSearchMode.off)) {
-      return;
-    }
-    final draft = !retry
-        ? webQuery ?? edit?.text ?? input.text.trim()
-        : messages[messages.length - 2]['content'] as String;
-    final userText = fromCard ? '' : draft;
-    final hasAttachments = !retry && edit == null && files.isNotEmpty;
-    final scene = webQuery != null
-        ? const ConversationScene()
-        : ConversationScene.resolve(
-            target,
-            compress ? '' : userText,
-            end: retry ? messages.length - 2 : messages.length,
-          );
-    if (aiBuiltinEnabled &&
-        !compress &&
-        (hasAttachments || fromCard) &&
-        profiles.webMode == WebSearchMode.required &&
-        !declinesWeb(userText)) {
-      return notice('附件和卡片不能用于强制联网，请单独提交公开检索词');
-    }
+    final target = prepared.session;
+    final decision = prepared.decision;
+    final webQuery = prepared.webQuery;
+    final compress = prepared.compress;
     var epoch = _memoryEpoch;
-    final text = [
-      draft,
-      if (hasAttachments)
-        for (final f in files) '[${f.name}]${f.content ?? ""}',
-    ].join('\n').trim();
-    if (text.isEmpty && !compress) return;
     FocusManager.instance.primaryFocus?.unfocus();
     final revision = store.revision;
     final e = endpoint;
     if (e == null) {
-      if (compress || edit != null) return;
+      if (compress || prepared.edited) return;
       session.provider = null;
-      record('assistant', aiBuiltinEnabled ? _visibleReply(text) : text);
+      session.record(
+        'assistant',
+        aiBuiltinEnabled ? visibleReply(prepared.text) : prepared.text,
+      );
       parse(session.messages.last, revision);
       setState(() {
         input.clear();
@@ -1240,26 +1167,6 @@ class _AssistantState extends State<AssistantPage>
                 listEquals(originalFiles, files) &&
                 store.revision == revision)) &&
         endpoint == e;
-    final previousIndex = messages.length - (retry ? 3 : 1);
-    final previous = previousIndex >= target.boundary
-        ? messages[previousIndex]
-        : null;
-    final decision = TurnDecision.resolve(
-      text: userText,
-      skill: AiSkill.route(
-        draft,
-        image: hasAttachments && files.any((f) => f.image != null),
-        disabled: disabledSkills,
-      ),
-      scene: scene,
-      retry: retry,
-      contextualInput: hasAttachments || fromCard,
-      followingLesson:
-          previous != null &&
-          ChatSession.inConversation(previous) &&
-          _isExplanation(previous),
-    );
-    TurnAnswer? answer;
     final normalizedOrigin = normalizeApiOrigin(e.url);
     if (webQuery == null &&
         target.provider != normalizedOrigin &&
@@ -1273,7 +1180,7 @@ class _AssistantState extends State<AssistantPage>
       }
       providerConsents.clearOnce();
     }
-    if (edit != null) {
+    if (prepared.edited) {
       if (!active()) return;
       switchSession(target, temporary: incognito, keepDraft: true);
       epoch = _memoryEpoch;
@@ -1312,7 +1219,7 @@ class _AssistantState extends State<AssistantPage>
       }
     }
     if (!active()) return;
-    var explaining = false;
+
     var ok = false;
     late final ChatTurn turn;
     turn = ChatTurn(
@@ -1340,261 +1247,82 @@ class _AssistantState extends State<AssistantPage>
       _menu = null;
       cheering = false;
     });
-    final run = turn.run;
-    final reply = turn.reply;
-    final running = turn.active;
-    final setStage = reply.stage;
+    final dispatch = ChatDispatch(
+      turn: turn,
+      input: prepared,
+      settings: requestSettings,
+      endpoint: e,
+      term: term,
+      policy: _buildMemoryPolicy(providerUrl: e.url),
+      service: memoryService!,
+      figures: activeUiRegistry,
+      cards: () => cardState,
+    );
     try {
-      turn.start(
-        profiles: requestSettings,
-        question: scene.story ? '' : userText,
+      final done = await dispatch.execute(
         allowTavily: widget.allowTavily,
-        enableResearch:
-            webQuery == null &&
-            !scene.story &&
-            !compress &&
-            !fromCard &&
-            !hasAttachments,
-        approveQuery: (host, draft) async {
-          if (!running() || _containsCredential(draft)) return null;
-          final query = await askWebQuery(context, host, draft, agent: true);
-          if (!running() ||
-              !identical(profiles, requestSettings) ||
-              query == null ||
-              _containsCredential(query)) {
-            return null;
-          }
-          return query;
-        },
+        autoCompact:
+            autoCompact &&
+            tokens > profiles.limit * autoCompactThreshold / 100 &&
+            session.split > session.boundary,
+        approveQuery: (host, draft) =>
+            askWebQuery(context, host, draft, agent: true),
+        approveContext: (access) =>
+            confirm(access.title, access.description(Uri.parse(e.url).host)),
         approvePage: (source) => confirm(
           '读取这个来源？',
           '${source.uri}\n\n将直接访问该网页并把正文片段交给当前模型。不会发送聊天记录、课表或密钥。',
         ),
-      );
-      live.value = run.view;
-      final research = turn.research;
-      final review = turn.review;
-      final availability = turn.availability;
-      // 单次搜索只运行检索工具，不召回记忆或处理变更。
-      if (webQuery != null && aiBuiltinEnabled) {
-        record('user', webQuery);
-        session.messages.last['singleSearch'] = true;
-        session.messages.last['excludeFromReview'] = true;
-        session.messages.last['webQuery'] = true;
-        sent = true;
-        setState(() {
-          if (edit == null && input.text.trim() == webQuery) input.clear();
-          _figureOffset = null;
-          _pausedFollow = false;
-        });
-        bottom(force: true);
-        await turn.searchOnce(webQuery);
-        if (!running()) return;
-        record('assistant', run.state.body);
-        if (review.missing) {
-          session.messages.last['insufficientEvidence'] = true;
-        }
-        session.messages.last['excludeFromReview'] = true;
-        session.messages.last['webSources'] = run.state.sources;
-        if (run.state.reasoning.isNotEmpty) {
-          session.messages.last['reasoning'] = _visibleReply(
-            run.state.reasoning,
-          );
-        }
-        session.messages.last['tools'] = run.state.tools;
-        session.messages.last['runMetrics'] = run.metrics;
-        ok = true;
-        onSuccess();
-        return;
-      }
-      if (compress ||
-          (autoCompact &&
-              tokens > profiles.limit * autoCompactThreshold / 100 &&
-              session.split > session.boundary)) {
-        setStage('正在压缩上下文');
-        final changed = await turn.compact(
-          e,
-          profiles.limit,
-          clean: _visibleReply,
-          manual: compress,
-          scene: scene,
-        );
-        if (!running()) return;
-        if (changed) usage = null;
-        if (compress) {
-          ok = changed;
-          if (changed) onSuccess();
-          return;
-        }
-      }
-      final images = <String>[
-        if (hasAttachments)
-          for (final f in files)
-            if (f.image != null)
-              'data:image/${f.mime};base64,${base64Encode(f.image!)}',
-      ];
-      session.provider = normalizedOrigin;
-      final Object content = images.isEmpty
-          ? text
-          : [
-              {'type': 'text', 'text': text},
-              for (final image in images)
-                {
-                  'type': 'image_url',
-                  'image_url': {'url': image},
-                },
-            ];
-      if (retry) {
-        // 只在确认仍是同一条失败讲解并已获本轮授权后替换，不重发附件或覆盖草稿。
-        if (!active() ||
-            messages != session.messages ||
-            messages.lastOrNull != retryExplanation ||
-            messages.length - session.boundary < 2) {
-          return;
-        }
-        messages.removeRange(messages.length - 2, messages.length);
-      }
-      final compactUi = profiles.limit < 8000;
-      final resolvedSkill = decision.skill;
-      explaining = decision.teaching;
-      reply.configure(
-        allowBusinessCards: decision.schedule,
-        narrative: scene.story,
-        availability: AvailabilityBinding(
-          availability,
-          userText,
-          automatic: resolvedSkill == AiSkill.freeTime,
-          allowed: () =>
-              running() &&
-              termId == term.id &&
-              !hasAttachments &&
-              !fromCard &&
-              !review.needsReview &&
-              research?.attempted != true &&
-              capabilityPolicy.allowsTool(resolvedSkill, 'find_free_time'),
-        ),
-        basic: GugaUiPromptBuilder.usesBasic(
-          profiles.uiMode,
-          compact: compactUi,
-        ),
-        question: userText,
-        explaining: explaining,
-      );
-      _figureOffset = null;
-      _pausedFollow = false;
-      record('user', text);
-      if (fromCard) session.messages.last['fromCard'] = true;
-      if (scene.marker(session.messages.length - 1) case final marker?) {
-        session.messages.last['scene'] = marker;
-      }
-      if (images.isNotEmpty) session.messages.last['hasImages'] = true;
-      if (hasAttachments) session.messages.last['hasAttachments'] = true;
-      if (hasAttachments || fromCard || scene.story) {
-        session.messages.last['excludeFromReview'] = true;
-      }
-      if (!_buildMemoryPolicy()
-          .evaluate(MemoryOperation.periodicReview)
-          .isAllowed) {
-        session.messages.last['excludeFromReview'] = true;
-      } else {
-        session.messages.last['reviewOrigin'] = normalizedOrigin;
-      }
-      sent = true;
-      final startsTopic = decision.startsTopic;
-      run.diagnostics?.newTopic = startsTopic;
-      final prepared = TurnHistory.prepare(
-        session: session,
-        decision: decision,
-        term: term,
-        question: userText,
-        content: content,
-        contextualInput: hasAttachments || fromCard,
-        figures: activeUiRegistry,
-        cards: () => cardState,
-        allowAvailability: capabilityPolicy.allowsTool(
-          AiSkill.free,
-          'find_free_time',
-        ),
-        privacy: research?.privacy,
-      );
-      reply.followUp(prepared.lookup);
-      setState(() {
-        if (!retry && edit == null) {
-          input.clear();
-          files.clear();
-        }
-      });
-      bottom(force: true);
-      answer = TurnAnswer(
-        turn: turn,
-        endpoint: e,
-        settings: requestSettings,
-        term: term,
-        decision: decision,
-        history: prepared,
-        question: userText,
-        contextualInput: hasAttachments || fromCard,
-        spokenAt: spokenAt,
-        policy: _buildMemoryPolicy(providerUrl: e.url),
-        service: memoryService!,
-      );
-      final message = await answer.finish(
+        onSent: () {
+          sent = true;
+          setState(() {
+            _figureOffset = null;
+            _pausedFollow = false;
+            if (!prepared.keepDraft &&
+                (webQuery == null || input.text.trim() == webQuery)) {
+              input.clear();
+              if (webQuery == null && !prepared.fromCard) files.clear();
+            }
+          });
+          bottom(force: true);
+        },
         notice: notice,
         reviewer: () => periodicReviewer!,
         currentPolicy: () =>
             WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed
-                ? _buildMemoryPolicy()
-                : null,
+            ? _buildMemoryPolicy()
+            : null,
       );
-      if (!running()) return;
-      _memoryById.addAll(answer.cache);
-      if (answer.saved.isNotEmpty) {
-        savedMemories[message] = [
-          for (final saved in answer.saved)
-            SavedMemoryNotice(
-              item: saved.item,
-              previous: saved.previous,
-              updatedExisting: saved.updated,
-            ),
-        ];
+      if (!done || !turn.active()) return;
+      if (dispatch.compressed) usage = null;
+      final answer = dispatch.answer;
+      final message = dispatch.message;
+      if (answer != null && message != null) {
+        _memoryById.addAll(answer.cache);
+        if (answer.saved.isNotEmpty) {
+          savedMemories[message] = [
+            for (final saved in answer.saved)
+              SavedMemoryNotice(
+                item: saved.item,
+                previous: saved.previous,
+                updatedExisting: saved.updated,
+              ),
+          ];
+        }
+        for (final action in answer.proposed) {
+          _queueConfirmation(message, action);
+        }
+        if (answer.reviewed) _refreshMemoryCache();
+        usage = answer.usage;
+        parse(message, revision);
       }
-      for (final action in answer.proposed) {
-        _queueConfirmation(message, action);
-      }
-      if (answer.reviewed) _refreshMemoryCache();
-      usage = answer.usage;
-      parse(message, revision);
       ok = true;
       onSuccess();
     } catch (error) {
-      if (!running()) return;
-      final reason = switch (error) {
-        AiEndpointException e => e.message,
-        TimeoutException() =>
-          turn.research?.used != true && reply.visible.isNotEmpty
-              ? '回复中断，已保留收到的部分'
-              : '等待模型回复超时，请稍后重试',
-        HandshakeException() => '无法建立安全连接，请检查接口地址和证书',
-        SocketException() => '无法连接到 AI 服务，请检查网络和接口地址',
-        HttpException() => '与 AI 服务的连接中断，请稍后重试',
-        FormatException() when webQuery != null => '无法解析搜索结果，请检查接口是否支持联网搜索',
-        FormatException() => '接口返回的内容无法解析，请检查是否兼容聊天接口',
-        _ => '未能完成回复，请稍后重试',
-      };
-      if (sent && session.messages.last['role'] == 'user') {
-        final partial = turn.research?.attempted == true ? '' : reply.visible;
-        record('assistant', '$partial\n$reason'.trim());
-        session.messages.last['runMetrics'] = run.metrics;
-        session.messages.last['tools'] = run.state.tools;
-        session.messages.last['activities'] = run.state.activities;
-        if (explaining) session.messages.last['explanation'] = true;
-        session.messages.last['failed'] = true;
-        session.messages[session.messages.length - 2]['failed'] = true;
-      } else {
-        notice(reason);
-      }
+      dispatch.fail(error, notice);
     } finally {
       final accepted = turn.finish(success: ok);
+      final answer = dispatch.answer;
       if ((!accepted || !ok) && answer != null) {
         for (final action in answer.proposed) {
           action.reject();
@@ -1613,14 +1341,16 @@ class _AssistantState extends State<AssistantPage>
           });
         }
         if (!_pausedFollow) {
-          if (reply.hasFigure) {
+          if (turn.reply.hasFigure) {
             _followFigure();
           } else {
             bottom();
           }
         }
       }
-      if ((sent || (compress && ok)) && accepted && session == target) {
+      if ((dispatch.sent || (compress && ok)) &&
+          accepted &&
+          session == target) {
         await persist();
       }
     }
@@ -2494,10 +2224,6 @@ class _AssistantState extends State<AssistantPage>
     );
   }
 
-  bool _isExplanation(Data m) =>
-      m['role'] == 'assistant' &&
-      (m['explanation'] == true || LearningExample.stored(m['lesson']) != null);
-
   // 仅旧版本写入过 lesson 元数据。新回复统一经 Answer 在原围栏处渲染。
   Widget legacyLessonCard(LearningExample lesson, int index) => Padding(
     key: ValueKey('lesson-$index-${lesson.name}'),
@@ -2517,8 +2243,8 @@ class _AssistantState extends State<AssistantPage>
   );
 
   String _displayReply(int index, Data message, String text) {
-    final body = _visibleReply(withoutPayload(text));
-    if (index == 0 || !_isExplanation(message) || !body.contains('```')) {
+    final body = visibleReply(withoutPayload(text));
+    if (index == 0 || !isExplanation(message) || !body.contains('```')) {
       return body;
     }
     final previous = session.messages[index - 1];
@@ -2694,7 +2420,7 @@ class _AssistantState extends State<AssistantPage>
                 onPressed: () => Clipboard.setData(
                   ClipboardData(
                     text: aiBuiltinEnabled
-                        ? copyableReply(_visibleReply(text))
+                        ? copyableReply(visibleReply(text))
                         : text,
                   ),
                 ),
@@ -2708,7 +2434,7 @@ class _AssistantState extends State<AssistantPage>
                   i == session.messages.length - 1 &&
                   i > session.boundary &&
                   m['failed'] == true &&
-                  _isExplanation(m))
+                  isExplanation(m))
                 TextButton(
                   onPressed: busy ? null : () => request(retryExplanation: m),
                   child: const Text('重试讲解'),

@@ -24,10 +24,19 @@ bool gugaUsesState(
   return uses(expression);
 }
 
+const gugaMathOps =
+    'sin/cos/tan 用弧度，log 为自然对数且真数为正，exp 为自然指数，均为一参。pi 的 args 为 []。';
+
 const Set<String> allowedGugaOps = {
   'at',
   'abs',
   'sqrt',
+  'pi',
+  'sin',
+  'cos',
+  'tan',
+  'log',
+  'exp',
   'pow',
   'mod',
   'floor',
@@ -58,6 +67,10 @@ String formatGugaNumber(double value, {int digits = 1}) {
     throw const GugaUiProtocolException('非有限数值无法格式化');
   }
   final d = digits.clamp(0, 6);
+  // 过大的值乘小数倍率后可能溢出，或在转整数时饱和成错误的读数。
+  if (value.abs() > _displayLimit) {
+    return value.toStringAsExponential(math.max(3, d));
+  }
   if (d == 0) {
     final rounded = value >= 0
         ? (value + 0.5 + 1e-12).floor()
@@ -110,14 +123,22 @@ void validateGugaExpr(
   if (op is! String || !allowedGugaOps.contains(op)) {
     throw GugaUiProtocolException('不支持的表达式操作符：$op');
   }
-  if (args is! List || args.isEmpty || args.length > GugaUiLimits.maxOpArgs) {
+  if (args is! List ||
+      (args.isEmpty && op != 'pi') ||
+      args.length > GugaUiLimits.maxOpArgs) {
     throw const GugaUiProtocolException('表达式参数列表长度非法');
   }
   // 静态检查所有分支，即使运行时短路也不能藏有非法参数个数。
   final validArity = switch (op) {
+    'pi' => args.isEmpty,
     'at' => args.length >= 2,
     'min' || 'max' || 'sum' => true,
     'abs' ||
+    'sin' ||
+    'cos' ||
+    'tan' ||
+    'log' ||
+    'exp' ||
     'sqrt' ||
     'round' ||
     'not' ||
@@ -245,6 +266,29 @@ class GugaExprEvaluator {
 
     Object result;
     switch (op) {
+      case 'pi':
+        arity(0);
+        result = math.pi;
+      case 'sin':
+      case 'cos':
+      case 'tan':
+      case 'log':
+      case 'exp':
+        arity(1);
+        final x = numArg(args.first);
+        if (op == 'log' && x <= 0) {
+          throw const GugaUiProtocolException('对数的真数必须为正');
+        }
+        if (op == 'tan' && math.cos(x).abs() < 1e-12) {
+          throw const GugaUiProtocolException('正切在此位置无法可靠求值');
+        }
+        result = switch (op) {
+          'sin' => math.sin(x),
+          'cos' => math.cos(x),
+          'tan' => math.tan(x),
+          'log' => math.log(x),
+          _ => math.exp(x),
+        };
       case 'abs':
         arity(1);
         result = numArg(args.first).abs();
@@ -391,6 +435,9 @@ void validateBarRanges(GugaUiDocument doc, GugaExprEvaluator evaluator) {
   }
 }
 
+// 绘图采样和读数最多放大 10^6 后取整，范围限制不影响独立算术。
+const double _displayLimit = 1e12;
+
 /// 所有可见表达式均须在提交新状态之前成功求值。
 List<Object?> evaluateDisplayValues(
   GugaUiDocument doc,
@@ -406,9 +453,9 @@ List<Object?> evaluateDisplayValues(
         out.add(evaluator.evaluate(p['value']));
       case 'metric':
         final v = evaluator.evaluate(p['value']);
-        if (v is num && !v.isFinite) {
+        if (v is num && (!v.isFinite || v.abs() > _displayLimit)) {
           throw GugaUiProtocolException(
-            'metric 计算结果非法',
+            'metric 计算结果超出显示范围',
             code: 'runtime',
             nodeId: node.id,
           );
@@ -749,7 +796,9 @@ double? gugaSampleFn(Object? expr, Map<String, Object> base, [double? x]) {
       stateValues: x == null ? base : {...base, 'x': x},
       computedDefs: const {},
     ).evaluate(expr);
-    return v is num && v.isFinite ? v.toDouble() : null;
+    return v is num && v.isFinite && v.abs() <= _displayLimit
+        ? v.toDouble()
+        : null;
   } catch (_) {
     return null;
   }

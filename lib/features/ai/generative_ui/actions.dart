@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import '../../../glass_dock.dart';
 import '../../../ios.dart';
 import 'protocol.dart';
+import 'schema.dart' show isDraftQuestion;
 import 'state.dart';
 
 class StudyPlanDraft {
@@ -69,6 +70,7 @@ class StudyPlanDraft {
 /// 渲染与表达式求值期间绝不调用，流未完成（partial）时自动禁止副作用动作。
 class GugaActionCallbacks {
   const GugaActionCallbacks({
+    this.onDraftPrompt,
     this.onSendPrompt,
     this.onOpenSchedule,
     this.onOpenExam,
@@ -78,6 +80,7 @@ class GugaActionCallbacks {
     this.onStatus,
   });
 
+  final bool Function(String question)? onDraftPrompt;
   final Future<bool> Function(String prompt)? onSendPrompt;
   final Future<bool> Function(String? date)? onOpenSchedule;
   final Future<bool> Function(String? examId)? onOpenExam;
@@ -204,6 +207,18 @@ class GugaActionDispatcher {
           return const GugaActionResult(ok: false, message: '请手动复制参数');
         }
 
+      case 'draft_prompt':
+        final text = action['text'];
+        if (context == null ||
+            !context.mounted ||
+            action.length != 2 ||
+            !isDraftQuestion(text) ||
+            callbacks.onDraftPrompt == null) {
+          return const GugaActionResult(ok: false, message: '当前不能填写追问');
+        }
+        return callbacks.onDraftPrompt!(text as String)
+            ? const GugaActionResult(ok: true, message: '已填入输入框')
+            : const GugaActionResult(ok: false, message: '请先处理当前草稿或等待回复完成');
       case 'send_prompt':
         if (callbacks.onSendPrompt == null) {
           return const GugaActionResult(ok: false, message: '当前环境未启用对话发送');

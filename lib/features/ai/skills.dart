@@ -160,6 +160,49 @@ enum AiSkill {
     return matched;
   }
 
+  static final _stats = RegExp('课时(?!间)|统计.{0,16}(课程|课表|上课|节课)');
+  static final _exams = RegExp('考试|考场|考表|待考');
+  static final _availability = RegExp('空闲|有空|没课|空课|空档');
+  static final _agenda = RegExp('日程|课表|什么课|哪些课|有课吗|上课|今天.{0,3}安排|明天.{0,3}安排');
+
+  /// 否定分句按数据来源收窄，不能借另一技能取回同类数据。
+  static Set<String> namedQueries(String clause) => {
+    if (_stats.hasMatch(clause)) 'get_statistics',
+    if (_exams.hasMatch(clause) ||
+        RegExp(r'\bexams?\b', caseSensitive: false).hasMatch(clause))
+      'get_exams',
+    if (_availability.hasMatch(clause) ||
+        RegExp(
+          r'\b(?:free time|availability)\b',
+          caseSensitive: false,
+        ).hasMatch(clause))
+      'find_free_time',
+    if (_agenda.hasMatch(clause) ||
+        RegExp(
+          r'课程|\b(?:schedule|timetable|calendar|classes)\b',
+          caseSensitive: false,
+        ).hasMatch(clause))
+      'get_schedule',
+  };
+
+  /// 主技能负责表达和变更权限。一次自然语言提问可以同时请求多类只读查询，
+  /// 每项仍需通过对应技能和能力开关。手选技能、附件和操作请求不扩大范围。
+  Set<AiSkill> readScopes(String text, Set<AiSkill> disabled) {
+    if (!const {agenda, freeTime, stats, exams, study}.contains(this) ||
+        text.trimLeft().startsWith('/') ||
+        RegExp('修改|删除|取消|更改|改到|改至|添加|新增').hasMatch(text)) {
+      return {this};
+    }
+    return {
+      this,
+      if (!disabled.contains(stats) && _stats.hasMatch(text)) stats,
+      if (!disabled.contains(exams) && _exams.hasMatch(text)) exams,
+      if (!disabled.contains(freeTime) && _availability.hasMatch(text))
+        freeTime,
+      if (!disabled.contains(agenda) && _agenda.hasMatch(text)) agenda,
+    };
+  }
+
   static AiSkill _match(String text, {required bool image}) {
     for (final skill in values) {
       if (text.isNotEmpty && text == skill.example ||
@@ -172,7 +215,7 @@ enum AiSkill {
     if (RegExp('复习计划|复习安排|安排.{0,10}复习|备考计划|备赛计划|备赛安排').hasMatch(text)) {
       return study;
     }
-    if (RegExp('课时|统计.{0,16}(课程|课表|上课|节课)').hasMatch(text)) return stats;
+    if (_stats.hasMatch(text)) return stats;
     if (RegExp('调课|停课|换教室|补课通知|课.{0,8}(改到|调到|改至|调至)').hasMatch(text)) {
       return adjust;
     }
@@ -180,16 +223,16 @@ enum AiSkill {
         RegExp('课表|课程|考表|截图|图片').hasMatch(text)) {
       return scan;
     }
-    if (RegExp('考试|考场|考表|待考').hasMatch(text) &&
+    if (_exams.hasMatch(text) &&
         RegExp('修改|删除|取消|更改|改到|改至|添加|新增').hasMatch(text)) {
       return exams;
     }
-    if (RegExp('空闲|有空|没课|空课|空档').hasMatch(text)) return freeTime;
-    if (RegExp('日程|课表|什么课|哪些课|有课吗|上课|今天.{0,3}安排|明天.{0,3}安排').hasMatch(text) &&
+    if (_availability.hasMatch(text)) return freeTime;
+    if (_agenda.hasMatch(text) &&
         !RegExp('添加|删除|新增|改|取消|统计|课时').hasMatch(text)) {
       return agenda;
     }
-    if (RegExp('考试|考场|考表|待考').hasMatch(text)) return exams;
+    if (_exams.hasMatch(text)) return exams;
     return image && (text.isEmpty || text.contains('识别')) ? scan : free;
   }
 }

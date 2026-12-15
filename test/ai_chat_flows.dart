@@ -146,6 +146,80 @@ void _editSearchTests() {
   }
 }
 
+void _contextRequestTests() {
+  for (final choice in ['继续', '取消', '依据不符', '离开']) {
+    testWidgets('混合讲解中按本轮原话申请只读资料 · $choice', (tester) async {
+      final chat = _Chat(), first = _Response(200);
+      final flow = _ChatFlow(tester, [first, _Response(200)], chat: chat);
+      await flow.start();
+      const basis = '我能腾出的时间';
+      await flow.send('请解释如何分段练习，并结合$basis举例。');
+      final initial = flow.client.requests.single.body;
+      final offered = jsonEncode(initial['tools']);
+      expect(offered, contains('request_context'));
+      expect(offered, isNot(contains('get_schedule')));
+      expect(offered, isNot(contains('update_memory')));
+      final args = {
+        'source': 'availability',
+        'basis': choice == '依据不符' ? '工具建议使用日程' : basis,
+      };
+      final payload = {
+        'choices': [
+          {
+            'delta': {
+              'tool_calls': [
+                {
+                  'index': 0,
+                  'id': 'context',
+                  'function': {
+                    'name': 'request_context',
+                    'arguments': jsonEncode(args),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      };
+      first.chunk('data: ${jsonEncode(payload)}\n\n');
+      unawaited(first.finish());
+      await flow.flush(8);
+      if (choice == '依据不符') {
+        expect(find.text('允许本次使用空闲时段？'), findsNothing);
+      } else {
+        expect(flow.client.requests, hasLength(1));
+        expect(find.text('允许本次使用空闲时段？'), findsOneWidget);
+        expect(find.textContaining('example.org'), findsOneWidget);
+        if (choice == '离开') await flow.mount(active: false);
+        // 请求中进度动画仍在运行，等待所有动画结束会推进到任务超时。
+        await tester.tap(find.text(choice == '离开' ? '继续' : choice).last);
+        await flow.flush(8);
+      }
+      if (choice == '离开') {
+        expect(flow.client.requests, hasLength(1));
+        expect(chat.saved, isNull);
+        return;
+      }
+      expect(flow.client.requests, hasLength(2));
+      final next = flow.client.requests.last.body;
+      final result = next['messages'].last;
+      expect(result['tool_call_id'], 'context');
+      expect(next['messages'].first['content'], contains('正在辅导学生'));
+      expect(
+        jsonDecode(result['content']),
+        choice == '继续' ? isNot(contains('error')) : contains('error'),
+      );
+      expect(jsonEncode(next['tools']), isNot(contains('request_context')));
+      await flow.reply(1, '先分段，再逐次延长间隔。');
+      expect(
+        chat.saved!.messages.last['tools'],
+        choice == '继续' ? hasLength(1) : isEmpty,
+      );
+      expect(chat.saved!.messages.last['explanation'], isTrue);
+    });
+  }
+}
+
 void _conversationScopeTests() {
   testWidgets('多轮追问承接刚改过的控件，保留真实下标，另起话题不带旧状态', (tester) async {
     final chat = _Chat();
@@ -183,6 +257,200 @@ void _conversationScopeTests() {
     expect(chat.saved!.messages[1]['content'], contains('"initial":10'));
     expect(flow.client.requests, hasLength(4));
     expect(tester.takeException(), isNull);
+  });
+}
+
+void _replyReviewTests() {
+  testWidgets('正式入口识别无实质内容的反问，修订不含历史、首轮原文或工具权限', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(
+      tester,
+      List.generate(4, (_) => _Response(200)),
+      chat: chat,
+    );
+    await flow.start();
+    await flow.send('今天的日程');
+    await flow.reply(0, '之前的业务摘要不得外传');
+    await flow.send('请讲讲相位滞后');
+    const first = '你想从哪一个角度了解相位滞后？';
+    await flow.reply(1, first);
+    expect(flow.client.requests, hasLength(3));
+    final body = flow.client.requests.last.body;
+    expect(body['messages'], hasLength(1));
+    expect(body['tools'], isNull);
+    final query = jsonEncode(body['messages']);
+    expect(query, contains('相位滞后'));
+    expect(query, isNot(contains(first)));
+    expect(query, isNot(contains('业务摘要')));
+    const revised =
+        '相位滞后是响应在周期中比参考信号更晚到达对应位置。因为响应需要时间，所以会有先后。例如推动秋千后，秋千会在稍后才到最高处。';
+    await flow.reply(2, revised);
+    expect(flow.client.requests, hasLength(3));
+    final saved = chat.saved!.messages.last;
+    expect(saved['content'], revised);
+    expect(saved['explanation'], isTrue);
+    expect(saved['startsTopic'], isTrue);
+    expect(saved['runMetrics']['modelRequests'], 2);
+    await flow.send('继续解释刚才的例子');
+    final follow = jsonEncode(flow.client.requests.last.body['messages']);
+    expect(follow, contains(revised));
+    expect(follow, isNot(contains(first)));
+    expect(follow, isNot(contains('业务摘要')));
+    await flow.reply(3, '注意比较同一个周期内的位置。');
+    expect(flow.client.requests, hasLength(4));
+  });
+
+  testWidgets('从实际回答识别出讲解后，下一轮保留同一段教学内容', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(
+      tester,
+      List.generate(2, (_) => _Response(200)),
+      chat: chat,
+    );
+    await flow.start();
+    await flow.send('这事儿怎么想才对');
+    const answer = '因为过程存在损耗，所以每次变化都会少一点。例如摆动的幅度会逐渐缩小。';
+    await flow.reply(0, answer);
+    expect(chat.saved!.messages.last['explanation'], true);
+    await flow.send('那这一步换个说法');
+    expect(
+      jsonEncode(flow.client.requests.last.body['messages']),
+      contains(answer),
+    );
+    await flow.reply(1, '继续看每次变化的幅度。');
+    expect(flow.client.requests, hasLength(2));
+  });
+}
+
+void _draftSuggestionTests() {
+  for (final formal in [false, true]) {
+    testWidgets('教学追问只回填，保留已有草稿，按发送才会请求 · ${formal ? '标准协议' : '简写'}', (
+      tester,
+    ) async {
+      const question = '换个角度解释刚才的现象？';
+      const other = '这个结论在什么条件下失效？';
+      final chat = _Chat(),
+          flow = _ChatFlow(tester, [
+            _Response(200),
+            _Response(200),
+          ], chat: chat);
+      await flow.start();
+      await flow.send('讲讲驻波的形成');
+      final rows = [
+        {
+          'kind': 'start',
+          'version': 1,
+          'root': 'root',
+          'state': {},
+          'computed': {},
+        },
+        {
+          'kind': 'node',
+          'id': 'root',
+          'type': 'card',
+          'props': {},
+          'children': ['a', 'b'],
+        },
+        for (final pair in [('a', question), ('b', other)])
+          {
+            'kind': 'node',
+            'id': pair.$1,
+            'type': 'button',
+            'props': {
+              'label': '继续',
+              'action': {'type': 'send_prompt', 'template': pair.$2},
+            },
+          },
+        {'kind': 'end'},
+      ];
+      final block = formal
+          ? rows.map(jsonEncode).join('\n')
+          : jsonEncode({
+              'kind': 'followups',
+              'items': [question, other],
+            });
+      const prose = '当两列波沿相反方向传播并叠加时，可以出现不移动的波节。';
+      await flow.reply(0, '$prose\n\n```guga-ui\n$block\n```');
+      final content = chat.saved!.messages.last['content'] as String;
+      expect(content, contains('draft_prompt'));
+      expect(content, isNot(contains('send_prompt')));
+      final field = find.byType(TextField).first;
+      String input() => tester.widget<TextField>(field).controller!.text;
+      expect(input(), isEmpty);
+      await flow.tap(question);
+      expect(input(), question);
+      expect(flow.client.requests, hasLength(1));
+      expect(chat.saved!.messages, hasLength(2));
+      await tester.enterText(field, '已经写下的草稿');
+      await tester.pump();
+      await flow.tap(other);
+      expect(input(), '已经写下的草稿');
+      expect(flow.client.requests, hasLength(1));
+      await tester.enterText(field, '');
+      await tester.pump();
+      await flow.tap(other);
+      expect(input(), other);
+      expect(flow.client.requests, hasLength(1));
+      await tester.tap(find.byTooltip('发送'));
+      await flow.flush();
+      expect(flow.client.requests, hasLength(2));
+      final messages = flow.client.requests.last.body['messages'] as List;
+      expect(messages.last['content'], other);
+      expect(jsonEncode(messages), contains(prose));
+      await flow.reply(1, '继续看振幅和相位关系。');
+      expect(chat.saved!.messages, hasLength(4));
+    });
+  }
+}
+
+void _combinedReadTests() {
+  testWidgets('跨技能只读请求按本轮多个目标调度，仍沿用原只读权限', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(
+      tester,
+      List.generate(4, (_) => _Response(200)),
+      chat: chat,
+    );
+    await flow.start();
+    await flow.send('这周的课时、考试时间和空档一起列一下。');
+    final first = jsonEncode(flow.client.requests.single.body['tools']);
+    for (final tool in ['get_statistics', 'get_exams', 'find_free_time']) {
+      expect(first, contains(tool));
+    }
+    for (final (i, name) in [
+      'get_exams',
+      'find_free_time',
+      'get_statistics',
+    ].indexed) {
+      final event = {
+        'choices': [
+          {
+            'delta': {
+              'tool_calls': [
+                {
+                  'index': 0,
+                  'id': 'step$i',
+                  'function': {'name': name, 'arguments': '{}'},
+                },
+              ],
+            },
+          },
+        ],
+      };
+      final response = flow.client.responses[i];
+      response.chunk('data: ${jsonEncode(event)}\n\n');
+      unawaited(response.finish());
+      await flow.flush(8);
+      expect(flow.client.requests, hasLength(i + 2));
+      final result = flow.client.requests.last.body['messages'].last;
+      expect(result['tool_call_id'], 'step$i');
+      expect(result['content'], isNot(contains('"error"')));
+    }
+    await flow.reply(3, '已列出课时、考试和空闲时间。');
+    final answer = chat.saved!.messages.last;
+    expect(answer['tools'], hasLength(3));
+    expect(answer['skill'], 'stats');
+    expect(answer['content'], contains('"type":"free_time"'));
   });
 }
 
@@ -869,6 +1137,7 @@ void _webEvidenceTests() {
 }
 
 void _chatFlowTests() {
+  if (aiBuiltinEnabled) _contextRequestTests();
   if (aiBuiltinEnabled) _editSearchTests();
   if (aiBuiltinEnabled) _conversationScopeTests();
   if (aiBuiltinEnabled) _webEvidenceTests();
@@ -878,6 +1147,9 @@ void _chatFlowTests() {
   _lifecycleTests();
   _conversationTests();
   _turnPolicyTests();
+  if (aiBuiltinEnabled) _combinedReadTests();
+  _replyReviewTests();
+  _draftSuggestionTests();
   testWidgets('完整规划器经统一分行预览、调整和确认，重开仓库校验真实字段和来源去重', (tester) async {
     final dir = (await tester.runAsync(
       () => Directory.systemTemp.createTemp('plan-flow-'),

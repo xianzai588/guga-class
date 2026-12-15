@@ -15,11 +15,24 @@ const Set<String> gugaUiAllowedActions = {
   'set_state',
   'reset_state',
   'send_prompt',
+  'draft_prompt',
   'open_schedule',
   'open_exam',
   'preview_plan',
   'save_plan',
 };
+
+/// 追问展示的文字就是回填的文字。不插值，不允许多行、隐形控制符或指令载荷。
+bool isDraftQuestion(Object? text) =>
+    text is String &&
+    text.trim() == text &&
+    text.isNotEmpty &&
+    text.runes.length <= 80 &&
+    !RegExp(
+      r'[\p{C}\p{Zl}\p{Zp}<>{}\x60]|://|^(?:/|javascript:|data:)',
+      caseSensitive: false,
+      unicode: true,
+    ).hasMatch(text);
 
 class GugaSchema {
   const GugaSchema(this.fields, {this.container = false, this.binding});

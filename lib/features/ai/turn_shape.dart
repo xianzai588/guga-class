@@ -64,8 +64,19 @@ abstract final class TurnShape {
         !RegExp(r'^(?:一下|例子|图解|一遍|细节|具体|原因|过程|详细|步骤|代码|为什么)$').hasMatch(topic);
   }
 
+  /// 只允许无附加指令、无指代的单一名词短语出现在可选的讲解修订请求里。
+  static String? independentSubject(String input) {
+    if (input.length > 100 || !startsTopic(input)) return null;
+    final name = subject(input).replaceFirst(_prefix, '').trim();
+    if (!title(name) ||
+        !RegExp(r'^[\p{L}\p{M}· -]{2,48}$', unicode: true).hasMatch(name)) {
+      return null;
+    }
+    return name;
+  }
+
   static bool concise(String text) => RegExp(
-    r'简短|简述|一句话|简单定义|简单点|简要|简洁|简答|概括|字以内|长话短说|只要结论|不要展开|briefly|in one sentence|short answer|tl;dr',
+    r'简短|简述|一句话|简单(?:定义|说|讲|点|解释)|简要|简洁|简答|概括|字以内|长话短说|只要结论|不要展开|briefly|in one sentence|short answer|tl;dr',
     caseSensitive: false,
   ).hasMatch(text);
 }

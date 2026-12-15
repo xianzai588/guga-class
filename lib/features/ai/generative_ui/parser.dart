@@ -1157,6 +1157,12 @@ class GugaUiStreamParser {
             throw GugaUiProtocolException('set_state 引用了未知状态：$target');
           }
           header.state[target]!.validateValue(action['value']);
+        } else if (actionType == 'draft_prompt') {
+          if (action.length != 2 ||
+              !isDraftQuestion(action['text']) ||
+              props['label'] != action['text']) {
+            throw const GugaUiProtocolException('追问必须与输入框回填内容完全一致');
+          }
         } else if (actionType == 'send_prompt') {
           if (action['template'] is! String ||
               (action['template'] as String).length >

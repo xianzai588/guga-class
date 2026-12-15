@@ -121,6 +121,19 @@ class ChatSession {
 
   List<Data> messages = [];
 
+  Data record(String role, String text) {
+    if (title.isEmpty) {
+      title = String.fromCharCodes(text.runes.take(24)).replaceAll('\n', ' ');
+    }
+    final message = <String, dynamic>{
+      'role': role,
+      'content': text,
+      if (role == 'user') 'sentAt': DateTime.now().millisecondsSinceEpoch,
+    };
+    messages.add(message);
+    return message;
+  }
+
   /// 编辑后沿用问题之前的有效上下文。已清空或压缩的原文不能重新发给模型。
   ChatSession forkBefore(int index) {
     return ChatSession(term)

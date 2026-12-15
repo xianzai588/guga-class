@@ -1649,6 +1649,32 @@ Widget _buildButton(
       action['type'] == 'set_state' || action['type'] == 'reset_state';
   final enabled = !render.streaming || isLocalOnly;
 
+  if (action['type'] == 'draft_prompt') {
+    return SizedBox(
+      width: double.infinity,
+      child: OutlinedButton(
+        key: ValueKey('guga-draft-${node.id}'),
+        style: OutlinedButton.styleFrom(
+          foregroundColor: ink,
+          side: BorderSide(color: ios.separator),
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          minimumSize: const Size(0, 44),
+        ),
+        onPressed: enabled && render.dispatcher.callbacks.onDraftPrompt != null
+            ? () => render.dispatcher.dispatch(
+                context: context, controller: render.controller, action: action,
+              )
+            : null,
+        child: Row(children: [
+          Expanded(child: Text(label)),
+          const SizedBox(width: 8),
+          Icon(CupertinoIcons.arrow_up_left, size: 16, color: ios.secondary),
+        ]),
+      ),
+    );
+  }
+
   return SizedBox(
     height: 46,
     child: FilledButton(
