@@ -3,6 +3,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 
 import 'session.dart';
+import 'turn_shape.dart';
 
 /// 接收的是按会话、重置边界、话题、失败和外部来源过滤之后的模型上下文。
 /// 无法访问原始仓库或其他会话。选取只影响本轮请求，不移动压缩边界。
@@ -62,7 +63,7 @@ List<String> _terms(String raw) {
       : raw;
   final terms = <String>{};
   for (final match in RegExp(
-    r'[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+|[\p{L}\p{N}_\-]+',
+    r'[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+|[a-z0-9_]+(?:-[a-z0-9_]+)*|[\p{L}\p{N}]+',
     unicode: true,
   ).allMatches(text.toLowerCase())) {
     final word = match[0]!;
@@ -81,6 +82,32 @@ List<String> _terms(String raw) {
   return list.length <= 64
       ? list
       : [...list.take(32), ...list.skip(list.length - 32)];
+}
+
+// 避免短编号、外文名被更长编号的相同前缀淹没，允许紧邻汉字。
+bool _contains(String text, String term) {
+  if (term.codeUnitAt(0) >= 0x3000) return text.contains(term);
+  bool part(int i) {
+    if (i < 0 || i >= text.length) return false;
+    final c = text.codeUnitAt(i);
+    return (c >= 97 && c <= 122) ||
+        (c >= 48 && c <= 57) ||
+        c == 95 ||
+        (c == 45 &&
+            i > 0 &&
+            i + 1 < text.length &&
+            RegExp('[a-z0-9]').hasMatch(text[i - 1]) &&
+            RegExp('[a-z0-9]').hasMatch(text[i + 1]));
+  }
+
+  int start = 0;
+  while (start < text.length) {
+    final i = text.indexOf(term, start);
+    if (i < 0) return false;
+    if (!part(i - 1) && !part(i + term.length)) return true;
+    start = i + 1;
+  }
+  return false;
 }
 
 List<int> _select(_Input input) {
@@ -102,8 +129,9 @@ List<int> _select(_Input input) {
   final picked = <int>{};
   var left = input.budget;
   bool take(int index) {
-    if (index < 0 || index >= turns.length || picked.contains(index))
+    if (index < 0 || index >= turns.length || picked.contains(index)) {
       return false;
+    }
     if (turns[index].cost > left) return false;
     picked.add(index);
     left -= turns[index].cost;
@@ -115,12 +143,21 @@ List<int> _select(_Input input) {
   if (turns.first.end == 1) take(1);
   take(turns.length - 1);
   final reserve = left ~/ 2;
-  for (var i = turns.length - 2; i > 0 && left > reserve; i--) {
+  // 保留连续的最近几轮。短指代可从先前用户发言补足检索词，
+  // 只增加相关度，历史模型猜测不作为新的查询。
+  for (var i = turns.length - 2; i > 0 && i >= turns.length - 6; i--) {
     if (turns[i].cost > left - reserve) break;
     take(i);
   }
-
   final terms = _terms(input.query);
+  final direct = terms.length;
+  if (TurnShape.refersBack(input.query)) {
+    for (final turn in turns.reversed.take(2)) {
+      for (final word in _terms(rows[turn.first].text).take(24)) {
+        if (!terms.contains(word)) terms.add(word);
+      }
+    }
+  }
   final hits = List.generate(terms.length, (_) => <int>[]);
   for (var i = 0; i < turns.length && terms.isNotEmpty; i++) {
     final t = turns[i];
@@ -130,15 +167,20 @@ List<int> _select(_Input input) {
         .join('\n')
         .toLowerCase();
     for (var j = 0; j < terms.length; j++) {
-      if (text.contains(terms[j])) hits[j].add(i);
+      if (_contains(text, terms[j])) hits[j].add(i);
     }
   }
+  final distinctive = <int>{};
   for (var i = 0; i < hits.length; i++) {
     final matches = hits[i];
     final idf = math.log(
       1 + (turns.length - matches.length + .5) / (matches.length + .5),
     );
-    final weight = idf * (terms[i].length >= 3 ? 1.5 : 1.0);
+    final weight =
+        idf * (terms[i].length >= 3 ? 1.5 : 1.0) * (i < direct ? 1.0 : .42);
+    if (matches.length <= math.max(3, turns.length ~/ 100)) {
+      distinctive.addAll(matches);
+    }
     for (final index in matches) {
       turns[index].relevance += weight;
     }
@@ -151,10 +193,16 @@ List<int> _select(_Input input) {
         final byScore = turns[b].relevance.compareTo(turns[a].relevance);
         return byScore != 0 ? byScore : b.compareTo(a);
       });
-  // 关键片段两侧常有指代、更正或结果。先保留最相关的记录，再补相邻轮次。
+  // 当少数片段能明确定位主题时，不把每个剩余位置都填成重复背景。
+  // 没有明显线索的开放式请求仍按时间和相关性使用可用窗口。
+  final focused =
+      turns.length > 60 &&
+      distinctive.isNotEmpty &&
+      distinctive.length <= math.max(12, turns.length ~/ 25);
+  final candidates = focused ? ranked.where(distinctive.contains) : ranked;
   final anchors = <int>[];
   final nearby = left ~/ 3;
-  for (final i in ranked) {
+  for (final i in candidates) {
     if (left < nearby && anchors.isNotEmpty) break;
     if (take(i)) anchors.add(i);
   }
@@ -162,11 +210,13 @@ List<int> _select(_Input input) {
     take(i + 1);
     take(i - 1);
   }
-  for (final i in ranked) {
+  for (final i in candidates) {
     take(i);
   }
-  for (var i = turns.length - 1; i >= 0 && left > 0; i--) {
-    take(i);
+  if (!focused) {
+    for (var i = turns.length - 1; i >= 0 && left > 0; i--) {
+      take(i);
+    }
   }
 
   return [

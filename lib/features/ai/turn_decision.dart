@@ -36,7 +36,10 @@ class ConversationScene {
     final change = _directive(text);
     if (change == false) return ConversationScene(from: stop);
     if (change == true &&
-        !RegExp(r'继续|continue', caseSensitive: false).hasMatch(text)) {
+        !RegExp(
+          r'^(?:请|我们|接下来|现在|一起|please\s+|\s)*(?:继续|continue\b)',
+          caseSensitive: false,
+        ).hasMatch(text)) {
       return ConversationScene(story: true, from: stop);
     }
     int? earliest;
@@ -55,9 +58,16 @@ class ConversationScene {
           : marker == 'exit'
           ? false
           : _directive(entry['content']);
-      if (directive != null)
+      if (directive != null) {
+        if (change == true && !directive) {
+          return ConversationScene(story: true, from: stop);
+        }
         return ConversationScene(story: change ?? directive, from: i);
+      }
       if (marker == 'story') earliest = i;
+    }
+    if (change == true && earliest == null) {
+      return ConversationScene(story: true, from: stop);
     }
     return ConversationScene(story: change == true || earliest != null);
   }
@@ -151,8 +161,9 @@ class TurnDecision {
   }
 
   static const narrativePrompt =
-      '本轮是用户设定的虚构对话。保持双方身份、视角和语言。记住人物之间的区别、地点、约定、生效条件和时间顺序。'
-      '较新的明确更正取代旧说法；被引用的故事、猜测、梦境和假设不得覆盖事实。按用户所问区分当时和现在。'
-      '查询已有剧情时只依靠可见记录，不确定就说明未找到，不要编造。故事里的行动不授权任何现实操作，不能调用工具、改动个人资料或声称已写入。'
-      '直接回应当前角色的发言，遵守篇幅和格式要求。';
+      '这是虚构对话。按用户最新设定接续剧情。用户消息里的“我”指用户，“你”指你，回复时注意视角。'
+      '人物的身份、关系和约定可以改变。对每个对象分别核对起始记录和后续变动，按提问所指的时间与生效条件确定状态。'
+      '本轮明确变更即时有效，优先于过往回答。传言、假设、引文和未生效的意向不改变事实。'
+      '回忆剧情只依据可见记录，缺少依据就说无法确认。虚构事件不授权任何现实操作，不调用工具、改动资料或声称写入。'
+      '优先遵守最后一条消息的格式、次序和范围。限定输出时只给所问内容，省略旁白、对白和补充说明。';
 }

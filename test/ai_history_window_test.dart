@@ -53,6 +53,58 @@ void main() {
       }
     }
   });
+  test('只用代词追问时仍能找回最近讨论对象的早期记录，保留相邻更正', () async {
+    final rows = <Data>[
+      for (var i = 0; i < 500; i++) ...[
+        {
+          'role': 'user',
+          'content': switch (i) {
+            14 => '项目 W9GH-259 到期日另行通知。',
+            15 => '改为明年二月。',
+            342 => 'W9GH-259 补充了一条限制',
+            499 => '帮我核对一下 W9GH-259',
+            _ => '第 $i 次流水登记，已归档。',
+          },
+        },
+        {'role': 'assistant', 'content': '已了解。'},
+      ],
+      {'role': 'user', 'content': '那它的呢？'},
+    ];
+    final selected = await HistoryWindow(
+      '那它的呢？',
+      rows.length - 1,
+    ).select(rows, remaining: 1300);
+    expect(
+      selected,
+      containsAllInOrder([rows[28], rows[30], rows[684], rows[998], rows.last]),
+    );
+    expect(
+      estimateTokens(jsonEncode(selected.take(selected.length - 1).toList())),
+      lessThanOrEqualTo(1300),
+    );
+  });
+
+  test('历史标识符不能被前缀相同的无关记录挤掉，选择不使用原始数据以外的行', () async {
+    final rows = <Data>[
+      for (var i = 0; i < 125; i++) ...[
+        {
+          'role': 'user',
+          'content': i == 11 ? '仓库编号 XC-22 初次盘点' : '仓库编号 XC-22${100 + i} 重复盘点',
+        },
+        {'role': 'assistant', 'content': '结果 $i'},
+      ],
+      {'role': 'user', 'content': 'XC-22 怎么样？'},
+    ];
+    final selected = await HistoryWindow(
+      'XC-22 怎么样？',
+      rows.length - 1,
+    ).select(rows, remaining: 625);
+    expect(selected, contains(rows[22]));
+    for (final row in selected) {
+      expect(rows.contains(row), isTrue);
+    }
+  });
+
   test('演绎状态不能由模型或外部记录开启，清空、编辑分支与工作区的作用域独立', () {
     final s = ChatSession('w')
       ..messages = [

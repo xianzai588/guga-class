@@ -266,7 +266,192 @@ void _conversationTests() {
   });
 }
 
+class _PausedPreferences extends _Chat {
+  final read = Completer<Data>();
+  @override
+  Future<Data> prefs() => read.future;
+}
+
+void _lifecycleTests() {
+  testWidgets('首次请求等待权限，从未使用默认放行的工具注册表', (tester) async {
+    final chat = _PausedPreferences();
+    final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
+    await flow.start();
+    await flow.send('查看今天的课程和考试');
+    expect(flow.client.requests, isEmpty);
+    chat.read.complete({
+      'memory_enabled': false,
+      'disabled_capabilities': ['readSchedule', 'readExams'],
+    });
+    await flow.flush();
+    final tools = jsonEncode(flow.client.requests.single.body['tools']);
+    for (final name in [
+      'get_schedule',
+      'get_exams',
+      'find_free_time',
+      'check_conflicts',
+      'get_statistics',
+    ]) {
+      expect(tools, isNot(contains(name)));
+    }
+    await flow.reply(0, '没有读取权限。');
+    expect(chat.saved?.messages, hasLength(2));
+  });
+  testWidgets('查询确认弹窗跨页面失效，即使回到原页面也不能沿用', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(
+      tester,
+      [_Response(403)],
+      chat: chat,
+      paths: ['responses'],
+    );
+    await flow.start();
+    await flow.send('联网搜索公开的博物馆开放公告');
+    expect(find.text('搜索一次'), findsOneWidget);
+    await flow.mount(active: false);
+    await flow.mount(active: true);
+    await flow.flush();
+    if (find.text('搜索一次').evaluate().isNotEmpty) {
+      await flow.tap('搜索一次');
+    }
+    expect(flow.client.requests, isEmpty);
+    expect(chat.saved, isNull);
+  });
+  testWidgets('已经发出的请求退到后台再恢复，迟到的正文不能写入或污染下轮', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(tester, [
+      _Response(200),
+      _Response(200),
+    ], chat: chat);
+    await flow.start();
+    await flow.send('讲解轨道变化');
+    expect(flow.client.requests, hasLength(1));
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await flow.reply(0, '迟到消息');
+    expect(chat.saved, isNull);
+    expect(find.textContaining('迟到消息'), findsNothing);
+    await flow.send('你好');
+    expect(flow.client.requests, hasLength(2));
+    final body = jsonEncode(flow.client.requests.last.body);
+    expect(body, isNot(contains('讲解轨道变化')));
+    expect(body, isNot(contains('迟到消息')));
+    await flow.reply(1, '您好。');
+    expect(chat.saved!.messages, hasLength(2));
+  });
+}
+
+void _turnLifecycleTests() {
+  const endpoint = (
+    url: 'https://example.org/v1',
+    model: 'local',
+    key: 'local',
+    effort: null,
+  );
+  ChatTurn prepare(ChatSession target, _Client client) {
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _Overrides(client);
+    addTearDown(() => HttpOverrides.global = previous);
+    final turn =
+        ChatTurn(
+          target: target,
+          budget: AgentBudget(),
+          isCurrent: () => true,
+          publish: (_) {},
+          onTimeout: () => fail('unexpected deadline'),
+        )..start(
+          profiles: AiProfiles([_profile]),
+          question: '',
+          allowTavily: false,
+          enableResearch: false,
+          approveQuery: (_, _) async => null,
+          approvePage: (_) async => false,
+        );
+    addTearDown(turn.stop);
+    return turn;
+  }
+
+  final records = <Data>[
+    {'role': 'user', 'content': '前一段对话不应外发'},
+    {'role': 'assistant', 'content': '虚构设定已结束'},
+    for (int i = 1; i <= 20; i++) ...[
+      {
+        'role': 'user',
+        'content': '${i == 1 ? "退出角色扮演。" : ""}#$i${"场景描述" * 13}',
+        if (i == 1) 'scene': 'exit',
+      },
+      {'role': 'assistant', 'content': 'reply$i${"记录" * 18}'},
+    ],
+  ];
+  test('跨演绎边界压缩只发送当前片段能容纳的前缀，撤销还原摘要、记录和游标', () async {
+    final target = ChatSession('w')
+      ..messages = [...records]
+      ..provider = 'local'
+      ..reviewedMessages = 2;
+    final response = _Response(200);
+    response.chunk('{"choices":[{"message":{"content":"简短摘要"}}]}');
+    unawaited(response.events.close());
+    final client = _Client([response]);
+    final turn = prepare(target, client);
+    expect(
+      await turn.compact(endpoint, 900, clean: (s) => s, manual: true),
+      isTrue,
+    );
+    expect(turn.run.budget.counts['modelRequests'], 1);
+    expect(target.boundary, isNot(0));
+    expect(target.boundary, isNot(target.split));
+    final String sent =
+        client.requests.single.body['messages'].single['content'];
+    expect(estimateTokens(sent), lessThanOrEqualTo(900));
+    expect(sent, isNot(contains('前一段对话')));
+    expect(sent, contains('退出角色扮演'));
+    expect(sent, contains('reply${target.boundary ~/ 2 - 1}'));
+    expect(sent, isNot(contains('#${target.boundary ~/ 2}')));
+    target
+      ..provider = 'different'
+      ..reviewedMessages = 20;
+    target.messages.add({'role': 'user', 'content': '草稿'});
+    turn.stop();
+    expect(turn.finish(success: true), isFalse);
+    expect(turn.run.state.ended, isTrue);
+    expect(target.summary, isEmpty);
+    expect(target.boundary, 0);
+    expect(target.reviewedMessages, 2);
+    expect(target.provider, 'local');
+    expect(target.messages, records);
+  });
+  test('单轮过大不可拆分，手工压缩提示失败且自动压缩不发超限请求', () async {
+    final target = ChatSession('w')..messages = [...records];
+    final client = _Client([]);
+    final turn = prepare(target, client);
+    expect(
+      await turn.compact(endpoint, 110, clean: (s) => s, manual: false),
+      isFalse,
+    );
+    await expectLater(
+      turn.compact(endpoint, 110, clean: (s) => s, manual: true),
+      throwsA(isA<AiEndpointException>()),
+    );
+    expect(client.requests, isEmpty);
+    expect(turn.run.budget.counts['modelRequests'], 0);
+    expect(turn.finish(success: false), isTrue);
+    expect(turn.finish(success: true), isFalse);
+    expect(target.messages, records);
+    expect(target.boundary, 0);
+  });
+}
+
 void _chatFlowTests() {
+  _turnLifecycleTests();
+  _lifecycleTests();
   _conversationTests();
   _turnPolicyTests();
   testWidgets('完整规划器经统一分行预览、调整和确认，重开仓库校验真实字段和来源去重', (tester) async {

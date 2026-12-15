@@ -13,6 +13,7 @@ class AgentBudget {
   final _stopped = Completer<void>();
   bool get _cancelled => _stopped.isCompleted;
   bool get expired => _elapsed.elapsed >= deadline;
+  Duration get remaining => expired ? Duration.zero : deadline - _elapsed.elapsed;
   bool get active => !_cancelled && !expired;
   void cancel() {
     if (!_cancelled) _stopped.complete();

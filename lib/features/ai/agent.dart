@@ -306,8 +306,9 @@ Future<Completion> runAgent(
           run?.diagnostics?.selectedHistory = window.selected;
         }
       }
-      if (size > budget)
+      if (size > budget) {
         throw const AiEndpointException('上下文过长，请缩短本轮输入或调整上下文设置');
+      }
       limits.check(model: true);
       stage('正在连接');
       final req = await client.postUrl(chatCompletionsUri(e.url));
