@@ -159,6 +159,31 @@ class LookupAnchor {
     }
   }
 
+  /// 没写明算法也可能明确给出目标或下标。不能把“不足以自动建图”解释成“参数不限”。
+  static bool allowsParameters(String task, Map props, Object? target) {
+    if (_unsupported.hasMatch(task)) return false;
+    final base = lookupIndexFrom(props);
+    if (_base
+        .allMatches(task)
+        .any((m) => int.parse(m[1] ?? m[2] ?? m[3]!) != base)) {
+      return false;
+    }
+    if (_binary.hasMatch(task) && props['method'] != 'binary') return false;
+    if (_linear.hasMatch(task) && props['method'] != 'linear') return false;
+    if (_targets.allMatches(task).any((m) => int.parse(m[1]!) != target)) {
+      return false;
+    }
+    final arrays = _arrays.allMatches(task);
+    if (arrays.length > 1) return false;
+    if (arrays.isNotEmpty) {
+      final given = arrays.single[1]!
+          .split(RegExp('[,，、]'))
+          .map((s) => int.parse(s.trim()));
+      if (given.join(',') != (props['items'] as List).join(',')) return false;
+    }
+    return true;
+  }
+
   bool consistentWith(String prose) {
     if ((method == 'binary' ? _linear : _binary).hasMatch(prose)) return false;
     if (_arrays

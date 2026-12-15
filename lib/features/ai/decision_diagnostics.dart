@@ -68,7 +68,10 @@ class DecisionDiagnostics {
   }
 
   void observed(FigureDecision result, [FigureReason? reason]) {
-    if (figure != FigureDecision.accepted) figure = result;
+    // 已通过结构校验的文档仍可能被后来到达的正文证伪。
+    if (figure != FigureDecision.accepted || reason == FigureReason.mismatch) {
+      figure = result;
+    }
     if (reason != null) _failures.add(reason);
   }
 

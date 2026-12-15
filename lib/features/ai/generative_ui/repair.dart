@@ -13,22 +13,31 @@ const uiFallback = '交互组件生成失败，请尝试简化要求或改用文
 
 /// 题面只有一组明确的数字序列时，校对图表或第一帧显示的原始输入。
 /// 树的聚合节点、矩阵与算法的后续帧不适用这条规则。
-bool matchesFigureInput(String question, GugaUiDocument doc) {
-  if (doc.nodes.values.any(
-    (n) =>
-        n.type == 'text' &&
-        RegExp(
-          r'(?:本机|本地|客户端)(?:已)?(?:验算|核算|验证|计算得到)',
-        ).hasMatch(jsonEncode(n.props)),
-  )) {
+bool matchesFigureInput(
+  String question,
+  GugaUiDocument doc, {
+  String prose = '',
+}) {
+  final claim = RegExp(
+    r'(?:本机|本地|客户端)(?:已|已经)?(?:验算|核算|验证|计算得到)|(?:verified|validated|calculated) (?:locally|on.device)',
+    caseSensitive: false,
+  );
+  if (doc.nodes.values.any((n) => claim.hasMatch(jsonEncode(n.props))) ||
+      claim.hasMatch(jsonEncode(doc.header.computed))) {
     return false;
   }
-  if (!RegExp(
+  if (!TeachingEvidence.agreesWithDocument(doc, question, prose)) return false;
+  for (final node in doc.nodes.values.where((n) => n.type == 'lookup')) {
+    final p = node.props, target = p['target'];
+    final initial = target is Map
+        ? doc.header.state[target['ref']]?.initial
+        : target;
+    if (!LookupAnchor.allowsParameters(question, p, initial)) return false;
+  }
+  final sequence = RegExp(
     r'数组|数列|排序|序列|数据|柱状图|折线图|查找|搜索|\b(?:array|sort|search)\b',
     caseSensitive: false,
-  ).hasMatch(question)) {
-    return true;
-  }
+  ).hasMatch(question);
   final arrays = RegExp(
     r'[\[【]\s*(-?\d+(?:\.\d+)?(?:\s*[,，、]\s*-?\d+(?:\.\d+)?){1,31})\s*[\]】]',
   ).allMatches(question);
@@ -37,6 +46,8 @@ bool matchesFigureInput(String question, GugaUiDocument doc) {
       .split(RegExp('[,，、]'))
       .map((s) => num.parse(s.trim()))
       .toList();
+  // 两个数字也可能表示区间。独立长列表即使没有写出“数组”二字也是明确数据。
+  if (!sequence && original.length < 3) return true;
   final eval = GugaExprEvaluator(
     stateValues: {
       for (final e in doc.header.state.entries) e.key: e.value.initial,
@@ -685,10 +696,20 @@ Future<String> normalizeUiAnswer(
       taskLookup != null &&
       verifiedLookup != null &&
       !taskLookup.same(verifiedLookup);
-  bool mismatchedInput(GugaUiDocument doc) =>
-      conflictingLookup ||
-      (lookup != null && !lookup.matches(doc)) ||
-      !matchesFigureInput(userIntent ?? '', doc);
+  final proseEvidence = _raw.hasMatch(s)
+      ? ''
+      : s.replaceAll(RegExp(r'\x60{3}[\s\S]*?\x60{3}'), '\n');
+  bool mismatchedInput(GugaUiDocument doc) {
+    final bad =
+        conflictingLookup ||
+        (lookup != null &&
+            (!lookup.matches(doc) || !lookup.consistentWith(proseEvidence))) ||
+        !matchesFigureInput(userIntent ?? '', doc, prose: proseEvidence);
+    if (bad) {
+      diagnostics?.observed(FigureDecision.rejected, FigureReason.mismatch);
+    }
+    return bad;
+  }
 
   bool unsafeReplacement(GugaUiDocument doc, {bool allowCopy = true}) =>
       mismatchedInput(doc) ||

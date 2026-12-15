@@ -1,4 +1,6 @@
 import '../decision_diagnostics.dart';
+import 'expression.dart';
+import 'protocol.dart';
 
 /// 只从本轮可见的等式、显式状态迁移或同单位读数构造候选。
 /// 不按题名选题，不生成缺失的实验数据，也不把模型举例标作本地验证的事实。
@@ -49,32 +51,133 @@ class TeachingEvidence {
     r'(?<![a-zA-Z])([A-Za-z]{1,6})\(([a-zA-Z])\)=\1\(\2-(\d{1,2})\)([+*-])\1\(\2-(\d{1,2})\)(?![+\-*/^a-zA-Z0-9(])',
   );
 
-  /// 仅当模型的帧使用同一组明确下标时才核对。缺失项可留空，已填的值不能改变。
-  static bool agreesWithSteps(String task, String prose, Map block) {
-    final labels = block['labels'], frames = block['frames'];
-    if (labels is! List || frames is! List) return true;
-    final expected = <String, num>{};
-    final indexed = RegExp(
-      r'(?<![A-Za-z])([A-Za-z]{1,6}\(\d{1,4}\))=(-?\d{1,8}(?:\.\d{1,6})?)(?![\d.+*/^=-])',
+  static final _indexed = RegExp(
+    r'(?<![A-Za-z])([A-Za-z]{1,6}\(\d{1,4}\))=(-?\d{1,8}(?:\.\d{1,6})?)(?![\d.+*/^=-])',
+  );
+
+  /// 不依赖协议写法与正文位置。只核对同名状态，不把任意相邻数字当成初值。
+  static bool agreesWithDocument(
+    GugaUiDocument doc,
+    String task,
+    String prose,
+  ) {
+    final cells = doc.nodes.values.where(
+      (n) =>
+          n.type == 'cells' &&
+          n.props['captions'] is List &&
+          n.props['parents'] == null,
     );
-    for (final text in [task, if (prose.length <= 12000) prose]) {
-      for (final item in indexed.allMatches(_math(text))) {
+    final charts = doc.nodes.values.where(
+      (n) => const {'bar_chart', 'line_chart', 'donut_chart'}.contains(n.type),
+    );
+    if (cells.isEmpty && charts.isEmpty) return true;
+    final state = {
+      for (final e in doc.header.state.entries) e.key: e.value.initial,
+    };
+    GugaExprEvaluator evaluator([String? field, num? value]) =>
+        GugaExprEvaluator(
+          stateValues: {...state, if (field != null) field: value!},
+          computedDefs: doc.header.computed,
+        );
+    final texts = [
+      if (task.length <= 12000) task,
+      if (prose.length <= 12000) prose,
+    ];
+    if (charts.isNotEmpty &&
+        !_agreesWithMeasurements(texts, charts, evaluator())) {
+      return false;
+    }
+    if (cells.isEmpty) return true;
+    final expected = <String, num>{};
+    for (final text in texts) {
+      for (final item in _indexed.allMatches(_math(text))) {
         final key = item[1]!, value = num.parse(item[2]!);
         if (expected.containsKey(key) && expected[key] != value) return false;
         expected[key] = value;
       }
     }
     if (expected.isEmpty) return true;
-    for (final (i, label) in labels.indexed) {
-      if (label is! String) continue;
-      final given = expected[_math(label)];
-      if (given == null) continue;
-      for (final frame in frames) {
-        if (frame is! Map) return false;
-        final row = frame['items'] ?? block['items'];
-        if (row is! List || i >= row.length) return false;
-        final value = num.tryParse(row[i].toString());
-        if (value != null && value != given) return false;
+    // 只对有完整初值、唯一规则、独立终值且重算一致的递推式展开中间项。
+    if (task.length <= 12000 &&
+        prose.length <= 12000 &&
+        _rule.hasMatch(_math(prose))) {
+      final sequence = _recurrence(task, prose);
+      if (sequence != null) {
+        final labels = sequence['labels'] as List;
+        final finalState = (sequence['frames'] as List).last['items'] as List;
+        for (final (i, key) in labels.indexed) {
+          if (expected.containsKey(key) && expected[key] != finalState[i]) {
+            return false;
+          }
+          expected[key as String] = finalState[i] as num;
+        }
+      }
+    }
+    bool agrees(GugaExprEvaluator eval) {
+      for (final node in cells) {
+        final labels = node.props['captions'] as List;
+        final items = node.props['items'] as List;
+        for (final (i, label) in labels.indexed) {
+          final key = _math(eval.evaluate(label).toString());
+          final given = expected[key];
+          if (given == null) continue;
+          if (i >= items.length) return false;
+          final value = num.tryParse(eval.evaluate(items[i]).toString());
+          if (value != null && value != given) return false;
+        }
+      }
+      return true;
+    }
+
+    if (!agrees(evaluator())) return false;
+    // 核对小型演示中的每帧。独立可调参数只比较初值，不把用户探索当成矛盾。
+    var left = 32;
+    for (final bind
+        in doc.nodes.values
+            .where((n) => n.type == 'stepper')
+            .map((n) => n.props['bind'])
+            .toSet()) {
+      final def = doc.header.state[bind];
+      if (def == null || def.kind != GugaStateKind.number) continue;
+      final step = def.step ?? 1.0;
+      final total = ((def.max! - def.min!) / step).round() + 1;
+      if (total > left) return false;
+      left -= total;
+      for (var j = 0; j < total; j++) {
+        if (!agrees(evaluator(bind, def.min! + step * j))) return false;
+      }
+    }
+    return true;
+  }
+
+  /// 对应的标签必须仍是同一份读数。仅把边界清楚的名称与数字作为依据。
+  static bool _agreesWithMeasurements(
+    List<String> texts,
+    Iterable<GugaUiNodeRecord> charts,
+    GugaExprEvaluator eval,
+  ) {
+    final readings = <String, Set<num>>{};
+    for (final text in texts) {
+      for (final m in RegExp(
+        r'([\u3400-\u9fffA-Za-z]{1,24})\s*[:：=]\s*(-?\d{1,8}(?:\.\d{1,6})?)(?![\d.+*/^=-])',
+      ).allMatches(text)) {
+        readings.putIfAbsent(m[1]!, () => {}).add(num.parse(m[2]!));
+      }
+    }
+    if (readings.length < 2) return true;
+    for (final node in charts) {
+      final fields =
+          node.props[node.type == 'line_chart' ? 'points' : 'series'];
+      if (fields is! List) continue;
+      for (final row in fields) {
+        final label = row['label'];
+        if (label is! String) continue;
+        final expected = readings[label];
+        if (expected != null &&
+            (expected.length != 1 ||
+                expected.single != eval.evaluate(row['value']))) {
+          return false;
+        }
       }
     }
     return true;

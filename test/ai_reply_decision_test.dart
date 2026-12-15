@@ -6,6 +6,7 @@ import 'package:guga_schedule/features/ai/agent_reply.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/decision_diagnostics.dart';
 import 'package:guga_schedule/features/ai/generative_ui/inline_reply.dart';
+import 'package:guga_schedule/features/ai/generative_ui/inline_steps.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
 import 'package:guga_schedule/features/ai/generative_ui/repair.dart';
@@ -118,6 +119,116 @@ void main() {
     final result = await finish('演示递推关系', '$text\n\n$bad');
     expect(result, isNot(contains('错值')));
     expect(result, contains('"type":"stepper"'));
+  });
+
+  test('帧和解释顺序无关，标准文档和简写同样检查同名状态与可复算的中间项', () async {
+    const note = '初值 r(1)=6，r(2)=7，r(n)=r(n-1)+r(n-2)，r(4)=20。';
+    for (final error in [false, true]) {
+      final block = <String, dynamic>{
+        'kind': 'steps',
+        'title': '标记观察',
+        'labels': ['r[1]', 'r[2]', 'r[3]', 'r[4]'],
+        'frames': [
+          {
+            'items': [6, 7, '?', '?'],
+            'focus': 1,
+            'note': '取两项',
+          },
+          {
+            'items': [6, 7, error ? 14 : 13, '?'],
+            'focus': 2,
+            'note': '取下一项',
+          },
+          {
+            'items': [6, 7, 13, 20],
+            'focus': 3,
+            'note': '到达末项',
+          },
+        ],
+      };
+      for (final raw in [
+        jsonEncode(block),
+        expandInlineFigure(block, basic: false),
+      ]) {
+        final doc = '```guga-ui\n$raw\n```';
+        for (final answer in ['先看图。\n\n$doc\n\n$note', '$note\n\n$doc']) {
+          final view = InlineUiReply(
+            basic: false,
+            allowFigures: true,
+            explaining: true,
+          );
+          view.present('先看图。\n\n$doc', streaming: true);
+          final shown = view.present(answer, streaming: true);
+          final result = await finish('讲清递推的状态变化', answer);
+          for (final text in [shown, result]) {
+            expect(text, contains(note));
+            expect(text.contains('标记观察'), !error);
+          }
+          expect(
+            (await normalizeUiAnswer(
+              '先看图。\n\n```guga-ui\n${expandInlineFigure(block, basic: false)}\n```\n\n$note',
+              userIntent: '讲清递推的状态变化',
+            )).contains('标记观察'),
+            !error,
+          );
+        }
+      }
+    }
+  });
+
+  test('保留图后给出的依据，拒绝图中自行宣称本机核验、换数据和变更下标', () async {
+    String block(Map<String, dynamic> data) =>
+        '解释如下。\n\n```guga-ui\n${jsonEncode(data)}\n```';
+    final series = {
+      'kind': 'bars',
+      'title': '有序展示',
+      'items': [1, 5, 3],
+      'labels': ['甲', '乙', '丙'],
+    };
+    expect(await finish('画 [1,5,3] 的对比', block(series)), contains('有序展示'));
+    expect(
+      await finish('画 [1,6,3] 的对比', block(series)),
+      isNot(contains('有序展示')),
+    );
+    expect(
+      await finish('比较甲：1V，乙：4V，丙：3V', block(series)),
+      isNot(contains('有序展示')),
+    );
+    final steps = {
+      'kind': 'steps',
+      'title': '来源不实',
+      'labels': ['甲', '乙'],
+      'frames': [
+        {
+          'items': [1, 2],
+          'focus': 0,
+          'note': '先看左边',
+        },
+        {
+          'items': [1, 3],
+          'focus': 1,
+          'note': '本机已验算',
+        },
+      ],
+    };
+    expect(await finish('讲解这段过程', block(steps)), isNot(contains('来源不实')));
+    final lookup = {
+      'kind': 'lookup',
+      'title': '下标检查',
+      'method': 'binary',
+      'items': [1, 2, 3],
+      'target': 3,
+      'indexFrom': 0,
+    };
+    expect(
+      await finish('在 [1,2,3] 找 3，下标从 1 开始', block(lookup)),
+      isNot(contains('下标检查')),
+    );
+    expect(
+      await finish('在 [1,2,3] 找 2', block(lookup)),
+      isNot(contains('下标检查')),
+    );
+    expect(await finish('在 [1,2,3] 找 3', block(lookup)), contains('下标检查'));
   });
 
   test('无预设教学标签的内容也可由可核对表达式驱动，简单事实正常结束', () async {

@@ -58,6 +58,7 @@ class InlineUiReply {
   final String question;
   final bool basic, allowFigures, explaining, allowBusinessCards;
   final _validated = <String, String?>{};
+  final _documents = <String, GugaUiDocument>{};
   final compiledBlocks = <String>{};
   final _drawings = <String, String?>{};
 
@@ -142,6 +143,7 @@ class InlineUiReply {
         diagnostics?.observed(FigureDecision.rejected, FigureReason.action);
         return null;
       }
+      _documents[raw] = parsed;
       if (compiled) compiledBlocks.add(doc.trim());
       if (!parsed.nodes.values.any((n) => n.isDegraded)) {
         diagnostics?.observed(FigureDecision.accepted);
@@ -190,6 +192,8 @@ class InlineUiReply {
     if (text.isEmpty) return '';
     final out = StringBuffer();
     final leading = <String>[];
+    // 每次以目前已经到达的全部正文为准，协议与代码块中的数字不作为独立证据。
+    late final prose = text.replaceAll(_block, '\n');
     var bound = false;
     void availabilityCard(Map request) {
       if (bound || !allowFigures || (explaining && !allowBusinessCards)) return;
@@ -209,33 +213,28 @@ class InlineUiReply {
         return;
       }
       final content = raw.trim();
-      if (content.length <= 16000 &&
-          content.contains('"steps"') &&
-          content.contains('"labels"') &&
-          content.startsWith('{')) {
+      if (!closed && !streaming) {
+        diagnostics?.observed(FigureDecision.invalid, FigureReason.incomplete);
+      }
+      final valid = _validated.putIfAbsent(content, () => _validate(content));
+      final parsed = _documents[content];
+      if (valid != null && parsed != null) {
         try {
-          final block = jsonDecode(content);
-          if (block is Map &&
-              block['kind'] == 'steps' &&
-              !TeachingEvidence.agreesWithSteps(
-                question,
-                out.toString(),
-                block,
-              )) {
+          if (!TeachingEvidence.agreesWithDocument(parsed, question, prose) ||
+              (lookup != null &&
+                  (!lookup!.matches(parsed) ||
+                      !lookup!.consistentWith(prose)))) {
             diagnostics?.observed(
               FigureDecision.rejected,
               FigureReason.mismatch,
             );
             return;
           }
-        } on FormatException {
-          // 常规解析器会处理多行 JSONL 及不完整格式。
+        } on GugaUiProtocolException {
+          diagnostics?.observed(FigureDecision.rejected, FigureReason.runtime);
+          return;
         }
       }
-      if (!closed && !streaming) {
-        diagnostics?.observed(FigureDecision.invalid, FigureReason.incomplete);
-      }
-      final valid = _validated.putIfAbsent(content, () => _validate(content));
       if (valid == null) {
         if (streaming) return;
         if (lookup != null) {
