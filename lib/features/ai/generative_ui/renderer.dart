@@ -679,9 +679,11 @@ Widget _buildMetric(
       ? 'green'
       : role;
   final val = render.controller.evaluate(node.props['value']);
-  final formatted = val is num
-      ? formatGugaNumber(val.toDouble(), digits: digits)
-      : '$val';
+  final formatted = val is! num
+      ? '$val'
+      : node.props['trimZeros'] == true
+      ? gugaDisplay(val, digits: digits)
+      : formatGugaNumber(val.toDouble(), digits: digits);
   // 数值是数据：可按含义着色（color），accent 等同蓝色；否则普通文字色。
   final valueColor = color != null
       ? gugaTextColor(color, dark: dark)
@@ -946,9 +948,7 @@ Widget _buildSlider(
   final current = (render.controller.get(bind) as num).toDouble();
 
   String displayVal(double v) {
-    final s = (v - v.roundToDouble()).abs() < 1e-9
-        ? '${v.round()}'
-        : formatGugaNumber(v, digits: step < 0.1 ? 2 : 1);
+    final s = gugaDisplay(v, digits: 6);
     return unit != null && unit.isNotEmpty ? '$s $unit' : s;
   }
 

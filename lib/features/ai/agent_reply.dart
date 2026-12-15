@@ -158,6 +158,7 @@ class AgentReply {
             candidate ||
             verified != null ||
             GugaUiPromptBuilder.isVisualAnswer(stripped) ||
+            TeachingEvidence.hasStructure(question) ||
             TeachingEvidence.hasStructure(stripped));
     run.diagnostics?.skipped = !inline.allowFigures
         ? SupplementReason.declined

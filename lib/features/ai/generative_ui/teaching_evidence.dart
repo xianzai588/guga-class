@@ -1,16 +1,16 @@
 import '../decision_diagnostics.dart';
 import 'expression.dart';
 import 'protocol.dart';
+import 'visual_evidence.dart';
 
-/// 只从本轮可见的等式、显式状态迁移或同单位读数构造候选。
+export 'visual_evidence.dart' show TeachingFigure;
+
+/// 只从本轮可见的公式、关系、结构或读数构造候选。
 /// 不按题名选题，不生成缺失的实验数据，也不把模型举例标作本地验证的事实。
-typedef TeachingFigure = ({Map<String, dynamic> block, SupplementKind kind});
-
 class TeachingEvidence {
   static bool hasStructure(String text) =>
       text.length <= 12000 &&
-      (text.contains('→') ||
-          text.contains('->') ||
+      (VisualEvidence.hasStructure(text) ||
           RegExp(r'[a-zA-Z][\[(].{1,20}[\])]\s*=').hasMatch(text) ||
           (text.contains('_{') && _rule.hasMatch(_math(text))) ||
           RegExp(r'[:：=]\s*\d').allMatches(text).take(3).length == 3);
@@ -20,7 +20,11 @@ class TeachingEvidence {
   );
 
   static TeachingFigure? read(String task, String prose) {
-    if (prose.length > 12000 || _unsafe.hasMatch('$task\n$prose')) return null;
+    if (task.length > 12000 ||
+        prose.length > 12000 ||
+        _unsafe.hasMatch('$task\n$prose')) {
+      return null;
+    }
     final formula = _recurrence(task, prose);
     if (formula != null) {
       return (block: formula, kind: SupplementKind.localSteps);
@@ -28,6 +32,10 @@ class TeachingEvidence {
     if (_rule.hasMatch(_math(prose))) return null;
     final path = _transitions(task, prose);
     if (path != null) return (block: path, kind: SupplementKind.localRelation);
+    if (VisualEvidence.hasStructure(task) ||
+        VisualEvidence.hasStructure(prose)) {
+      return VisualEvidence.read(task, prose);
+    }
     final chart = _measurements(task, prose);
     return chart == null
         ? null
@@ -61,6 +69,7 @@ class TeachingEvidence {
     String task,
     String prose,
   ) {
+    if (!VisualEvidence.agrees(doc, task, prose)) return false;
     final cells = doc.nodes.values.where(
       (n) =>
           n.type == 'cells' &&

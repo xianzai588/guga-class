@@ -830,16 +830,12 @@ Future<String> normalizeUiAnswer(
     final raw = uiBody(s);
     if (raw == null) {
       // 本机可验算的查找直接从原始参数编译。缺少可核对的数据时禁止另造算例。
-      final task = _sanitizeIntent(userIntent);
+      final task = _sanitizeIntent(userIntent) == null ? null : userIntent!.trim();
       if (supplementMode == null ||
           task == null ||
           s.isEmpty ||
-          userIntent!.trim().length > 240 ||
+          task.length > 12000 ||
           !(active?.call() ?? true) ||
-          RegExp(
-            r'课表|记忆|附件|上面|上述|之前|刚才|这段|这个|这道|我的',
-            caseSensitive: false,
-          ).hasMatch(task) ||
           RegExp(
             r'guga-|<html|请(?:先)?(?:提供|补充)|信息不足|无法回答|不能帮助|还需要知道',
             caseSensitive: false,
@@ -847,7 +843,8 @@ Future<String> normalizeUiAnswer(
         return answer;
       }
       final prose = s.replaceAll(uiFallback, '').trim();
-      final structured = TeachingEvidence.hasStructure(prose);
+      final structured = TeachingEvidence.hasStructure(prose) ||
+          TeachingEvidence.hasStructure(task);
       if (!GugaUiPromptBuilder.shouldSupplement(
         task,
         prose,
@@ -881,7 +878,7 @@ Future<String> normalizeUiAnswer(
           final doc = parseGugaUiJsonl(fixed);
           validateUiRuntime(doc);
           if (unsafeReplacement(doc, allowCopy: false)) return answer;
-          if (GugaUiPromptBuilder.requiresStepper(task) &&
+          if (GugaUiPromptBuilder.requestsSteps(task) &&
               !doc.nodes.values.any((node) => node.type == 'stepper')) {
             return answer;
           }
@@ -897,7 +894,9 @@ Future<String> normalizeUiAnswer(
       }
       // 概念示意只允许无具体数字的任务。涉及算法、数组、数值或工具时不能仅凭题名补图。
       if (repair == null ||
-          GugaUiPromptBuilder.requiresStepper(task) ||
+          task.length > 240 ||
+          RegExp(r'课表|记忆|附件|上面|上述|之前|刚才|这段|这个|这道|我的').hasMatch(task) ||
+          GugaUiPromptBuilder.requestsSteps(task) ||
           GugaUiPromptBuilder.requiresInteractivity(task) ||
           RegExp(r'\d|\x60\x60\x60').hasMatch('$task\n$s') ||
           !RegExp(r'和|与|以及|、|分别|组成|包括|分为|之间').hasMatch(s)) {

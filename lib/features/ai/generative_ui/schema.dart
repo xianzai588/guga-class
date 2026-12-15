@@ -88,6 +88,7 @@ const gugaSchemas = <String, GugaSchema>{
     'label': 'str',
     'value': 'expr',
     'digits': '?0..6',
+    'trimZeros': '?bool',
     'unit': '?str',
     'accent': '?bool',
     'color': '?color',

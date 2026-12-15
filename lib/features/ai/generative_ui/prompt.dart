@@ -363,14 +363,20 @@ class GugaUiPromptBuilder {
   static bool isComplexTask(String text) =>
       RegExp(_stepwiseIntent, caseSensitive: false).hasMatch(text);
 
+  static bool requestsSteps(String text) =>
+      !declined(text) && RegExp(
+        r'按步骤|逐步|每一步|一步一步|逐帧|逐项演示|步骤演示|过程演示|'
+        r'step[- ]by[- ]step|walk(?: me)? through|trace (?:the|each) ',
+        caseSensitive: false,
+      ).hasMatch(text);
+
   static bool requiresStepper(String text) {
     if (declined(text)) return false;
-    // 仅明确要求逐步观察的过程才约束控件，独立题名由回答中的实际关系决定。
-    return RegExp(
-      r'按步骤|逐步|每一步|一步一步|逐帧|逐项演示|步骤演示|过程演示|状态转移过程|'
+    // 旧的过程描述仅作为生成建议。拒绝成图时只依据明确的逐步要求。
+    return requestsSteps(text) || RegExp(
+      r'状态转移过程|'
       r'(?:讲(?:讲|解)?|演示|推演|图解).{0,18}(?:遍历|查找|排序|递推|递归)(?:过程|算法|的步骤|[?？。！!]|$)|'
-      r'(?:查找|排序|遍历|递推|递归|算法)(?:过程|步骤|(?:交互)?演示)|'
-      r'step[- ]by[- ]step|walk(?: me)? through|trace (?:the|each) ',
+      r'(?:查找|排序|遍历|递推|递归|算法)(?:过程|步骤|(?:交互)?演示)',
       caseSensitive: false,
     ).hasMatch(text);
   }
@@ -405,7 +411,10 @@ class GugaUiPromptBuilder {
   static String _describe(String type, bool basic) {
     final schema = gugaSchemas[type]!;
     if (basic && type == 'metric') {
-      return GugaSchema({...schema.fields}..remove('color')).describe(type);
+      // 基础模式只向模型公开核心字段，颜色和小数排版由客户端决定。
+      return GugaSchema({...schema.fields}
+        ..remove('color')
+        ..remove('trimZeros')).describe(type);
     }
     if (basic && type == 'code') {
       return GugaSchema({
