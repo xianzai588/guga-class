@@ -233,6 +233,16 @@ List<int> _select(_Input input) {
     }
   }
   final distinctive = <int>{};
+  final priority = <int>{};
+  // 同一类问法在局部会话中可能频繁出现，却只占整段历史的极小比例。
+  // 同时考虑当前查询中最有区分度的词，避免一长串重复问法压过少量主体线索。
+  final frequencies = hits
+      .take(direct)
+      .map((group) => group.length)
+      .where((n) => n > 0);
+  final absolute = math.max(3, turns.length ~/ 100);
+  final rarest = frequencies.fold(absolute, math.min);
+  final specific = math.min(absolute, math.max(3, rarest * 2));
   for (var i = 0; i < hits.length; i++) {
     final matches = hits[i];
     final idf = math.log(
@@ -240,18 +250,25 @@ List<int> _select(_Input input) {
     );
     final weight =
         idf * (terms[i].length >= 3 ? 1.5 : 1.0) * (i < direct ? 1.0 : .42);
-    if (matches.length <= math.max(3, turns.length ~/ 100)) {
-      distinctive.addAll(matches);
-    }
+    if (matches.length <= absolute) distinctive.addAll(matches);
+    if (matches.length <= specific) priority.addAll(matches);
     for (final index in matches) {
       turns[index].relevance += weight;
     }
   }
+  final needsPriority =
+      distinctive
+          .where((i) => !picked.contains(i))
+          .fold<int>(0, (cost, i) => cost + turns[i].cost) >
+      left;
   final ranked =
       [
         for (var i = 0; i < turns.length; i++)
           if (turns[i].relevance > 0 && !picked.contains(i)) i,
       ]..sort((a, b) {
+        if (needsPriority && priority.contains(a) != priority.contains(b)) {
+          return priority.contains(a) ? -1 : 1;
+        }
         final byScore = turns[b].relevance.compareTo(turns[a].relevance);
         return byScore != 0 ? byScore : b.compareTo(a);
       });

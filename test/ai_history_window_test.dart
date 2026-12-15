@@ -141,6 +141,76 @@ void main() {
     );
   });
 
+  test('重复的问法不能挤走具体对象，两次变更和另一对象要各自保留', () async {
+    final rng = Random(294);
+    for (var sample = 0; sample < 8; sample++) {
+      final left = 'A${rng.nextInt(20000)}Z', right = 'R${rng.nextInt(20000)}X';
+      final rows = <Data>[
+        for (int i = 0; i < 600; i++) ...[
+          {
+            'role': 'user',
+            'content': switch (i) {
+              21 => '设备 $left 启用时只支持绿色',
+              96 => '设备 $right 启用时只支持黄色',
+              132 => '$left 已经新增紫色',
+              210 => '$left 现在也能显示白色',
+              _ when i > 232 && i % 4 == 0 => '另一件 B$i 最早能显示哪些颜色？现在呢？请逐项说明。',
+              _ => '第 $i 次普通巡检，场地照常开放。',
+            },
+          },
+          {'role': 'assistant', 'content': '记录于 $i。'},
+        ],
+      ];
+      final question = '$left 和 $right 最早能显示哪些颜色？现在呢？请逐项说明。';
+      rows.add({'role': 'user', 'content': question});
+      final selected = await HistoryWindow(
+        question,
+        rows.length - 1,
+      ).select(rows, remaining: 1250);
+      expect(
+        selected,
+        containsAllInOrder([
+          rows[42],
+          rows[192],
+          rows[264],
+          rows[420],
+          rows.last,
+        ]),
+      );
+      expect(
+        estimateTokens(jsonEncode(selected.take(selected.length - 1).toList())),
+        lessThanOrEqualTo(1250),
+      );
+    }
+  });
+
+  test('稀疏长对话中出现成组近似问句，引用具体标识的原始记录仍优先保留', () async {
+    final rng = Random(861);
+    final key = 'K-${rng.nextInt(50000)}';
+    final rows = <Data>[
+      for (int i = 0; i < 7500; i++) ...[
+        {
+          'role': 'user',
+          'content': switch (i) {
+            66 => '$key 初始半径为 3 毫米',
+            2580 => '放大 $key 到 16 毫米',
+            _ when i >= 7410 && i % 2 == 0 =>
+              'Q-$i 初始半径和最后的半径各有多少？我需要两个数字和对应的单位。',
+            _ => '日常登记第 $i 次。今日的一切都很平静。',
+          },
+        },
+        {'role': 'assistant', 'content': '这一页有 $i 个字符。'},
+      ],
+    ];
+    final question = '$key 初始半径和最后的半径各有多少？我需要两个数字和对应的单位。';
+    rows.add({'role': 'user', 'content': question});
+    final selected = await HistoryWindow(
+      question,
+      rows.length - 1,
+    ).select(rows, remaining: 1280);
+    expect(selected, containsAllInOrder([rows[132], rows[5160], rows.last]));
+  });
+
   test('演绎状态不能由模型或外部记录开启，清空、编辑分支与工作区的作用域独立', () {
     final s = ChatSession('w')
       ..messages = [
