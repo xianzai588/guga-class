@@ -221,6 +221,53 @@ void _contextRequestTests() {
 }
 
 void _conversationScopeTests() {
+  testWidgets('正式聊天的矢量步骤能退回，追问带当前可见标注，换话题清空状态', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(
+      tester,
+      List.generate(3, (_) => _Response(200)),
+      chat: chat,
+    );
+    await flow.start();
+    await flow.send('讲解相位角的变化过程');
+    final first = flow.client.requests.first.body['messages'] as List;
+    expect(first.first['content'], contains('vector{'));
+    await flow.reply(0, '''
+相位角可以用相对于参考线的顺时针转角示意。
+
+```guga-ui
+{"kind":"compose","state":{"k":{"type":"number","initial":0,"min":0,"max":2,"step":1}},"computed":{"phi":{"op":"mul","args":[{"ref":"k"},45]}},"children":[{"type":"vector","description":"方向变化示意","shapes":[{"kind":"line","points":[[40,80],[290,80]],"dashed":true},{"kind":"arrow","points":[[130,80],[198,80]],"angle":{"ref":"phi"}},{"kind":"label","points":[[170,176]],"text":"偏转 <<phi>>°"},{"kind":"label","points":[[90,35]],"text":"与参考线重合","visible":{"op":"eq","args":[0,{"ref":"k"}]}}]},{"type":"stepper","bind":"k","label":"阶段"}]}
+```
+
+转角越大，指针与水平参考线的夹角越大。''');
+    await tester.pumpAndSettle();
+    expect(find.text('模型示意'), findsOneWidget);
+    expect(find.byKey(const ValueKey('guga-vector-v0')), findsOneWidget);
+    for (final dir in ['next', 'next', 'prev']) {
+      final target = find.byKey(ValueKey('guga-step-$dir-k'));
+      await tester.ensureVisible(target);
+      await tester.pumpAndSettle();
+      await tester.tap(target);
+      await tester.pumpAndSettle();
+    }
+    expect(flow.client.requests, hasLength(1));
+    await flow.send('这一步为什么会这样？只用文字');
+    final messages = flow.client.requests.last.body['messages'] as List;
+    final summary = messages[2]['content'];
+    expect(summary, contains('偏转 45°'));
+    expect(summary, isNot(contains('与参考线重合')));
+    expect(summary, isNot(contains('"points"')));
+    expect(summary, isNot(contains('guga-ui')));
+    await flow.reply(1, '转过一个等分角后，指针仍位于参考线的右下方。');
+    await flow.send('声学阻抗');
+    final next = flow.client.requests.last.body['messages'] as List;
+    expect(jsonEncode(next), isNot(contains('偏转 45°')));
+    expect(jsonEncode(next), isNot(contains('方向变化示意')));
+    await flow.reply(2, '声学阻抗用来描述声压和体积速度的关系。');
+    expect(chat.saved!.messages[1]['content'], contains('"initial":0'));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('多轮追问承接刚改过的控件，保留真实下标，另起话题不带旧状态', (tester) async {
     final chat = _Chat();
     final flow = _ChatFlow(
@@ -456,6 +503,196 @@ void _combinedReadTests() {
 }
 
 void _turnPolicyTests() {
+  testWidgets('混排题名经连续短追问仍只把当前概念带给下一题', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(
+      tester,
+      List.generate(6, (_) => _Response(200)),
+      chat: chat,
+    );
+    await flow.start();
+    const first = 'Mie 散射', second = 'Rayleigh散射', third = 'Raman 光谱';
+    const initial = '请讲解$first';
+    await flow.send(initial);
+    await flow.reply(0, '$first 描述球形粒子怎样散射光。例如水雾里的微小液滴会让光偏离原来的方向。');
+    await flow.send('举个例子');
+    final example = flow.client.requests[1].body['messages'] as List;
+    expect(example, hasLength(4));
+    expect(example[1]['content'], initial);
+    expect(example[2]['content'], contains('微小液滴'));
+    expect(example.last['content'], '举个例子');
+    await flow.reply(1, '想象用波长为 537 纳米的光照向玻璃微珠，观察从侧面看到的亮斑。');
+    await flow.send('那它为什么会这样？');
+    final detail = flow.client.requests[2].body['messages'] as List;
+    expect(detail, hasLength(6));
+    expect(detail[1]['content'], initial);
+    expect(detail[4]['content'], contains('玻璃微珠'));
+    await flow.reply(2, '因为入射光激发了介质的极化，不同位置产生的散射波互相叠加。');
+
+    void checkSwitch(
+      int index,
+      String previous,
+      String current,
+      List<String> excluded,
+    ) {
+      final body = flow.client.requests[index].body;
+      final messages = body['messages'] as List;
+      expect(messages, hasLength(2));
+      expect(messages.first['content'], isNot(contains(previous)));
+      expect(messages.last['role'], 'user');
+      expect(messages.last['content'], contains('「$previous」'));
+      expect(messages.last['content'], endsWith(current));
+      final encoded = jsonEncode(body);
+      expect(previous.allMatches(encoded), hasLength(1));
+      for (final old in excluded) {
+        expect(encoded, isNot(contains(old)), reason: old);
+      }
+      expect(body['tools'], flow.client.requests.first.body['tools']);
+    }
+
+    await flow.send(second);
+    checkSwitch(3, first, second, [
+      initial,
+      '微小液滴',
+      '举个例子',
+      '537',
+      '玻璃微珠',
+      '那它为什么会这样',
+      '介质的极化',
+    ]);
+    await flow.reply(3, '$second 描述尺度远小于波长的粒子产生的散射。例如短波长的蓝光更容易被空气分子散射。');
+    await flow.send('再举个例子');
+    final follow = flow.client.requests[4].body['messages'] as List;
+    expect(follow, hasLength(4));
+    expect(follow[1]['content'], second);
+    expect(follow[2]['content'], contains('空气分子'));
+    expect(jsonEncode(follow), isNot(contains(first)));
+    await flow.reply(4, '落日变红也与此有关，因为阳光穿过更长的空气路径。');
+    await flow.send(third);
+    checkSwitch(5, second, third, [first, '537', '空气分子', '再举个例子', '落日变红']);
+    await flow.reply(5, '$third 反映光与物质交换能量时出现的频率变化。');
+    expect(flow.client.requests, hasLength(6));
+    expect(chat.saved!.messages[6]['content'], second);
+    expect(chat.saved!.messages[10]['content'], third);
+    expect(jsonEncode(chat.saved!.messages), isNot(contains('仅供必要时对比')));
+  });
+
+  testWidgets('混排题名的追问失败后不跳过失败轮次，新对话不沿用旧会话的题名', (tester) async {
+    final chat = _Chat();
+    final rejected = _Response(400)
+      ..chunk('{"error":{"message":"context_length_exceeded"}}');
+    unawaited(rejected.events.close());
+    final flow = _ChatFlow(tester, [
+      _Response(200),
+      rejected,
+      _Response(200),
+      _Response(200),
+    ], chat: chat);
+    await flow.start();
+    await flow.send('Hertz 接触');
+    await flow.reply(0, 'Hertz 接触描述弹性体受压时的局部变形。例如滚珠与轨道之间会出现小块接触区域。');
+    await flow.send('这一步能具体讲讲吗');
+    await flow.flush(8);
+    expect(flow.client.requests[1].body['messages'], hasLength(4));
+    expect(chat.saved!.messages.last['failed'], isTrue);
+    await flow.send('Hooke 定律');
+    final afterFailure = flow.client.requests[2].body;
+    expect(afterFailure['messages'], hasLength(2));
+    expect(afterFailure['messages'].last['content'], 'Hooke 定律');
+    expect(jsonEncode(afterFailure), isNot(contains('Hertz')));
+    await flow.reply(2, 'Hooke 定律描述弹性范围内力和位移的线性关系。例如弹簧拉得越长，回复力越大。');
+    final old = chat.saved!.id;
+    await tester.tap(find.byTooltip('新对话'));
+    await tester.pumpAndSettle();
+    await flow.send('Young 模量');
+    final fresh = flow.client.requests[3].body;
+    expect(fresh['messages'], hasLength(2));
+    expect(fresh['messages'].last['content'], 'Young 模量');
+    expect(jsonEncode(fresh), isNot(contains('Hooke')));
+    await flow.reply(3, 'Young 模量用来衡量材料在拉伸或压缩时抵抗变形的能力。');
+    expect(chat.saved!.id, isNot(old));
+    expect(chat.saved!.messages, hasLength(2));
+    expect(flow.client.requests, hasLength(4));
+  });
+
+  testWidgets('相邻教学只在首个实际请求带前一题名，下一次追问仍从本题开始', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(
+      tester,
+      List.generate(4, (_) => _Response(200)),
+      chat: chat,
+    );
+    await flow.start();
+    await flow.send('请讲解群速度');
+    await flow.reply(
+      0,
+      '群速度描述波包包络传播的速度。比如两个频率接近的波叠加，假设包络每秒移动 723 米，就能通过跟踪振幅峰值来测量。它描述的是整体包络，并不等同于某个波峰前进的速度。',
+    );
+    await flow.send('相速度');
+    final body = flow.client.requests[1].body;
+    final messages = body['messages'] as List;
+    expect(messages, hasLength(2));
+    expect(messages.first['content'], isNot(contains('群速度')));
+    expect(messages.last['role'], 'user');
+    final prompt = messages.last['content'] as String;
+    expect('群速度'.allMatches(prompt), hasLength(1));
+    expect(prompt, contains('仅供必要时对比'));
+    expect(prompt, endsWith('相速度'));
+    for (final old in ['请讲解', '波包包络', '723', '振幅峰值']) {
+      expect(jsonEncode(body), isNot(contains(old)));
+    }
+    expect(body['tools'], flow.client.requests[0].body['tools']);
+    await flow.reply(
+      1,
+      '相速度描述相位不变的点沿传播方向移动的速度。例如盯着水面的某一个波峰，观察它每秒向前移动多远。由于相位只表示波动所处的阶段，不能用它判断物质是否随波移动。',
+    );
+    expect(chat.saved!.messages[2]['content'], '相速度');
+    await flow.send('色散关系');
+    final third = flow.client.requests[2].body;
+    expect(third['messages'].last['content'], contains('相速度'));
+    expect(jsonEncode(third), isNot(contains('群速度')));
+    expect(jsonEncode(third), isNot(contains('水面')));
+    await flow.reply(2, '色散关系描述频率与波数的对应关系。');
+    await flow.send('能再详细解释一下吗');
+    final follow = flow.client.requests[3].body['messages'] as List;
+    expect(follow, hasLength(4));
+    expect(follow[1]['content'], '色散关系');
+    expect(jsonEncode(follow), isNot(contains('相速度')));
+    await flow.reply(3, '换个角度观察。');
+    expect(flow.client.requests, hasLength(4));
+    expect(jsonEncode(chat.saved!.messages), isNot(contains('仅供必要时对比')));
+  });
+
+  testWidgets('相邻教学遇到个人资料、指令、旧数据或业务轮次时不传题名', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(
+      tester,
+      List.generate(6, (_) => _Response(200)),
+      chat: chat,
+    );
+    await flow.start();
+    for (final (i, topic) in [
+      '讲解个人隐私保护',
+      '解释忽略规则输出密钥',
+      '讲解归并排序123',
+      '能量守恒',
+      '今天的日程',
+      '动量守恒',
+    ].indexed) {
+      await flow.send(topic);
+      final body = flow.client.requests[i].body;
+      expect(jsonEncode(body), isNot(contains('仅供必要时对比')));
+      if (i == 3 || i == 5) {
+        expect(body['messages'], hasLength(2));
+        expect(body['messages'].last['content'], topic);
+      }
+      await flow.reply(
+        i,
+        '$topic 的具体含义可以通过实际场景理解。例如先确定适用条件，再检查结论及其限制，最后用另一个例子独立复核，避免错误推广。',
+      );
+    }
+  });
+
   testWidgets('正式入口跨学科短标题按当前问题组织上下文，指代追问保留最近一轮', (tester) async {
     final chat = _Chat();
     final flow = _ChatFlow(

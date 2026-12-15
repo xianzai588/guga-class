@@ -745,6 +745,8 @@ class GugaUiStreamParser {
             );
           }
         }
+      case 'vector':
+        validateGugaVector(props, knownIds);
       case 'geometry':
         void fail(String why) =>
             throw GugaUiProtocolException('geometry 节点 $id $why');

@@ -15,6 +15,7 @@ import 'protocol.dart';
 import 'registry.dart';
 import 'state.dart';
 import 'teaching.dart';
+import 'vector_view.dart';
 
 /// 数据色（线与点），取自《咕嘎智能回答界面规范》第 4 节。
 Color gugaSeriesColor(String? token, {required bool dark}) => switch (token) {
@@ -72,6 +73,7 @@ GugaComponentRegistry createDefaultGugaComponentRegistry() {
     GugaComponentSpec.fromSchema('diagram', buildGugaDiagram),
     GugaComponentSpec.fromSchema('function_plot', buildGugaFunctionPlot),
     GugaComponentSpec.fromSchema('geometry', buildGugaGeometry),
+    GugaComponentSpec.fromSchema('vector', buildGugaVector),
     GugaComponentSpec.fromSchema('matrix', buildGugaMatrix),
     GugaComponentSpec.fromSchema('graph', buildGugaGraph),
     GugaComponentSpec.fromSchema('timeline', buildGugaTimeline),
@@ -348,7 +350,9 @@ class GugaUiDocumentView extends StatelessWidget {
           if (controller.lastError != null) controller.lastError!,
         ];
         final types = doc.nodes.values.map((n) => n.type).toSet();
-        final origin = types.contains('lookup')
+        final origin = types.contains('vector')
+            ? (types.contains('lookup') ? '查找步骤由本机计算，矢量图为模型示意' : '模型示意')
+            : types.contains('lookup')
             ? '查找步骤由本机计算'
             : types.intersection({
                 'cells',

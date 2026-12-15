@@ -113,6 +113,8 @@ class ChatSession {
   // 由本地对话边界生成。即便模型摘要遗漏角色，也不会恢复业务工具权限。
   bool storySummary = false;
   String? provider;
+  // 连续讲解起始轮的标识。追问沿用，不落盘、不随编辑分支复制。
+  String? lastLessonRunId;
   bool pinned = false;
   int boundary = 0, updated = 0;
 

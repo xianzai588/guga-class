@@ -18,10 +18,7 @@ bool matchesFigureInput(
   GugaUiDocument doc, {
   String prose = '',
 }) {
-  final claim = RegExp(
-    r'(?:本机|本地|客户端)(?:已|已经)?(?:验算|核算|验证|计算得到)|(?:verified|validated|calculated) (?:locally|on.device)',
-    caseSensitive: false,
-  );
+  final claim = gugaLocalClaim;
   if (doc.nodes.values.any((n) => claim.hasMatch(jsonEncode(n.props))) ||
       claim.hasMatch(jsonEncode(doc.header.computed))) {
     return false;
@@ -48,6 +45,7 @@ bool matchesFigureInput(
       .toList();
   // 两个数字也可能表示区间。独立长列表即使没有写出“数组”二字也是明确数据。
   if (!sequence && original.length < 3) return true;
+  var matchedSeries = false;
   final eval = GugaExprEvaluator(
     stateValues: {
       for (final e in doc.header.state.entries) e.key: e.value.initial,
@@ -75,8 +73,11 @@ bool matchesFigureInput(
         values.indexed.any((e) => original[e.$1] != e.$2)) {
       return false;
     }
+    matchedSeries = true;
   }
-  return true;
+  return matchedSeries ||
+      !doc.nodes.values.any((n) => n.type == 'vector') ||
+      (!sequence && arrays.single[0] != question.trim());
 }
 
 final _fence = RegExp(
@@ -226,6 +227,7 @@ Set<String> _extractTerms(String text) {
       'week_grid',
       'function_plot',
       'geometry',
+      'vector',
       'matrix',
       'graph',
       'blue',
@@ -346,6 +348,7 @@ class GugaUiSemanticAnchor {
               'title',
               'subtitle',
               'caption',
+              'description',
             ]) {
               if (props[field] is String) {
                 terms.addAll(_extractTerms(props[field] as String));
@@ -404,6 +407,7 @@ bool _hasDynamicDisplay(GugaUiDocument doc) {
       case 'diagram':
       case 'function_plot':
       case 'geometry':
+      case 'vector':
       case 'matrix':
       case 'graph':
         return true;
@@ -556,7 +560,9 @@ void validateRepairSemantics(GugaUiDocument doc, GugaUiSemanticAnchor anchor) {
 
   final docTerms = <String>{};
   for (final n in doc.nodes.values) {
-    for (final field in const ['label', 'title', 'subtitle', 'caption']) {
+    for (final field in const [
+      'label', 'title', 'subtitle', 'caption', 'description',
+    ]) {
       if (n.props[field] is String) {
         docTerms.addAll(_extractTerms(n.props[field] as String));
       }

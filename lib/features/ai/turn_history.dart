@@ -83,17 +83,18 @@ class TurnHistory {
       if (body is! String) break;
       if (body.contains('```guga-ui')) {
         final anchors = <LookupAnchor>[];
+        String scope(int block) => GugaUiStateRegistry.scopeKey(
+          workspaceId: term.id,
+          sessionId: session.id,
+          messageId: 'm$i',
+          cardId: 'ui$block',
+        );
         rows[cursor]['content'] = figureContext(
           body,
           onLookup: anchors.add,
-          current: (block) => figures.currentNumbers(
-            GugaUiStateRegistry.scopeKey(
-              workspaceId: term.id,
-              sessionId: session.id,
-              messageId: 'm$i',
-              cardId: 'ui$block',
-            ),
-          ),
+          current: (block) => figures.currentNumbers(scope(block)),
+          vectorLabels: (block, doc, id) =>
+              figures.vectorLabels(scope(block), doc, id),
         );
         final anchor = anchors.length == 1
             ? anchors.single.followUp(question)

@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'expression.dart';
 import 'parser.dart';
+import 'protocol.dart';
 import 'lookup.dart';
 import 'lookup_anchor.dart';
 import 'tree_layout.dart';
@@ -11,6 +12,8 @@ import 'tree_layout.dart';
 String figureContext(
   String text, {
   Map<String, num> Function(int index)? current,
+  List<String>? Function(int index, GugaUiDocument doc, String id)?
+  vectorLabels,
   void Function(LookupAnchor)? onLookup,
 }) {
   if (!text.contains('```guga-ui')) return text;
@@ -36,6 +39,7 @@ String figureContext(
         computedDefs: doc.header.computed,
       );
       final details = <String, Object>{};
+      var vectors = 0;
       for (final n in doc.nodes.values) {
         final p = n.props;
         switch (n.type) {
@@ -83,6 +87,15 @@ String figureContext(
               for (final item in (p['items'] as List).take(16))
                 eval.evaluate(item),
             ];
+          case 'vector':
+            if (++vectors > 3) break;
+            final labels =
+                vectorLabels?.call(block, doc, n.id) ??
+                resolveGugaVector(p, eval.evaluateAll()).labels;
+            details['示意图$vectors'] = p['description'];
+            if (labels.isNotEmpty) {
+              details['可见标注$vectors'] = labels.take(8).toList();
+            }
           case 'stepper':
             details['当前步骤'] = values[p['bind']]!;
           case 'slider':

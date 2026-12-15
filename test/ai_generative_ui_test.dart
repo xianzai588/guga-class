@@ -539,7 +539,8 @@ void main() {
     test('统一 Schema 与注册表、提示词规则保持同源一致', () {
       final registry = createDefaultGugaComponentRegistry();
       expect(gugaUiKnownTypes, gugaSchemas.keys.toSet());
-      expect(gugaUiKnownTypes.length, 31);
+      expect(gugaUiKnownTypes.length, 32);
+      expect(gugaUiKnownTypes, contains('vector'));
       expect(gugaUiKnownTypes, contains('lookup'));
       for (final entry in gugaSchemas.entries) {
         final spec = registry.lookup(entry.key);

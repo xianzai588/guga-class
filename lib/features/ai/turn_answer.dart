@@ -6,6 +6,7 @@ import 'chat_turn.dart';
 import 'components/renderer.dart' show gugaCardProtocolPrompt;
 import 'context_request.dart';
 import 'generative_ui/prompt.dart';
+import 'lesson_topic.dart';
 import 'memory/memory_model.dart';
 import 'memory/memory_protocol.dart';
 import 'memory/memory_recall.dart';
@@ -29,6 +30,8 @@ class TurnAnswer {
     required this.term,
     required this.decision,
     required this.history,
+    this.previousTopic,
+    this.continuedLessonRunId,
     required this.question,
     required this.contextualInput,
     required this.spokenAt,
@@ -43,6 +46,8 @@ class TurnAnswer {
   final LocalTerm term;
   final TurnDecision decision;
   final TurnHistory history;
+  final LessonTopic? previousTopic;
+  final String? continuedLessonRunId;
   final String question;
   final bool contextualInput;
   final DateTime spokenAt;
@@ -141,6 +146,7 @@ class TurnAnswer {
         onToolRound: reply.nextRound,
         onLookup: reply.verifiedLookup,
         previousLookup: history.lookup,
+        previousTopic: previousTopic,
         onFreeTime: turn.availability.observe,
         update: reply.update,
       ),
@@ -311,18 +317,19 @@ class TurnAnswer {
     final hadMemory =
         withoutMemoryPayload(modelText).trim() != modelText.trim();
     final budget = turn.run.budget;
+    final privateInput =
+        decision.story ||
+        contextualInput ||
+        _recalled.isNotEmpty ||
+        _attempted ||
+        turn.review.needsReview ||
+        hadMemory;
     final content = await budget.wait(
       turn.reply.finalize(
         answer,
         question: question,
         standalone: decision.startsTopic,
-        privateInput:
-            decision.story ||
-            contextualInput ||
-            _recalled.isNotEmpty ||
-            _attempted ||
-            turn.review.needsReview ||
-            hadMemory,
+        privateInput: privateInput,
         mode: settings.uiMode,
         budget: settings.limit,
         repair: (prompt) => repairUiCompletion(
@@ -375,6 +382,15 @@ class TurnAnswer {
       }
     }
     _check();
+    if (decision.explanationOnly &&
+        !privateInput &&
+        !_insufficient &&
+        turn.run.state.toolNames.isEmpty &&
+        turn.reply.deliveredLesson) {
+      _session.lastLessonRunId = decision.startsTopic
+          ? turn.run.runId
+          : continuedLessonRunId;
+    }
     return message;
   }
 }

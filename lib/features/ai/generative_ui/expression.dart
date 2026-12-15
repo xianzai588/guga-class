@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'protocol.dart';
 import 'schema.dart';
 
+part 'vector.dart';
+
 /// 沿派生变量检查依赖，供代码高亮质检和步进器的读屏说明共用。
 bool gugaUsesState(
   Object? expression,
@@ -646,6 +648,9 @@ List<Object?> evaluateDisplayValues(
         for (final g in (p['guides'] as List?) ?? const []) {
           out.add(finite((g as Map)['x'] ?? g['y'], '辅助线'));
         }
+      case 'vector':
+        final scene = resolveGugaVector(p, evaluator.evaluateAll());
+        out.add(scene.displayValues);
       case 'geometry':
         for (final e in (p['points'] as Map).entries) {
           for (final c in e.value as List) {

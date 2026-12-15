@@ -51,6 +51,19 @@ class VisualEvidence {
   static bool agrees(GugaUiDocument doc, String task, String prose) {
     if (task.length > 12000 || prose.length > 12000) return true;
     final text = '$task\n$prose';
+    // 示意坐标没有数据单位。题面给了可核对的结构时，仍须由对应组件承载它。
+    final types = doc.nodes.values
+        .where((n) => !n.isDegraded)
+        .map((n) => n.type)
+        .toSet();
+    if (types.contains('vector')) {
+      if (!types.contains('matrix') && _numbers(task, '') != null ||
+          !types.contains('graph') && _parseEdges(task) != null ||
+          !types.contains('function_plot') &&
+              _Curve._readAll(task, '') != null) {
+        return false;
+      }
+    }
     for (final node in doc.nodes.values) {
       final props = node.props;
       switch (node.type) {

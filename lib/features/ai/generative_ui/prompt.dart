@@ -147,6 +147,7 @@ class GugaUiPromptBuilder {
     return [
       gugaUiAutoDecisionPrompt,
       _shortFigures,
+      if (protocol.contains('vector{')) _vectorRules,
       '自由组合用 kind="compose"、children 组件数组。每项直接写 type 和属性。可嵌套 column、row，混合 text(value)、cells(items,captions?,parents?)、graph(nodes 含 id,label,x,y，坐标 0..1，edges 含 from,to)、matrix(values)、metric(label,value)、slider(label,bind)、stepper(label,bind)。'
           '顶层 state 的数字变量包含 type="number",initial,min,max,step。bind 写变量名，读数用 {"ref":"变量名"}，运算用 {"op":"运算名","args":[表达式,...]}。支持 add、sub、mul、div、at。实际值和布局按本题决定。',
       math,
@@ -162,6 +163,7 @@ class GugaUiPromptBuilder {
           'expr 为常量、{"ref":"变量名"} 或 {"op":"运算名","args":[表达式,...]}。运算 ${allowedGugaOps.join(",")}，at 第一项为零基索引，if 三参。控件值须实际驱动展示。$gugaMathOps 多条曲线要分别标明名称，主函数放在第一条。若主线在后，点必须给出对应的 y。',
       for (final type in types)
         if (composableNode(type)) _describe(type, basic),
+      if (!basic) _vectorRules,
       'cells 的 parents 按 items 顺序给出父节点下标，根为 -1，与 range、marks、arcs 互斥。series 为含 label、value 表达式的对象数组。graph 坐标在 0 到 1 之间。cells.states 和节点状态可用 ${gugaCellStates.join(",")}。stepper 绑定整数。颜色仅 ${gugaUiAllowedColors.join(",")}。',
       if (!basic)
         'geometry 的 shapeKind 可用 ${gugaGeometryKinds.keys.join(",")}。matrixState 用 current、result、error。',
@@ -317,6 +319,7 @@ class GugaUiPromptBuilder {
             'graph',
             'function_plot',
             'geometry',
+            'vector',
             'diagram',
             'table',
             'bar_chart',
@@ -410,6 +413,10 @@ class GugaUiPromptBuilder {
   static String wrap(String doc) => '```guga-ui\n${doc.trim()}\n```';
   static String get basicRules => _rulesFor(gugaUiBasicTypes, basic: true);
   static String get rules => _rulesFor(gugaSchemas.keys);
+  static const _vectorRules =
+      '空间结构、运动或自定义演示可用 vector，description 简述图意，shapes 按顺序叠加（最多48个、共128点）。不用来替代可核算的公式、图表或查找。'
+      '左上原点，x 向右 0..320，y 向下 0..200。每项含 kind 和 points:[[x,y],...]。line/arrow 两端点，rect/ellipse 两个对角点，circle 一个圆心加 radius(0,200]，polyline/polygon 至多16点，curve 三或四个贝塞尔点，label 一点加 text（最多24字，可用 <<数字变量>>）。'
+      '坐标、radius、angle（顺时针度数）、pivot（旋转中心[x,y]，默认首点）、visible（布尔值）可用 state 或 computed 表达式。slider 连续调参，stepper 分步显隐，联动标注和读数。封闭图形可 fill，线条可 dashed，禁止脚本、事件、外链和 SVG 源码。';
   // 基础模式保留旧版 v1 能力，解析器仍支持回放完整协议。
   static String _describe(String type, bool basic) {
     final schema = gugaSchemas[type]!;
@@ -436,6 +443,7 @@ class GugaUiPromptBuilder {
     'lookup 的 items 是 1 至 16 个不超过六位的整数，binary 要求升序。indexFrom 是下标起点 0 或 1，默认 0。bind 绑定从 1 到数组长度加一、初值 1 的整数步骤，target 的 ref 指向范围 -999999 到 999999 的整数状态。',
     '动作 action.type 仅 ${gugaUiAllowedActions.join(",")}。copy 需 fields，set_state 需 bind,value，send_prompt 需 template，draft_prompt 的 text 必须与按钮文字一致且只填入草稿，open_schedule 可给 date，open_exam 可给 examId，计划需 plan={"title":"复习","days":7,"tasks":[{"subject":"高数","title":"练习","minutes":45}]}。',
     if (basic) basicTeachingRules else teachingRules,
+    if (!basic) _vectorRules,
     '选择可改变结果的控件，首屏突出关键指标，单位一致，避免小屏横向堆叠。时长变化用 scale=fixed 且 max 为覆盖所有可达值的正数，比较比例用 relative 不带 max。实际教务数据必须先查询。最多128节点、64变量、深度24。',
   ].join('\n');
   static const _bindings =

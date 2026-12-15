@@ -1,5 +1,11 @@
 import 'protocol.dart';
 
+/// 局部计算的来源由客户端标记，生成内容不能自行宣称通过核算。
+final gugaLocalClaim = RegExp(
+  r'(?:本机|本地|客户端)(?:已|已经)?(?:验算|核算|验证|计算)|(?:verified|validated|calculated) (?:locally|on.device)',
+  caseSensitive: false,
+);
+
 const Set<String> gugaUiAllowedColors = {
   'blue',
   'teal',
@@ -196,6 +202,11 @@ const gugaSchemas = <String, GugaSchema>{
     'points':
         '?[{x:expr,y?:expr,label?:str,color?:color,hollow?:bool,coords?:bool,pin?:bool}]',
     'guides': '?[{x?:expr,y?:expr,color?:color}]',
+  }),
+  'vector': GugaSchema({
+    'description': 'str',
+    'shapes':
+        '[{kind:vectorKind,points:[[expr,expr]],angle?:expr,pivot?:[expr,expr],visible?:expr,radius?:expr,text?:str,color?:color,fill?:bool,dashed?:bool}]',
   }),
   'geometry': GugaSchema({
     'points': '{name:[expr,expr]}',

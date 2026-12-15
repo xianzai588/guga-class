@@ -240,6 +240,10 @@ class GugaUiController extends ChangeNotifier {
     );
     final nextSnap = evaluator.evaluateAll();
 
+    // 补丁直接携带节点，没有经过流式解析器。
+    for (final n in patch.upsertNodes.where((n) => n.type == 'vector')) {
+      validateGugaVector(n.props, nextSnap.keys.toSet());
+    }
     final patched = GugaUiDocument(
       header: GugaUiStartRecord(
         version: prevDoc.header.version,
@@ -352,6 +356,15 @@ class GugaUiStateRegistry {
         if (entry.value.kind == GugaStateKind.number && snapshot[entry.key] is num)
           entry.key: snapshot[entry.key] as num,
     };
+  }
+
+  /// 复选框或选项也会控制显隐。在卡片作用域内求值，只返回当前可见标注。
+  List<String>? vectorLabels(String scopeKey, GugaUiDocument doc, String id) {
+    final controller = _controllers[scopeKey];
+    if (controller == null || _source[scopeKey] != _content(doc)) return null;
+    final node = controller.document.nodes[id];
+    if (node == null || node.type != 'vector' || node.isDegraded) return null;
+    return resolveGugaVector(node.props, controller.snapshot).labels;
   }
 
   void clearSession(String sessionId) {

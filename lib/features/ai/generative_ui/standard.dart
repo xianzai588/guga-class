@@ -15,6 +15,7 @@ const _structure =
     '1 结构：标题 text(style=heading) 写稳定的任务名，tag 只放一句短状态（可省）→ 图示 → 必要读数 → 当步原因与公式 → 逐步控件或参数控件 → 代码 → 一句 caption。没有的部分跳过，顺序不变。icon 可省略且不会显示。';
 const String gugaVisualStandard =
     '$_structure'
+    '自定义空间结构或运动过程可用 vector 表达，标为模型示意，不用它模拟已有的数据图表。'
     '2 选型：一维序列与数组用 cells；二维状态表与矩阵运算用 matrix；网络用 graph，层级用带 parents 的 cells 或 tree；台阶递推用 diagram(kind=stairs)；多步过程用 stepper；连续参数用 slider；连续函数与参数影响用 function_plot；几何关系与面积用 geometry；数量对比用 bar_chart；趋势用 line_chart；占比用 donut_chart；多行对照用 table；公式用 math；实现用 code；考试与课表只用 timeline、week_grid。只需一句结论或用户说只要文字时不出卡片。'
     '3 颜色语义全局固定，只用于数据元素（格子、指针、点、图形、与之对应的读数）：blue=来源 A/左边界，purple=来源 B/右边界，orange=当前观察点（如 mid），green=已确认结果/命中，red=错误或冲突，灰=普通、已排除或未计算。同一张卡片内同一颜色只表示一种含义；比较次数等普通统计值不着色。'
     '$_sharedRules';
@@ -53,6 +54,7 @@ const _visualTypes = {
   'lookup',
   'function_plot',
   'geometry',
+  'vector',
   'diagram',
   'bar_chart',
   'line_chart',

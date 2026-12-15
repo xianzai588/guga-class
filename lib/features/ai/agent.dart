@@ -22,6 +22,7 @@ import 'security/memory_policy.dart';
 import 'session.dart';
 import 'turn_decision.dart';
 import 'history_window.dart';
+import 'lesson_topic.dart';
 import 'generative_ui/prompt.dart';
 import 'skills.dart';
 import 'tools.dart';
@@ -100,6 +101,7 @@ Future<Completion> runAgent(
   void Function()? onToolRound,
   void Function(LookupAnchor)? onLookup,
   LookupAnchor? previousLookup,
+  LessonTopic? previousTopic,
   void Function(String)? onFreeTime,
 }) async {
   final request = messages.where((m) => m['role'] == 'user').lastOrNull;
@@ -379,6 +381,28 @@ Future<Completion> runAgent(
       }
 
       var size = promptSize();
+      // 仅装饰首轮请求的用户消息副本，不改原问题、系统提示、历史及后续工具轮。
+      if (previousTopic != null &&
+          round == 0 &&
+          !forceWeb &&
+          decision?.startsTopic == true &&
+          decision?.explanationOnly == true &&
+          history.length == 1 &&
+          prompt.last['content'] == question &&
+          size < contextLimit) {
+        final original = prompt.last;
+        prompt.last = {
+          ...original,
+          'content': previousTopic.withQuestion(question),
+        };
+        final linked = promptSize();
+        if (linked <= contextLimit) {
+          size = linked;
+          web?.privacy.protectValues([previousTopic.name]);
+        } else {
+          prompt.last = original;
+        }
+      }
       if (size > contextLimit && teaching && generativeUiProtocol.isNotEmpty) {
         final compact = GugaUiPromptBuilder.conciseExplanation(
           generativeUiProtocol,

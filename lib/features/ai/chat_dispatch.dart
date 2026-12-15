@@ -10,6 +10,7 @@ import 'components/card_state.dart';
 import 'context_request.dart';
 import 'generative_ui/prompt.dart';
 import 'generative_ui/state.dart';
+import 'lesson_topic.dart';
 import 'memory/memory_service.dart';
 import 'memory/periodic_review.dart';
 import 'security/memory_policy.dart';
@@ -112,6 +113,22 @@ class ChatDispatch {
       _check();
       if (input.compress) return compressed;
     }
+    final sameContext =
+        query == null &&
+        origin != null &&
+        session.provider == origin &&
+        !input.contextual &&
+        !input.keepDraft &&
+        settings.webMode != WebSearchMode.required &&
+        decision.explanationOnly;
+    final previousTopic = sameContext
+        ? LessonTopic.previous(session, decision, question)
+        : null;
+    final continuing = sameContext && !decision.startsTopic
+        ? session.lastLessonRunId
+        : null;
+    // 仅在这次讲解完成后重新建立衔接。失败、停止和切走都不能沿用旧题名。
+    session.lastLessonRunId = null;
     if (query == null) {
       session.provider = origin;
       reply.configure(
@@ -186,6 +203,12 @@ class ChatDispatch {
       term: term,
       decision: decision,
       history: prepared,
+      continuedLessonRunId: continuing,
+      previousTopic:
+          previousTopic != null &&
+              !TurnInput.containsCredential(settings, previousTopic.name)
+          ? previousTopic
+          : null,
       question: question,
       contextualInput: input.contextual,
       spokenAt: input.spokenAt,
