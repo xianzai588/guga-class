@@ -24,6 +24,27 @@ const _vault = FlutterSecureStorage(
 
 const aiDefaultUrl = '';
 const aiDefaultModel = '';
+const aiDefaultContextTokens = 258000;
+
+int _contextTokens(Map<String, dynamic> profile) {
+  final saved = profile['limit'];
+  // 旧版保存接口时总会写入 32000。新版允许用户明确改回这个数。
+  if (saved == null || (saved == 32000 && profile['customLimit'] != true)) {
+    return aiDefaultContextTokens;
+  }
+  return saved as int;
+}
+
+String _windowLabel(int tokens) =>
+    tokens % 1000 == 0 ? '${tokens ~/ 1000}K' : tokens.toString();
+
+int? parseContextTokens(String text) {
+  final value = text.trim();
+  final match = RegExp(r'^(\d+)(?:\.(\d{1,3}))?\s*[kK]$').firstMatch(value);
+  if (match == null) return int.tryParse(value, radix: 10);
+  final fraction = (match[2] ?? '').padRight(3, '0');
+  return int.tryParse('${match[1]}$fraction');
+}
 
 class AiProfiles {
   final List<Map<String, dynamic>> items;
@@ -45,7 +66,7 @@ class AiProfiles {
   }
 
   Map<String, dynamic> get active => items.firstOrNull ?? {};
-  int get limit => active['limit'] ?? 32000;
+  int get limit => _contextTokens(active);
   GugaUiMode get uiMode => GugaUiMode.parse(active['ui_mode'] as String?);
   WebSearchMode get webMode => WebSearchMode.parse(active['web_mode']);
   String get tavilyKey => (active['tavily_key'] as String? ?? '').trim();
@@ -286,7 +307,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     key.text = m['key'] ?? '';
     tavily.text = m['tavily_key'] ?? '';
     webMode = WebSearchMode.parse(m['web_mode']);
-    window.text = (m['limit'] ?? 32000).toString();
+    window.text = _windowLabel(_contextTokens(m));
     effort = m['effort'] == 'auto' ? 'low' : m['effort'] ?? 'low';
     uiMode = GugaUiMode.parse(m['ui_mode'] as String?).name;
     models = List<String>.from(m['models'] ?? []);
@@ -354,7 +375,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   Future<void> save() async {
     if (problem case final p?) return showDockToast(context, p);
     final e = current;
-    final limit = int.tryParse(window.text);
+    final limit = parseContextTokens(window.text);
     if (tavily.text.trim().isNotEmpty &&
         (!tavily.text.trim().startsWith('tvly-') ||
             tavily.text.trim() == e.key ||
@@ -364,7 +385,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     }
     if (limit == null || limit < 1024 || limit > 10000000) {
       setState(() => advanced = true);
-      return showDockToast(context, '上下文窗口应为 1024 至 10000000');
+      return showDockToast(context, '请输入 1024 至 10000000 个 Token，例如 258K');
     }
     final next = AiProfiles([...profiles!.items]);
     if (selected >= 0) next.items.removeAt(selected);
@@ -381,6 +402,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       'web_mode': webMode.name,
       if (tavily.text.trim().isNotEmpty) 'tavily_key': tavily.text.trim(),
       'limit': limit,
+      if (limit == 32000) 'customLimit': true,
     });
     if (await commit(next) && mounted) Navigator.pop(context);
   }
@@ -546,7 +568,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       if (detected == null) {
         showDockToast(context, '模型无法可靠报告上下文长度，请手动填写');
       } else {
-        setState(() => window.text = detected.toString());
+        setState(() => window.text = _windowLabel(detected));
         showDockToast(context, '模型报告 $detected Token，请核对后保存');
       }
     } on AiEndpointException catch (e) {
@@ -872,8 +894,16 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                         field(
                           window,
                           '上下文窗口',
-                          hint: 'Token',
-                          type: TextInputType.number,
+                          hint: _windowLabel(aiDefaultContextTokens),
+                          suffix: Padding(
+                            padding: const EdgeInsets.only(left: 5, right: 12),
+                            child: Text(
+                              'Tokens',
+                              style: TextStyle(
+                                color: IosColors.of(context).secondary,
+                              ),
+                            ),
+                          ),
                         ),
                         IosRow(
                           title: '询问模型窗口大小',

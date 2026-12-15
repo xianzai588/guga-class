@@ -740,6 +740,17 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  test('窗口默认 258K，兼容旧配置和精确 Token 数', () {
+    expect(AiProfiles([]).limit, 258000);
+    expect(AiProfiles([{'limit': 32000}]).limit, 258000);
+    expect(AiProfiles([{'limit': 32000, 'customLimit': true}]).limit, 32000);
+    expect(AiProfiles([{'limit': 131072}]).limit, 131072);
+    expect(parseContextTokens('258K'), 258000);
+    expect(parseContextTokens('131.072k'), 131072);
+    expect(parseContextTokens('131072'), 131072);
+    expect(parseContextTokens('K'), isNull);
+  });
+
   testWidgets('接口页首屏只保留常用设置，手动模型、折叠高级与删除确认', (tester) async {
     if (!aiBuiltinEnabled) return;
     _size(tester, const Size(375, 824));
@@ -761,6 +772,13 @@ void main() {
     await tester.tap(find.text('高级设置'));
     await tester.pumpAndSettle();
     expect(find.text('上下文窗口'), findsOneWidget);
+    expect(
+      find.byWidgetPredicate(
+        (w) => w is TextField && w.controller?.text == '258K',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('Tokens'), findsOneWidget);
     await tester.scrollUntilVisible(
       find.text('删除此接口'),
       180,
