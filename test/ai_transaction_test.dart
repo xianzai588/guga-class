@@ -17,6 +17,76 @@ void main() {
   );
   tearDown(() => root.delete(recursive: true));
 
+  test('连续修改偏好按调用时顺序落盘，修改原始权限数组不会改变已经排队的内容', () async {
+    final chat = ChatStorage(root: root, keyProvider: key);
+    final policy = ['readMemory'];
+    final version = {'disabled_capabilities': policy, 'memory_enabled': false};
+    final first = chat.savePrefs(version);
+    policy.clear();
+    await first;
+    expect((await chat.prefs())['disabled_capabilities'], ['readMemory']);
+    await Future.wait([
+      for (var i = 0; i < 12; i++)
+        chat.savePrefs({
+          'periodic_review_turns': i,
+          'memory_enabled': i.isEven,
+        }),
+    ]);
+    expect(await ChatStorage(root: root, keyProvider: key).prefs(), {
+      'periodic_review_turns': 11,
+      'memory_enabled': false,
+    });
+    expect(
+      await root.list().where((f) => f.path.endsWith('.tmp')).isEmpty,
+      isTrue,
+    );
+  });
+
+  test('长对话加密中立刻修改内存对象，冷启动仍完整读到之前的问答、边界与角色状态', () async {
+    final chat = ChatStorage(root: root, keyProvider: key);
+    final scene = ChatSession('field')
+      ..summary = '旅行开始'
+      ..boundary = 2
+      ..messages = [
+        for (int i = 0; i < 1150; i++) ...[
+          {
+            'role': 'user',
+            'content': '第 $i 号记录 🐚${'沿途留影' * 24}',
+            'scene': 'story',
+          },
+          {
+            'role': 'assistant',
+            'content': '已记入第 $i 页${'书签' * 24}',
+            'story': true,
+          },
+        ],
+      ];
+    final last = Map.of(scene.messages.last);
+    final first = chat.save(scene);
+    scene.messages.last['content'] = '后来改动';
+    scene.reset();
+    await first;
+    final restarted = (await ChatStorage(
+      root: root,
+      keyProvider: key,
+    ).list('field')).single;
+    expect(restarted.messages.length, 2300);
+    expect(restarted.messages.last, last);
+    expect(restarted.boundary, 2);
+    expect(restarted.summary, '旅行开始');
+    expect(restarted.messages.first['scene'], 'story');
+    final f = (await root.list().single) as File;
+    final raw = await f.readAsString();
+    expect(raw, contains('"enc":"aes-256-gcm"'));
+    expect(raw, isNot(contains('沿途留影')));
+    final wrong = ChatStorage(
+      root: root,
+      keyProvider: () async => List.filled(32, 0),
+    );
+    expect(await wrong.list('field'), isEmpty);
+    expect(await f.readAsString(), raw);
+  });
+
   test('排队保存使用调用当时的深快照，不能夹带下一轮暂存消息', () async {
     final chat = ChatStorage(root: root, keyProvider: key);
     final entry = <String, dynamic>{

@@ -180,7 +180,9 @@ extension _Panels on _AssistantState {
           'disabled_capabilities': capabilityPolicy.serializeDisabled(),
         if (aiBuiltinEnabled) 'provider_consents': providerConsents.toJson(),
       });
-    } catch (_) {}
+    } catch (_) {
+      if (mounted) notice('设置未能保存，重启后请重新核对权限');
+    }
   }
 
   Future<void> savePet(String value) async {

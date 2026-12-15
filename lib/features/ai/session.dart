@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 import 'package:cryptography/cryptography.dart';
@@ -224,6 +225,61 @@ class ChatSession {
   };
 }
 
+// 平台密钥只由宿主读取。大文件使用一次性 isolate，避免加解密与解析长时间占用界面。
+// 纯函数只接收此刻的序列化快照和本次密钥，闭包不会捕获存储服务、授权或后续对话。
+const _largeSession = 256 * 1024;
+
+Future<Object?> _decodeEnvelope(String raw) =>
+    Isolate.run(() => jsonDecode(raw));
+
+Future<String> _sealSession(String id, List<int> payload, List<int> key) {
+  Future<String> seal() async {
+    final cipher = AesGcm.with256bits();
+    final box = await cipher.encrypt(
+      payload,
+      secretKey: SecretKey(key),
+      nonce: cipher.newNonce(),
+      aad: utf8.encode('guga-session-v2:$id'),
+    );
+    return jsonEncode({
+      'v': 2,
+      'enc': 'aes-256-gcm',
+      'id': id,
+      'nonce': base64Encode(box.nonce),
+      'ct': base64Encode(box.cipherText),
+      'mac': base64Encode(box.mac.bytes),
+    });
+  }
+
+  return payload.length >= _largeSession ? Isolate.run(seal) : seal();
+}
+
+Future<ChatSession?> _openSession(Data envelope, List<int> key, bool large) {
+  Future<ChatSession?> open() async {
+    final id = envelope['id'];
+    final nonce = envelope['nonce'];
+    final ct = envelope['ct'];
+    final mac = envelope['mac'];
+    if (id is! String || nonce is! String || ct is! String || mac is! String)
+      return null;
+    final box = SecretBox(
+      base64Decode(ct),
+      nonce: base64Decode(nonce),
+      mac: Mac(base64Decode(mac)),
+    );
+    final bytes = await AesGcm.with256bits().decrypt(
+      box,
+      secretKey: SecretKey(key),
+      aad: utf8.encode('guga-session-v2:$id'),
+    );
+    final data = jsonDecode(utf8.decode(bytes));
+    if (data is! Map<String, dynamic> || data['id'] != id) return null;
+    return ChatSession.read(data);
+  }
+
+  return large ? Isolate.run(open) : open();
+}
+
 class SessionMigrationReport {
   const SessionMigrationReport({
     required this.scanned,
@@ -243,7 +299,7 @@ class ChatStorage {
 
   final Directory? root;
   final Future<List<int>> Function()? keyProvider;
-  final _cipher = AesGcm.with256bits();
+  Future<void> _preferenceWrites = Future.value();
   Future<void> _tail = Future.value();
   List<int>? _cachedKey;
 
@@ -291,64 +347,25 @@ class ChatStorage {
   }
 
   Future<String> _encodeEncrypted(String id, List<int> payload) async {
-    final key = await _key();
-    final nonce = _cipher.newNonce();
-    final aad = utf8.encode('guga-session-v2:$id');
-    final box = await _cipher.encrypt(
-      payload,
-      secretKey: key,
-      nonce: nonce,
-      aad: aad,
-    );
-    return jsonEncode({
-      'v': 2,
-      'enc': 'aes-256-gcm',
-      'id': id,
-      'nonce': base64Encode(box.nonce),
-      'ct': base64Encode(box.cipherText),
-      'mac': base64Encode(box.mac.bytes),
-    });
+    final bytes = await (await _key()).extractBytes();
+    return _sealSession(id, payload, bytes);
   }
 
   Future<({ChatSession session, bool wasLegacyPlaintext})?> _decodeFile(
     File f,
   ) async {
-    final rawText = await f.readAsString();
-    final decoded = jsonDecode(rawText);
-    if (decoded is! Map) return null;
+    final raw = await f.readAsString();
+    final large = raw.length >= _largeSession;
+    final decoded = large ? await _decodeEnvelope(raw) : jsonDecode(raw);
+    if (decoded is! Map<String, dynamic>) return null;
     if (decoded['enc'] == 'aes-256-gcm') {
-      final id = decoded['id'];
-      final nonceRaw = decoded['nonce'];
-      final ctRaw = decoded['ct'];
-      final macRaw = decoded['mac'];
-      if (id is! String ||
-          nonceRaw is! String ||
-          ctRaw is! String ||
-          macRaw is! String) {
-        return null;
-      }
-      final key = await _key();
-      final box = SecretBox(
-        base64Decode(ctRaw),
-        nonce: base64Decode(nonceRaw),
-        mac: Mac(base64Decode(macRaw)),
-      );
-      final plainBytes = await _cipher.decrypt(
-        box,
-        secretKey: key,
-        aad: utf8.encode('guga-session-v2:$id'),
-      );
-      final data = jsonDecode(utf8.decode(plainBytes));
-      if (data is! Map) return null;
-      return (
-        session: ChatSession.read(Data.from(data)),
-        wasLegacyPlaintext: false,
-      );
+      final bytes = await (await _key()).extractBytes();
+      final session = await _openSession(decoded, bytes, large);
+      if (session == null) return null;
+      return (session: session, wasLegacyPlaintext: false);
     }
-    return (
-      session: ChatSession.read(Data.from(decoded)),
-      wasLegacyPlaintext: true,
-    );
+    if (decoded.containsKey('enc')) return null;
+    return (session: ChatSession.read(decoded), wasLegacyPlaintext: true);
   }
 
   Future<void> save(ChatSession s, {bool delete = false}) =>
@@ -470,6 +487,7 @@ class ChatStorage {
 
   /// AI 页自己的偏好（陪伴形象等），存在会话目录里，不进课表文件。
   Future<Data> prefs() async {
+    await _preferenceWrites;
     try {
       final f = File('${(await directory()).path}/prefs.ai');
       return Data.from(jsonDecode(await f.readAsString()));
@@ -479,11 +497,21 @@ class ChatStorage {
     }
   }
 
-  Future<void> savePrefs(Data value) async {
-    final dir = await directory();
-    await dir.create(recursive: true);
-    final pending = File('${dir.path}/prefs.ai.tmp');
-    await pending.writeAsString(jsonEncode(value), flush: true);
-    await pending.rename('${dir.path}/prefs.ai');
+  Future<void> savePrefs(Data value) {
+    // 先冻结包含授权数组在内的完整偏好。慢磁盘上晚完成的写入不能恢复旧权限。
+    final snapshot = jsonEncode(value);
+    final task = _preferenceWrites.then((_) async {
+      final dir = await directory();
+      await dir.create(recursive: true);
+      final pending = File('${dir.path}/prefs.ai.tmp');
+      try {
+        await pending.writeAsString(snapshot, flush: true);
+        await pending.rename('${dir.path}/prefs.ai');
+      } finally {
+        if (await pending.exists()) await pending.delete();
+      }
+    });
+    _preferenceWrites = task.catchError((_) {});
+    return task;
   }
 }
