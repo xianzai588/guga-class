@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show DeviceGestureSettings;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../../ai_endpoint.dart';
@@ -136,25 +137,102 @@ class EffortCard extends StatefulWidget {
   State<EffortCard> createState() => _EffortCardState();
 }
 
-class _EffortCardState extends State<EffortCard> {
-  String? preview;
+const _trackRadius = 14.0;
+const _thumbRadius = 15.0;
+
+class _EffortCardState extends State<EffortCard> with TickerProviderStateMixin {
+  late final position = AnimationController.unbounded(vsync: this);
+  late final particles = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 18),
+  );
+  late List<String> options;
+  int index = 0;
+  bool dragging = false;
+  double grabOffset = 0;
+  bool reduceMotion = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _readSelection();
+  }
+
+  void _readSelection() {
+    options = effortOptions(widget.endpoint);
+    index = math.max(0, options.indexOf(selectedEffort(widget.endpoint) ?? ''));
+    position.value = index.toDouble();
+    dragging = false;
+  }
+
+  @override
+  void didUpdateWidget(EffortCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final e = widget.endpoint;
+    if (e.model != oldWidget.endpoint.model ||
+        e.url != oldWidget.endpoint.url ||
+        (e.effort != oldWidget.endpoint.effort &&
+            selectedEffort(e) != options.elementAtOrNull(index))) {
+      _readSelection();
+      _syncParticles();
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (reduceMotion && position.isAnimating) position.value = index.toDouble();
+    _syncParticles();
+  }
+
+  void _syncParticles() {
+    if (reduceMotion || options.elementAtOrNull(index) != 'max') {
+      particles.stop();
+    } else if (!particles.isAnimating) {
+      particles.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    position.dispose();
+    particles.dispose();
+    super.dispose();
+  }
+
+  void _preview(int next, {bool feedback = true}) {
+    if (index == next) return;
+    if (feedback) HapticFeedback.selectionClick();
+    setState(() => index = next);
+    _syncParticles();
+  }
+
+  void _settle(int next, {bool save = true}) {
+    dragging = false;
+    _preview(next, feedback: save);
+    final target = next.toDouble();
+    if (reduceMotion || position.value == target) {
+      position.value = target;
+    } else {
+      position.animateTo(
+        target,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOutCubic,
+      );
+    }
+    if (save && options[next] != selectedEffort(widget.endpoint)) {
+      widget.onChanged(options[next]);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final e = widget.endpoint;
-    final options = effortOptions(e);
     if (options.isEmpty) return const SizedBox.shrink();
-    final effort = options.contains(preview)
-        ? preview!
-        : selectedEffort(e) ?? options.first;
+    final e = widget.endpoint;
+    final effort = options[index];
     final colors = IosColors.of(context);
     final accent = effortColor(context, effort);
-    final ultra = effort == 'max';
-    final steps = options.length - 1;
-    void commit(String level) {
-      setState(() => preview = null);
-      widget.onChanged(level);
-    }
 
     return AiGlass(
       raised: true,
@@ -211,51 +289,9 @@ class _EffortCardState extends State<EffortCard> {
             ),
             Semantics(
               label: '思考强度',
-              child: SliderTheme(
-                data: SliderTheme.of(context).copyWith(
-                  trackHeight: 28,
-                  trackShape: ultra
-                      ? const _ParticleTrackShape()
-                      : const RoundedRectSliderTrackShape(),
-                  activeTrackColor: accent,
-                  inactiveTrackColor: colors.fill,
-                  tickMarkShape: ultra
-                      ? SliderTickMarkShape.noTickMark
-                      : const RoundSliderTickMarkShape(tickMarkRadius: 2.3),
-                  activeTickMarkColor: const Color(0x90ffffff),
-                  inactiveTickMarkColor: colors.secondary.withValues(
-                    alpha: .42,
-                  ),
-                  thumbColor: Colors.white,
-                  thumbShape: const RoundSliderThumbShape(
-                    enabledThumbRadius: 15,
-                    elevation: 2,
-                    pressedElevation: 3,
-                  ),
-                  overlayShape: SliderComponentShape.noOverlay,
-                ),
-                child: SizedBox(
-                  height: 44,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (ultra) const IgnorePointer(child: _UltraTrack()),
-                      Slider(
-                        padding: EdgeInsets.zero,
-                        max: steps.toDouble(),
-                        divisions: steps,
-                        value: options.indexOf(effort).toDouble(),
-                        semanticFormatterCallback: (v) =>
-                            effortLabels[options[v.round()]]!,
-                        onChanged: (v) {
-                          HapticFeedback.selectionClick();
-                          setState(() => preview = options[v.round()]);
-                        },
-                        onChangeEnd: (v) => commit(options[v.round()]),
-                      ),
-                    ],
-                  ),
-                ),
+              child: SizedBox(
+                height: 44,
+                child: LayoutBuilder(builder: _slider),
               ),
             ),
           ],
@@ -263,71 +299,168 @@ class _EffortCardState extends State<EffortCard> {
       ),
     );
   }
-}
 
-/// 轨道由下层绘制。保留圆角轨道的几何尺寸，避免透明轨道让滑块越过末端。
-class _ParticleTrackShape extends RoundedRectSliderTrackShape {
-  const _ParticleTrackShape();
-
-  @override
-  void paint(
-    PaintingContext context,
-    Offset offset, {
-    required RenderBox parentBox,
-    required SliderThemeData sliderTheme,
-    required Animation<double> enableAnimation,
-    required TextDirection textDirection,
-    required Offset thumbCenter,
-    Offset? secondaryOffset,
-    bool isDiscrete = false,
-    bool isEnabled = false,
-    double additionalActiveTrackHeight = 2,
-  }) {}
-}
-
-/// 仅在 Ultra 档挂载。粒子单独重绘，不重建滑杆、弹窗或后面的对话。
-class _UltraTrack extends StatefulWidget {
-  const _UltraTrack();
-
-  @override
-  State<_UltraTrack> createState() => _UltraTrackState();
-}
-
-class _UltraTrackState extends State<_UltraTrack>
-    with SingleTickerProviderStateMixin {
-  late final clock = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 18),
-  );
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (MediaQuery.disableAnimationsOf(context)) {
-      clock.stop();
-    } else if (!clock.isAnimating) {
-      clock.repeat();
+  Widget _slider(BuildContext context, BoxConstraints box) {
+    final colors = IosColors.of(context);
+    final steps = options.length - 1;
+    final rtl = Directionality.of(context) == TextDirection.rtl;
+    final travel = math.max(1.0, box.maxWidth - 2 * _trackRadius);
+    double distance(Offset point) =>
+        (rtl ? box.maxWidth - point.dx : point.dx) - _trackRadius;
+    double valueAt(Offset point, [double offset = 0]) =>
+        ((distance(point) - offset) / travel).clamp(0.0, 1.0) * steps;
+    void move(Offset point) {
+      if (!dragging) return;
+      position.value = valueAt(point, grabOffset);
+      _preview(position.value.round());
     }
-  }
 
-  @override
-  void dispose() {
-    clock.dispose();
-    super.dispose();
-  }
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        RepaintBoundary(
+          child: CustomPaint(
+            painter: _EffortTrackPainter(
+              position: position,
+              particles: particles,
+              steps: steps,
+              hasUltra: options.last == 'max',
+              rtl: rtl,
+              active: Theme.of(context).colorScheme.primary,
+              inactive: colors.fill,
+              dot: colors.secondary.withValues(alpha: .42),
+            ),
+          ),
+        ),
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            trackHeight: 0,
+            thumbColor: Colors.white,
+            thumbShape: const RoundSliderThumbShape(
+              enabledThumbRadius: _thumbRadius,
+              elevation: 2,
+            ),
+            overlayShape: SliderComponentShape.noOverlay,
+          ),
+          child: AnimatedBuilder(
+            animation: position,
+            builder: (context, _) {
+              // 原生连续滑块的键盘和读屏操作按百分比增减，转为每次一档。
+              final value = position.value;
+              int level(double v) {
+                if ((v - value).abs() < 1e-6) return index;
+                return (index + (v > value ? 1 : -1)).clamp(0, steps);
+              }
 
-  @override
-  Widget build(BuildContext context) =>
-      RepaintBoundary(child: CustomPaint(painter: _UltraPainter(clock)));
+              return Slider(
+                padding: const EdgeInsets.symmetric(horizontal: _trackRadius),
+                max: steps.toDouble(),
+                value: value,
+                semanticFormatterCallback: (v) =>
+                    effortLabels[options[level(v)]]!,
+                onChanged: (v) => _settle(level(v)),
+              );
+            },
+          ),
+        ),
+        // 已被识别的拖动被系统取消时也会触发 onHorizontalDragEnd，先撤销预览。
+        Listener(
+          onPointerCancel: (_) {
+            if (!dragging) return;
+            final saved = selectedEffort(widget.endpoint) ?? options.first;
+            _settle(options.indexOf(saved), save: false);
+          },
+          child: MediaQuery(
+            // 缩短横拖的起步距离，同时保留小屏弹窗的纵向滚动。
+            data: MediaQuery.of(context).copyWith(
+              gestureSettings: const DeviceGestureSettings(touchSlop: 2),
+            ),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              excludeFromSemantics: true,
+              onTapUp: (d) => _settle(valueAt(d.localPosition).round()),
+              onHorizontalDragDown: (d) {
+                final offset =
+                    distance(d.localPosition) - position.value * travel / steps;
+                grabOffset = offset.abs() <= _thumbRadius ? offset : 0;
+              },
+              onHorizontalDragStart: (d) {
+                dragging = true;
+                move(d.localPosition);
+              },
+              onHorizontalDragUpdate: (d) => move(d.localPosition),
+              onHorizontalDragEnd: (_) {
+                if (dragging) _settle(position.value.round());
+              },
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
-class _UltraPainter extends CustomPainter {
-  _UltraPainter(this.clock) : super(repaint: clock);
-  final Animation<double> clock;
+/// 滑块、填充和刻度共用同一段行程。粒子只重绘轨道，跟随填充边界。
+class _EffortTrackPainter extends CustomPainter {
+  _EffortTrackPainter({
+    required this.position,
+    required this.particles,
+    required this.steps,
+    required this.hasUltra,
+    required this.rtl,
+    required this.active,
+    required this.inactive,
+    required this.dot,
+  }) : super(repaint: Listenable.merge([position, particles]));
+
+  final Animation<double> position, particles;
+  final int steps;
+  final bool hasUltra, rtl;
+  final Color active, inactive, dot;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final rect = Rect.fromLTWH(0, (size.height - 28) / 2, size.width, 28);
+    final rect = Rect.fromLTWH(
+      0,
+      size.height / 2 - _trackRadius,
+      size.width,
+      2 * _trackRadius,
+    );
+    final track = RRect.fromRectAndRadius(
+      rect,
+      const Radius.circular(_trackRadius),
+    );
+    final spacing = (size.width - 2 * _trackRadius) / steps;
+    final x = _trackRadius + position.value * spacing;
+    final mix = hasUltra ? (position.value - steps + 1).clamp(0.0, 1.0) : 0.0;
+    canvas.save();
+    if (rtl) {
+      canvas.translate(size.width, 0);
+      canvas.scale(-1, 1);
+    }
+    canvas.clipRRect(track);
+    canvas.drawRect(rect, Paint()..color = inactive);
+    canvas.save();
+    canvas.clipRect(Rect.fromLTRB(0, rect.top, x, rect.bottom));
+    canvas.drawRect(rect, Paint()..color = active);
+    if (mix > 0) _paintUltra(canvas, rect, mix);
+    canvas.restore();
+    if (mix < 1) {
+      final tick = Paint();
+      for (var i = 0; i <= steps; i++) {
+        final color = i <= position.value ? const Color(0x90FFFFFF) : dot;
+        tick.color = color.withValues(alpha: color.a * (1 - mix));
+        canvas.drawCircle(
+          Offset(_trackRadius + i * spacing, rect.center.dy),
+          2.3,
+          tick,
+        );
+      }
+    }
+    canvas.restore();
+  }
+
+  void _paintUltra(Canvas canvas, Rect rect, double mix) {
     const gradient = LinearGradient(
       colors: [
         Color(0xff2247dd),
@@ -336,11 +469,13 @@ class _UltraPainter extends CustomPainter {
         Color(0xff7158f9),
       ],
     );
-    final track = RRect.fromRectAndRadius(rect, const Radius.circular(14));
-    canvas.drawRRect(track, Paint()..shader = gradient.createShader(rect));
-    canvas.save();
-    canvas.clipRRect(track);
-    final t = clock.value;
+    canvas.drawRect(
+      rect,
+      Paint()
+        ..color = Colors.white.withValues(alpha: mix)
+        ..shader = gradient.createShader(rect),
+    );
+    final t = particles.value;
     final angle = t * 2 * math.pi;
     final star = Paint();
     // 每层在一个周期内走整数圈，位置和亮度在循环边界连续。
@@ -356,17 +491,22 @@ class _UltraPainter extends CustomPainter {
       );
       final radius = .55 + .16 * (i % 4) + .26 * glow;
       if (i % 4 == 3) {
-        star.color = Colors.white.withValues(alpha: .12 * glow);
+        star.color = Colors.white.withValues(alpha: .12 * glow * mix);
         canvas.drawCircle(center, radius * 2.3, star);
       }
-      star.color = Colors.white.withValues(alpha: .18 + .74 * glow);
+      star.color = Colors.white.withValues(alpha: (.18 + .74 * glow) * mix);
       canvas.drawCircle(center, radius, star);
     }
-    canvas.restore();
   }
 
   @override
-  bool shouldRepaint(_UltraPainter oldDelegate) => oldDelegate.clock != clock;
+  bool shouldRepaint(_EffortTrackPainter old) =>
+      old.steps != steps ||
+      old.hasUltra != hasUltra ||
+      old.rtl != rtl ||
+      old.active != active ||
+      old.inactive != inactive ||
+      old.dot != dot;
 }
 
 /// 服务商的模型列表里混着向量、重排、语音、画图模型，聊天用不了，选模型时先去掉。

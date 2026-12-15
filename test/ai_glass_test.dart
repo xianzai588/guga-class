@@ -37,6 +37,145 @@ Color pixel(({Uint8List bytes, int width}) frame, int x, int y) {
 }
 
 void main() {
+  testWidgets('思考强度连续跟手，松手吸附到最近档位，取消拖动不保存', (tester) async {
+    final saved = <String>[];
+    var level = 'low';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Material(
+          child: Center(
+            child: SizedBox(
+              width: 296,
+              height: 120,
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.only(bottom: 200),
+                child: StatefulBuilder(
+                  builder: (context, update) => EffortCard(
+                    (
+                      url: 'https://example.org',
+                      key: 'local',
+                      model: 'gpt-6.1-sol',
+                      effort: level,
+                    ),
+                    onChanged: (value) {
+                      saved.add(value);
+                      update(() => level = value);
+                    },
+                    onConfig: () {},
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final slider = find.byType(Slider);
+    final rect = tester.getRect(slider);
+    Offset at(double level) =>
+        rect.centerLeft + Offset(14 + (rect.width - 28) * level / 4, 0);
+    double position() => tester.widget<Slider>(slider).value;
+
+    final drag = await tester.startGesture(at(0));
+    for (final step in [.08, 1.2, 2.2, 1.64]) {
+      await drag.moveTo(at(step));
+      await tester.pump();
+      expect(position(), closeTo(step, .001));
+    }
+    expect(find.text('高'), findsOneWidget);
+    expect(saved, isEmpty);
+    await drag.up();
+    await tester.pump();
+    expect(saved, ['high']);
+    expect(position(), closeTo(1.64, .001));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(position(), inExclusiveRange(1.64, 2));
+    await tester.pumpAndSettle();
+    expect(position(), 2);
+
+    final cancel = await tester.startGesture(at(2));
+    await cancel.moveTo(at(3.7));
+    await tester.pump();
+    expect(find.text('Ultra'), findsOneWidget);
+    await cancel.cancel();
+    await tester.pumpAndSettle();
+    expect(position(), 2);
+    expect(saved, ['high']);
+
+    final back = await tester.startGesture(at(2));
+    await back.moveTo(at(1.36));
+    await back.up();
+    await tester.pumpAndSettle();
+    expect(position(), 1);
+    expect(saved, ['high', 'medium']);
+
+    // 点在滑块边缘拖动，滑块按手指移动的距离前进，重新抓住时打断吸附。
+    final edge = await tester.startGesture(at(1) + const Offset(12, 0));
+    await edge.moveBy(at(1.3) - at(1));
+    await tester.pump();
+    expect(position(), closeTo(1.3, .001));
+    await edge.up();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 40));
+    final start = position();
+    final again = await tester.startGesture(at(start));
+    await again.moveTo(at(.75));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(position(), closeTo(.75, .001));
+    await again.up();
+    await tester.pumpAndSettle();
+    expect(position(), 1);
+    expect(saved, ['high', 'medium']);
+
+    await tester.dragFrom(at(3), const Offset(0, -50));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(slider).top, lessThan(rect.top));
+    expect(position(), 1);
+    expect(saved, ['high', 'medium']);
+  });
+
+  testWidgets('减弱动态效果时直接落档，读屏逐档调节且遵循模型上限', (tester) async {
+    final saved = <String>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: Material(
+            child: Center(
+              child: EffortCard(
+                (
+                  url: 'https://example.org',
+                  key: 'local',
+                  model: 'gpt-5.4',
+                  effort: 'low',
+                ),
+                onChanged: saved.add,
+                onConfig: () {},
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    final slider = find.byType(Slider);
+    final rect = tester.getRect(slider);
+    await tester.tapAt(rect.center);
+    await tester.pump();
+    expect(tester.widget<Slider>(slider).value, 2);
+    final node = tester.getSemantics(slider);
+    expect(node.value, '高');
+    expect(node.increasedValue, '极高');
+    node.owner!.performAction(node.id, ui.SemanticsAction.increase);
+    await tester.pump();
+    expect(tester.widget<Slider>(slider).value, 3);
+    expect(find.text('极高'), findsOneWidget);
+    expect(saved, ['high', 'xhigh']);
+    node.owner!.performAction(node.id, ui.SemanticsAction.decrease);
+    await tester.pump();
+    expect(tester.widget<Slider>(slider).value, 2);
+    expect(saved, ['high', 'xhigh', 'high']);
+  });
+
   testWidgets('Ultra 粒子只在滑轨里移动，减弱动态效果或切回普通档会停止', (tester) async {
     final key = GlobalKey();
     Future<void> show(String level, {bool reduce = false}) => tester.pumpWidget(
