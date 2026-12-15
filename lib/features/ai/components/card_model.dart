@@ -4,6 +4,8 @@ import '../../workspaces/transfer.dart';
 import '../../workspaces/workspace.dart';
 import '../tools.dart';
 
+part 'availability_model.dart';
+
 enum GugaCardType {
   freeTime('free_time', '空闲时段'),
   examCountdown('exam_countdown', '考试倒计时'),
@@ -107,21 +109,6 @@ sealed class GugaCardSpec {
   final String cardKey;
 }
 
-class FreeTimeCardSpec extends GugaCardSpec {
-  const FreeTimeCardSpec({
-    required super.title,
-    required super.cardKey,
-    required this.from,
-    required this.to,
-    required this.minMinutes,
-    required this.slots,
-  }) : super(type: GugaCardType.freeTime);
-
-  final String from, to;
-  final int minMinutes;
-  final List<FreeSlotEntry> slots;
-}
-
 class ExamCountdownCardSpec extends GugaCardSpec {
   const ExamCountdownCardSpec({
     required super.title,
@@ -216,6 +203,7 @@ GugaCardSpec? parseGugaCard(
   String raw,
   LocalTerm term, {
   DateTime? now,
+  bool allowFreeTime = true,
 }) {
   final trimmed = raw.trim();
   if (!trimmed.startsWith('{')) return null;
@@ -245,14 +233,15 @@ GugaCardSpec? parseGugaCard(
 
   switch (type) {
     case GugaCardType.freeTime:
+      if (!allowFreeTime) return null;
       final fromStr = data['from'] == null ? todayStr : _validDate(data['from']);
       if (fromStr == null) return null;
-      final fromDt = DateTime.parse(fromStr);
+      final fromDt = DateTime.parse('${fromStr}T00:00:00Z');
       final toStr = data['to'] == null
           ? calendarDate(fromDt.add(const Duration(days: 6)))
           : _validDate(data['to']);
       if (toStr == null) return null;
-      final toDt = DateTime.parse(toStr);
+      final toDt = DateTime.parse('${toStr}T00:00:00Z');
       final span = toDt.difference(fromDt).inDays;
       if (span < 0 || span > 30) return null;
       final minMinutes = switch (data['min_minutes']) {
@@ -260,33 +249,15 @@ GugaCardSpec? parseGugaCard(
         final num n => n.toInt().clamp(15, 840),
         _ => 60,
       };
-      final busy = events(term).where(
-        (e) => e.day.compareTo(fromStr) >= 0 && e.day.compareTo(toStr) <= 0,
-      ).toList();
-      final slots = <FreeSlotEntry>[];
-      for (var i = 0; i <= span; i++) {
-        final d = calendarDate(fromDt.add(Duration(days: i)));
-        var cursor = '08:00';
-        void addGap(String end) {
-          final a = _clockMinutes(cursor), b = _clockMinutes(end);
-          if (a != null && b != null && b - a >= minMinutes) {
-            slots.add(FreeSlotEntry(date: d, start: cursor, end: end, minutes: b - a));
-          }
-        }
-        for (final e in busy.where((e) => e.day == d)) {
-          if (e.start.compareTo('22:00') >= 0) break;
-          if (e.start.compareTo(cursor) > 0) addGap(e.start);
-          if (e.end.compareTo(cursor) > 0) cursor = e.end;
-        }
-        if (cursor.compareTo('22:00') < 0) addGap('22:00');
-      }
+      final options = AvailabilityOptions.read(data);
       return FreeTimeCardSpec(
         title: title,
         cardKey: _stableCardKey(type, data, '$fromStr-$toStr-$minMinutes'),
         from: fromStr,
         to: toStr,
         minMinutes: minMinutes,
-        slots: slots,
+        gaps: freeTimeByDay(events(term), fromDt, toDt),
+        options: options,
       );
 
     case GugaCardType.examCountdown:

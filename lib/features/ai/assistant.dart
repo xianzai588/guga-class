@@ -27,6 +27,8 @@ import 'run_progress.dart';
 import 'research.dart';
 import 'notice_review.dart';
 import 'answer.dart';
+import 'components/availability_binding.dart';
+import 'components/card_model.dart' show FreeTimeCardSpec, parseGugaCard;
 import 'components/card_state.dart';
 import 'components/cards.dart';
 import 'components/renderer.dart';
@@ -1453,6 +1455,19 @@ class _AssistantState extends State<AssistantPage>
                     _isExplanation(previous),
               ));
       reply.configure(
+        availability: AvailabilityBinding(
+          availability,
+          userText,
+          automatic: resolvedSkill == AiSkill.freeTime,
+          allowed: () =>
+              running() &&
+              termId == term.id &&
+              !hasAttachments &&
+              !fromCard &&
+              !review.needsReview &&
+              research?.attempted != true &&
+              capabilityPolicy.allowsTool(resolvedSkill, 'find_free_time'),
+        ),
         basic: GugaUiPromptBuilder.usesBasic(
           profiles.uiMode,
           compact: compactUi,
@@ -1475,31 +1490,62 @@ class _AssistantState extends State<AssistantPage>
         session.messages.last['reviewOrigin'] = normalizedOrigin;
       }
       sent = true;
-      final history = session.context;
+      final startsTopic =
+          explaining && GugaUiPromptBuilder.startsTopic(userText);
+      final lessonStart = explaining
+          ? session.lessonStart(newTopic: startsTopic)
+          : null;
+      final history = session.contextFrom(lessonStart);
       final priorLookups = <LookupAnchor>[];
       // 仅下一次普通追问复用上一张图的当前数值。搜索、附件及跨会话不读取控件。
       if (!hasAttachments &&
           !fromCard &&
           previous != null &&
           ChatSession.inConversation(previous) &&
-          previous['explanation'] == true &&
           previous['failed'] != true &&
           previous['content'] is String &&
           history.length >= 2 &&
           history[history.length - 2]['role'] == 'assistant') {
         final index = session.messages.length - 2;
-        history[history.length - 2]['content'] = figureContext(
-          previous['content'] as String,
-          onLookup: priorLookups.add,
-          current: (block) => activeUiRegistry.currentNumbers(
-            GugaUiStateRegistry.scopeKey(
-              workspaceId: termId,
-              sessionId: session.id,
-              messageId: 'm$index',
-              cardId: 'ui$block',
+        final last = history[history.length - 2];
+        if (previous['explanation'] == true) {
+          last['content'] = figureContext(
+            previous['content'] as String,
+            onLookup: priorLookups.add,
+            current: (block) => activeUiRegistry.currentNumbers(
+              GugaUiStateRegistry.scopeKey(
+                workspaceId: termId,
+                sessionId: session.id,
+                messageId: 'm$index',
+                cardId: 'ui$block',
+              ),
             ),
-          ),
-        );
+          );
+        } else if (!explaining &&
+            previous['runId'] is String &&
+            term.id == termId &&
+            capabilityPolicy.allowsTool(AiSkill.free, 'find_free_time') &&
+            RegExp('刚选|选中|所选|我选|筛选|[这那](一?[段天]|个时[间段])').hasMatch(userText)) {
+          // 只替换本次对话模型请求中的上一张卡，不改历史正文或检索参数。
+          last['content'] = (last['content'] as String).replaceAllMapped(
+            fences,
+            (match) {
+              if (match[1]?.trim() != 'guga-card' ||
+                  availabilityRequest('guga-card', match[2]!) == null) {
+                return match[0]!;
+              }
+              final spec = parseGugaCard(match[2]!, term);
+              if (spec is! FreeTimeCardSpec) return match[0]!;
+              final summary = cardState?.availabilitySummary(
+                spec,
+                workspaceId: termId,
+                sessionId: session.id,
+                messageId: previous['runId'] as String,
+              );
+              return summary == null ? match[0]! : '空档筛选状态（仅供参考，未授权写入）$summary';
+            },
+          );
+        }
       }
       final previousLookup = priorLookups.length == 1
           ? priorLookups.single.followUp(userText)
@@ -1525,7 +1571,11 @@ class _AssistantState extends State<AssistantPage>
           notice('记忆库处于只读保护态，已暂停记忆写入');
         }
         final recentTexts = [
-          for (final m in session.messages.reversed.take(4))
+          for (final m in session.messages.reversed.take(
+            lessonStart == null
+                ? 4
+                : (session.messages.length - lessonStart).clamp(1, 4),
+          ))
             if (ChatSession.inConversation(m) && m['content'] is String)
               m['content'] as String,
         ];
@@ -1671,6 +1721,7 @@ class _AssistantState extends State<AssistantPage>
         message['excludeFromReview'] = true;
       }
       if (explaining) message['explanation'] = true;
+      if (startsTopic) message['startsTopic'] = true;
       message['tools'] = run.state.tools;
       if (run.state.activities.isNotEmpty) {
         message['activities'] = run.state.activities;
@@ -2797,24 +2848,8 @@ class _AssistantState extends State<AssistantPage>
                   ? _verifiedLinks(m['webSources'])
                   : null,
               cardBuilder: aiBuiltinEnabled
-                  ? (body, fallback) => GugaCardRenderer(
-                      raw: body,
-                      term: term,
-                      state: cardState!,
-                      workspaceId: termId,
-                      sessionId: session.id,
-                      messageId: 'm$i',
-                      actions: researched
-                          ? GugaCardActions(
-                              planButton: '预览与调整',
-                              onSaveStudyPlan: _cardActions(
-                                m,
-                                i,
-                              ).onSaveStudyPlan,
-                            )
-                          : _cardActions(m, i),
-                      fallback: fallback,
-                    )
+                  ? (body, fallback) =>
+                        _nativeCard(body, fallback, message: m, index: i)
                   : null,
               uiBuilder: aiBuiltinEnabled
                   ? (body, blockIndex, blockStreaming, fallback) =>
@@ -2987,6 +3022,58 @@ class _AssistantState extends State<AssistantPage>
     );
   }
 
+  Widget _nativeCard(
+    String body,
+    WidgetBuilder fallback, {
+    Data? message,
+    required int index,
+  }) {
+    final streaming = message == null;
+    final researched = message?['agentSearch'] == true;
+    final free = availabilityRequest('guga-card', body) != null;
+    Widget render() {
+      final canRead =
+          term.id == termId &&
+          capabilityPolicy.allowsTool(AiSkill.free, 'find_free_time');
+      final tools = streaming ? _reply?.run.state.tools : message['tools'];
+      final queried =
+          tools is List && tools.contains(toolNames['find_free_time']);
+      if (free &&
+          (!canRead ||
+              researched ||
+              ((streaming || message['runId'] != null) && !queried) ||
+              message?['failed'] == true ||
+              message?['insufficientEvidence'] == true)) {
+        return const Text('本轮无法展示本机空档。');
+      }
+      final actions = message == null
+          ? const GugaCardActions()
+          : _cardActions(message, index);
+      return GugaCardRenderer(
+        raw: body,
+        term: term,
+        state: cardState!,
+        workspaceId: termId,
+        sessionId: session.id,
+        messageId: 'm$index',
+        runId: streaming ? _reply?.run.runId : message['runId'] as String?,
+        allowFreeTime: canRead,
+        streaming: streaming,
+        actions: researched
+            ? GugaCardActions(
+                planButton: '预览与调整',
+                onSaveStudyPlan: actions.onSaveStudyPlan,
+              )
+            : actions,
+        fallback: fallback,
+      );
+    }
+
+    return free
+        ? ListenableBuilder(listenable: store, builder: (_, _) => render())
+        : render();
+  }
+
   /// 等待状态与正文分开保存，避免正文里的对勾、阶段字样被误作进度。
   Widget streaming() => ValueListenableBuilder(
     valueListenable: live,
@@ -3000,6 +3087,13 @@ class _AssistantState extends State<AssistantPage>
             Answer(
               progress.body,
               streaming: true,
+              cardBuilder: aiBuiltinEnabled
+                  ? (body, fallback) => _nativeCard(
+                      body,
+                      fallback,
+                      index: session.messages.length,
+                    )
+                  : null,
               verifiedLinks: researched
                   ? _verifiedLinks(progress.sources)
                   : null,

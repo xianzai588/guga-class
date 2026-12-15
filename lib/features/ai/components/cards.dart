@@ -6,8 +6,12 @@ import 'package:timetable/timetable.dart';
 
 import '../../../ios.dart';
 import '../../workspaces/workspace.dart';
+import '../generative_ui/renderer.dart'
+    show gugaSeriesColor, gugaTextColor, gugaSliderTheme;
 import 'card_model.dart';
 import 'card_state.dart';
+
+part 'availability_card.dart';
 
 class GugaCardActions {
   const GugaCardActions({
@@ -67,6 +71,7 @@ class _CardShell extends StatelessWidget {
       ),
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(
@@ -91,101 +96,6 @@ class _CardShell extends StatelessWidget {
           child,
         ],
       ),
-    );
-  }
-}
-
-class FreeTimeCard extends StatelessWidget {
-  const FreeTimeCard(
-    this.spec, {
-    super.key,
-    this.actions = const GugaCardActions(),
-  });
-
-  final FreeTimeCardSpec spec;
-  final GugaCardActions actions;
-
-  @override
-  Widget build(BuildContext context) {
-    final ios = IosColors.of(context);
-    final accent = Theme.of(context).colorScheme.primary;
-    return _CardShell(
-      icon: Icons.schedule_rounded,
-      title: spec.title,
-      trailing: Text(
-        '08:00–22:00',
-        style: TextStyle(fontSize: 11.5, color: ios.secondary),
-      ),
-      child: spec.slots.isEmpty
-          ? Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Text(
-                '该时段没有满足条件（≥ ${_durationLabel(spec.minMinutes)}）的空闲空档',
-                style: TextStyle(fontSize: 13.5, color: ios.secondary),
-              ),
-            )
-          : Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final (i, slot) in spec.slots.indexed) ...[
-                  if (i > 0)
-                    Divider(height: .5, thickness: .5, color: ios.separator),
-                  InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: actions.onPlanFreeSlot == null
-                        ? null
-                        : () => actions.onPlanFreeSlot!(slot),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 9),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  _shortDate(slot.date),
-                                  style: const TextStyle(
-                                    fontSize: 14,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                                Text(
-                                  '${slot.start}–${slot.end} · ${_durationLabel(slot.minutes)}',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    color: ios.secondary,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          if (actions.onPlanFreeSlot != null)
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 9,
-                                vertical: 4,
-                              ),
-                              decoration: BoxDecoration(
-                                color: accent.withValues(alpha: .12),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                '+ 复习计划',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: accent,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
     );
   }
 }

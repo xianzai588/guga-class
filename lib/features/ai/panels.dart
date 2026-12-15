@@ -330,10 +330,6 @@ extension _Panels on _AssistantState {
   }
 
   GugaCardActions _cardActions(Data message, int index) => GugaCardActions(
-    onPlanFreeSlot: (slot) {
-      input.text = '请把 ${slot.date} ${slot.start}–${slot.end} 这段空闲时间加入我的复习计划。';
-      beginTyping();
-    },
     onOpenExam: (exam) async {
       if (widget.onOpenExam != null) {
         widget.onOpenExam!(exam);

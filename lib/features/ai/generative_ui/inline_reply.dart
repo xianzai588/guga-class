@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../components/availability_binding.dart';
 import 'inline_steps.dart';
 import 'lookup_anchor.dart';
 import 'parser.dart';
@@ -43,9 +44,11 @@ class InlineUiReply {
     required this.explaining,
     this.question = '',
     this.lookup,
+    this.availability,
   });
 
   LookupAnchor? lookup;
+  final AvailabilityBinding? availability;
   final String question;
   final bool basic, allowFigures, explaining;
   final _validated = <String, String?>{};
@@ -134,6 +137,15 @@ class InlineUiReply {
     if (text.isEmpty) return '';
     final out = StringBuffer();
     final leading = <String>[];
+    var bound = false;
+    void availabilityCard(Map request) {
+      if (bound || !allowFigures || explaining) return;
+      final card = availability?.card(request);
+      if (card == null) return;
+      out.write('\n\n$card\n\n');
+      bound = true;
+    }
+
     void figure(String raw, bool closed) {
       if (!allowFigures) return;
       if (streaming && !closed) {
@@ -178,7 +190,12 @@ class InlineUiReply {
       for (final m in _block.allMatches(text)) {
         out.write(text.substring(cursor, m.start));
         final lang = m[1]!.trim().toLowerCase().replaceAll('_', '-');
-        if (lang == 'guga-ui') {
+        final request = streaming && m[3]!.isEmpty
+            ? null
+            : availabilityRequest(lang, m[2]!);
+        if (request != null) {
+          if (m[3]!.isNotEmpty) availabilityCard(request);
+        } else if (lang == 'guga-ui') {
           figure(m[2]!, m[3]!.isNotEmpty);
         } else if (allowFigures && explaining && _textFence(lang)) {
           if (streaming && m[3]!.isEmpty) {
@@ -223,6 +240,9 @@ class InlineUiReply {
         }
       }
       out.write(tail);
+    }
+    if (!streaming && availability?.automatic == true && !bound) {
+      availabilityCard(const {});
     }
     final reply = out.toString().trim();
     if (leading.isEmpty) return reply;

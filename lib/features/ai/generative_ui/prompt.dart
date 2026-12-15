@@ -112,6 +112,43 @@ class GugaUiPromptBuilder {
       !declined(text) &&
       RegExp(_explicitVisual, caseSensitive: false).hasMatch(text);
 
+  /// 只有独立题名或明确引入的新主题才切分讲解上下文。指代、补充条件和比较仍需前文。
+  static bool startsTopic(String text) {
+    final topic = text.trim().replaceFirst(RegExp(r'[?？。！!]+$'), '');
+    if (_topic.stringMatch(topic) == topic) return true;
+    if (RegExp(
+      r'这|那|它|上[面次一轮个]|前[面文]|刚才|刚刚|之前|原来|继续|接着|再|改|换成|别的|另一个|还是|现在|为什么|区别|比较|对比|按照|沿用|刚说|如[果何]|[图表数据]中|第|^用|^按|图解|例子|上文|代码|细节|详细点|通俗|简单点|多一点|下一步|\b(this|that|it|previous|again|continue|same|compare)\b',
+      caseSensitive: false,
+    ).hasMatch(topic)) {
+      return false;
+    }
+    final subject = topic
+        .replaceFirst(
+          RegExp(
+            r'^(?:请)?(?:(?:讲讲|讲解|介绍|解释|教我)(?:一下|下)?|什么是|explain |what is )',
+            caseSensitive: false,
+          ),
+          '',
+        )
+        .trim();
+    return subject != topic && RegExp(r'^[^，。！？,?!]{2,40}$').hasMatch(subject);
+  }
+
+  static String lessonGuidance(String text) {
+    if (declined(text) ||
+        RegExp(
+          r'简短|简述|一句话|简单定义|简单点|简要|简洁|简答|概括|字以内|长话短说|briefly|in one sentence',
+          caseSensitive: false,
+        ).hasMatch(text)) {
+      return '';
+    }
+    if (requiresStepper(text) || isComplexTask(text)) {
+      return '只给出知识点名称也要讲透。先说明它解决什么问题，再用同一小例子逐步推演，解释每步依据、初始条件、为何成立，手算核对结果并点出易错边界。'
+          '有可追踪的状态或依赖时，把同一例子的原生交互图解放在推导处，用 kind="steps" 或联动组件展示来源和变化。图后解释关键一步。不要停在公式和结论，也不要用反问代替推演。';
+    }
+    return '只给出知识点名称时也要主动讲解，给出直觉、具体例子和关键原因。追问优先解开问到的那一步。';
+  }
+
   static const _shortFigures =
       '单个 JSON 对象，独占 ```guga-ui 围栏。可选简写 kind="tree" 含 title、items、parents(父节点下标，根 -1)、可选 labels。'
       'kind="steps" 含 title、可选 labels、可选 parents 和 frames，每帧含等长 items、focus 下标、note，来源用 sources。下标从零开始。';
@@ -250,21 +287,24 @@ class GugaUiPromptBuilder {
     if (RegExp(_nonUiIntent, caseSensitive: false).hasMatch(text)) {
       return false;
     }
-    final topic = RegExp(
-      r'动态规划|爬楼梯|走楼梯|背包问题|递推|递归|二分查找|二维状态表|矩阵|网格路径|二叉树|图遍历|广度优先|深度优先|\b(?:bfs|dfs)\b|排序算法|快速排序|冒泡排序|归并排序|最短路径|斐波那契|二次函数|抛物线|一次函数|指数函数|一元二次方程|勾股定理|导数|概率分布|复利|等比数列|等差数列|欧几里得算法|最大公约数|辗转相除|二分法|quadratic|compound interest|pythagorean|euclidean algorithm|dynamic programming|climbing stairs|binary search|knapsack',
-      caseSensitive: false,
-    );
+    final topic = _topic;
     return (topic.hasMatch(text) &&
             (RegExp(_educationIntent, caseSensitive: false).hasMatch(text) ||
                 RegExp(
                   r'你?知道|你?了解|是什么|什么意思|怎么做|如何做|几种走法|多少种走法',
                 ).hasMatch(text) ||
-                topic.stringMatch(text) == text.trim())) ||
+                topic.stringMatch(text) ==
+                    text.trim().replaceFirst(RegExp(r'[?？。！!]+$'), ''))) ||
         RegExp(_educationIntent, caseSensitive: false).hasMatch(text) ||
         RegExp(
           r'(?:制定|安排|分配|规划|做|设计|拟).{0,16}(?:复习计划|学习计划|复习时间|学习时间)|(?:算|估|反推).{0,12}(?:绩点|期末.{0,4}分|加权平均)|(?:分析|比较|对比).{0,18}(?:数据|趋势|占比|分布).{0,20}\d',
         ).hasMatch(text);
   }
+
+  static final _topic = RegExp(
+    r'动态规划|爬楼梯|走楼梯|背包问题|递推|递归|二分查找|二维状态表|矩阵|网格路径|二叉树|图遍历|广度优先|深度优先|\b(?:bfs|dfs)\b|排序算法|快速排序|冒泡排序|归并排序|最短路径|斐波那契|二次函数|抛物线|一次函数|指数函数|一元二次方程|勾股定理|导数|概率分布|复利|等比数列|等差数列|欧几里得算法|最大公约数|辗转相除|二分法|quadratic|compound interest|pythagorean|euclidean algorithm|dynamic programming|climbing stairs|binary search|knapsack',
+    caseSensitive: false,
+  );
 
   /// 用户需要观察参数变化或操作多步过程时，结果必须包含真实联动控件。
   static bool requiresInteractivity(String text) =>

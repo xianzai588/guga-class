@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'card_model.dart' show AvailabilitySelection, FreeTimeCardSpec;
+
 /// 构造按课表/会话/消息/卡片作用域隔离的卡片状态键，防止不同会话同名卡片串联。
 String scopedCardStateKey({
   required String cardKey,
@@ -30,6 +32,45 @@ class CardStateStore extends ChangeNotifier {
   final Directory? root;
   final bool ephemeral;
   final Map<String, bool> _checked = {};
+  // 筛选和选中值只在内存中接续流式与最终卡片，不进入勾选状态文件。
+  final _filters = <String, AvailabilitySelection>{};
+  AvailabilitySelection? filtersFor(String scope) => _filters[scope];
+  void rememberFilters(String scope, AvailabilitySelection value) {
+    _filters.remove(scope);
+    _filters[scope] = value;
+    if (_filters.length > 48) _filters.remove(_filters.keys.first);
+  }
+
+  String? availabilitySummary(
+    FreeTimeCardSpec spec, {
+    required String workspaceId,
+    required String sessionId,
+    required String messageId,
+  }) {
+    final filter = filtersFor(
+      scopedCardStateKey(
+        cardKey: spec.cardKey,
+        workspaceId: workspaceId,
+        sessionId: sessionId,
+        messageId: messageId,
+      ),
+    );
+    if (filter == null) return null;
+    final slots = spec.matching(filter.minutes, filter.period);
+    final selected = slots
+        .where((s) => s.date == filter.date && s.start == filter.start)
+        .firstOrNull;
+    return jsonEncode({
+      '查询日期': [spec.from, spec.to],
+      '当前时段': filter.period.label,
+      '最短分钟': filter.minutes,
+      if (selected != null) ...{
+        '选中日期': selected.date,
+        '空档': '${selected.start}–${selected.end}',
+      },
+    });
+  }
+
   Future<void> _tail = Future.value();
   bool _loaded = false;
 
@@ -124,6 +165,7 @@ class CardStateStore extends ChangeNotifier {
   void clearEphemeral() {
     if (!ephemeral) return;
     _checked.clear();
+    _filters.clear();
     notifyListeners();
   }
 }

@@ -8,8 +8,9 @@ import 'cards.dart';
 /// 附在完整版系统提示中的原生卡片协议，指导模型输出 ```guga-card 代码块。
 const String gugaCardProtocolPrompt =
     '原生卡片：展示空闲时段、考试倒计时、某日课程、复习计划、任务清单或课时统计时，可在回复中附一个 ```guga-card 代码块，内容为 {"type":"...","data":{...}}。'
-    '支持 6 种 type：'
-    'free_time（{"title":"","from":"YYYY-MM-DD","to":"YYYY-MM-DD","min_minutes":120}）、'
+    '本轮成功调用 find_free_time 后，如需空闲筛选，单独输出 ```guga-ui 围栏，写 {"kind":"availability","source":"find_free_time","sections":["summary","chart","filters"],"view":"auto"}。'
+    'sections 决定顺序，summary、chart 可省略，filters 必选。view 可选 auto、hours、timeline、list。可选 min_minutes 和 period（all、morning、afternoon、evening）。不要写时段、颜色、操作或外部地址。'
+    '其他卡片支持的 type：'
     'exam_countdown（{"title":"","from":"YYYY-MM-DD","to":"YYYY-MM-DD"}）、'
     'schedule（{"title":"","date":"YYYY-MM-DD"}）、'
     'study_plan（{"id":"","title":"","items":[{"id":"1","date":"YYYY-MM-DD","start":"14:00","end":"16:00","subject":"","task":""}]}）、'
@@ -27,6 +28,8 @@ class GugaCardRenderer extends StatelessWidget {
     this.actions = const GugaCardActions(),
     required this.fallback,
     this.streaming = false,
+    this.allowFreeTime = true,
+    this.runId,
     this.workspaceId,
     this.sessionId,
     this.messageId,
@@ -38,16 +41,31 @@ class GugaCardRenderer extends StatelessWidget {
   final GugaCardActions actions;
   final WidgetBuilder fallback;
   final bool streaming;
+  final bool allowFreeTime;
+  final String? runId;
   final String? workspaceId;
   final String? sessionId;
   final String? messageId;
 
   @override
   Widget build(BuildContext context) {
-    final spec = parseGugaCard(raw, term);
+    final spec = parseGugaCard(raw, term, allowFreeTime: allowFreeTime);
     if (spec == null) return fallback(context);
+    if (streaming && spec is! FreeTimeCardSpec) return const Text('正在整理卡片…');
+    final scope = scopedCardStateKey(
+      cardKey: spec.cardKey,
+      workspaceId: workspaceId,
+      sessionId: sessionId,
+      messageId: runId ?? messageId,
+    );
     return switch (spec) {
-      FreeTimeCardSpec s => FreeTimeCard(s, actions: actions),
+      FreeTimeCardSpec s => FreeTimeCard(
+        s,
+        key: ValueKey(scope),
+        initial: state.filtersFor(scope),
+        onChange: (value) => state.rememberFilters(scope, value),
+        actions: streaming ? const GugaCardActions() : actions,
+      ),
       ExamCountdownCardSpec s => ExamCountdownCard(s, actions: actions),
       ScheduleCardSpec s => ScheduleCard(s, actions: actions),
       StudyPlanCardSpec s => StudyPlanCard(

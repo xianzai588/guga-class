@@ -10,6 +10,7 @@ import '../../about_page.dart';
 import '../../glass_dock.dart';
 import '../../ios.dart';
 import 'answer_format.dart';
+import 'components/availability_binding.dart';
 
 String previewDocument(String html) {
   const policy =
@@ -390,7 +391,10 @@ class Answer extends StatelessWidget {
       }
       if ((lang == 'guga-card' || lang == 'guga_card') &&
           (cardBuilder != null || uiBuilder != null)) {
-        if (streaming) {
+        if (streaming &&
+            (blockStreaming ||
+                cardBuilder == null ||
+                availabilityRequest('guga-card', body) == null)) {
           children.add(const Text('正在整理卡片…'));
         } else if (cardBuilder != null) {
           children.add(cardBuilder!(body, (_) => CodeCard(lang, body)));

@@ -108,6 +108,20 @@ class _StudyPlanPreviewState extends State<StudyPlanPreview> {
     final t = draft.tasks[i];
     final start = minute(t.start);
     final length = t.plannedMinutes;
+    // 整组换行，日期和时间的前后按钮始终紧邻对应读数。
+    Widget adjustment(Widget before, String value, Widget after) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        before,
+        Flexible(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 100),
+            child: Text(value, textAlign: TextAlign.center),
+          ),
+        ),
+        after,
+      ],
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 12),
       child: Column(
@@ -117,35 +131,40 @@ class _StudyPlanPreviewState extends State<StudyPlanPreview> {
           if (t.title != t.subject) Text(t.title),
           Wrap(
             crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
             children: [
-              IconButton(
-                tooltip: '提前一天',
-                icon: const Icon(Icons.chevron_left_rounded),
-                onPressed: () => change(i, days: -1),
-              ),
-              Text(t.date ?? '未排日期'),
-              IconButton(
-                tooltip: '推后一天',
-                icon: const Icon(Icons.chevron_right_rounded),
-                onPressed: () => change(i, days: 1),
-              ),
-              if (start != null) ...[
+              adjustment(
                 IconButton(
-                  tooltip: '提前 15 分钟',
-                  icon: const Icon(Icons.remove_circle_outline_rounded),
-                  onPressed: start >= 15 && start - 15 + length < 1440
-                      ? () => change(i, start: start - 15)
-                      : null,
+                  tooltip: '提前一天',
+                  icon: const Icon(Icons.chevron_left_rounded),
+                  onPressed: () => change(i, days: -1),
                 ),
-                Text('${t.start}–${t.end}'),
+                t.date ?? '未排日期',
                 IconButton(
-                  tooltip: '推后 15 分钟',
-                  icon: const Icon(Icons.add_circle_outline_rounded),
-                  onPressed: start + length + 15 < 1440
-                      ? () => change(i, start: start + 15)
-                      : null,
+                  tooltip: '推后一天',
+                  icon: const Icon(Icons.chevron_right_rounded),
+                  onPressed: () => change(i, days: 1),
                 ),
-              ] else
+              ),
+              if (start != null)
+                adjustment(
+                  IconButton(
+                    tooltip: '提前 15 分钟',
+                    icon: const Icon(Icons.remove_circle_outline_rounded),
+                    onPressed: start >= 15 && start - 15 + length < 1440
+                        ? () => change(i, start: start - 15)
+                        : null,
+                  ),
+                  '${t.start}–${t.end}',
+                  IconButton(
+                    tooltip: '推后 15 分钟',
+                    icon: const Icon(Icons.add_circle_outline_rounded),
+                    onPressed: start + length + 15 < 1440
+                        ? () => change(i, start: start + 15)
+                        : null,
+                  ),
+                )
+              else
                 TextButton(
                   onPressed: () => change(i, start: 540),
                   child: const Text('从 09:00 开始安排'),
@@ -160,7 +179,13 @@ class _StudyPlanPreviewState extends State<StudyPlanPreview> {
                 ],
                 child: Padding(
                   padding: const EdgeInsets.all(10),
-                  child: Text('$length 分钟 ▾'),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Flexible(child: Text('$length 分钟')),
+                      const Icon(Icons.expand_more_rounded, size: 18),
+                    ],
+                  ),
                 ),
               ),
             ],

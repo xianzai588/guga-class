@@ -799,6 +799,51 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('同一会话从日程切换到独立知识题，首轮给出推演要求，追问保留该题', (tester) async {
+    if (!aiBuiltinEnabled) return;
+    _size(tester, const Size(393, 920));
+    _seed();
+    final replies = List.generate(3, (_) => _Response(200));
+    final client = _Client([...replies]);
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _Overrides(client);
+    addTearDown(() => HttpOverrides.global = previous);
+    final chat = _Chat();
+    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+    await tester.pumpAndSettle();
+    Future<List> turn(int index, String question, String answer) async {
+      await tester.enterText(find.byType(TextField), question);
+      await tester.pump();
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 360));
+      replies[index].delta(answer);
+      unawaited(replies[index].finish());
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump(const Duration(seconds: 3));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      return client.requests[index].body['messages'] as List;
+    }
+
+    await turn(0, '下周的空闲时间', '请补充空闲时间要求。');
+    final lesson = await turn(1, '动态规划', '重叠子问题的结果可以复用。');
+    expect(lesson.last['content'], '动态规划');
+    expect(lesson.first['content'], contains('正在辅导学生'));
+    expect(jsonEncode(lesson), isNot(contains('空闲时间')));
+    expect(lesson.first['content'], contains('逐步推演'));
+    expect(lesson.first['content'], contains('kind="steps"'));
+    expect(chat.saved!.messages[3]['explanation'], isTrue);
+    final follow = await turn(2, '这一步为什么能复用？', '因为状态只由子问题决定。');
+    expect(jsonEncode(follow), contains('重叠子问题'));
+    expect(jsonEncode(follow), isNot(contains('空闲时间')));
+    expect(chat.saved!.messages, hasLength(6));
+    expect(chat.saved!.messages.first['content'], '下周的空闲时间');
+    expect(client.requests, hasLength(3));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('追问沿用图上临时目标与当前比较，请求只携带有效数据和通用绘图规范', (tester) async {
     if (!aiBuiltinEnabled) return;
     _size(tester, const Size(393, 920));
@@ -1165,6 +1210,142 @@ void main() {
       },
     );
   }
+
+  testWidgets('正式聊天空档在闭合围栏后可筛选，结束后沿用选择，取消无写入，确认只保存一次', (tester) async {
+    if (!aiBuiltinEnabled) return;
+    _size(tester, const Size(393, 940));
+    _seed();
+    final first = _Response(200),
+        last = _Response(200),
+        follow = _Response(200);
+    final client = _Client([first, last, follow]);
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _Overrides(client);
+    addTearDown(() => HttpOverrides.global = previous);
+    final chat = _Chat();
+    final store = _Store();
+    final plans = StudyPlanStore.ephemeral();
+    addTearDown(plans.dispose);
+    final id = store.book.active.id;
+    await tester.pumpWidget(
+      _app(AssistantPage(store, storage: chat, studyPlanStore: plans)),
+    );
+    await tester.pumpAndSettle();
+    Future<void> flush() async {
+      for (var i = 0; i < 3; i++) {
+        await tester.pump(const Duration(milliseconds: 300));
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      }
+    }
+
+    await tester.enterText(find.byType(TextField), '下周至少连续两小时的空档有哪些？');
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送'));
+    await flush();
+    first.chunk(
+      'data: ${jsonEncode({
+        'choices': [
+          {
+            'delta': {
+              'tool_calls': [
+                {
+                  'index': 0,
+                  'id': 'free',
+                  'function': {
+                    'name': 'find_free_time',
+                    'arguments': jsonEncode({'from': '2027-05-03', 'to': '2027-05-09'}),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      })}\n\n',
+    );
+    unawaited(first.finish());
+    await flush();
+    expect(client.requests, hasLength(2));
+    expect(client.requests.last.body['messages'].last['role'], 'tool');
+    last.delta(
+      '一周每天都有空档。\n\n```guga-ui\n{"kind":"availability","source":"find_free_time","sections":["filters","summary","chart"],"min_minutes":15}',
+    );
+    await flush();
+    expect(find.text('98 小时'), findsNothing);
+    expect(find.textContaining('find_free_time'), findsNothing);
+    last.delta('\n```\n\n');
+    await flush();
+    expect(find.text('98 小时'), findsOneWidget);
+    expect(find.text('2 小时'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('下午')).dy,
+      lessThan(tester.getTopLeft(find.text('98 小时')).dy),
+    );
+    expect(find.text('安排复习计划'), findsNothing);
+    await tester.ensureVisible(find.text('下午'));
+    await tester.tap(find.text('下午'));
+    await flush();
+    final friday = find.byKey(const ValueKey('availability-day-2027-05-07'));
+    await tester.ensureVisible(friday);
+    await tester.tap(friday);
+    await flush();
+    expect(find.text('42 小时'), findsOneWidget);
+    last.delta('可按时段继续筛选。');
+    unawaited(last.finish());
+    await flush();
+    await tester.pumpAndSettle();
+    expect(find.text('42 小时'), findsOneWidget);
+    expect(chat.saved!.messages.last['content'], contains('"min_minutes":120'));
+    expect(
+      chat.saved!.messages.last['content'],
+      isNot(contains('12:00–18:00')),
+    );
+    final preview = find.text('安排复习计划');
+    await tester.ensureVisible(preview);
+    await tester.tap(preview);
+    await tester.pumpAndSettle();
+    expect(find.text('12:00–14:00'), findsOneWidget);
+    final timeY = tester.getCenter(find.text('12:00–14:00')).dy;
+    for (final tip in ['提前 15 分钟', '推后 15 分钟']) {
+      expect(tester.getCenter(find.byTooltip(tip)).dy, closeTo(timeY, 1));
+    }
+    await tester.tap(find.byTooltip('调整时长'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('90 分钟'));
+    await tester.pumpAndSettle();
+    expect(find.text('12:00–13:30'), findsOneWidget);
+    await tester.tap(find.byTooltip('关闭预览'));
+    await tester.pumpAndSettle();
+    expect(plans.plansFor(id), isEmpty);
+    await tester.tap(preview);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('推后 15 分钟'));
+    await tester.pumpAndSettle();
+    expect(plans.plansFor(id), isEmpty);
+    await tester.tap(find.text('确认保存计划'));
+    await tester.pumpAndSettle();
+    final saved = plans.plansFor(id).single.tasks.single;
+    expect(saved.date, '2027-05-07');
+    expect(saved.start, '12:15');
+    expect(saved.end, '14:15');
+    expect(client.requests, hasLength(2));
+    await tester.enterText(find.byType(TextField), '刚选的这段空档是哪一天？');
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送'));
+    await flush();
+    final history = client.requests.last.body['messages'] as List;
+    final referenced = history[history.length - 2]['content'] as String;
+    expect(referenced, contains('"选中日期":"2027-05-07"'));
+    expect(referenced, contains('"当前时段":"下午"'));
+    expect(referenced, contains('"最短分钟":120'));
+    expect(referenced, isNot(contains('guga-card')));
+    follow.delta('选中的是星期五。');
+    unawaited(follow.finish());
+    await flush();
+    await tester.pumpAndSettle();
+    expect(chat.saved!.messages[1]['content'], isNot(contains('选中日期')));
+    expect(client.requests, hasLength(3));
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('默认聊天入口依据 Responses 来源查询本机空档，预览后确认保存本轮引用', (tester) async {
     if (!aiBuiltinEnabled) return;

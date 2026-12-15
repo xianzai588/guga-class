@@ -912,12 +912,28 @@ Widget _buildTable(
 
 // ───────────────────────── 交互组件 ─────────────────────────
 
+/// 业务卡和教学图解共用轨道、滑钮及按压反馈。
+SliderThemeData gugaSliderTheme(BuildContext context) {
+  final ios = IosColors.of(context);
+  final secondary = Theme.of(context).colorScheme.onSurfaceVariant;
+  return SliderTheme.of(context).copyWith(
+    trackHeight: 6,
+    activeTrackColor: ios.fill,
+    inactiveTrackColor: ios.fill,
+    thumbColor: Colors.white,
+    overlayColor: secondary.withValues(alpha: .12),
+    thumbShape: _GugaThumb(dark: ios.dark),
+    trackShape: const RoundedRectSliderTrackShape(),
+    tickMarkShape: SliderTickMarkShape.noTickMark,
+    overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
+  );
+}
+
 Widget _buildSlider(
   BuildContext context,
   GugaUiNodeRecord node,
   GugaRenderContext render,
 ) {
-  final ios = IosColors.of(context);
   final label = node.props['label'] as String;
   final bind = node.props['bind'] as String;
   final unit = node.props['unit'] as String?;
@@ -995,18 +1011,7 @@ Widget _buildSlider(
         label: label,
         value: displayVal(current),
         child: SliderTheme(
-          // 灰色轨道 + 白色圆钮，与讲解组件的步骤条一致。
-          data: SliderTheme.of(context).copyWith(
-            trackHeight: 6,
-            activeTrackColor: ios.fill,
-            inactiveTrackColor: ios.fill,
-            thumbColor: Colors.white,
-            overlayColor: secondary.withValues(alpha: .12),
-            thumbShape: _GugaThumb(dark: dark),
-            trackShape: const RoundedRectSliderTrackShape(),
-            tickMarkShape: SliderTickMarkShape.noTickMark,
-            overlayShape: const RoundSliderOverlayShape(overlayRadius: 18),
-          ),
+          data: gugaSliderTheme(context),
           child: Row(
             children: [
               if (discrete) stepButton(false),

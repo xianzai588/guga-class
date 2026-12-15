@@ -3,6 +3,7 @@ import 'dart:async';
 import '../../ai_endpoint.dart';
 import 'agent_run.dart';
 import 'completion.dart';
+import 'components/availability_binding.dart';
 import 'generative_ui/inline_reply.dart';
 import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/prompt.dart';
@@ -40,9 +41,11 @@ class AgentReply {
     required String question,
     required bool explaining,
     required bool basic,
+    AvailabilityBinding? availability,
   }) {
     _inline = InlineUiReply(
       basic: basic,
+      availability: availability,
       question: question,
       allowFigures: !GugaUiPromptBuilder.declined(question),
       explaining: explaining,
