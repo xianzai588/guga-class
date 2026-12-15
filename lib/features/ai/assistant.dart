@@ -27,6 +27,7 @@ import 'run_progress.dart';
 import 'research.dart';
 import 'notice_review.dart';
 import 'answer.dart';
+import 'chat_timeline.dart';
 import 'components/availability_binding.dart';
 import 'components/card_model.dart' show FreeTimeCardSpec, parseGugaCard;
 import 'components/card_state.dart';
@@ -258,7 +259,7 @@ class _AssistantState extends State<AssistantPage>
       : _uiRegistry;
   final input = TextEditingController();
   final focus = FocusNode();
-  final scroll = ScrollController();
+  final scroll = ScrollController(keepScrollOffset: false);
   final _showLatest = ValueNotifier(false);
   bool _pausedFollow = false;
   final _streamFigure = GlobalKey();
@@ -3467,15 +3468,14 @@ class _AssistantState extends State<AssistantPage>
                             onNotification: (event) =>
                                 event.depth == 0 &&
                                 _trackViewport(event.metrics),
-                            child: ListView.builder(
+                            child: ChatTimeline(
+                              key: ValueKey(session.id),
                               controller: scroll,
                               padding: pad,
-                              keyboardDismissBehavior:
-                                  ScrollViewKeyboardDismissBehavior.onDrag,
-                              itemCount:
+                              count:
                                   session.messages.length +
                                   (http == null ? 0 : 1),
-                              itemBuilder: (_, i) => i < session.messages.length
+                              buildEntry: (_, i) => i < session.messages.length
                                   ? message(i)
                                   : streaming(),
                             ),
