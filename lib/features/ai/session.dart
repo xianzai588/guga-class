@@ -128,6 +128,8 @@ class ChatSession {
   static bool inConversation(Data m) => m['failed'] != true && m['webQuery'] != true && m['webSources'] == null;
 
   List<Data> get context => contextFrom();
+  bool get hasContext =>
+      summary.isNotEmpty || messages.skip(boundary).any(inConversation);
 
   /// 只为本轮教学请求选择历史，不移动压缩边界或删除用户的聊天记录。
   int? lessonStart({required bool newTopic}) {
@@ -152,8 +154,12 @@ class ChatSession {
         <String, dynamic>{
           'role': m['role'],
           'content':
-              m['explanation']==true && m['content'] is String ? figureContext(m['content'] as String) :
-              "${m['content']}${m['status'] == null ? '' : '\n本地操作状态：${m['status']} ${m['applied'] ?? ''}'}",
+              m['role'] == 'assistant' &&
+                  m['content'] is String &&
+                  (m['content'] as String).contains('```guga-ui') &&
+                  m['status'] == null
+              ? figureContext(m['content'] as String)
+              : "${m['content']}${m['status'] == null ? '' : '\n本地操作状态：${m['status']} ${m['applied'] ?? ''}'}",
         },
   ];
   int get tokens => estimateTokens(jsonEncode(context));

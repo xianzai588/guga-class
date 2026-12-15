@@ -49,6 +49,7 @@ class ConversationScene {
           entry['role'] != 'user' ||
           entry['content'] is! String ||
           entry['fromCard'] == true ||
+          entry['hasAttachments'] == true ||
           entry['hasImages'] == true) {
         continue;
       }

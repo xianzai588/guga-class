@@ -59,7 +59,7 @@ class LookupAnchor {
     caseSensitive: false,
   );
   static final _base = RegExp(
-    r'(?:索引|下标|编号)\s*(?:从|自|起点为?)?\s*([01])(?:\s*(?:开始|起算|起)|(?=\s*[,，。；;]|$))|(?:从|自)\s*([01])\s*(?:开始)?(?:编号|计数)|([01])\s*[- ]?based',
+    r'(?:索引|下标|编号)\s*(?:从|自|起点为?|改成|改为|换成|换为)?\s*([01])(?:\s*(?:开始|起算|起)|(?=\s*[,，。；;]|$))|(?:从|自)\s*([01])\s*(?:开始)?(?:编号|计数)|([01])\s*[- ]?based',
     caseSensitive: false,
   );
 
@@ -70,24 +70,61 @@ class LookupAnchor {
     return match == null ? null : int.parse(match[1] ?? match[2] ?? match[3]!);
   }
 
-  /// 只承接当前会话中上一条图解的明确追问。新数组、新例子和歧义目标一律不复用。
+  static final _change = RegExp(
+    r'^(?:请|那就|那|再|直接|现在|如果|把它|\s)*(?:改成|换成|变成|改为|换为|改到|change (?:it )?to)\s*(-?\d{1,6})(?=\s*(?:[，。！？,;；?!]|呢|吧|$))',
+    caseSensitive: false,
+  );
+  static final _unsupported = RegExp(
+    r'第一个|最后一个|最左|最右|首个|末个|插入点|lower.bound|upper.bound|\b(?:first|last)\b',
+    caseSensitive: false,
+  );
+
+  /// 本轮明确修改一个有界目标或下标时沿用原序列。含新输入或目标不明确则交回讲解。
   LookupAnchor? followUp(String text) {
-    if (_arrays.hasMatch(text) ||
-        RegExp(r'新例子|另一个|换个例子|重新举例|第一个|最后一个|最左|最右').hasMatch(text) ||
+    if (RegExp(r'[\[【\]】]').hasMatch(text) ||
+        _unsupported.hasMatch(text) ||
+        RegExp(
+          r'新例子|另一个|换个例子|重新举例|换(?:个|一组|成|掉)?(?:新)?(?:数组|序列|数据)',
+        ).hasMatch(text) ||
+        (_binary.hasMatch(text) && _linear.hasMatch(text))) {
+      return null;
+    }
+    final base = _base.allMatches(text).toList();
+    final targets = _targets.allMatches(text).toList();
+    final shorthand = _change.firstMatch(text);
+    if (base.length > 1 || targets.length + (shorthand == null ? 0 : 1) > 1) {
+      return null;
+    }
+    final replacement = targets.firstOrNull ?? shorthand;
+    if (replacement == null &&
+        base.isEmpty &&
         !RegExp(
-          r'这一步|上一步|下一步|这张图|那张图|继续|当前|刚才|现在的|目标|改成|换成|重画|再画|接着|下标|索引',
+          r'这一步|上一步|下一步|这张图|那张图|继续|当前|刚才|现在的|目标|重画|再画|接着|下标|索引|\b(?:current|previous|this step|continue|target)\b',
+          caseSensitive: false,
         ).hasMatch(text)) {
       return null;
     }
-    final targets = _targets.allMatches(text).toList();
-    if (targets.length > 1 || _base.allMatches(text).length > 1) return null;
+    // 排除已识别的字段后，其他数字可能是在改元素、步数或指定另一个候选值。
+    final residue = text
+        .replaceAll(_base, '')
+        .replaceAll(_targets, '')
+        .replaceAll(_change, '');
+    if (RegExp(r'改成|换成|改为|换为|改到|变成').hasMatch(residue) ||
+        ((replacement != null || base.isNotEmpty) &&
+            RegExp(r'\d').hasMatch(residue)) ||
+        RegExp(
+          r'(?:目标(?:值)?|target|索引|下标)\s*(?:[=:：是为]|等于)?\s*[-+]?\d',
+          caseSensitive: false,
+        ).hasMatch(residue)) {
+      return null;
+    }
     try {
       return LookupAnchor.checked({
         ...parameters,
         if (_binary.hasMatch(text)) 'method': 'binary',
         if (_linear.hasMatch(text)) 'method': 'linear',
-        if (targets.isNotEmpty) 'target': int.parse(targets.first[1]!),
-        if (requestedIndex(text) case final int base) 'indexFrom': base,
+        if (replacement != null) 'target': int.parse(replacement[1]!),
+        if (requestedIndex(text) case final int index) 'indexFrom': index,
       });
     } on GugaUiProtocolException {
       return null;
@@ -97,11 +134,7 @@ class LookupAnchor {
   /// 仅识别明确给出的一组带括号整数和一个目标。含多组数据或特殊命中约定时放弃补图。
   static LookupAnchor? fromTask(String text) {
     final binary = _binary.hasMatch(text);
-    if (binary == _linear.hasMatch(text) ||
-        RegExp(
-          r'第一个|最后一个|最左|最右|首个|末个|插入点|lower.bound|upper.bound|first|last',
-          caseSensitive: false,
-        ).hasMatch(text)) {
+    if (binary == _linear.hasMatch(text) || _unsupported.hasMatch(text)) {
       return null;
     }
     final arrays = _arrays.allMatches(text).toList();

@@ -93,6 +93,46 @@ class _SeedChat extends _Chat {
   Future<List<ChatSession>> list(String? term) async => [create(term!)];
 }
 
+void _conversationScopeTests() {
+  testWidgets('多轮追问承接刚改过的控件，保留真实下标，另起话题不带旧状态', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(
+      tester,
+      List.generate(4, (_) => _Response(200)),
+      chat: chat,
+    );
+    await flow.start();
+    await flow.send('讲解二分查找');
+    await flow.reply(
+      0,
+      '看中间位置。\n\n```guga-ui\n{"kind":"lookup","title":"区间","method":"binary","items":[-8,2,4,10,14],"target":10,"indexFrom":1}\n```',
+    );
+    final target = find.byKey(const ValueKey('lookup-target-target'));
+    await tester.ensureVisible(target);
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), '12');
+    await tester.pump();
+    await tester.tap(find.text('重新查找'));
+    await tester.pumpAndSettle();
+    await flow.send('这一步为什么要移动边界？只用文字');
+    expect(jsonEncode(flow.client.requests.last.body), contains('当前目标'));
+    await flow.reply(1, '候选区间随比较结果缩小。');
+    await flow.send('那这一步之后，刚才的目标在数组中吗？');
+    final request = flow.client.requests.last.body['messages'] as List;
+    expect(request[2]['content'], contains('"当前目标":12'));
+    expect(request[2]['content'], contains('"起始下标":1'));
+    expect(request[2]['content'], isNot(contains('guga-ui')));
+    await flow.reply(2, '目标 12 不在数组中。');
+    await flow.send('向量的内积');
+    expect(flow.client.requests.last.body['messages'], hasLength(2));
+    await flow.reply(3, '它把两个向量映射为一个数。');
+    expect(chat.saved!.messages[1]['content'], contains('"initial":10'));
+    expect(flow.client.requests, hasLength(4));
+    expect(tester.takeException(), isNull);
+  });
+}
+
 void _turnPolicyTests() {
   testWidgets('正式入口跨学科短标题按当前问题组织上下文，指代追问保留最近一轮', (tester) async {
     final chat = _Chat();
@@ -647,6 +687,7 @@ void _webEvidenceTests() {
 }
 
 void _chatFlowTests() {
+  if (aiBuiltinEnabled) _conversationScopeTests();
   if (aiBuiltinEnabled) _webEvidenceTests();
   _preferenceFailureTests();
   _providerContextTests();
@@ -688,6 +729,10 @@ void _chatFlowTests() {
     await flow.flush();
     await flow.tap('确认保存计划');
     for (var i = 0; i < 40 && plans.plansFor(workspaceId).isEmpty; i++) {
+      // 写入包含文件系统 flush，推进虚拟动画时钟不会等待操作系统完成写盘。
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
       await flow.flush(1);
     }
     expect(plans.plansFor(workspaceId), hasLength(1));

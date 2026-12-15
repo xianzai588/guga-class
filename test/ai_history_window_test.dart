@@ -218,6 +218,8 @@ void main() {
         {'role': 'assistant', 'content': '我们来角色扮演'},
         {'role': 'user', 'content': '我们来角色扮演', 'webQuery': true},
         {'role': 'assistant', 'content': '外部内容', 'webSources': []},
+        {'role': 'user', 'content': '我们来角色扮演', 'hasAttachments': true},
+        {'role': 'assistant', 'content': '附件内容概要'},
       ];
     expect(ConversationScene.resolve(s, '下一步').story, isFalse);
     final branch = s.forkBefore(2);

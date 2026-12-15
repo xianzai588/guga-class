@@ -30,14 +30,11 @@ import 'research.dart' show publicKeywords;
 import 'answer.dart';
 import 'chat_timeline.dart';
 import 'components/availability_binding.dart';
-import 'components/card_model.dart' show FreeTimeCardSpec, parseGugaCard;
 import 'components/card_state.dart';
 import 'components/cards.dart';
 import 'components/renderer.dart';
 import 'generative_ui/actions.dart';
 import 'generative_ui/inline_reply.dart';
-import 'generative_ui/figure_context.dart';
-import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/lesson.dart';
 import 'generative_ui/lesson_view.dart';
 import 'generative_ui/prompt.dart';
@@ -67,6 +64,7 @@ import 'skill_manager.dart';
 import 'skills.dart';
 import 'tools.dart';
 import 'turn_decision.dart';
+import 'turn_history.dart';
 import 'user_message.dart';
 
 part 'panels.dart';
@@ -1221,19 +1219,47 @@ class _AssistantState extends State<AssistantPage>
       return;
     }
     if (!aiBuiltinEnabled) return;
+    var sent = false;
+    final requestSettings = profiles;
+    final originalInput = input.text;
+    final originalFiles = [...files];
     bool active() =>
         budget.active &&
         mounted &&
         widget.active &&
         epoch == _memoryEpoch &&
         term.id == termId &&
+        identical(requestSettings, profiles) &&
+        (sent ||
+            (originalInput == input.text &&
+                listEquals(originalFiles, files) &&
+                store.revision == revision)) &&
         endpoint == e;
+    final previousIndex = messages.length - (retry ? 3 : 1);
+    final previous = previousIndex >= target.boundary
+        ? messages[previousIndex]
+        : null;
+    final decision = TurnDecision.resolve(
+      text: userText,
+      skill: AiSkill.route(
+        draft,
+        image: hasAttachments && files.any((f) => f.image != null),
+        disabled: disabledSkills,
+      ),
+      scene: scene,
+      retry: retry,
+      contextualInput: hasAttachments || fromCard,
+      followingLesson:
+          previous != null &&
+          ChatSession.inConversation(previous) &&
+          _isExplanation(previous),
+    );
     final proposed = <PendingMemoryConfirmation>[];
     var savedCount = 0;
     final normalizedOrigin = normalizeApiOrigin(e.url);
     if (webQuery == null &&
         target.provider != normalizedOrigin &&
-        target.context.isNotEmpty) {
+        target.hasContext) {
       if (!await confirm(
             '更换服务商',
             '历史对话和摘要将发送到 ${Uri.parse(e.url).host}。也可以先清空上下文。',
@@ -1251,7 +1277,7 @@ class _AssistantState extends State<AssistantPage>
     // 独立的服务商长期记忆发送授权（与历史对话切换授权分开处理）
     if (!compress &&
         webQuery == null &&
-        !scene.story &&
+        decision.memory &&
         !incognito &&
         memoryEnabled &&
         capabilityPolicy.allows(AiCapability.readMemory)) {
@@ -1284,7 +1310,7 @@ class _AssistantState extends State<AssistantPage>
     if (!active()) return;
     var explaining = false;
     AiSkill? usedSkill;
-    bool sent = false, ok = false;
+    var ok = false;
     late final ChatTurn turn;
     turn = ChatTurn(
       target: target,
@@ -1316,7 +1342,6 @@ class _AssistantState extends State<AssistantPage>
     final client = turn.client;
     final running = turn.active;
     final setStage = reply.stage;
-    final requestSettings = profiles;
     try {
       turn.start(
         profiles: requestSettings,
@@ -1416,7 +1441,6 @@ class _AssistantState extends State<AssistantPage>
                   'image_url': {'url': image},
                 },
             ];
-      final routed = AiSkill.fromMessage(content, disabled: disabledSkills);
       if (retry) {
         // 只在确认仍是同一条失败讲解并已获本轮授权后替换，不重发附件或覆盖草稿。
         if (!active() ||
@@ -1428,20 +1452,6 @@ class _AssistantState extends State<AssistantPage>
         messages.removeRange(messages.length - 2, messages.length);
       }
       final compactUi = profiles.limit < 8000;
-      final previous = messages.length > session.boundary
-          ? messages.last
-          : null;
-      final decision = TurnDecision.resolve(
-        text: userText,
-        skill: routed,
-        scene: scene,
-        retry: retry,
-        contextualInput: hasAttachments || fromCard,
-        followingLesson:
-            previous != null &&
-            previous['failed'] != true &&
-            _isExplanation(previous),
-      );
       final resolvedSkill = decision.skill;
       explaining = decision.teaching;
       reply.configure(
@@ -1475,6 +1485,7 @@ class _AssistantState extends State<AssistantPage>
         session.messages.last['scene'] = marker;
       }
       if (images.isNotEmpty) session.messages.last['hasImages'] = true;
+      if (hasAttachments) session.messages.last['hasAttachments'] = true;
       if (hasAttachments || fromCard || scene.story) {
         session.messages.last['excludeFromReview'] = true;
       }
@@ -1488,71 +1499,22 @@ class _AssistantState extends State<AssistantPage>
       sent = true;
       final startsTopic = decision.startsTopic;
       run.diagnostics?.newTopic = startsTopic;
-      final lessonStart = explaining
-          ? session.lessonStart(newTopic: startsTopic)
-          : null;
-      final scope = lessonStart ?? scene.from;
-      final contextStart = scope != null && scope >= session.boundary
-          ? scope
-          : null;
-      final history = session.contextFrom(contextStart);
-      final priorLookups = <LookupAnchor>[];
-      // 仅下一次普通追问复用上一张图的当前数值。搜索、附件及跨会话不读取控件。
-      if (!scene.story &&
-          !hasAttachments &&
-          !fromCard &&
-          previous != null &&
-          ChatSession.inConversation(previous) &&
-          previous['failed'] != true &&
-          previous['content'] is String &&
-          history.length >= 2 &&
-          history[history.length - 2]['role'] == 'assistant') {
-        final index = session.messages.length - 2;
-        final last = history[history.length - 2];
-        if (previous['explanation'] == true) {
-          last['content'] = figureContext(
-            previous['content'] as String,
-            onLookup: priorLookups.add,
-            current: (block) => activeUiRegistry.currentNumbers(
-              GugaUiStateRegistry.scopeKey(
-                workspaceId: termId,
-                sessionId: session.id,
-                messageId: 'm$index',
-                cardId: 'ui$block',
-              ),
-            ),
-          );
-        } else if (!explaining &&
-            previous['runId'] is String &&
-            term.id == termId &&
-            capabilityPolicy.allowsTool(AiSkill.free, 'find_free_time') &&
-            RegExp('刚选|选中|所选|我选|筛选|[这那](一?[段天]|个时[间段])').hasMatch(userText)) {
-          // 只替换本次对话模型请求中的上一张卡，不改历史正文或检索参数。
-          last['content'] = (last['content'] as String).replaceAllMapped(
-            fences,
-            (match) {
-              if (match[1]?.trim() != 'guga-card' ||
-                  availabilityRequest('guga-card', match[2]!) == null) {
-                return match[0]!;
-              }
-              final spec = parseGugaCard(match[2]!, term);
-              if (spec is! FreeTimeCardSpec) return match[0]!;
-              final summary = cardState?.availabilitySummary(
-                spec,
-                workspaceId: termId,
-                sessionId: session.id,
-                messageId: previous['runId'] as String,
-              );
-              return summary == null ? match[0]! : '空档筛选状态（仅供参考，未授权写入）$summary';
-            },
-          );
-        }
-      }
-      final previousLookup = priorLookups.length == 1
-          ? priorLookups.single.followUp(userText)
-          : null;
-      reply.followUp(previousLookup);
-      history.last['content'] = content;
+      final prepared = TurnHistory.prepare(
+        session: session,
+        decision: decision,
+        term: term,
+        question: userText,
+        content: content,
+        contextualInput: hasAttachments || fromCard,
+        figures: activeUiRegistry,
+        cards: () => cardState,
+        allowAvailability: capabilityPolicy.allowsTool(
+          AiSkill.free,
+          'find_free_time',
+        ),
+        privacy: research?.privacy,
+      );
+      reply.followUp(prepared.lookup);
       setState(() {
         if (!retry && edit == null) {
           input.clear();
@@ -1572,20 +1534,11 @@ class _AssistantState extends State<AssistantPage>
         if (loadRes.readOnlyProtected) {
           notice('记忆库处于只读保护态，已暂停记忆写入');
         }
-        final recentTexts = [
-          for (final m in session.messages.reversed.take(
-            contextStart == null
-                ? 4
-                : (session.messages.length - contextStart).clamp(1, 4),
-          ))
-            if (ChatSession.inConversation(m) && m['content'] is String)
-              m['content'] as String,
-        ];
         final recallRes = recallMemoriesHierarchical(
           loadRes.items,
           skill: resolvedSkill,
           query: text,
-          recentContext: recentTexts,
+          recentContext: prepared.recent,
           workspaceId: termId,
           sessionId: session.id,
         );
@@ -1595,6 +1548,7 @@ class _AssistantState extends State<AssistantPage>
           _memoryById[r.id] = r;
         }
         memorySection = formatMemorySection(recalled);
+        research?.privacy.protectValues(recalled.map((m) => m.text));
       }
       if (decision.memory &&
           policy.evaluate(MemoryOperation.explicitWrite).isAllowed) {
@@ -1608,7 +1562,7 @@ class _AssistantState extends State<AssistantPage>
           client,
           e,
           term,
-          history,
+          prepared.messages,
           budget: profiles.limit,
           selectedSkill: resolvedSkill,
           disabledSkills: disabledSkills,
@@ -1641,7 +1595,7 @@ class _AssistantState extends State<AssistantPage>
           onTool: (_) {},
           onToolRound: reply.nextRound,
           onLookup: reply.verifiedLookup,
-          previousLookup: previousLookup,
+          previousLookup: prepared.lookup,
           onFreeTime: availability.observe,
           update: reply.update,
         ),
@@ -1650,7 +1604,8 @@ class _AssistantState extends State<AssistantPage>
       // 保存回复前先解析并彻底剥离内部记忆协议，避免明文残留到聊天记录
       final researched = research?.used == true;
       final attemptedWeb = research?.attempted == true;
-      final badCitation = researched &&
+      final badCitation =
+          researched &&
           !WebSearchResult(a.text, research!.sources).referencesMatch();
       final insufficient =
           review.missing || (attemptedWeb && !researched) || badCitation;
@@ -1823,6 +1778,7 @@ class _AssistantState extends State<AssistantPage>
       if (!running()) return;
       // 用户启用的周期审查也归入本轮，避免停止后继续发请求或保存另一段会话。
       if (!scene.story &&
+          decision.memory &&
           !attemptedWeb &&
           policy.evaluate(MemoryOperation.periodicReview).isAllowed &&
           periodicReviewer!.shouldTrigger(session, policy)) {

@@ -356,6 +356,26 @@ void main() {
     expect(run.state.tools, ['联网搜索']);
     run.finish();
   });
+  test('明确改单个目标时可沿用序列，变更下标和遇到歧义时不偷换含义', () {
+    final initial = LookupAnchor.checked({
+      'items': [-13, -5, 0, 4, 7, 26],
+      'target': -5,
+      'method': 'binary',
+      'indexFrom': 1,
+    });
+    expect(initial.followUp('改成 -9，再画一次')!.target, -9);
+    expect(initial.followUp('改为 0')!.target, 0);
+    expect(initial.followUp('把目标换成 26，下标从 0 开始')!.indexFrom, 0);
+    expect(initial.followUp('下标改成 0')!.target, -5);
+    expect(initial.followUp('下标改成 0')!.indexFrom, 0);
+    expect(initial.followUp('改成 4 或者 7'), isNull);
+    expect(initial.followUp('把目标换成 -6.2'), isNull);
+    expect(initial.followUp('改成 1000000'), isNull);
+    expect(initial.followUp('这一步换成 [7,8,9]'), isNull);
+    expect(initial.followUp('把第 2 项改成 5'), isNull);
+    expect(initial.followUp('把第 2 步改成 5 步'), isNull);
+  });
+
   test('改写检索条件立即取消旧依据，后续自动补查不能再偷换届次和区域', () async {
     final run = AgentRun('revise')..start();
     final p = _Search();
