@@ -123,7 +123,8 @@ class ChatTurn {
     required bool manual,
     ConversationScene? scene,
   }) async {
-    final from = (scene ?? ConversationScene.resolve(target, '')).from;
+    final current = scene ?? ConversationScene.resolve(target, '');
+    final from = current.from;
     final begin = from ?? target.boundary;
     final latest = target.split;
     if (latest <= begin) {
@@ -172,7 +173,7 @@ class ChatTurn {
     if (summary.isEmpty || estimateTokens(summary) >= estimateTokens(text)) {
       throw const AiEndpointException('摘要没有节省空间，已保留上下文');
     }
-    target.compact(end, summary);
+    target.compact(end, summary, story: current.story);
     run.activity('压缩上下文');
     return true;
   }
@@ -205,12 +206,14 @@ class _Checkpoint {
     : messages = [...s.messages],
       title = s.title,
       summary = s.summary,
+      storySummary = s.storySummary,
       provider = s.provider,
       boundary = s.boundary,
       reviewed = s.reviewedMessages;
 
   final List<Data> messages;
   final String title, summary;
+  final bool storySummary;
   final String? provider;
   final int boundary, reviewed;
   void restore(ChatSession session) {
@@ -220,6 +223,7 @@ class _Checkpoint {
     session
       ..title = title
       ..summary = summary
+      ..storySummary = storySummary
       ..provider = provider
       ..boundary = boundary
       ..reviewedMessages = reviewed;

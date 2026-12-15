@@ -46,6 +46,7 @@ void main() {
     final chat = ChatStorage(root: root, keyProvider: key);
     final scene = ChatSession('field')
       ..summary = '旅行开始'
+      ..storySummary = true
       ..boundary = 2
       ..messages = [
         for (int i = 0; i < 1150; i++) ...[
@@ -74,6 +75,7 @@ void main() {
     expect(restarted.messages.last, last);
     expect(restarted.boundary, 2);
     expect(restarted.summary, '旅行开始');
+    expect(restarted.storySummary, isTrue);
     expect(restarted.messages.first['scene'], 'story');
     final f = (await root.list().single) as File;
     final raw = await f.readAsString();

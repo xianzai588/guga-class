@@ -23,7 +23,10 @@ class HistoryWindow {
     List<Data> history, {
     required int remaining,
   }) async {
-    if (remaining <= 0 || current <= 0) return history;
+    if (current <= 0 || remaining <= 0) {
+      selected = 0;
+      return current <= 0 ? history : history.skip(current).toList();
+    }
     final source = [
       for (var i = 0; i < current; i++)
         (
@@ -32,10 +35,12 @@ class HistoryWindow {
         ),
     ];
     final input = (rows: source, query: query, budget: remaining);
-    // 长文本的分词、排序放在独立 isolate，停止按钮不等待检索完成。
-    final ids = source.length > 1024
-        ? await _inBackground(input)
-        : _select(input);
+    // 轮数很少的对话也可能有很长的正文。分词和排序不能阻塞停止按钮。
+    final large =
+        source.length > 1024 ||
+        source.fold<int>(query.length, (n, row) => n + row.text.length) >=
+            256 * 1024;
+    final ids = large ? await _inBackground(input) : _select(input);
     selected = ids.length;
     return [for (final i in ids) history[i], ...history.skip(current)];
   }

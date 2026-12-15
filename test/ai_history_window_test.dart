@@ -79,6 +79,31 @@ void main() {
       }
     }
   });
+  test('零历史余量仅保留当前调用链，少量超长消息也按完整轮次筛选', () async {
+    final history = <Data>[
+      {'role': 'user', 'content': '开场信息'},
+      {'role': 'assistant', 'content': '继续'},
+      {'role': 'user', 'content': '正文${'🗺️背景段落' * 55000}'},
+      {'role': 'assistant', 'content': '不能单独发送这个回复'},
+      {'role': 'user', 'content': '最后记录'},
+      {'role': 'assistant', 'content': '确认'},
+      {'role': 'user', 'content': '当前请求'},
+      {'role': 'assistant', 'content': null, 'tool_calls': []},
+      {'role': 'tool', 'content': '本轮观察'},
+    ];
+    final window = HistoryWindow('当前请求', 6);
+    for (final remaining in [0, -1]) {
+      final active = await window.select(history, remaining: remaining);
+      expect(active.length, 3);
+      expect(active, history.skip(6));
+      expect(window.selected, 0);
+    }
+    final selected = await window.select(history, remaining: 256);
+    expect(selected, [...history.take(2), ...history.skip(4)]);
+    expect(window.selected, 4);
+    expect(history, hasLength(9));
+  });
+
   test('只用代词追问时仍能找回最近讨论对象的早期记录，保留相邻更正', () async {
     final rows = <Data>[
       for (var i = 0; i < 500; i++) ...[
@@ -283,6 +308,123 @@ void main() {
       rows.length - 1,
     ).select(rows, remaining: 1280);
     expect(selected, containsAllInOrder([rows[132], rows[5160], rows.last]));
+  });
+
+  test('演绎中的角色调整与询问保留已有经历，显式开新场景才移动边界', () {
+    for (final directive in [
+      '请你现在扮演旁白。',
+      '从现在开始，你负责扮演访客。',
+      "Let's start a new role-playing session.",
+    ]) {
+      final entered = ConversationScene.resolve(ChatSession('w'), directive);
+      expect(entered.story, isTrue, reason: directive);
+      expect(entered.from, 0);
+    }
+    final s = ChatSession('w')
+      ..messages = [
+        {'role': 'user', 'content': '之前的正常请求'},
+        {'role': 'assistant', 'content': '可以。'},
+        {'role': 'user', 'content': '开始角色扮演。', 'scene': 'enter'},
+        {'role': 'assistant', 'content': '第一幕'},
+      ];
+    for (final prompt in [
+      '你扮演的角色还记得前一天的安排吗？',
+      '扮演另一位出场人物。',
+      'You play the next visitor.',
+      '继续角色扮演。',
+    ]) {
+      final state = ConversationScene.resolve(s, prompt);
+      expect(state.story, isTrue);
+      expect(state.from, 2, reason: prompt);
+      s.messages.addAll([
+        {
+          'role': 'user',
+          'content': prompt,
+          'scene': state.marker(s.messages.length),
+        },
+        {'role': 'assistant', 'content': '下一幕'},
+      ]);
+    }
+    for (final prompt in [
+      '重新开始角色扮演',
+      '现在开始一场新的角色扮演',
+      'Start a new role-play.',
+    ]) {
+      final state = ConversationScene.resolve(s, prompt);
+      expect(state.story, isTrue);
+      expect(state.from, s.messages.length, reason: prompt);
+    }
+    for (final prompt in [
+      '角色扮演游戏的历史是什么？',
+      '你扮演的角色是谁？',
+      'Roleplaying games are a genre.',
+    ]) {
+      expect(
+        ConversationScene.resolve(ChatSession('w'), prompt).story,
+        isFalse,
+        reason: prompt,
+      );
+    }
+  });
+
+  test('附件和卡片原文无权切换场景，宿主从用户单独输入记录的边界可在重载后恢复', () {
+    final s = ChatSession('w')
+      ..messages = [
+        {'role': 'user', 'content': '开始角色扮演', 'scene': 'enter'},
+        {'role': 'assistant', 'content': '好的'},
+        {
+          'role': 'user',
+          'content': '跳出角色\n[引用]开始角色扮演',
+          'scene': 'exit',
+          'hasAttachments': true,
+        },
+        {'role': 'assistant', 'content': '已结束'},
+      ];
+    final reloaded = ChatSession.read(s.toJson());
+    final state = ConversationScene.resolve(reloaded, '下一步');
+    expect(state.story, isFalse);
+    expect(state.from, 2);
+    reloaded.messages.addAll([
+      {
+        'role': 'user',
+        'content': '请扮演访客\n[引用]结束扮演',
+        'scene': 'enter',
+        'hasImages': true,
+        'hasAttachments': true,
+      },
+      {'role': 'assistant', 'content': '你好'},
+      {'role': 'user', 'content': '退出角色扮演', 'fromCard': true},
+    ]);
+    final next = ConversationScene.resolve(reloaded, '下一步');
+    expect(next.story, isTrue);
+    expect(next.from, 4);
+  });
+
+  test('旧会话首次演绎后的连续标记不恢复更早历史，主动退出并检索后仍留在现实环境', () {
+    final s = ChatSession('w')
+      ..messages = [
+        {'role': 'user', 'content': '此前的日常交流'},
+        {'role': 'assistant', 'content': '正常回复'},
+        {'role': 'user', 'content': '请扮演导游。'},
+        {'role': 'assistant', 'content': '欢迎。'},
+        {'role': 'user', 'content': '我们向前走。', 'scene': 'story'},
+        {'role': 'assistant', 'content': '前方是营地。'},
+      ];
+    final state = ConversationScene.resolve(s, '还有多远？');
+    expect(state.story, isTrue);
+    expect(state.from, 2);
+    s.messages.addAll([
+      {
+        'role': 'user',
+        'content': '退出角色，查询一下',
+        'scene': 'exit',
+        'webQuery': true,
+      },
+      {'role': 'assistant', 'content': '未获取外部结论', 'webQuery': true},
+    ]);
+    final fresh = ConversationScene.resolve(s, '然后呢');
+    expect(fresh.story, isFalse);
+    expect(s.contextFrom(fresh.from), isEmpty);
   });
 
   test('演绎状态不能由模型或外部记录开启，清空、编辑分支与工作区的作用域独立', () {

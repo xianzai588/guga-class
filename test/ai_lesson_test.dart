@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show Random;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemChannels;
@@ -12,6 +13,7 @@ import 'package:guga_schedule/ai_import.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
+import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
 import 'package:guga_schedule/features/ai/completion.dart'

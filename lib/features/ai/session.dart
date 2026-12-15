@@ -97,6 +97,7 @@ class ChatSession {
       id = data['id'],
       title = data['title'] ?? '',
       summary = data['summary'] ?? '',
+      storySummary = data['storySummary'] == true,
       boundary = (data['boundary'] as num?)?.toInt() ?? 0,
       updated = (data['updated'] as num?)?.toInt() ?? 0,
       messages = [
@@ -109,6 +110,8 @@ class ChatSession {
 
   final String id, term;
   String title = '', summary = '';
+  // 由本地对话边界生成。即便模型摘要遗漏角色，也不会恢复业务工具权限。
+  bool storySummary = false;
   String? provider;
   bool pinned = false;
   int boundary = 0, updated = 0;
@@ -123,6 +126,7 @@ class ChatSession {
     return ChatSession(term)
       ..messages = messages.take(index).map(Data.from).toList()
       ..summary = index < boundary ? '' : summary
+      ..storySummary = index >= boundary && storySummary
       ..boundary = min(index, boundary)
       ..provider = index < boundary ? null : provider
       ..reviewedMessages = index;
@@ -215,11 +219,12 @@ class ChatSession {
   int get validTurnCount =>
       messages.where((m) => m['role'] == 'user' && inConversation(m)).length;
 
-  void compact(int end, String value) {
+  void compact(int end, String value, {bool story = false}) {
     if (value.trim().isEmpty || end <= boundary || end > messages.length) {
       throw const FormatException('没有可压缩的消息');
     }
     summary = value.trim();
+    storySummary = story;
     boundary = end;
   }
 
@@ -227,6 +232,7 @@ class ChatSession {
     reviewedMessages = messages.length;
     boundary = messages.length;
     summary = '';
+    storySummary = false;
     provider = null;
   }
 
@@ -255,6 +261,7 @@ class ChatSession {
     'id': id,
     'title': title,
     'summary': summary,
+    if (storySummary) 'storySummary': true,
     'boundary': boundary,
     'messages': messages,
     'updated': updated,

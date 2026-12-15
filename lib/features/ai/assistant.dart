@@ -1038,7 +1038,13 @@ class _AssistantState extends State<AssistantPage>
       edit: (
         target: session.forkBefore(index),
         text: text,
-        searchOnly: source['webQuery'] == true && reply?['agentSearch'] != true,
+        // 旧版单次搜索没有独立标记。普通问答即使查证失败，也应当从对话重新开始。
+        searchOnly:
+            source['singleSearch'] == true ||
+            (source['webQuery'] == true &&
+                reply?['agentSearch'] != true &&
+                reply?['webQuery'] != true &&
+                reply?['webSources'] is List),
       ),
     );
   }
@@ -1372,6 +1378,7 @@ class _AssistantState extends State<AssistantPage>
       // 单次搜索只运行检索工具，不召回记忆或处理变更。
       if (webQuery != null && aiBuiltinEnabled) {
         record('user', webQuery);
+        session.messages.last['singleSearch'] = true;
         session.messages.last['excludeFromReview'] = true;
         session.messages.last['webQuery'] = true;
         sent = true;

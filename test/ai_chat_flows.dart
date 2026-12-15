@@ -93,6 +93,59 @@ class _SeedChat extends _Chat {
   Future<List<ChatSession>> list(String? term) async => [create(term!)];
 }
 
+void _editSearchTests() {
+  for (final direct in [false, true]) {
+    testWidgets('编辑${direct ? "单次检索" : "已拒绝检索的普通对话"}时保留原本入口并重新判断本轮授权', (
+      tester,
+    ) async {
+      final chat = _SeedChat(
+        (id) => ChatSession(id)
+          ..title = '修改原有对话'
+          ..provider = 'https://example.org'
+          ..messages = [
+            {'role': 'user', 'content': '原先的公开话题', 'webQuery': true},
+            {
+              'role': 'assistant',
+              'content': '之前的回复',
+              if (!direct) 'webQuery': true,
+              if (!direct) 'insufficientEvidence': true,
+              if (direct) 'webSources': [],
+            },
+          ],
+      );
+      final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
+      await flow.start();
+      await tester.tap(find.byTooltip('对话列表'));
+      await tester.pumpAndSettle();
+      await flow.tap('修改原有对话');
+      await tester.tap(find.byTooltip('编辑消息').first);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.byType(TextField),
+        ),
+        '现在只看本地信息',
+      );
+      await tester.pump();
+      await flow.tap('重新发送');
+      if (direct) {
+        expect(flow.client.requests, isEmpty);
+        expect(find.byTooltip('关闭搜索'), findsOneWidget);
+        await tester.tap(find.byTooltip('关闭搜索'));
+        await tester.pumpAndSettle();
+        expect(flow.client.requests, isEmpty);
+      } else {
+        expect(find.byTooltip('关闭搜索'), findsNothing);
+        final request = flow.client.requests.single.body;
+        expect(request['messages'].last['content'], '现在只看本地信息');
+        expect(jsonEncode(request), isNot(contains('原先的公开话题')));
+        await flow.reply(0, '本地结果');
+      }
+    });
+  }
+}
+
 void _conversationScopeTests() {
   testWidgets('多轮追问承接刚改过的控件，保留真实下标，另起话题不带旧状态', (tester) async {
     final chat = _Chat();
@@ -331,6 +384,94 @@ void _conversationTests() {
     );
   });
 
+  testWidgets('正式入口打开本机估算超过三百万 token 的历史，按需构建并按原始顺序发送选中问答', (tester) async {
+    const turns = 16000;
+    final rng = Random(574);
+    final code = 'P-${rng.nextInt(1 << 30)}';
+    final indexes = [
+      0,
+      20 + rng.nextInt(turns ~/ 3),
+      turns ~/ 2 + rng.nextInt(turns ~/ 3),
+      turns - 1,
+    ];
+    final scenery = List.generate(24, (i) => '在第 $i 个观测点，雨水从窗台上滴下来，岸边的水位变化不大。');
+    final rows = <Data>[
+      for (var i = 0; i < turns; i++) ...[
+        {
+          'role': 'user',
+          'content': i == 0
+              ? '我们来角色扮演。你是沿河记录员。'
+              : i == indexes[1]
+              ? '把标牌 $code 放在北岸。'
+              : i == indexes[2]
+              ? '勘误，标牌 $code 已经转移到南岸。'
+              : '第 $i 次记录：${List.generate(4, (_) => scenery[rng.nextInt(scenery.length)]).join()}',
+        },
+        {
+          'role': 'assistant',
+          'content': '第 $i 次回应。${scenery[rng.nextInt(scenery.length)]}',
+        },
+      ],
+    ];
+    final chat = _SeedChat(
+      (id) => ChatSession(id)
+        ..provider = 'https://example.org'
+        ..title = '大段对话'
+        ..messages = [...rows],
+    );
+    expect(
+      (ChatSession('count')..messages = rows).tokens,
+      greaterThan(3000000),
+    );
+    final flow = _ChatFlow(tester, [
+      _Response(200),
+      _Response(200),
+    ], chat: chat);
+    await flow.start(limit: 8192);
+    await tester.tap(find.byTooltip('对话列表'));
+    await tester.pumpAndSettle();
+    await flow.tap('大段对话');
+    expect(find.byTooltip('编辑消息').evaluate().length, lessThan(100));
+    final query = '标牌 $code 最早和现在分别在哪里？';
+    await flow.send(query);
+    final elapsed = Stopwatch()..start();
+    while (flow.client.requests.isEmpty && elapsed.elapsed.inSeconds < 25) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 10));
+    }
+    final packet = flow.client.requests.single.body;
+    expect(packet.containsKey('tools'), isFalse);
+    final sent = packet['messages'] as List;
+    expect(estimateTokens(jsonEncode(sent)), lessThanOrEqualTo(8192));
+    expect(sent.last['content'], query);
+    expect(
+      sent,
+      containsAllInOrder([
+        for (final i in indexes) ...[rows[2 * i], rows[2 * i + 1]],
+      ]),
+    );
+    for (int i = 1, earlier = -1; i < sent.length - 1; i += 2) {
+      final j = int.parse(
+        RegExp(r'^第 (\d+) 次回应').firstMatch(sent[i + 1]['content'])![1]!,
+      );
+      expect(j, greaterThan(earlier));
+      expect(sent[i], rows[j * 2]);
+      expect(sent[i + 1], rows[j * 2 + 1]);
+      earlier = j;
+    }
+    await flow.reply(0, '本次答复。');
+    expect(chat.saved!.messages, hasLength(turns * 2 + 2));
+    expect(chat.saved!.boundary, 0);
+    await flow.send('退出角色扮演，开始普通对话。');
+    expect(flow.client.requests.last.body['messages'], hasLength(2));
+    expect(jsonEncode(flow.client.requests.last.body), isNot(contains(code)));
+    await flow.reply(1, '好的。');
+    expect(chat.saved!.messages, hasLength(turns * 2 + 4));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('长会话选择整轮原文，保留首轮、中间修订和近期消息，清除边界之前的内容不出站', (tester) async {
     final chat = _SeedChat(
       (id) => ChatSession(id)
@@ -547,6 +688,46 @@ void _turnLifecycleTests() {
       {'role': 'assistant', 'content': 'reply$i${"记录" * 18}'},
     ],
   ];
+  test('压缩旧会话后保留场景，分支、清空与撤销不跨越摘要边界', () async {
+    final original = ChatSession('w')
+      ..messages = [
+        {'role': 'user', 'content': '请你扮演出场人物。'},
+        {'role': 'assistant', 'content': '已经进入情境。'},
+        for (var i = 0; i < 5; i++) ...[
+          {'role': 'user', 'content': '第 $i 次对话。'},
+          {'role': 'assistant', 'content': '剧情推进。'},
+        ],
+      ];
+    final response = _Response(200);
+    response.chunk('{"choices":[{"message":{"content":"压缩后的摘要"}}]}');
+    unawaited(response.events.close());
+    final turn = prepare(original, _Client([response]));
+    expect(
+      await turn.compact(endpoint, 2048, clean: (v) => v, manual: true),
+      isTrue,
+    );
+    final restored = ChatSession.read(original.toJson());
+    expect(restored.boundary, 8);
+    expect(ConversationScene.resolve(restored, '下一页').story, isTrue);
+    expect(
+      ConversationScene.resolve(restored.forkBefore(8), '往后看').story,
+      isTrue,
+    );
+    expect(
+      ConversationScene.resolve(restored.forkBefore(4), '往后看').story,
+      isFalse,
+    );
+    expect(ConversationScene.resolve(restored, '退出角色扮演').story, isFalse);
+    restored.reset();
+    expect(ConversationScene.resolve(restored, '下一页').story, isFalse);
+    turn.stop();
+    expect(turn.finish(success: true), isFalse);
+    expect(original.boundary, 0);
+    expect(original.summary, isEmpty);
+    original.messages.clear();
+    expect(ConversationScene.resolve(original, '下一页').story, isFalse);
+  });
+
   test('跨演绎边界压缩只发送当前片段能容纳的前缀，撤销还原摘要、记录和游标', () async {
     final target = ChatSession('w')
       ..messages = [...records]
@@ -688,6 +869,7 @@ void _webEvidenceTests() {
 }
 
 void _chatFlowTests() {
+  if (aiBuiltinEnabled) _editSearchTests();
   if (aiBuiltinEnabled) _conversationScopeTests();
   if (aiBuiltinEnabled) _webEvidenceTests();
   _preferenceFailureTests();
