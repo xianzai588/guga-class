@@ -110,7 +110,7 @@ class FreeTimeCardSpec extends GugaCardSpec {
 }
 
 extension SlotTime on FreeSlotEntry {
-  int get startMinute => _clockMinutes(start)!;
+  int get startMinute => clockMinutes(start)!;
   StudyPlanCardSpec draft(int minimum) {
     // StudyTask 的单项时长上限为 720 分钟，预览的结束时间须与实际保存的时长一致。
     final duration = minimum.clamp(15, 720);

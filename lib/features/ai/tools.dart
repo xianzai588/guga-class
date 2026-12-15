@@ -182,6 +182,15 @@ String queryTerm(LocalTerm t, String name, Data args) {
 
 typedef FreeInterval = ({int start, int end});
 
+int? clockMinutes(String? value) {
+  if (value == null) return null;
+  final match = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(value.trim());
+  if (match == null) return null;
+  final hour = int.parse(match[1]!);
+  final minute = int.parse(match[2]!);
+  return hour < 24 && minute < 60 ? hour * 60 + minute : null;
+}
+
 String slotClock(int minutes) =>
     "${(minutes ~/ 60).toString().padLeft(2, '0')}:${(minutes % 60).toString().padLeft(2, '0')}";
 
@@ -191,17 +200,19 @@ Map<String, List<FreeInterval>> freeTimeByDay(
   DateTime from,
   DateTime to,
 ) {
-  int minute(String clock) {
-    final parts = clock.split(':');
-    return int.parse(parts.first) * 60 + int.parse(parts.last);
-  }
-
   final days = <String, List<FreeInterval>>{
     for (var d = from; !d.isAfter(to); d = d.add(const Duration(days: 1)))
       calendarDate(d): [],
   };
   for (final event in events) {
-    days[event.day]?.add((start: minute(event.start), end: minute(event.end)));
+    final slots = days[event.day];
+    if (slots == null) continue;
+    final start = clockMinutes(event.start);
+    final end = clockMinutes(event.end);
+    if (start == null || end == null || start >= end) {
+      throw const FormatException('课程或考试时间无效，无法确定空档');
+    }
+    slots.add((start: start, end: end));
   }
   return days.map((day, busy) {
     final gaps = <FreeInterval>[];

@@ -283,16 +283,6 @@ class StudyPlanConflict {
   final String description;
 }
 
-int? _clockMinutes(String? raw) {
-  if (raw == null) return null;
-  final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(raw.trim());
-  if (m == null) return null;
-  final h = int.parse(m[1]!);
-  final min = int.parse(m[2]!);
-  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
-  return h * 60 + min;
-}
-
 bool validStudyDate(String? date) {
   if (date == null || !RegExp(r'^\d{4}-\d\d-\d\d$').hasMatch(date)) {
     return false;
@@ -302,8 +292,8 @@ bool validStudyDate(String? date) {
 }
 
 int? studySlotDuration(String? start, String? end) {
-  final s = _clockMinutes(start);
-  final e = _clockMinutes(end);
+  final s = clockMinutes(start);
+  final e = clockMinutes(end);
   if (s == null || e == null || e <= s) return null;
   return e - s;
 }
@@ -332,16 +322,25 @@ List<StudyPlanConflict> detectStudyPlanConflicts(
       );
       continue;
     }
-    final s = _clockMinutes(task.start)!;
-    final e = _clockMinutes(task.end)!;
+    final s = clockMinutes(task.start)!;
+    final e = clockMinutes(task.end)!;
     timedTasks.add((task: task, startMin: s, endMin: e));
 
     // 1. 与本地真实课程和考试的冲突
     for (final ev in termEvents) {
       if (ev.day != task.date) continue;
-      final es = _clockMinutes(ev.start);
-      final ee = _clockMinutes(ev.end);
-      if (es == null || ee == null) continue;
+      final es = clockMinutes(ev.start);
+      final ee = clockMinutes(ev.end);
+      if (es == null || ee == null || es >= ee) {
+        out.add(
+          StudyPlanConflict(
+            kind: StudyConflictKind.invalidTime,
+            taskId: task.id,
+            description: '${ev.day} 的课程或考试时间无效，请先核对。',
+          ),
+        );
+        continue;
+      }
       if (s < ee && es < e) {
         out.add(
           StudyPlanConflict(

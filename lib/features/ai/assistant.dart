@@ -51,6 +51,7 @@ import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
 import 'memory/periodic_review.dart';
 import 'model_picker.dart';
+import 'plans/plan_confirmation.dart';
 import 'plans/study_plan_model.dart';
 import 'plans/study_plan_page.dart';
 import 'plans/study_plan_preview.dart';
@@ -320,6 +321,7 @@ class _AssistantState extends State<AssistantPage>
   final Map<String, MemoryItem> _memoryById = {};
   int _memoryEpoch = 0;
   bool _preparing = false;
+  bool _previewing = false;
   final _confirmations = <Data, List<PendingMemoryConfirmation>>{};
   final _expiry = <PendingMemoryConfirmation, Timer>{};
   void _invalidateMemory() {
@@ -2881,7 +2883,7 @@ class _AssistantState extends State<AssistantPage>
                           ),
                           stateRegistry: activeUiRegistry,
                           actionCallbacks: _uiActionCallbacks(
-                            researched: researched,
+                            m, i, blockIndex, researched: researched,
                           ),
                           fallback: fallback,
                           term: term,
@@ -3040,6 +3042,9 @@ class _AssistantState extends State<AssistantPage>
     Data? message,
     required int index,
   }) {
+    if (message?['failed'] == true || message?['insufficientEvidence'] == true) {
+      return const SizedBox.shrink();
+    }
     final streaming = message == null;
     final researched = message?['agentSearch'] == true;
     final free = availabilityRequest('guga-card', body) != null;
@@ -3058,7 +3063,7 @@ class _AssistantState extends State<AssistantPage>
               message?['insufficientEvidence'] == true)) {
         return const Text('本轮无法展示本机空档。');
       }
-      final actions = message == null
+      final actions = message == null || !_messageCanAct(message, index)
           ? const GugaCardActions()
           : _cardActions(message, index);
       return GugaCardRenderer(
@@ -3121,9 +3126,7 @@ class _AssistantState extends State<AssistantPage>
                             cardId: 'ui$blockIndex',
                           ),
                           stateRegistry: activeUiRegistry,
-                          actionCallbacks: _uiActionCallbacks(
-                            researched: researched,
-                          ),
+                          actionCallbacks: const GugaActionCallbacks(),
                           fallback: fallback,
                           term: term,
                           streaming: true,

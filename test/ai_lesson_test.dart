@@ -25,6 +25,8 @@ import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/plans/study_plan_store.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
+part 'ai_chat_flows.dart';
+
 class _Store extends WorkspaceStore {
   _Store() : super(File('unused')) {
     book = Workbook.initial();
@@ -171,6 +173,7 @@ void _size(WidgetTester tester, Size size) {
 }
 
 void main() {
+  if (aiBuiltinEnabled) _chatFlowTests();
   test('提问只改变能力说明和工具权限，既不选题也不注入本地演示数据', () {
     for (final topic in ['动态规划', '二分查找', '介绍一下相邻差分', '讲讲新概念']) {
       final instructions = GugaUiPromptBuilder.build(topic, explaining: true);

@@ -167,15 +167,6 @@ class ChartCardSpec extends GugaCardSpec {
   final List<ChartEntry> items;
 }
 
-int? _clockMinutes(String? raw) {
-  if (raw == null) return null;
-  final m = RegExp(r'^(\d{1,2}):(\d{2})$').firstMatch(raw.trim());
-  if (m == null) return null;
-  final h = int.parse(m[1]!), min = int.parse(m[2]!);
-  if (h < 0 || h > 23 || min < 0 || min > 59) return null;
-  return h * 60 + min;
-}
-
 String? _validDate(Object? raw) {
   if (raw is! String) return null;
   final s = raw.trim();
@@ -331,6 +322,8 @@ GugaCardSpec? parseGugaCard(
       final rawItems = data['items'];
       if (rawItems is! List || rawItems.isEmpty) return null;
       final allEvents = events(term);
+      if (rawItems.length > 64) return null;
+      final ids = <String>{};
       final items = <StudyPlanEntry>[];
       for (var i = 0; i < rawItems.length; i++) {
         final row = rawItems[i];
@@ -344,31 +337,45 @@ GugaCardSpec? parseGugaCard(
         if (row['date'] != null && date == null) return null;
         final start = row['start'] is String ? (row['start'] as String).trim() : null;
         final end = row['end'] is String ? (row['end'] as String).trim() : null;
-        final sMin = _clockMinutes(start);
-        final eMin = _clockMinutes(end);
-        final minutes = (sMin != null && eMin != null && eMin > sMin)
-            ? eMin - sMin
-            : null;
+        final sMin = clockMinutes(start);
+        final eMin = clockMinutes(end);
         final slotConflicts = <String>[];
-        if (date != null && minutes != null && start != null && end != null) {
-          for (final ev in allEvents) {
-            if (ev.day != date) continue;
-            if (start.compareTo(ev.end) < 0 && end.compareTo(ev.start) > 0) {
-              slotConflicts.add('${ev.title} (${ev.start}–${ev.end})');
+        int? minutes;
+        if (row['start'] != null || row['end'] != null) {
+          if (sMin == null || eMin == null) return null;
+          minutes = eMin - sMin;
+          if (minutes < 5 || minutes > 720) return null;
+          if (date != null) {
+            for (final ev in allEvents) {
+              if (ev.day != date) continue;
+              final from = clockMinutes(ev.start);
+              final to = clockMinutes(ev.end);
+              if (from == null || to == null || from >= to) return null;
+              if (sMin < to && eMin > from) {
+                slotConflicts.add('${ev.title} (${ev.start}–${ev.end})');
+              }
+            }
+            for (final previous in items) {
+              if (previous.date != date || previous.start == null) continue;
+              if (sMin < clockMinutes(previous.end)! &&
+                  eMin > clockMinutes(previous.start)!) {
+                slotConflicts.add('计划内的${previous.subject} (${previous.start}–${previous.end})');
+              }
             }
           }
         }
         final id = row['id'] is String && (row['id'] as String).trim().isNotEmpty
             ? (row['id'] as String).trim()
             : 'p$i';
+        if (!ids.add(id)) return null;
         items.add(
           StudyPlanEntry(
             id: id,
             subject: subject.isEmpty ? task : subject,
             task: task,
             date: date,
-            start: minutes != null ? start : null,
-            end: minutes != null ? end : null,
+            start: sMin == null ? null : slotClock(sMin),
+            end: eMin == null ? null : slotClock(eMin),
             minutes: minutes,
             conflicts: slotConflicts,
           ),

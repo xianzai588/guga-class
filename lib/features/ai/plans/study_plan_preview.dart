@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -5,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../../../ios.dart';
 import '../../workspaces/workspace.dart';
 import '../components/card_model.dart';
+import '../tools.dart' show clockMinutes, slotClock;
 import 'study_plan_model.dart';
 
 StudyPlan draftStudyPlan(
@@ -13,7 +15,7 @@ StudyPlan draftStudyPlan(
   String? origin,
   List<String> sourceUrls = const [],
 }) {
-  final today = calendarDate(DateTime.now());
+  final today = calendarDate(schoolToday());
   final dates = [
     for (final it in card.items)
       if (it.date != null) it.date!,
@@ -47,12 +49,16 @@ class StudyPlanPreview extends StatefulWidget {
     required this.workspace,
     required this.revision,
     required this.allowSave,
+    this.previewOnly = false,
+    this.validFor,
   });
 
   final StudyPlan plan;
   final WorkspaceStore workspace;
   final int revision;
   final bool allowSave;
+  final bool previewOnly;
+  final Duration? validFor;
 
   @override
   State<StudyPlanPreview> createState() => _StudyPlanPreviewState();
@@ -61,39 +67,45 @@ class StudyPlanPreview extends StatefulWidget {
 class _StudyPlanPreviewState extends State<StudyPlanPreview> {
   late StudyPlan draft = widget.plan;
   bool confirming = false;
+  bool expired = false;
+  Timer? _expiry;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.validFor case final duration?) {
+      _expiry = Timer(duration, () => setState(() => expired = true));
+    }
+  }
+
+  @override
+  void dispose() {
+    _expiry?.cancel();
+    super.dispose();
+  }
 
   void confirmOnce() {
-    if (confirming || !widget.allowSave || !ModalRoute.of(context)!.isCurrent) {
+    if (expired ||
+        confirming ||
+        !widget.allowSave ||
+        !ModalRoute.of(context)!.isCurrent) {
       return;
     }
     confirming = true;
     Navigator.pop(context, draft);
   }
 
-  String clock(int m) =>
-      '${(m ~/ 60).toString().padLeft(2, '0')}:${(m % 60).toString().padLeft(2, '0')}';
-
-  int? minute(String? time) {
-    if (time == null) return null;
-    final parts = time.split(':');
-    if (parts.length != 2) return null;
-    final h = int.tryParse(parts.first), m = int.tryParse(parts.last);
-    return h == null || m == null || h < 0 || h > 23 || m < 0 || m > 59
-        ? null
-        : h * 60 + m;
-  }
-
   void change(int i, {int? start, int? duration, int days = 0}) {
     final t = draft.tasks[i];
     final date = DateTime.parse(t.date ?? draft.startDate);
     final day = calendarDate(DateTime(date.year, date.month, date.day + days));
-    final from = start ?? minute(t.start);
+    final from = start ?? clockMinutes(t.start);
     final minutes = duration ?? t.plannedMinutes;
     final tasks = [...draft.tasks];
     tasks[i] = t.copyWith(
       date: day,
-      start: from != null ? clock(from) : null,
-      end: from != null ? clock(from + minutes) : null,
+      start: from != null ? slotClock(from) : null,
+      end: from != null ? slotClock(from + minutes) : null,
       plannedMinutes: minutes,
     );
     final dates = tasks.map((t) => t.date).whereType<String>().toList()..sort();
@@ -108,7 +120,7 @@ class _StudyPlanPreviewState extends State<StudyPlanPreview> {
 
   Widget task(int i) {
     final t = draft.tasks[i];
-    final start = minute(t.start);
+    final start = clockMinutes(t.start);
     final length = t.plannedMinutes;
     final ios = IosColors.of(context);
     final caption = TextStyle(fontSize: 14, color: ios.secondary);
@@ -278,19 +290,26 @@ class _StudyPlanPreviewState extends State<StudyPlanPreview> {
     builder: (context, _) {
       final term = widget.workspace.book.active;
       final stale =
+          expired ||
           widget.workspace.revision != widget.revision ||
           term.id != draft.workspaceId;
       final conflicts = stale
           ? <StudyPlanConflict>[]
           : detectStudyPlanConflicts(draft, term);
       final untimed = draft.tasks
-          .where((t) => t.start == null || t.date == null)
+          .where((t) => t.start == null || t.date == null || t.end == null)
           .length;
       final canSave =
-          widget.allowSave && !stale && untimed == 0 && conflicts.isEmpty;
+          widget.allowSave &&
+          draft.tasks.isNotEmpty &&
+          !stale &&
+          untimed == 0 &&
+          conflicts.isEmpty;
       final ios = IosColors.of(context);
       final issue = stale || conflicts.isNotEmpty || untimed > 0;
-      final status = stale
+      final status = expired
+          ? '预览已过期，请关闭后重新预览。'
+          : stale
           ? '课表已变化，请关闭预览后重新核对。'
           : conflicts.isNotEmpty
           ? '有 ${conflicts.length} 处冲突。 ${conflicts.first.description}'
@@ -409,7 +428,9 @@ class _StudyPlanPreviewState extends State<StudyPlanPreview> {
                     child: const Text('确认保存计划'),
                   )
                 else
-                  const Text('临时对话仅供预览，关闭后不保存。'),
+                  Text(
+                    widget.previewOnly ? '仅供预览，关闭后不保存。' : '临时对话仅供预览，关闭后不保存。',
+                  ),
               ],
             ),
           ),
