@@ -240,11 +240,30 @@ class MemoryService {
             )) {
           return invalid;
         }
-        final quote = !isExplicitUserRequest && policy.autoMemory
+        final quote =
+            !isExplicitUserRequest &&
+                policy.evaluate(MemoryOperation.autoWrite).isAllowed
             ? evidenceQuote(text, userText, spokenAt: spokenAt ?? clock)
             : null;
         final auto = quote != null;
         if (!auto && !isExplicitUserRequest) ask = true;
+        if (userText.isNotEmpty) {
+          final withinScope = withinMemoryRequest(
+            scope,
+            userText,
+            days: op['days'] as int?,
+          );
+          final manualMatch =
+              !isExplicitUserRequest ||
+              (explicitMemoryText(
+                        text,
+                        userText,
+                        spokenAt: spokenAt ?? clock,
+                      ) ==
+                      text &&
+                  (path == null || userText.contains(path)));
+          if (!withinScope || !manualMatch) ask = true;
+        }
         final draft = MemoryDraft(
           category: category,
           type: MemoryType.byName(op['type'] as String?),

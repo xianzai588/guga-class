@@ -354,6 +354,40 @@ class _PausedPreferences extends _Chat {
   Future<Data> prefs() => read.future;
 }
 
+void _preferenceFailureTests() {
+  for (final corrupt in [true, false]) {
+    testWidgets('权限设置${corrupt ? "内容损坏" : "读取失败"}时聊天可继续但不开放本机权限', (
+      tester,
+    ) async {
+      final chat = _PausedPreferences();
+      final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
+      await flow.start();
+      if (corrupt) {
+        chat.read.complete({
+          'disabled_capabilities': 'readSchedule',
+          'memory_enabled': 'false',
+        });
+      } else {
+        chat.read.completeError(const FileSystemException('sensitive error'));
+      }
+      await flow.flush();
+      await flow.send('帮我结合历史记忆看看明天的课程和考试。');
+      final wire = jsonEncode(flow.client.requests.single.body['tools']);
+      for (final name in [
+        'get_schedule',
+        'get_exams',
+        'get_memory',
+        'find_free_time',
+        'update_memory',
+      ]) {
+        expect(wire, isNot(contains(name)));
+      }
+      expect(find.textContaining('sensitive error'), findsNothing);
+      await flow.reply(0, '当前无法访问。');
+    });
+  }
+}
+
 void _lifecycleTests() {
   testWidgets('首次请求等待权限，从未使用默认放行的工具注册表', (tester) async {
     final chat = _PausedPreferences();
@@ -532,6 +566,7 @@ void _turnLifecycleTests() {
 }
 
 void _chatFlowTests() {
+  _preferenceFailureTests();
   _providerContextTests();
   _turnLifecycleTests();
   _lifecycleTests();

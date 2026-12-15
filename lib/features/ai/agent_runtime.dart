@@ -94,7 +94,7 @@ class AgentRuntime {
   Future<Completion> execute(List<Data> messages) async {
     final history = [...messages];
     var processed = 0, round = 0, failedRounds = 0;
-    var fallback = false, succeeded = false;
+    var fallback = false, hasObservation = false;
 
     lc.Tool bind(AgentTool tool) {
       final spec = tool.schema['function'];
@@ -113,14 +113,15 @@ class AgentRuntime {
             final value = await tool.execute(args);
             _checkActive();
             final data = jsonDecode(value);
-            if (data is Map &&
+            if (data is Map && data['requires_confirmation'] == true) {
+              hasObservation = true;
+              run?.activity('${tool.label}等待确认');
+            } else if (data is Map &&
                 (data.containsKey('error') || data['ok'] == false)) {
               run?.activity('${tool.label}未完成');
-            } else if (data is Map && data['requires_confirmation'] == true) {
-              run?.activity('${tool.label}等待确认');
             } else {
               label = tool.label;
-              succeeded = true;
+              hasObservation = true;
               onTool(label);
             }
             return value;
@@ -166,7 +167,7 @@ class AgentRuntime {
       _checkActive();
       final steps = input.intermediateSteps;
       if (steps.length > processed) {
-        if (succeeded) {
+        if (hasObservation) {
           failedRounds = 0;
         } else if (++failedRounds >= 2) {
           throw const AiEndpointException('工具请求连续失败，请调整问题或检查权限');
@@ -187,7 +188,7 @@ class AgentRuntime {
         }
         processed = steps.length;
       }
-      succeeded = false;
+      hasObservation = false;
       final answer = await model(history, [
         for (final tool in _registry.values) tool.schema,
       ], round++);

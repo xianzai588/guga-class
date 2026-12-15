@@ -423,8 +423,26 @@ class _AssistantState extends State<AssistantPage>
     });
     input.addListener(() => widget.dock?.refresh());
     _profilesReady = aiBuiltinEnabled ? loadSettings(initial: true) : Future.value();
-    _preferencesReady = storage.prefs().then((p) {
+    _preferencesReady = _loadPreferences();
+    // 异步迁移旧版明文会话文件（剥离历史记忆协议与引用正文并加密落盘）
+    storage.migrateLegacySessions(
+      stripInternalProtocol: aiBuiltinEnabled ? _visibleReply : null,
+    );
+  }
+
+  Future<void> _loadPreferences() async {
+    try {
+      final p = await storage.prefs();
       if (!mounted) return;
+      final disabled = p['disabled_capabilities'];
+      if (disabled != null &&
+              (disabled is! List || disabled.any((c) => c is! String)) ||
+          p['memory_enabled'] != null && p['memory_enabled'] is! bool ||
+          p['auto_memory'] != null && p['auto_memory'] is! bool ||
+          p['periodic_review_turns'] != null &&
+              p['periodic_review_turns'] is! num) {
+        throw const FormatException('偏好数据无效');
+      }
       setState(() {
         if (p['pet'] is String) pet = p['pet'];
         if (aiBuiltinEnabled) {
@@ -441,25 +459,39 @@ class _AssistantState extends State<AssistantPage>
           );
         }
       });
-    });
-    if (aiBuiltinEnabled) {
-      _preferencesReady.then((_) {
-        if (mounted && memoryEnabled && capabilityPolicy.allows(AiCapability.readMemory)) {
-          _refreshMemoryCache();
-        }
+      if (aiBuiltinEnabled &&
+          memoryEnabled &&
+          capabilityPolicy.allows(AiCapability.readMemory)) {
+        unawaited(_refreshMemoryCache());
+      }
+    } catch (_) {
+      if (!mounted || !aiBuiltinEnabled) return;
+      setState(() {
+        memoryEnabled = false;
+        autoMemory = false;
+        periodicReviewTurns = 0;
+        providerConsents = ProviderConsentStore();
+        capabilityPolicy = AiCapabilityPolicy(
+          disabled: AiCapability.values.toSet(),
+        );
+        _memoryById.clear();
       });
+      notice('权限设置未能读取，本机数据访问已关闭。请在设置中重新检查权限。');
     }
-    // 异步迁移旧版明文会话文件（剥离历史记忆协议与引用正文并加密落盘）
-    storage.migrateLegacySessions(
-      stripInternalProtocol: aiBuiltinEnabled ? _visibleReply : null,
-    );
   }
 
   Future<void> _refreshMemoryCache() async {
-    if (!aiBuiltinEnabled) return;
+    bool allowed() =>
+        mounted &&
+        aiBuiltinEnabled &&
+        !incognito &&
+        memoryEnabled &&
+        capabilityPolicy.allows(AiCapability.readMemory);
+    if (!allowed()) return;
+    final epoch = _memoryEpoch;
     try {
       final list = await memory!.load();
-      if (!mounted) return;
+      if (epoch != _memoryEpoch || !allowed()) return;
       setState(() {
         _memoryById
           ..clear()
@@ -719,7 +751,7 @@ class _AssistantState extends State<AssistantPage>
   }
 
   void parse(Data m, int revision) {
-    if (m['webSources'] != null || m['explanation'] == true) return;
+    if (m['webSources'] != null || m['explanation'] == true || m['story'] == true) return;
     final raw = changePayload(m['content']);
     if (raw == null) {
       if (RegExp(r'```json\s*\{\s*"(courses|exams)"').hasMatch(m['content'])) {
@@ -1733,6 +1765,7 @@ class _AssistantState extends State<AssistantPage>
                 sessionId: session.id,
                 canCommit: running,
               );
+              if (!running()) return;
               if (res.saved != null) {
                 savedCount++;
                 _memoryById[res.saved!.id] = res.saved!;
@@ -1759,6 +1792,7 @@ class _AssistantState extends State<AssistantPage>
                 sessionId: session.id,
                 canCommit: running,
               );
+              if (!running()) return;
               if (res.saved != null) {
                 savedCount++;
                 _memoryById[res.saved!.id] = res.saved!;

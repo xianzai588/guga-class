@@ -354,10 +354,12 @@ String stripStreamingMemoryProtocol(String text) {
   return stripped;
 }
 
+final _explicitRequest = RegExp(
+  r'^(?:请|麻烦你)?(?:帮我|你)?(?:记住|记一下|记下|帮我记|以后都|别忘了|更新我的偏好|保存到记忆)(?!吗|了吗|了没|不要|别)(?=.+)',
+);
+
 bool explicitMemoryIntent(String text) =>
-    RegExp(
-      r'^(?:请|麻烦你)?(?:帮我|你)?(?:记住|记一下|记下|帮我记|以后都|别忘了|更新我的偏好|保存到记忆)(?!吗|了吗|了没|不要|别)(?=.+)',
-    ).hasMatch(text.trim()) &&
+    _explicitRequest.hasMatch(text.trim()) &&
     !RegExp(r'[?？]|不要记|别记|不用记|记住了吗|记住了什么|记住的').hasMatch(text);
 
 final _negationPattern = RegExp(
@@ -611,6 +613,84 @@ MemoryDraft groundedDraft(
   ),
 );
 
+/// 用户限定的可见范围不能被提案扩大。期限和路径不得由模型自行指定。
+bool withinMemoryRequest(MemoryScope scope, String userText, {int? days}) {
+  if (RegExp(
+        r'(?:仅|只|限|本次|当前|这次|这个).{0,8}(?:会话|对话|聊天)|不要长期|临时记',
+      ).hasMatch(userText) &&
+      scope != MemoryScope.session) {
+    return false;
+  }
+  if (RegExp(r'(?:仅|只|限|本|当前|这学期).{0,8}(?:课表|工作区|学期)').hasMatch(userText) &&
+      scope == MemoryScope.global) {
+    return false;
+  }
+  final limit = RegExp(
+    r'(?:只记|仅记|保存|保留|有效期|记住)\s*(\d+)\s*天',
+  ).firstMatch(userText);
+  if (limit != null) return days == int.tryParse(limit[1]!);
+  return days == null;
+}
+
+/// 明确的记忆动词不是任意写入许可。只认请求本句，避免模型把后面的其他对话也存下来。
+/// 如果纠正提案混合了旧上下文，能对应到用户纠正的对象时仅保留本次原话。
+String? explicitMemoryText(
+  String candidate,
+  String userText, {
+  DateTime? spokenAt,
+}) {
+  if (!explicitMemoryIntent(userText)) return null;
+  final source = userText
+      .trim()
+      .replaceFirst(_explicitRequest, '')
+      .replaceFirst(RegExp(r'^[\s，,：:]+'), '')
+      .split(RegExp(r'[。；;！!\n]'))
+      .first
+      .trim();
+  if (source.isEmpty || _ungroundedSentencePattern.hasMatch(source)) {
+    return null;
+  }
+  final clean = candidate.trim().replaceFirst(RegExp(r'[。！!]+$'), '');
+  if (clean.isEmpty) return null;
+  if (source == clean ||
+      evidenceQuote(clean, source, spokenAt: spokenAt) != null) {
+    return candidate;
+  }
+  if (source.length > _maxTextLength ||
+      !_correction.hasMatch(source) ||
+      !_correction.hasMatch(clean)) {
+    return null;
+  }
+  final labels = _asciiAnchors(clean);
+  if (labels.isNotEmpty && !_asciiAnchors(source).containsAll(labels)) {
+    return null;
+  }
+  if (!_cjkSegments(clean).any((s) => s.length >= 2 && source.contains(s))) {
+    return null;
+  }
+  return source;
+}
+
+MemoryDraft? _authorizedManual(
+  MemoryDraft d,
+  String userText,
+  DateTime? spokenAt,
+) {
+  if (!withinMemoryRequest(d.scope, userText, days: d.days)) return null;
+  final text = explicitMemoryText(d.text, userText, spokenAt: spokenAt);
+  if (text == null) return null;
+  // 语义键、替换目标和额外说明不信任模型，统一由本地归并规则从事实推导。
+  return MemoryDraft(
+    category: d.category,
+    type: d.type,
+    scope: d.scope,
+    workspaceId: d.workspaceId,
+    text: text,
+    source: MemorySource.explicit,
+    days: d.days,
+  );
+}
+
 /// 只把输入框原文作为授权和证据，附件与模型输出不能授予手动写权限。
 ({List<MemoryDraft> manual, List<MemoryDraft> auto}) authorizedMemoryPayloads(
   String reply, {
@@ -625,12 +705,15 @@ MemoryDraft groundedDraft(
     workspaceId: workspaceId,
   );
   return (
-    manual: explicitMemoryIntent(userText)
-        ? parsed.manual
-        : const <MemoryDraft>[],
+    manual: [
+      for (final d in parsed.manual)
+        if (_authorizedManual(d, userText, spokenAt) case final value?) value,
+    ],
     auto: parsed.auto
         .where(
-          (d) => evidenceQuote(d.text, userText, spokenAt: spokenAt) != null,
+          (d) =>
+              withinMemoryRequest(d.scope, userText, days: d.days) &&
+              evidenceQuote(d.text, userText, spokenAt: spokenAt) != null,
         )
         .toList(),
   );

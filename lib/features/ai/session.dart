@@ -466,11 +466,11 @@ class ChatStorage {
   Future<Data> prefs() async {
     try {
       final f = File('${(await directory()).path}/prefs.ai');
-      if (await f.exists()) {
-        return Data.from(jsonDecode(await f.readAsString()));
-      }
-    } catch (_) {}
-    return {};
+      return Data.from(jsonDecode(await f.readAsString()));
+    } on PathNotFoundException {
+      // 只在首次启动使用默认权限，其他错误交给页面按受限模式处理。
+      return {};
+    }
   }
 
   Future<void> savePrefs(Data value) async {

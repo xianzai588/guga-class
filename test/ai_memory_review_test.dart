@@ -163,6 +163,89 @@ void main() {
       isTrue,
     );
   });
+  test('显式授权只覆盖用户本轮要求保存的事实，其他提案和替换目标没有写权限', () async {
+    const q = '请记住我习惯每周六早上练琴。';
+    const valid = '我习惯每周六早上练琴';
+    const wrong = '我习惯每周日晚上跑步';
+    final proposals = authorizedMemoryPayloads(
+      jsonEncode({
+        'memory': [
+          {
+            'category': 'routine',
+            'text': valid,
+            'replaces': '我目前住在南山',
+            'value': '未授权附带数据',
+          },
+          {'category': 'routine', 'text': wrong},
+          {'category': 'routine', 'text': '我不习惯每周六早上练琴'},
+        ],
+      }),
+      userText: q,
+      allowAuto: false,
+      workspaceId: 'A',
+    );
+    expect(proposals.manual.map((d) => d.text), [valid]);
+    expect(proposals.manual.single.replaces, isNull);
+    expect(proposals.manual.single.semanticValue, isNull);
+    final service = MemoryService(store: store);
+    final add = {'op': 'add', 'category': 'routine', 'text': valid};
+    for (final op in [
+      {...add, 'text': wrong},
+      {...add, 'text': '每周六早上不练琴'},
+      {...add, 'days': 90, 'path': 'personal/extra'},
+    ]) {
+      final result = await service.applyToolOperations(
+        policy: policy(),
+        operations: [add, op],
+        userText: q,
+        isExplicitUserRequest: true,
+        sessionId: session.id,
+      );
+      expect(result.ok, isFalse);
+      expect(result.requiresConfirmation, isTrue);
+      result.pendingConfirmation!.reject();
+      expect(await store.load(), isEmpty);
+    }
+    final granted = await service.applyToolOperations(
+      policy: policy(),
+      operations: [add],
+      userText: q,
+      isExplicitUserRequest: true,
+      sessionId: session.id,
+    );
+    expect(granted.ok, isTrue);
+    expect((await store.load()).single.text, valid);
+  });
+
+  test('展示给用户的会话限定不能被模型扩成全局记忆', () async {
+    const local = '只在这次对话里';
+    const action = {
+      'op': 'add',
+      'category': 'preference',
+      'scope': 'global',
+      'text': fact,
+    };
+    const q = '请记住，$local，$fact。';
+    final parsed = authorizedMemoryPayloads(
+      jsonEncode({
+        'memory': [action],
+      }),
+      userText: q,
+      allowAuto: false,
+      workspaceId: 'A',
+    );
+    expect(parsed.manual.where((d) => d.scope == MemoryScope.global), isEmpty);
+    final result = await MemoryService(store: store).applyToolOperations(
+      policy: policy(),
+      operations: [action],
+      userText: q,
+      isExplicitUserRequest: true,
+    );
+    expect(result.requiresConfirmation, isTrue);
+    expect(await store.load(), isEmpty);
+    result.pendingConfirmation!.reject();
+  });
+
   test('自动记忆、手动协议和失败恢复使用本地证据', () {
     const manual = '{"memory":[{"category":"preference","text":"我喜欢用番茄钟学习"}]}';
     for (final s in ['你好', '别记住这个', '我想知道你记住了吗？', '他说请记住这个']) {

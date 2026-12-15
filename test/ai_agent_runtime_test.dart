@@ -817,6 +817,33 @@ void main() {
     }
   });
 
+  test('待确认连续两轮仍可进入总结，不能报告为失败或已经写入', () async {
+    final run = AgentRun('waiting')..start();
+    final answer = await AgentRuntime(
+      tools: [
+        AgentTool(
+          toolSchema('review', '核对', {}),
+          '核对',
+          (args) => jsonEncode({'ok': false, 'requires_confirmation': true}),
+        ),
+      ],
+      maxSteps: 3,
+      active: () => true,
+      onTool: (_) => fail('待确认不能计入成功调用'),
+      onStage: (_) {},
+      model: (_, _, i) async => i < 2
+          ? (Completion()..calls[0] = _call('review', {}, id: 'item$i'))
+          : (Completion()..text = '等待确认'),
+      validate: (_, _) {},
+      run: run,
+    ).execute([]);
+    expect(answer.text, '等待确认');
+    expect(run.state.tools, isEmpty);
+    expect(run.state.activities.where((s) => s == '核对等待确认'), hasLength(2));
+    expect(run.state.activities.join(), isNot(contains('未完成')));
+    run.finish();
+  });
+
   test('执行器到达上限时不再调用工具，取消后不执行同批剩余工具', () async {
     var calls = 0;
     var active = true;
