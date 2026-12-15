@@ -374,6 +374,7 @@ void _draftSuggestionTests() {
       final content = chat.saved!.messages.last['content'] as String;
       expect(content, contains('draft_prompt'));
       expect(content, isNot(contains('send_prompt')));
+      expect(find.byIcon(Icons.north_west_rounded), findsNWidgets(2));
       final field = find.byType(TextField).first;
       String input() => tester.widget<TextField>(field).controller!.text;
       expect(input(), isEmpty);

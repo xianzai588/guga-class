@@ -1669,7 +1669,7 @@ Widget _buildButton(
         child: Row(children: [
           Expanded(child: Text(label)),
           const SizedBox(width: 8),
-          Icon(CupertinoIcons.arrow_up_left, size: 16, color: ios.secondary),
+          Icon(Icons.north_west_rounded, size: 16, color: ios.secondary),
         ]),
       ),
     );
