@@ -1741,9 +1741,6 @@ class _AssistantState extends State<AssistantPage>
               'scope': r.scope.name,
             },
         ];
-        if (!incognito) {
-          unawaited(memory!.recordUsage([for (final r in recalled) r.id]));
-        }
       }
       for (final action in proposed) {
         _queueConfirmation(message, action);
@@ -1828,6 +1825,19 @@ class _AssistantState extends State<AssistantPage>
         if (res.executed) _refreshMemoryCache();
         message['runMetrics'] = run.metrics;
       }
+      if (recalled.isNotEmpty && !incognito && running()) {
+        try {
+          await memory!.recordUsage(
+            [for (final item in recalled) item.id],
+            canCommit: running,
+          );
+        } on Exception {
+          // 使用统计失败不影响正文。
+        } on StateError {
+          if (!running()) return;
+        }
+      }
+      if (!running()) return;
       usage = a.usage;
       parse(message, revision);
       ok = true;

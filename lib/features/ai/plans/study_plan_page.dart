@@ -121,7 +121,7 @@ class _StudyPlansPageState extends State<StudyPlansPage> {
                       child: Column(
                         children: [
                           Text(
-                            '还没有保存的复习计划',
+                            widget.store.loadFailed ? '暂时无法读取复习计划' : '还没有保存的复习计划',
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w500,
@@ -130,7 +130,9 @@ class _StudyPlansPageState extends State<StudyPlansPage> {
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            '让咕嘎 AI 生成复习计划或交互规划器后，点「保存计划」即可在这里管理进度与冲突',
+                            widget.store.loadFailed
+                                ? '原文件已保留，请检查设备存储后再试。'
+                                : '让咕嘎 AI 生成复习计划或交互规划器后，点「保存计划」即可在这里管理进度与冲突',
                             textAlign: TextAlign.center,
                             style: TextStyle(
                               fontSize: 13,

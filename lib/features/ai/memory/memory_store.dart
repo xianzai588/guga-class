@@ -456,6 +456,11 @@ class MemoryStore {
     bool purgeSnapshot = false,
     bool Function()? canCommit,
   }) async {
+    void requireCurrent() {
+      if (canCommit != null && !canCommit()) throw StateError('记忆写入已取消');
+    }
+
+    requireCurrent();
     final clock = now ?? DateTime.now();
     final active = [
       for (final item in items)
@@ -471,52 +476,49 @@ class MemoryStore {
     await f.parent.create(recursive: true);
     final snap = await snapshotFile();
 
-    // 在写入新数据前处理恢复快照：
-    // 若本次涉及显式删除/清空，立即同步更新或清理快照，确保已删除记忆不会滞留在快照中。
-    Future<void> refreshSnapshot() async {
-      if (await snap.exists()) await snap.delete();
+    // 主文件和恢复快照一起准备，授权失效时两个文件都保持原样。
+    String? backup;
+    if (purgeSnapshot) {
       if (active.isNotEmpty) {
-        final snapEnvelope = await _encryptEnvelope(
+        backup = await _encryptEnvelope(
           active,
           cleanTombstones,
           snapshotAt: clock.millisecondsSinceEpoch,
         );
-        final snapTmp = File('${snap.path}.tmp');
-        await snapTmp.writeAsString(snapEnvelope, flush: true);
-        await snapTmp.rename(snap.path);
       }
-    }
-
-    if (purgeSnapshot && canCommit == null) {
-      await refreshSnapshot();
-    } else if (!purgeSnapshot && await f.exists() && !_readOnlyProtected) {
-      // 保留一份加密恢复快照（带保留时间戳）
+    } else if (await f.exists() && !_readOnlyProtected) {
       try {
-        final existingState = await _readFile(f, now: clock);
-        if (!existingState.status.isFailure && existingState.items.isNotEmpty) {
-          final snapEnvelope = await _encryptEnvelope(
-            existingState.items,
-            existingState.tombstones,
+        final previous = await _readFile(f, now: clock);
+        if (!previous.status.isFailure && previous.items.isNotEmpty) {
+          backup = await _encryptEnvelope(
+            previous.items,
+            previous.tombstones,
             snapshotAt: clock.millisecondsSinceEpoch,
           );
-          final snapTmp = File('${snap.path}.tmp');
-          await snapTmp.writeAsString(snapEnvelope, flush: true);
-          await snapTmp.rename(snap.path);
         }
       } catch (_) {}
     }
 
     final envelope = await _encryptEnvelope(active, cleanTombstones);
+    requireCurrent();
     final pending = File('${f.path}.tmp');
-    await pending.writeAsString(envelope, flush: true);
-    if (canCommit != null && !canCommit()) {
-      await pending.delete();
-      throw StateError('记忆写入已取消');
-    }
-    await pending.rename(f.path);
-    if (purgeSnapshot && canCommit != null) {
-      // 仅在确认变更提交后更新恢复快照，过期预览不能写入快照。
-      await refreshSnapshot();
+    final snapPending = File('${snap.path}.tmp');
+    try {
+      await pending.writeAsString(envelope, flush: true);
+      if (backup != null) {
+        await snapPending.writeAsString(backup, flush: true);
+      }
+      // 最后一次授权和替换之间不能再让出事件循环。先清理有删除内容的旧快照。
+      requireCurrent();
+      if (backup != null) {
+        snapPending.renameSync(snap.path);
+      } else if (purgeSnapshot && snap.existsSync()) {
+        snap.deleteSync();
+      }
+      pending.renameSync(f.path);
+    } finally {
+      if (pending.existsSync()) pending.deleteSync();
+      if (snapPending.existsSync()) snapPending.deleteSync();
     }
     _lastStatus = active.isEmpty
         ? MemoryStoreStatus.empty
@@ -805,27 +807,36 @@ class MemoryStore {
       });
 
   /// 记录记忆被召回使用，更新 lastUsedAt 与 useCount。
-  Future<void> recordUsage(Iterable<String> ids, {DateTime? now}) =>
-      _serialize(() async {
-        final idSet = ids.toSet();
-        if (idSet.isEmpty) return;
-        final state = await _readRaw(now: now, throwOnFailure: false);
-        if (state.status.isFailure || state.items.isEmpty) return;
-        final ts = (now ?? DateTime.now()).millisecondsSinceEpoch;
-        var changed = false;
-        for (var i = 0; i < state.items.length; i++) {
-          if (idSet.contains(state.items[i].id)) {
-            state.items[i] = state.items[i].copyWith(
-              lastUsedAt: ts,
-              useCount: state.items[i].useCount + 1,
-            );
-            changed = true;
-          }
-        }
-        if (changed) {
-          await _writeRaw(state.items, state.tombstones, now: now);
-        }
-      });
+  Future<void> recordUsage(
+    Iterable<String> ids, {
+    DateTime? now,
+    bool Function()? canCommit,
+  }) => _serialize(() async {
+    if (canCommit != null && !canCommit()) return;
+    final idSet = ids.toSet();
+    if (idSet.isEmpty) return;
+    final state = await _readRaw(now: now, throwOnFailure: false);
+    if (state.status.isFailure || state.items.isEmpty) return;
+    final ts = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    var changed = false;
+    for (var i = 0; i < state.items.length; i++) {
+      if (idSet.contains(state.items[i].id)) {
+        state.items[i] = state.items[i].copyWith(
+          lastUsedAt: ts,
+          useCount: state.items[i].useCount + 1,
+        );
+        changed = true;
+      }
+    }
+    if (changed) {
+      await _writeRaw(
+        state.items,
+        state.tombstones,
+        now: now,
+        canCommit: canCommit,
+      );
+    }
+  });
 
   /// 原子替换全部记忆（用于迁移导入提交，写入前校验非只读保护态）。
   Future<void> commitImported(

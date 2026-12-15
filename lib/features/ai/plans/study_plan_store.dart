@@ -20,7 +20,19 @@ class StudyPlanStore extends ChangeNotifier {
   final Directory? root;
   final bool ephemeral;
   final List<StudyPlan> _plans = [];
-  Future<void> _tail = Future.value();
+  // 页面被替换时新旧仓库可能同时存在，真实文件共用串行队列。
+  static Future<void>? _diskTail;
+  Future<void>? _memoryTail;
+  bool _closed = false;
+  bool _loadFailed = false;
+  bool get loadFailed => _loadFailed;
+
+  @override
+  void dispose() {
+    _closed = true;
+    super.dispose();
+  }
+
   bool _loaded = false;
 
   List<StudyPlan> plansFor(
@@ -46,56 +58,107 @@ class StudyPlanStore extends ChangeNotifier {
   }
 
   Future<T> _serialize<T>(Future<T> Function() action) {
-    final task = _tail.then((_) => action());
-    _tail = task.then((_) {}, onError: (_) {});
+    final tail = ephemeral ? _memoryTail : _diskTail;
+    final task = (tail ?? Future<void>.value()).then((_) => action());
+    final next = task.then<void>((_) {}, onError: (_) {});
+    if (ephemeral) {
+      _memoryTail = next;
+    } else {
+      _diskTail = next;
+      next.then((_) {
+        if (identical(_diskTail, next)) _diskTail = null;
+      });
+    }
     return task;
   }
 
-  Future<void> _persist({
-    bool Function()? canCommit,
-    List<StudyPlan>? next,
-  }) async {
-    if (ephemeral) return;
+  void _publish(List<StudyPlan> plans) {
+    _plans
+      ..clear()
+      ..addAll(plans);
+    _loaded = true;
+    _loadFailed = false;
+    if (!_closed) notifyListeners();
+  }
+
+  Future<List<StudyPlan>> _read() async {
+    if (ephemeral) return [..._plans];
     final f = await file();
-    await f.parent.create(recursive: true);
-    final payload = jsonEncode({
-      'v': 1,
-      'plans': [for (final p in next ?? _plans) p.toJson()],
-    });
-    final pending = File('${f.path}.tmp');
-    await pending.writeAsString(payload, flush: true);
-    if (canCommit != null && !canCommit()) {
-      await pending.delete();
-      throw StateError('确认已过期');
+    if (!await f.exists()) return [];
+    final data = jsonDecode(await f.readAsString());
+    if (data is! Map ||
+        data['plans'] is! List ||
+        (data['v'] != null && data['v'] != 1)) {
+      throw const FormatException('无法读取计划格式');
     }
-    await pending.rename(f.path);
+    final ids = <String>{};
+    final plans = <StudyPlan>[];
+    for (final row in data['plans'] as List) {
+      if (row is! Map<String, dynamic> ||
+          row['tasks'] is! List ||
+          (row['tasks'] as List).any((t) => t is! Map)) {
+        throw const FormatException('计划记录损坏');
+      }
+      final plan = StudyPlan.fromJson(row);
+      if (plan.id.isEmpty ||
+          !ids.add(plan.id) ||
+          plan.workspaceId.isEmpty ||
+          plan.tasks.any((t) => t.id.isEmpty)) {
+        throw const FormatException('无效的计划标识');
+      }
+      plans.add(plan);
+    }
+    return plans;
   }
 
   Future<void> load({bool force = false}) => _serialize(() async {
     if (_loaded && !force) return;
-    _loaded = true;
-    if (ephemeral) return;
-    final f = await file();
-    if (!await f.exists()) return;
     try {
-      final decoded = jsonDecode(await f.readAsString());
-      if (decoded is Map && decoded['plans'] is List) {
-        _plans
-          ..clear()
-          ..addAll([
-            for (final e in decoded['plans'] as List)
-              if (e is Map) StudyPlan.fromJson(Map<String, dynamic>.from(e)),
-          ]);
-        notifyListeners();
-      }
-    } catch (_) {}
+      _publish(await _read());
+    } on Exception {
+      _loaded = false;
+      _loadFailed = true;
+      if (!_closed) notifyListeners();
+    }
   });
+
+  /// 每次写入都在队列内读最新磁盘版本，失败时不发布任何暂存的修改。
+  Future<void> _commit(
+    List<StudyPlan> next, {
+    bool Function()? canCommit,
+  }) async {
+    void check() {
+      if (_closed || (canCommit != null && !canCommit())) {
+        throw StateError('计划预览已失效');
+      }
+    }
+
+    check();
+    if (!ephemeral) {
+      final f = await file();
+      await f.parent.create(recursive: true);
+      final payload = jsonEncode({
+        'v': 1,
+        'plans': [for (final p in next) p.toJson()],
+      });
+      final pending = File('${f.path}.tmp');
+      try {
+        await pending.writeAsString(payload, flush: true);
+        check();
+        pending.renameSync(f.path);
+      } finally {
+        if (pending.existsSync()) pending.deleteSync();
+      }
+    }
+    _publish(next);
+  }
 
   Future<StudyPlan> savePlan(StudyPlan plan, {bool Function()? canCommit}) =>
       _serialize(() async {
         if (canCommit != null && !canCommit()) throw StateError('计划预览已失效');
+        final next = await _read();
         if (plan.origin != null &&
-            _plans.any(
+            next.any(
               (p) =>
                   p.workspaceId == plan.workspaceId &&
                   p.origin == plan.origin &&
@@ -103,18 +166,14 @@ class StudyPlanStore extends ChangeNotifier {
             )) {
           throw const PlanAlreadySaved();
         }
-        final idx = _plans.indexWhere((p) => p.id == plan.id);
-        final next = [..._plans];
+        final idx = next.indexWhere((p) => p.id == plan.id);
+        if (idx >= 0 && canCommit != null) throw const PlanAlreadySaved();
         if (idx >= 0) {
           next[idx] = plan;
         } else {
           next.add(plan);
         }
-        await _persist(next: next, canCommit: canCommit);
-        _plans
-          ..clear()
-          ..addAll(next);
-        notifyListeners();
+        await _commit(next, canCommit: canCommit);
         return plan;
       });
 
@@ -123,9 +182,10 @@ class StudyPlanStore extends ChangeNotifier {
     String taskId, {
     DateTime? now,
   }) => _serialize(() async {
-    final idx = _plans.indexWhere((p) => p.id == planId);
+    final next = await _read();
+    final idx = next.indexWhere((p) => p.id == planId);
     if (idx < 0) return null;
-    final plan = _plans[idx];
+    final plan = next[idx];
     final clock = now ?? DateTime.now();
     StudyTask? toggled;
     final nextTasks = [
@@ -146,9 +206,8 @@ class StudyPlanStore extends ChangeNotifier {
           '${toggled.completed ? '完成' : '取消完成'}任务「${toggled.title}」',
       now: clock,
     );
-    _plans[idx] = updated;
-    await _persist();
-    notifyListeners();
+    next[idx] = updated;
+    await _commit(next);
     return updated;
   });
 
@@ -160,26 +219,32 @@ class StudyPlanStore extends ChangeNotifier {
     required String end,
     DateTime? now,
   }) => _serialize(() async {
-    final idx = _plans.indexWhere((p) => p.id == planId);
+    final next = await _read();
+    final idx = next.indexWhere((p) => p.id == planId);
     if (idx < 0) return null;
-    final plan = _plans[idx];
+    final plan = next[idx];
     StudyTask? moved;
     final nextTasks = [
       for (final t in plan.tasks)
         if (t.id == taskId)
-          moved = t.copyWith(date: date, start: start, end: end)
+          moved = t.copyWith(
+            date: date,
+            start: start,
+            end: end,
+            plannedMinutes: studySlotDuration(start, end),
+          )
         else
           t,
     ];
     if (moved == null) return plan;
+    if (!moved.hasValidSlot) throw const FormatException('无效的计划时段');
     final updated = plan.copyWith(
       tasks: nextTasks,
       revisionSummary: '改期任务「${moved.title}」至 $date $start–$end',
       now: now,
     );
-    _plans[idx] = updated;
-    await _persist();
-    notifyListeners();
+    next[idx] = updated;
+    await _commit(next);
     return updated;
   });
 
@@ -188,22 +253,22 @@ class StudyPlanStore extends ChangeNotifier {
     bool archived, {
     DateTime? now,
   }) => _serialize(() async {
-    final idx = _plans.indexWhere((p) => p.id == planId);
+    final next = await _read();
+    final idx = next.indexWhere((p) => p.id == planId);
     if (idx < 0) return null;
-    final updated = _plans[idx].copyWith(
+    final updated = next[idx].copyWith(
       archived: archived,
       revisionSummary: archived ? '归档计划' : '恢复计划',
       now: now,
     );
-    _plans[idx] = updated;
-    await _persist();
-    notifyListeners();
+    next[idx] = updated;
+    await _commit(next);
     return updated;
   });
 
   Future<void> deletePlan(String planId) => _serialize(() async {
-    _plans.removeWhere((p) => p.id == planId);
-    await _persist();
-    notifyListeners();
+    final next = await _read();
+    next.removeWhere((p) => p.id == planId);
+    await _commit(next);
   });
 }

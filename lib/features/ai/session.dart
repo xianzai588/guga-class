@@ -284,11 +284,10 @@ class ChatStorage {
     }
   }
 
-  Future<String> _encodeEncrypted(ChatSession s) async {
-    final payload = utf8.encode(jsonEncode(s.toJson()));
+  Future<String> _encodeEncrypted(String id, List<int> payload) async {
     final key = await _key();
     final nonce = _cipher.newNonce();
-    final aad = utf8.encode('guga-session-v2:${s.id}');
+    final aad = utf8.encode('guga-session-v2:$id');
     final box = await _cipher.encrypt(
       payload,
       secretKey: key,
@@ -298,7 +297,7 @@ class ChatStorage {
     return jsonEncode({
       'v': 2,
       'enc': 'aes-256-gcm',
-      'id': s.id,
+      'id': id,
       'nonce': base64Encode(box.nonce),
       'ct': base64Encode(box.cipherText),
       'mac': base64Encode(box.mac.bytes),
@@ -358,14 +357,17 @@ class ChatStorage {
     if (!delete) {
       s.sanitize(stripInternalProtocol: stripInternalProtocol);
     }
+    // 加密和写盘会排队。队列只持有此刻的快照，后续未提交的轮次不能混进来。
+    final id = s.id;
+    final payload = delete ? null : utf8.encode(jsonEncode(s.toJson()));
     final task = _tail.then((_) async {
       final dir = await directory();
       await dir.create(recursive: true);
-      final f = File('${dir.path}/${s.id}.json');
+      final f = File('${dir.path}/$id.json');
       if (delete) {
         if (await f.exists()) await f.delete();
       } else {
-        final encoded = await _encodeEncrypted(s);
+        final encoded = await _encodeEncrypted(id, payload!);
         final pending = File('${f.path}.tmp');
         await pending.writeAsString(encoded, flush: true);
         await pending.rename(f.path);
@@ -411,7 +413,10 @@ class ChatStorage {
             stripInternalProtocol: stripInternalProtocol,
           );
           if (parsed.wasLegacyPlaintext || sanitized) {
-            final encoded = await _encodeEncrypted(s);
+            final encoded = await _encodeEncrypted(
+              s.id,
+              utf8.encode(jsonEncode(s.toJson())),
+            );
             final pending = File('${f.path}.tmp');
             await pending.writeAsString(encoded, flush: true);
             await pending.rename(f.path);

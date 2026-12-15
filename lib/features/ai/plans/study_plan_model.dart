@@ -26,7 +26,7 @@ class StudyTask {
     int? plannedMinutes,
     String? note,
   }) {
-    final computed = plannedMinutes ?? _minutesBetween(start, end) ?? 60;
+    final computed = plannedMinutes ?? studySlotDuration(start, end) ?? 60;
     return StudyTask(
       id: const Uuid().v4(),
       subject: subject.trim(),
@@ -66,6 +66,12 @@ class StudyTask {
   final bool completed;
   final int? completedAt;
   final String? note;
+
+  bool get hasValidSlot =>
+      validStudyDate(date) &&
+      plannedMinutes >= 5 &&
+      plannedMinutes <= 720 &&
+      studySlotDuration(start, end) == plannedMinutes;
 
   StudyTask copyWith({
     String? subject,
@@ -263,7 +269,7 @@ class StudyPlan {
   };
 }
 
-enum StudyConflictKind { scheduleConflict, internalOverlap }
+enum StudyConflictKind { scheduleConflict, internalOverlap, invalidTime }
 
 class StudyPlanConflict {
   const StudyPlanConflict({
@@ -287,7 +293,15 @@ int? _clockMinutes(String? raw) {
   return h * 60 + min;
 }
 
-int? _minutesBetween(String? start, String? end) {
+bool validStudyDate(String? date) {
+  if (date == null || !RegExp(r'^\d{4}-\d\d-\d\d$').hasMatch(date)) {
+    return false;
+  }
+  final day = DateTime.tryParse(date);
+  return day != null && calendarDate(day) == date;
+}
+
+int? studySlotDuration(String? start, String? end) {
   final s = _clockMinutes(start);
   final e = _clockMinutes(end);
   if (s == null || e == null || e <= s) return null;
@@ -304,10 +318,22 @@ List<StudyPlanConflict> detectStudyPlanConflicts(
 
   final timedTasks = <({StudyTask task, int startMin, int endMin})>[];
   for (final task in plan.tasks) {
-    if (task.date == null || task.start == null || task.end == null) continue;
-    final s = _clockMinutes(task.start);
-    final e = _clockMinutes(task.end);
-    if (s == null || e == null || e <= s) continue;
+    if (task.start == null &&
+        task.end == null &&
+        (task.date == null || validStudyDate(task.date)))
+      continue;
+    if (!task.hasValidSlot) {
+      out.add(
+        StudyPlanConflict(
+          kind: StudyConflictKind.invalidTime,
+          taskId: task.id,
+          description: '「${task.subject}」的日期、时段或时长无效，请重新选择。',
+        ),
+      );
+      continue;
+    }
+    final s = _clockMinutes(task.start)!;
+    final e = _clockMinutes(task.end)!;
     timedTasks.add((task: task, startMin: s, endMin: e));
 
     // 1. 与本地真实课程和考试的冲突
