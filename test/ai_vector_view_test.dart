@@ -53,11 +53,17 @@ Future<GlobalKey> _mount(
   bool dark = false,
   double width = 396,
   double textScale = 1,
+  double? labelSpacing,
 }) async {
   final boundary = GlobalKey();
   await tester.pumpWidget(
     MaterialApp(
-      theme: dark ? ThemeData.dark() : ThemeData.light(),
+      theme: ThemeData(
+        brightness: dark ? Brightness.dark : Brightness.light,
+        textTheme: labelSpacing == null
+            ? null
+            : TextTheme(bodyMedium: TextStyle(letterSpacing: labelSpacing)),
+      ),
       home: Scaffold(
         body: MediaQuery(
           data: MediaQueryData(textScaler: TextScaler.linear(textScale)),
@@ -129,6 +135,34 @@ Future<_Frame> _capture(WidgetTester tester, GlobalKey key) async {
 }
 
 void main() {
+  testWidgets('画布标注继承正文排版，主题字距变化实际影响绘制', (tester) async {
+    final doc = _document([
+      {
+        'kind': 'label',
+        'points': [
+          [160, 100],
+        ],
+        'text': 'ABCD',
+        'color': 'blue',
+      },
+    ]);
+    Future<int> inkWidth(double spacing) async {
+      final frame = await _capture(
+        tester,
+        await _mount(tester, doc, labelSpacing: spacing),
+      );
+      final columns = [
+        for (var x = 20; x < 300; x++)
+          if (frame.blue(x.toDouble(), 100)) x,
+      ];
+      expect(columns, isNotEmpty);
+      return columns.last - columns.first;
+    }
+
+    final normal = await inkWidth(0);
+    expect(await inkWidth(6), greaterThan(normal + 6));
+  });
+
   testWidgets('矢量原语按声明顺序绘制，填充、轮廓和两种曲线不串位', (tester) async {
     final doc = _document([
       {

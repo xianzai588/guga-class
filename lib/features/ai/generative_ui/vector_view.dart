@@ -74,6 +74,9 @@ Widget buildGugaVector(
                             scene: scene,
                             dark: dark,
                             ink: theme.colorScheme.onSurface,
+                            labelStyle:
+                                theme.textTheme.bodyMedium ??
+                                DefaultTextStyle.of(context).style,
                             direction: Directionality.of(context),
                             fontSize: fontSize.clamp(12, 17).toDouble(),
                           ),
@@ -113,6 +116,7 @@ class _VectorPainter extends CustomPainter {
     required this.scene,
     required this.dark,
     required this.ink,
+    required this.labelStyle,
     required this.direction,
     required this.fontSize,
   });
@@ -120,6 +124,7 @@ class _VectorPainter extends CustomPainter {
   final GugaVectorScene scene;
   final bool dark;
   final Color ink;
+  final TextStyle labelStyle;
   final TextDirection direction;
   final double fontSize;
 
@@ -224,7 +229,7 @@ class _VectorPainter extends CustomPainter {
     final tp = TextPainter(
       text: TextSpan(
         text: s.text!,
-        style: TextStyle(
+        style: labelStyle.copyWith(
           color: s.color == null ? ink : gugaTextColor(s.color, dark: dark),
           fontSize: fontSize / scale,
           fontWeight: FontWeight.w600,
@@ -262,6 +267,7 @@ class _VectorPainter extends CustomPainter {
       old.scene != scene ||
       old.dark != dark ||
       old.ink != ink ||
+      old.labelStyle != labelStyle ||
       old.fontSize != fontSize ||
       old.direction != direction;
 }
