@@ -174,6 +174,88 @@ void _turnPolicyTests() {
   });
 }
 
+void _providerContextTests() {
+  _SeedChat seed() => _SeedChat(
+    (id) => ChatSession(id)
+      ..title = '短窗口对话'
+      ..provider = 'https://example.org'
+      ..messages = [
+        {'role': 'user', 'content': '请你扮演一名向导，行程号 M5P9。'},
+        {'role': 'assistant', 'content': '准备好了。'},
+        for (var i = 0; i < 100; i++) ...[
+          {
+            'role': 'user',
+            'content': '第 $i 天${'景色' * 21}${i == 25 ? 'M5P9 行程改到青山' : ''}',
+          },
+          {'role': 'assistant', 'content': '停留到第 $i 天'},
+        ],
+      ],
+  );
+  testWidgets('服务端明确返回更低上限时只在本轮局部缩窗，真实计数并保留全部原文', (tester) async {
+    final rejected = _Response(400)
+      ..chunk(
+        jsonEncode({
+          'error': {
+            'message': 'request exceeds the available context size',
+            'n_ctx': 2048,
+            'n_prompt_tokens': 9103,
+          },
+        }),
+      );
+    unawaited(rejected.events.close());
+    final chat = seed();
+    final flow = _ChatFlow(tester, [
+      rejected,
+      _Response(200),
+      _Response(200),
+    ], chat: chat);
+    await flow.start();
+    await tester.tap(find.byTooltip('对话列表'));
+    await tester.pumpAndSettle();
+    await flow.tap('短窗口对话');
+    await flow.send('M5P9 去哪？');
+    await flow.flush(8);
+    expect(flow.client.requests, hasLength(2));
+    final first = flow.client.requests.first.body['messages'] as List;
+    final again = flow.client.requests.last.body['messages'] as List;
+    expect(first.length, 204);
+    expect(estimateTokens(jsonEncode(again)), lessThan(2048));
+    expect(jsonEncode(again), contains('青山'));
+    expect(again.last, first.last);
+    expect(again.length, lessThan(first.length));
+    await flow.reply(1, '青山。');
+    expect(chat.saved!.messages, hasLength(204));
+    expect(chat.saved!.messages.last['runMetrics']['modelRequests'], 2);
+    await flow.send('继续沿着原来的路线走。');
+    expect(flow.client.requests.last.body['messages'], hasLength(206));
+    await flow.reply(2, '我们动身。');
+  });
+  testWidgets('输入本身超限或没有可信的上下文上限时拒绝无效重发，不回显服务端正文', (tester) async {
+    final chat = _Chat();
+    final errors = [
+      'context_length_exceeded',
+      'maximum context length is 1024 tokens',
+    ];
+    final flow = _ChatFlow(tester, [
+      for (final error in errors)
+        _Response(400)..chunk('{"error":{"message":"$error echo_SECRET"}}'),
+    ], chat: chat);
+    for (final response in flow.client.responses) {
+      unawaited(response.events.close());
+    }
+    await flow.start();
+    for (var i = 0; i < errors.length; i++) {
+      await flow.send('请扮演同行者。${'旅途' * 650}');
+      await flow.flush(8);
+      final message = chat.saved!.messages.last;
+      expect(message['failed'], isTrue);
+      expect(message['content'], contains('上下文'));
+      expect(message['content'], isNot(contains('echo_SECRET')));
+      expect(flow.client.requests, hasLength(i + 1));
+    }
+  });
+}
+
 void _conversationTests() {
   testWidgets('角色扮演中切换剧情和提及业务不会重置角色或变成真实操作，明确退出后隔离前文', (tester) async {
     final chat = _Chat();
@@ -450,6 +532,7 @@ void _turnLifecycleTests() {
 }
 
 void _chatFlowTests() {
+  _providerContextTests();
   _turnLifecycleTests();
   _lifecycleTests();
   _conversationTests();

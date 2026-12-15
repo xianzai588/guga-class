@@ -200,6 +200,7 @@ Future<Completion> runAgent(
     if (web != null && (extended || web.mustSearch)) ...web.tools,
   ];
 
+  var contextLimit = budget;
   Future<Completion> model(
     List<Data> history,
     List<Data> registered,
@@ -269,7 +270,7 @@ Future<Completion> runAgent(
         ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]'),
       );
       var size = promptSize();
-      if (size > budget && teaching && generativeUiProtocol.isNotEmpty) {
+      if (size > contextLimit && teaching && generativeUiProtocol.isNotEmpty) {
         final compact = GugaUiPromptBuilder.conciseExplanation(
           generativeUiProtocol,
         );
@@ -277,19 +278,19 @@ Future<Completion> runAgent(
             .replaceFirst(generativeUiProtocol, compact);
         size = promptSize();
       }
-      if (size > budget && window.current > 0) {
+      if (size > contextLimit && window.current > 0) {
         final header = prompt.first;
         header['content'] = '${header['content']}\n${HistoryWindow.notice}';
         final required = [header, ...history.skip(window.current)];
         final remaining =
-            budget -
+            contextLimit -
             estimateTokens(
               jsonEncode([
                 required,
                 schemas,
               ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]'),
             ) -
-            (budget ~/ 12).clamp(64, 1024);
+            (contextLimit ~/ 12).clamp(64, 1024);
         if (remaining > 0) {
           stage('正在选取相关历史');
           final selected = await window.select(history, remaining: remaining);
@@ -298,7 +299,7 @@ Future<Completion> runAgent(
             ..removeRange(1, prompt.length)
             ..addAll(selected);
           size = promptSize();
-          if (size <= budget && round == 0) {
+          if (size <= contextLimit && round == 0) {
             run?.activity(
               '长对话选取了 ${window.selected} / ${window.current} 条历史消息，原记录保留',
             );
@@ -306,7 +307,7 @@ Future<Completion> runAgent(
           run?.diagnostics?.selectedHistory = window.selected;
         }
       }
-      if (size > budget) {
+      if (size > contextLimit) {
         throw const AiEndpointException('上下文过长，请缩短本轮输入或调整上下文设置');
       }
       limits.check(model: true);
@@ -339,6 +340,21 @@ Future<Completion> runAgent(
                     .join()
                     .timeout(const Duration(seconds: 30)))
                 .toLowerCase();
+        final rejected = ContextRejection.parse(response.statusCode, error);
+        if (rejected != null) {
+          final limit = rejected.limit;
+          if (limit == null ||
+              contextLimit != budget ||
+              limit >= contextLimit ||
+              window.current == 0 ||
+              size <= limit) {
+            throw const AiEndpointException(ContextRejection.hint);
+          }
+          // 拒绝也计入本轮预算。只重建本次模型请求，工具历史不重放，用户配置不变。
+          contextLimit = limit;
+          run?.activity('接口返回更小的上下文上限，本轮按 $limit 重新选取历史');
+          continue;
+        }
         if ([400, 422].contains(response.statusCode)) {
           if (effort.isNotEmpty && rejectsEffort(response.statusCode, error)) {
             effort = {};

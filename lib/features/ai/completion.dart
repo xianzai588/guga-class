@@ -26,6 +26,45 @@ void writeStreamingRequest(
   );
 }
 
+/// 只采信明确的窗口拒绝及其正整数上限。不能用报错中回显的输入长度来扩大窗口。
+class ContextRejection {
+  const ContextRejection(this.limit);
+  final int? limit;
+  static const hint = '模型拒绝了过长的上下文，请缩短输入、压缩会话或降低设置中的上下文上限';
+
+  static ContextRejection? parse(int status, String body) {
+    if (!const {400, 413, 422}.contains(status)) return null;
+    Object? error;
+    try {
+      final json = jsonDecode(body);
+      error = json is Map ? json['error'] ?? json : json;
+    } on FormatException {
+      error = body;
+    }
+    final detail = error is Map
+        ? [error['code'], error['type'], error['message']].join(' ')
+        : error.toString();
+    final explicitLimit = RegExp(
+      r'(?:maximum context (?:length|size)|available context size|context (?:window|length) limit)\s*(?:is|of|[:=(])?\s*(\d{3,8})\s*tokens\b',
+      caseSensitive: false,
+    ).firstMatch(detail);
+    if (explicitLimit == null &&
+        !RegExp(
+          r'context_length_exceeded|exceed_context_size|context[_ ](?:length|window|size).{0,32}(?:exceed|too (?:large|long))|exceeds? (?:the )?(?:available |maximum )?context (?:length|size|window)|上下文.{0,12}(?:过长|超出|超过)',
+          caseSensitive: false,
+        ).hasMatch(detail)) {
+      return null;
+    }
+    final numeric = error is Map ? error['n_ctx'] : null;
+    final limit = numeric is int
+        ? numeric
+        : int.tryParse(explicitLimit?[1] ?? '');
+    return ContextRejection(
+      limit != null && limit >= 1024 && limit <= 10000000 ? limit : null,
+    );
+  }
+}
+
 /// 接口返回的数据可能含密钥或原始请求，只显示本地定义的原因。
 AiEndpointException completionProblem(int status, String detail) {
   final busy = RegExp(
