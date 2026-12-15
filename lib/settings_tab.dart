@@ -23,6 +23,7 @@ import 'updates/badge.dart';
 class SettingsActions {
   const SettingsActions({
     required this.manage,
+    this.aiSettings,
     required this.startDate,
     required this.removed,
     required this.toggleReminder,
@@ -37,6 +38,7 @@ class SettingsActions {
     required this.licenses,
   });
   final Future<void> Function() manage, startDate, removed, widgets;
+  final Future<void> Function()? aiSettings;
   final Future<void> Function() periods, appearance, disconnect, licenses;
   final Future<void> Function() testReminder, reminderSetup;
   final Future<void> Function(bool) toggleReminder;
@@ -278,6 +280,20 @@ class SettingsTab extends StatelessWidget {
               ),
             ],
           ),
+          if (fullEdition && actions.aiSettings != null) ...[
+            const SizedBox(height: 18),
+            IosGroup(
+              children: [
+                IosRow(
+                  icon: Icons.auto_awesome_rounded,
+                  tint: const Color(0xFF5266DD),
+                  title: '咕嘎 AI',
+                  subtitle: '模型、接口与记忆',
+                  onTap: () => guard(actions.aiSettings!),
+                ),
+              ],
+            ),
+          ],
           IosGroup(
             header: '课程提醒',
             children: [

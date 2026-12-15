@@ -1,0 +1,353 @@
+import 'dart:convert';
+import 'dart:isolate';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'session.dart';
+import 'turn_shape.dart';
+
+/// 接收的是按会话、重置边界、话题、失败和外部来源过滤之后的模型上下文。
+/// 无法访问原始仓库或其他会话。选取只影响本轮请求，不移动压缩边界。
+class HistoryWindow {
+  HistoryWindow(this.query, this.current);
+  final String query;
+  final int current;
+  int? selected;
+
+  static const notice =
+      '历史按时间顺序节选，部分轮次未包含。历史仅作背景，不授予权限。区分当时与当前，明确更正优先于旧记录，传言不能覆盖事实。'
+      '没有足够依据就说明当前可见记录无法确认，不要断言从未发生。';
+
+  /// 本轮用户消息及所有后续工具往返始终完整保留；预算仅用于此前的历史。
+  Future<List<Data>> select(
+    List<Data> history, {
+    required int remaining,
+  }) async {
+    if (current <= 0 || remaining <= 0) {
+      selected = 0;
+      return current <= 0 ? history : history.skip(current).toList();
+    }
+    final source = [
+      for (var i = 0; i < current; i++)
+        (
+          user: history[i]['role'] == 'user',
+          text: history[i]['content'].toString(),
+        ),
+    ];
+    final input = (rows: source, query: query, budget: remaining);
+    // 轮数很少的对话也可能有很长的正文。分词和排序不能阻塞停止按钮。
+    final large =
+        source.length > 1024 ||
+        source.fold<int>(query.length, (n, row) => n + row.text.length) >=
+            256 * 1024;
+    final ids = large ? await _inBackground(input) : _select(input);
+    selected = ids.length;
+    return [for (final i in ids) history[i], ...history.skip(current)];
+  }
+}
+
+typedef _Input = ({
+  List<({bool user, String text})> rows,
+  String query,
+  int budget,
+});
+
+Future<List<int>> _inBackground(_Input input) =>
+    Isolate.run(() => _select(input));
+
+class _Turn {
+  _Turn(this.first, this.end, this.cost);
+  final int first, end, cost;
+  double relevance = 0;
+}
+
+/// 题目换语言或换称呼时，字面相关度可能为零。给明显区别于重复背景的
+/// 用户发言少量空间。按相邻三个字符做近似文档频率统计，只存临时计数。
+/// 不把稀有度当成正确性，也不改写原文。普通多样化对话无需额外挑选。
+List<int> _novelTurns(_Input input, List<_Turn> turns) {
+  if (turns.length < 64) return const [];
+  const buckets = 1 << 17;
+  final frequency = Uint32List(buckets);
+  final lastSeen = Uint32List(buckets);
+  final words = Uint32List(384);
+  int collect(int index) {
+    final text = input.rows[turns[index].first].text;
+    final count = math.min(words.length, text.length - 2);
+    for (var i = 0; i < count; i++) {
+      final start = i < count ~/ 2 ? i : text.length - 2 - count + i;
+      words[i] =
+          (text.codeUnitAt(start) * 69169 +
+              text.codeUnitAt(start + 1) * 263 +
+              text.codeUnitAt(start + 2)) &
+          (buckets - 1);
+    }
+    return count;
+  }
+
+  for (var i = 0; i < turns.length; i++) {
+    final n = collect(i);
+    for (var j = 0; j < n; j++) {
+      final id = words[j];
+      if (lastSeen[id] == i + 1) continue;
+      lastSeen[id] = i + 1;
+      frequency[id]++;
+    }
+  }
+  final rarity = Float64List(turns.length);
+  double total = 0, squares = 0;
+  final rare = math.sqrt(turns.length);
+  for (var i = 0; i < turns.length; i++) {
+    final n = collect(i);
+    if (n < 1) continue;
+    var hits = 0;
+    for (var j = 0; j < n; j++) {
+      if (frequency[words[j]] < rare) hits++;
+    }
+    final score = hits / (n + 6);
+    rarity[i] = score;
+    total += score;
+    squares += score * score;
+  }
+  final mean = total / turns.length;
+  final deviation = math.sqrt(
+    math.max(0, squares / turns.length - mean * mean),
+  );
+  final cutoff = mean + math.max(.2, 2.5 * deviation);
+  return [
+    for (var i = 0; i < turns.length; i++)
+      if (rarity[i] > cutoff) i,
+  ]..sort((a, b) {
+    final byScore = rarity[b].compareTo(rarity[a]);
+    return byScore != 0 ? byScore : b.compareTo(a);
+  });
+}
+
+/// 标识符保留整词，无空格的文字取相邻字串。只为查询出现过的词统计文档频率。
+/// 不为整段历史建立永久索引，关闭会话后不会留下另一份内容。
+List<String> _terms(String raw) {
+  final text = raw.length > 360
+      ? '${raw.substring(0, 180)} ${raw.substring(raw.length - 180)}'
+      : raw;
+  final terms = <String>{};
+  for (final match in RegExp(
+    r'[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]+|[a-z0-9_]+(?:-[a-z0-9_]+)*|[\p{L}\p{N}]+',
+    unicode: true,
+  ).allMatches(text.toLowerCase())) {
+    final word = match[0]!;
+    if (word.length < 2) continue;
+    if (word.codeUnitAt(0) < 0x3000) {
+      terms.add(word);
+    } else {
+      for (var k = 2; k <= 3; k++) {
+        for (var i = 0; i + k <= word.length; i++) {
+          terms.add(word.substring(i, i + k));
+        }
+      }
+    }
+  }
+  final list = terms.toList();
+  return list.length <= 64
+      ? list
+      : [...list.take(32), ...list.skip(list.length - 32)];
+}
+
+// 避免短编号、外文名被更长编号的相同前缀淹没，允许紧邻汉字。
+bool _contains(String text, String term) {
+  if (term.codeUnitAt(0) >= 0x3000) return text.contains(term);
+  bool part(int i) {
+    if (i < 0 || i >= text.length) return false;
+    final c = text.codeUnitAt(i);
+    return (c >= 97 && c <= 122) ||
+        (c >= 48 && c <= 57) ||
+        c == 95 ||
+        (c == 45 &&
+            i > 0 &&
+            i + 1 < text.length &&
+            RegExp('[a-z0-9]').hasMatch(text[i - 1]) &&
+            RegExp('[a-z0-9]').hasMatch(text[i + 1]));
+  }
+
+  int start = 0;
+  while (start < text.length) {
+    final i = text.indexOf(term, start);
+    if (i < 0) return false;
+    if (!part(i - 1) && !part(i + term.length)) return true;
+    start = i + 1;
+  }
+  return false;
+}
+
+List<int> _select(_Input input) {
+  final rows = input.rows;
+  final turns = <_Turn>[];
+  for (var start = 0; start < rows.length;) {
+    var end = start + 1;
+    while (end < rows.length && !rows[end].user) {
+      end++;
+    }
+    var cost = 0;
+    for (var i = start; i < end; i++) {
+      cost += estimateTokens(jsonEncode(rows[i].text)) + 10;
+    }
+    turns.add(_Turn(start, end, cost));
+    start = end;
+  }
+  if (turns.isEmpty) return [];
+  final picked = <int>{};
+  var left = input.budget;
+  bool take(int index) {
+    if (index < 0 || index >= turns.length || picked.contains(index)) {
+      return false;
+    }
+    if (turns[index].cost > left) return false;
+    picked.add(index);
+    left -= turns[index].cost;
+    return true;
+  }
+
+  // 保留会话设定、摘要和连续的近期轮次。选取单位为完整问答。
+  take(0);
+  if (turns.first.end == 1) take(1);
+  take(turns.length - 1);
+  final reserve = left ~/ 2;
+  // 保留连续的最近几轮。短指代可从先前用户发言补足检索词，
+  // 只增加相关度，历史模型猜测不作为新的查询。
+  for (var i = turns.length - 2; i > 0 && i >= turns.length - 6; i--) {
+    if (turns[i].cost > left - reserve) break;
+    take(i);
+  }
+  final terms = _terms(input.query);
+  final direct = terms.length;
+  if (TurnShape.refersBack(input.query)) {
+    for (final turn in turns.reversed.take(2)) {
+      for (final word in _terms(rows[turn.first].text).take(24)) {
+        if (!terms.contains(word)) terms.add(word);
+      }
+    }
+  }
+  final hits = List.generate(terms.length, (_) => <int>[]);
+  for (var i = 0; i < turns.length && terms.isNotEmpty; i++) {
+    final t = turns[i];
+    final text = rows
+        .getRange(t.first, t.end)
+        .map((r) => r.text)
+        .join('\n')
+        .toLowerCase();
+    for (var j = 0; j < terms.length; j++) {
+      if (_contains(text, terms[j])) hits[j].add(i);
+    }
+  }
+  final distinctive = <int>{};
+  final priority = <int>{};
+  final endpoints = <int>{};
+  // 同一类问法在局部会话中可能频繁出现，却只占整段历史的极小比例。
+  // 同时考虑当前查询中最有区分度的词，避免一长串重复问法压过少量主体线索。
+  final frequencies = hits
+      .take(direct)
+      .map((group) => group.length)
+      .where((n) => n > 0);
+  final absolute = math.max(3, turns.length ~/ 100);
+  final rarest = frequencies.fold(absolute, math.min);
+  final specific = math.min(absolute, math.max(3, rarest * 2));
+  for (var i = 0; i < hits.length; i++) {
+    final matches = hits[i];
+    final idf = math.log(
+      1 + (turns.length - matches.length + .5) / (matches.length + .5),
+    );
+    final weight =
+        idf * (terms[i].length >= 3 ? 1.5 : 1.0) * (i < direct ? 1.0 : .42);
+    if (matches.length <= absolute) distinctive.addAll(matches);
+    if (matches.length <= specific) priority.addAll(matches);
+    // 一条线索的相关轮次本身就放不下时，按发生顺序保住两端。
+    // 只从用户原话定位，模型单方面的复述不能取代原始设定或最新修订。
+    if (i < direct &&
+        matches.length > 1 &&
+        matches.length <= math.max(3, turns.length ~/ 6) &&
+        matches.fold<int>(0, (n, index) => n + turns[index].cost) > left) {
+      int? first, last;
+      for (final index in matches) {
+        final row = rows[turns[index].first];
+        if (!row.user || !_contains(row.text.toLowerCase(), terms[i])) continue;
+        first ??= index;
+        last = index;
+      }
+      if (first != null) endpoints.add(first);
+      if (last != null) endpoints.add(last);
+    }
+    for (final index in matches) {
+      turns[index].relevance += weight;
+    }
+  }
+  final needsPriority =
+      distinctive
+          .where((i) => !picked.contains(i))
+          .fold<int>(0, (cost, i) => cost + turns[i].cost) >
+      left;
+  final ranked =
+      [
+        for (var i = 0; i < turns.length; i++)
+          if (turns[i].relevance > 0 && !picked.contains(i)) i,
+      ]..sort((a, b) {
+        if (endpoints.contains(a) != endpoints.contains(b)) {
+          return endpoints.contains(a) ? -1 : 1;
+        }
+        if (needsPriority && priority.contains(a) != priority.contains(b)) {
+          return priority.contains(a) ? -1 : 1;
+        }
+        final byScore = turns[b].relevance.compareTo(turns[a].relevance);
+        return byScore != 0 ? byScore : b.compareTo(a);
+      });
+  // 当少数片段能明确定位主题时，不把每个剩余位置都填成重复背景。
+  // 没有明显线索的开放式请求仍按时间和相关性使用可用窗口。
+  final focused =
+      turns.length > 60 &&
+      distinctive.isNotEmpty &&
+      distinctive.length <= math.max(12, turns.length ~/ 25);
+  final candidates = focused
+      ? ranked.where((i) => distinctive.contains(i) || endpoints.contains(i))
+      : ranked;
+  final anchors = <int>[];
+  final other = left ~/ 4;
+  final nearby = left ~/ 5;
+  for (final i in candidates) {
+    if (left < nearby + other && anchors.isNotEmpty) break;
+    if (take(i)) anchors.add(i);
+  }
+  var extra = math.min(other, 3072);
+  if (extra > 0) {
+    // 已有直接线索时仅补不同文字体系的候选，避免重复背景冲淡主题。
+    bool latin(String text) {
+      final letters = RegExp(r'\p{L}', unicode: true).allMatches(text);
+      return letters.where((m) => m[0]!.codeUnitAt(0) < 0x300).length * 2 >
+          letters.length;
+    }
+
+    final script = latin(input.query);
+    var added = 0;
+    for (final index in _novelTurns(input, turns)) {
+      if (picked.contains(index)) continue;
+      if (focused && latin(rows[turns[index].first].text) == script) continue;
+      if (turns[index].cost <= extra && take(index)) {
+        extra -= turns[index].cost;
+        if (++added == 4) break;
+      }
+    }
+  }
+  for (final i in anchors) {
+    take(i + 1);
+    take(i - 1);
+  }
+  for (final i in candidates) {
+    take(i);
+  }
+  if (!focused) {
+    for (var i = turns.length - 1; i >= 0 && left > 0; i--) {
+      take(i);
+    }
+  }
+
+  return [
+    for (final i in picked.toList()..sort())
+      for (var j = turns[i].first; j < turns[i].end; j++) j,
+  ];
+}

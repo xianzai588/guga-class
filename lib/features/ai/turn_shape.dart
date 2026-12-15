@@ -1,0 +1,82 @@
+/// 只分析本轮表达形式，决定保留哪段历史与如何组织回答。
+/// 题名不决定画什么图、是否调用工具，更不能作为写操作的授权。
+abstract final class TurnShape {
+  static final _reference = RegExp(
+    r'^(?:那|再|还|继续|接着|还是|修改|更改|改[为成到]|换[成一下个]|按[照刚]|如果|假如|现在|也用|能再|详细点|具体点|为什么呢|怎么来的|用同)|'
+    r'这(?:里|样|次|些|个|一|种|道|题|张|步|幅|条|段|组|行|列|项|时|边|轮|两个|份)|'
+    r'那(?:个|里|张|种|些|步|一|道|段|样)|它|上述|上面|上文|上[一轮个次图表步]|前[一面文者]|后者|刚才|刚刚|之前|'
+    r'第[零一二三四五六七八九十百\d]+(?:个|种|步|行|列|项|张|页|题)|沿用|同样|原来|刚说|'
+    r'再(?:讲|解释|举|来|画|说|算|具体|详细)|^举(?:[一两几]?[个种]|一)?例|重画|换个|改成|改为|替换|接下来|'
+    r'不[太大]?(?:懂|明白|清楚|理解)|没[太有]?(?:听懂|看懂|懂|明白|连线)|[看听]不懂|'
+    r'(?:怎么|哪儿|怎样)来的|说得|说人话|通俗[一点些]|[多少]一点|详细[一点些]|具体[一点些]|'
+    r'\b(?:this|that|it|these|those|above|previous|again|continue|same|instead|another|its|them|earlier|more detail|what if)\b|[呢吗]$',
+    caseSensitive: false,
+  );
+  static final _prefix = RegExp(
+    r'^(?:请|麻烦|帮我|给我|能不能|可以|能否|能|你|想了解|我想了解|我想学|先|详细|简要|只用文字|一句话|通俗地|从零开始|简单|系统地|重新|换个话题[，, ]*)*'
+    r'(?:讲讲|讲解|介绍|解释|说明|教我|说说|分析|推导|证明|什么是|什么叫|如何理解|怎么理解|你知道|你了解|谈谈|聊聊|'
+    r'(?:please\s+)?(?:explain|describe|teach me|tell me about|what (?:is|are)|how does|why does)\s+)'
+    r'(?:一下|一下子|下|一遍|一个|有关|关于)?\s*',
+    caseSensitive: false,
+  );
+  static final _otherGoal = RegExp(
+    r'^(?:你好|您好|哈[啰喽]|谢谢|再见|好的|好吧|知道了|嗯|明白|没事|不需要|不用了|早上好|晚上好|收到|请问|可以|是的|'
+    r'今天|明天|昨天|这周|下周|下[个次]|现在|最近|当前|周[一二三四五六日末]|'
+    r'我|我们|你|帮|替我|给我|请|要|想|需要|查|联网|搜索|找|看|做|写|列|生成|创建|安排|规划|调整|添加|新增|删除|更新|重试|保存|记录|记住|忘掉|打开|导入|输出|只|仅|别|不要|画|来[一个]|'
+    r'有什么|有没有|能否|能不能|哪个|什么|多少|怎么|如何|为什么|几点|'
+    r'(?:ok|yes|no|thanks?|hello|hi|bye|good morning|my|our|i|we|you|can|could|would|please|show|draw|use|make|write|find|search|look|add|save|remember|forget|list|plan|change|give|generate|check|when|where|what|why|how|is|are|do)\b)|'
+    r'课表|日程|空档|空闲|待办|考试时间|考试日期|考场|时间表|复习计划|任务清单|附件|记忆|我的|预览|规划器|天气|打卡|翻译|润色|'
+    r'可以吗|怎么办|什么[呢啊]?$|几[点个]|多少[钱个]?|哪里|什么时间|(?:一下|一点|一些|一遍|就好|吧|嘛|啊|呀|哦|了)$',
+    caseSensitive: false,
+  );
+  static final _nominal = RegExp(
+    r'^[\p{L}][\p{L}\p{M}\p{N} .+#·&/’()（）\-]{1,71}$',
+    unicode: true,
+  );
+
+  static String subject(String input) =>
+      input.trim().replaceFirst(RegExp(r'[?？。！!.]+$'), '').trim();
+
+  static bool refersBack(String input) {
+    final text = subject(input);
+    return _reference.hasMatch(text) ||
+        RegExp(
+          r'^(?:\d|[+\-−=]|[a-zA-Z]\s*[:=]|把.{1,20}改|用.{1,8}代替|只要|还是|更详细|举例|例子|细节|具体点|简单点|换一种|重新|明白了|不对|why$|more$)',
+          caseSensitive: false,
+        ).hasMatch(text);
+  }
+
+  static bool title(String input) {
+    final text = subject(input);
+    return _nominal.hasMatch(text) &&
+        !_otherGoal.hasMatch(text) &&
+        !_prefix.hasMatch(text) &&
+        !refersBack(text);
+  }
+
+  static bool startsTopic(String input) {
+    final text = subject(input);
+    if (text.isEmpty || refersBack(text)) return false;
+    if (title(text)) return true;
+    final topic = text.replaceFirst(_prefix, '').trim();
+    if (topic == text) return false;
+    return topic.runes.length >= 2 &&
+        !RegExp(r'^(?:一下|例子|图解|一遍|细节|具体|原因|过程|详细|步骤|代码|为什么)$').hasMatch(topic);
+  }
+
+  /// 只允许无附加指令、无指代的单一名词短语出现在可选的讲解修订请求里。
+  static String? independentSubject(String input) {
+    if (input.length > 100 || !startsTopic(input)) return null;
+    final name = subject(input).replaceFirst(_prefix, '').trim();
+    if (!title(name) ||
+        !RegExp(r'^[\p{L}\p{M}· -]{2,48}$', unicode: true).hasMatch(name)) {
+      return null;
+    }
+    return name;
+  }
+
+  static bool concise(String text) => RegExp(
+    r'简短|简述|一句话|简单(?:定义|说|讲|点|解释)|简要|简洁|简答|概括|字以内|长话短说|只要结论|不要展开|briefly|in one sentence|short answer|tl;dr',
+    caseSensitive: false,
+  ).hasMatch(text);
+}

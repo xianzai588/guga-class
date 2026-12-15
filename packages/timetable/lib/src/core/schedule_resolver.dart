@@ -111,11 +111,17 @@ class ScheduleResolver {
         for (final MapEntry(key: (time, room, teacher), value: sourceWeeks)
             in groups.entries) {
           final targetWeeks = time?.targetWeeksFor(sourceWeeks) ?? sourceWeeks;
-          if (time != null &&
-              targetWeeks.any((w) =>
-                  w < 1 ||
-                  (totalTeachingWeeks != null && w > totalTeachingWeeks))) {
-            throw const ScheduleResolverException('目标周次超出本学期范围');
+          if (time != null) {
+            final invalid = targetWeeks
+                .where((w) =>
+                    w < 1 ||
+                    (totalTeachingWeeks != null && w > totalTeachingWeeks))
+                .toList();
+            if (invalid.isNotEmpty) {
+              invalid.sort();
+              throw ScheduleResolverException(
+                  '《${course.name}》调至第 ${invalid.join("、")} 周，目标周次超出本学期范围，请先修改调课记录');
+            }
           }
           final overrideId = time?.id ?? room?.id ?? teacher?.id;
           resolvedList.add(_createResolved(

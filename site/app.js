@@ -253,17 +253,37 @@
    * -------------------------------------------------------------------------- */
   function initScrollChoreography() {
     const progressEl = document.getElementById('scroll-progress');
-    const heroSection = document.querySelector('.hero');
+    const heroSection = document.getElementById('hero-section');
     const heroTop = document.querySelector('.hero-top');
-    const heroLeft = document.querySelector('.phone-card--left');
-    const heroCenter = document.querySelector('.phone-card--center');
-    const heroRight = document.querySelector('.phone-card--right');
+    const heroVisual = document.getElementById('hero-visual-col');
     const theaterSection = document.getElementById('theater');
     const theaterCol = document.getElementById('theater-device-col');
     const theaterPanel = document.getElementById('theater-panel');
     const bentoLeft = document.querySelector('.bento-grid > .bento-card');
     const bentoRight = document.querySelector('.bento-stack');
     const downloadHub = document.querySelector('.download-hub');
+    const railDots = Array.from(document.querySelectorAll('#section-rail .rail-dot'));
+    const snapSections = Array.from(document.querySelectorAll('.snap-section'));
+
+    // Sync right-edge vertical section rail indicator
+    if ('IntersectionObserver' in window && railDots.length && snapSections.length) {
+      const dotById = new Map(
+        railDots.map((a) => [a.getAttribute('href')?.replace(/^#/, '') || '', a])
+      );
+      const railObserver = new IntersectionObserver(
+        (entries) => {
+          const best = entries
+            .filter((e) => e.isIntersecting)
+            .sort((a, b) => b.intersectionRatio - a.intersectionRatio)[0];
+          if (!best) return;
+          railDots.forEach((a) => a.removeAttribute('aria-current'));
+          const active = dotById.get(best.target.id);
+          if (active) active.setAttribute('aria-current', 'location');
+        },
+        { threshold: [0.25, 0.5, 0.75] }
+      );
+      snapSections.forEach((sec) => railObserver.observe(sec));
+    }
 
     // Also attach progressive one-shot reveals for smaller elements
     const revealTargets = Array.from(document.querySelectorAll('[data-reveal]'));
@@ -299,37 +319,40 @@
         progressEl.style.transform = `scaleX(${docProgress.toFixed(4)})`;
       }
 
-      const isDesktop = window.innerWidth > 900;
+      const isDesktop = window.matchMedia('(min-width: 64.001rem) and (min-aspect-ratio: 3/4)').matches;
+      if (!isDesktop) {
+        [heroTop, heroVisual, theaterCol, theaterPanel, bentoLeft, bentoRight, downloadHub].forEach((el) => {
+          if (!el) return;
+          el.style.removeProperty('transform');
+          el.style.removeProperty('opacity');
+        });
+      }
 
-      // 1) Hero exit depth & 3-phone vertical spread
+      // 1) Hero exit depth motion
       if (heroSection && isDesktop) {
         const rect = heroSection.getBoundingClientRect();
-        const p = clamp01(-rect.top / Math.max(360, rect.height * 0.72));
+        const p = clamp01(-rect.top / Math.max(380, rect.height * 0.78));
         if (heroTop) {
-          heroTop.style.transform = `translate3d(0, ${(p * -34).toFixed(1)}px, 0) scale(${(1 - p * 0.06).toFixed(4)})`;
-          heroTop.style.opacity = String((1 - p * 0.72).toFixed(3));
+          heroTop.style.transform = `translate3d(0, ${(p * -52).toFixed(1)}px, 0) scale(${(1 - p * 0.06).toFixed(4)})`;
+          heroTop.style.opacity = String((1 - p * 0.85).toFixed(3));
         }
-        if (heroCenter && !heroFanHovered) {
-          heroCenter.style.transform = `translate3d(0, ${(p * -28).toFixed(1)}px, 0)`;
-        }
-        if (heroLeft && !heroFanHovered) {
-          heroLeft.style.transform = `translate3d(${(-p * 20).toFixed(1)}px, ${(p * 18).toFixed(1)}px, 0)`;
-        }
-        if (heroRight && !heroFanHovered) {
-          heroRight.style.transform = `translate3d(${(p * 20).toFixed(1)}px, ${(p * 18).toFixed(1)}px, 0)`;
+        if (heroVisual) {
+          heroVisual.style.transform = `translate3d(0, ${(p * -38).toFixed(1)}px, 0) scale(${(1 - p * 0.05).toFixed(4)})`;
         }
       }
 
       // 2) Obsidian Theater scroll-in 3D perspective rise
       if (theaterSection && isDesktop) {
         const rect = theaterSection.getBoundingClientRect();
-        const enter = clamp01((vh - rect.top) / (vh * 0.85));
+        const enter = clamp01((vh - rect.top) / (vh * 0.82));
         const inv = 1 - enter;
         if (theaterCol) {
-          theaterCol.style.transform = `perspective(1200px) translate3d(0, ${(inv * 56).toFixed(1)}px, 0) rotateX(${(inv * 9).toFixed(2)}deg) scale(${(0.92 + enter * 0.08).toFixed(4)})`;
+          theaterCol.style.transform = `perspective(1100px) translate3d(0, ${(inv * 86).toFixed(1)}px, 0) rotateX(${(inv * 13).toFixed(2)}deg) scale(${(0.88 + enter * 0.12).toFixed(4)})`;
+          theaterCol.style.opacity = String((0.35 + enter * 0.65).toFixed(3));
         }
         if (theaterPanel) {
-          theaterPanel.style.transform = `translate3d(0, ${(inv * 38).toFixed(1)}px, 0)`;
+          theaterPanel.style.transform = `translate3d(0, ${(inv * 56).toFixed(1)}px, 0)`;
+          theaterPanel.style.opacity = String((0.35 + enter * 0.65).toFixed(3));
         }
       }
 
@@ -338,16 +361,16 @@
         const rect = bentoLeft.getBoundingClientRect();
         const centerOffset = (rect.top + rect.height * 0.5 - vh * 0.5) / vh;
         const clamped = Math.max(-1, Math.min(1, centerOffset));
-        bentoLeft.style.transform = `translate3d(0, ${(clamped * 14).toFixed(1)}px, 0)`;
-        bentoRight.style.transform = `translate3d(0, ${(clamped * -16).toFixed(1)}px, 0)`;
+        bentoLeft.style.transform = `translate3d(0, ${(clamped * 22).toFixed(1)}px, 0)`;
+        bentoRight.style.transform = `translate3d(0, ${(clamped * -24).toFixed(1)}px, 0)`;
       }
 
-      // 4) Download Hub gentle settle-in
+      // 4) Download Hub crisp focus settle-in
       if (downloadHub && isDesktop) {
         const rect = downloadHub.getBoundingClientRect();
         const enter = clamp01((vh - rect.top) / (vh * 0.65));
         const inv = 1 - enter;
-        downloadHub.style.transform = `translate3d(0, ${(inv * 28).toFixed(1)}px, 0) scale(${(0.97 + enter * 0.03).toFixed(4)})`;
+        downloadHub.style.transform = `translate3d(0, ${(inv * 44).toFixed(1)}px, 0) scale(${(0.95 + enter * 0.05).toFixed(4)})`;
       }
     }
 
@@ -363,7 +386,183 @@
     updateOnScroll();
   }
 
-  let heroFanHovered = false;
+  /* --------------------------------------------------------------------------
+   * 2b'. 分区轻吸附：CSS scroll-snap 停手时猛地一拽、还和惯性抢，改成停稳后才顺滑滑过去，
+   *      只在分区顶边离视口顶不远时吸；一碰滚轮、触屏或键盘就松手，绝不和人抢。
+   * -------------------------------------------------------------------------- */
+  function initSoftSnap() {
+    if (REDUCED_MOTION) return;
+    const sections = Array.from(document.querySelectorAll('.snap-section'));
+    if (!sections.length) return;
+    let idle = null;
+    let glide = null;
+    let touching = false;
+    const stop = () => {
+      if (glide != null) cancelAnimationFrame(glide);
+      glide = null;
+    };
+    const settle = () => {
+      if (touching || glide != null || !window.matchMedia('(min-width: 64.001rem) and (min-aspect-ratio: 3/4) and (hover: hover) and (pointer: fine)').matches) return;
+      const vh = window.innerHeight || 800;
+      const y = window.scrollY;
+      const max = document.documentElement.scrollHeight - vh;
+      let best = null;
+      sections.forEach((sec) => {
+        const d = Math.min(sec.getBoundingClientRect().top, max - y);
+        if (Math.abs(d) < vh * 0.14 && (best == null || Math.abs(d) < Math.abs(best))) best = d;
+      });
+      if (best == null || Math.abs(best) < 2) return;
+      const from = y;
+      const to = y + best;
+      const duration = Math.min(560, 320 + Math.abs(best) * 1.4);
+      const start = performance.now();
+      const frame = (now) => {
+        const t = Math.min(1, (now - start) / duration);
+        const e = 1 - Math.pow(1 - t, 3);
+        window.scrollTo({ top: from + (to - from) * e, behavior: 'instant' });
+        glide = t < 1 ? requestAnimationFrame(frame) : null;
+      };
+      glide = requestAnimationFrame(frame);
+    };
+    const schedule = () => {
+      clearTimeout(idle);
+      idle = setTimeout(settle, 160);
+    };
+    window.addEventListener('scroll', () => { if (glide == null) schedule(); }, { passive: true });
+    window.addEventListener('wheel', () => { stop(); schedule(); }, { passive: true });
+    window.addEventListener('keydown', stop, { passive: true });
+    window.addEventListener('pointerdown', stop, { passive: true });
+    window.addEventListener('touchstart', () => { touching = true; stop(); }, { passive: true });
+    window.addEventListener('touchend', () => { touching = false; schedule(); }, { passive: true });
+  }
+
+  /* --------------------------------------------------------------------------
+   * 2c. Collapsible Top Navbar -> Circular Orb Button on Scroll
+   * -------------------------------------------------------------------------- */
+  function initCollapsibleHeader() {
+    const header = document.getElementById('site-header');
+    const orbBtn = document.getElementById('header-orb-btn');
+    if (!header || !orbBtn) return;
+
+    let manuallyExpanded = false;
+    let lastScrollY = window.scrollY || 0;
+
+    function syncHeader() {
+      const y = window.scrollY || 0;
+      const shouldCollapse = y > 150 && !manuallyExpanded;
+      header.classList.toggle('is-collapsed', shouldCollapse);
+      orbBtn.classList.toggle('is-visible', shouldCollapse);
+      orbBtn.setAttribute('aria-expanded', String(!shouldCollapse));
+      if (y <= 110) {
+        manuallyExpanded = false;
+      }
+    }
+
+    orbBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      manuallyExpanded = true;
+      syncHeader();
+    });
+
+    header.querySelectorAll('a').forEach((link) => {
+      link.addEventListener('click', () => {
+        manuallyExpanded = false;
+        window.setTimeout(syncHeader, 80);
+      });
+    });
+
+    document.addEventListener('click', (e) => {
+      if (manuallyExpanded && !header.contains(e.target) && !orbBtn.contains(e.target)) {
+        manuallyExpanded = false;
+        syncHeader();
+      }
+    });
+
+    window.addEventListener(
+      'scroll',
+      () => {
+        const y = window.scrollY || 0;
+        if (manuallyExpanded && Math.abs(y - lastScrollY) > 70) {
+          manuallyExpanded = false;
+        }
+        lastScrollY = y;
+        syncHeader();
+      },
+      { passive: true }
+    );
+
+    syncHeader();
+  }
+
+  /* --------------------------------------------------------------------------
+   * 2d. Interactive Hero 2-Card Front/Back 3D Shuffle Swap
+   * -------------------------------------------------------------------------- */
+  function initHeroCardSwap() {
+    const cardToday = document.getElementById('hero-card-today');
+    const cardWeek = document.getElementById('hero-card-week');
+    const hint = document.getElementById('hero-swap-hint');
+    if (!cardToday || !cardWeek) return;
+
+    let frontCard = cardToday;
+    let backCard = cardWeek;
+    let animating = false;
+
+    function updateHint() {
+      if (!hint) return;
+      hint.textContent =
+        frontCard === cardToday
+          ? '当前前置「今天」，点击卡片切出「周课表」'
+          : '当前前置「周课表」，点击卡片切回「今天」';
+    }
+
+    function swapCards() {
+      if (animating) return;
+      if (REDUCED_MOTION) {
+        frontCard.classList.remove('is-front');
+        frontCard.classList.add('is-back');
+        backCard.classList.remove('is-back');
+        backCard.classList.add('is-front');
+        [frontCard, backCard] = [backCard, frontCard];
+        updateHint();
+        return;
+      }
+
+      animating = true;
+      const outgoing = frontCard;
+      const incoming = backCard;
+
+      // Step 1: Swing apart in opposite 3D arcs
+      outgoing.classList.add('is-arc-left');
+      incoming.classList.add('is-arc-right');
+
+      // Step 2: Trade front/back depth cleanly at arc apex
+      window.setTimeout(() => {
+        outgoing.classList.remove('is-front', 'is-arc-left');
+        outgoing.classList.add('is-back');
+        incoming.classList.remove('is-back', 'is-arc-right');
+        incoming.classList.add('is-front');
+        frontCard = incoming;
+        backCard = outgoing;
+        updateHint();
+      }, 175);
+
+      window.setTimeout(() => {
+        animating = false;
+      }, 540);
+    }
+
+    [cardToday, cardWeek].forEach((card) => {
+      card.addEventListener('click', swapCards);
+      card.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          swapCards();
+        }
+      });
+    });
+
+    updateHint();
+  }
 
   function initPointerEffects() {
     if (REDUCED_MOTION) return;
@@ -390,48 +589,7 @@
       });
     }
 
-    const heroFan = document.getElementById('hero-fan');
-    if (heroFan) {
-      const left = heroFan.querySelector('.phone-card--left');
-      const center = heroFan.querySelector('.phone-card--center');
-      const right = heroFan.querySelector('.phone-card--right');
-      heroFan.addEventListener('pointerenter', () => {
-        heroFanHovered = true;
-      });
-      heroFan.addEventListener('pointermove', (e) => {
-        const rect = heroFan.getBoundingClientRect();
-        const x = (e.clientX - rect.left) / rect.width - 0.5;
-        const y = (e.clientY - rect.top) / rect.height - 0.5;
-        if (center) center.style.transform = `translate3d(${(x * 10).toFixed(1)}px, ${(y * 6).toFixed(1)}px, 0)`;
-        if (left) left.style.transform = `translate3d(${(-x * 7).toFixed(1)}px, ${(y * 4).toFixed(1)}px, 0)`;
-        if (right) right.style.transform = `translate3d(${(-x * 7).toFixed(1)}px, ${(y * 4).toFixed(1)}px, 0)`;
-      });
-      heroFan.addEventListener('pointerleave', () => {
-        heroFanHovered = false;
-        [left, center, right].forEach((el) => {
-          if (el) el.style.transform = '';
-        });
-      });
-    }
-
-    const theaterPhone = document.getElementById('theater-phone');
-    if (theaterPhone) {
-      theaterPhone.addEventListener('pointermove', (e) => {
-        if (e.target.closest('.inphone-dock') || e.target.closest('.phone-settings-view')) {
-          theaterPhone.style.transform = '';
-          return;
-        }
-        const rect = theaterPhone.getBoundingClientRect();
-        const x = (e.clientX - rect.left) / rect.width - 0.5;
-        const y = (e.clientY - rect.top) / rect.height - 0.5;
-        theaterPhone.style.transform = `perspective(900px) rotateX(${(-y * 5).toFixed(2)}deg) rotateY(${(x * 6).toFixed(2)}deg)`;
-        theaterPhone.style.setProperty('--px', `${((x + 0.5) * 100).toFixed(1)}%`);
-        theaterPhone.style.setProperty('--py', `${((y + 0.5) * 100).toFixed(1)}%`);
-      });
-      theaterPhone.addEventListener('pointerleave', () => {
-        theaterPhone.style.transform = '';
-      });
-    }
+    // 交互预览里的手机不跟鼠标倾斜：主要靠点按操作，深浅色揭开时也要和定格画面严丝合缝。
 
     document.querySelectorAll('.bento-card').forEach((card) => {
       card.addEventListener('pointermove', (e) => {
@@ -443,198 +601,975 @@
   }
 
   /* --------------------------------------------------------------------------
-   * 3. Interactive In-Phone Liquid Glass Dock & In-Phone Settings Screen
+   * 3. 交互预览：手机里的底栏、右下圆钮、「下一节」胶囊和深浅色揭开，照当前版 App 还原
+   *    （lib/glass_dock.dart、lib/schedule_page.dart dockAction、lib/theme_reveal.dart）。
    * -------------------------------------------------------------------------- */
-  const DOCK_SCREENS = ['today', 'week', 'import', 'settings'];
+  const DOCK_SCREENS = ['today', 'week', 'ai', 'settings'];
+  // App 走系统字体：安卓上是 Roboto + 思源黑体。
+  const GLASS_FONT = 'Roboto, "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
+  const shot = (name) => ({ light: `./assets/theater/${name}-light.png`, dark: `./assets/theater/${name}-dark.png` });
 
   const STORY_DATA = {
     today: {
-      lightImg: './assets/screenshots/today.png',
-      darkImg: './assets/screenshots/today-dark.png',
-      alt: '咕嘎课程表今天视图预览',
+      img: shot('today'),
+      alt: '咕嘎课程表今天页面预览',
+      accessory: false,
       heading: '打开先看今天，不用翻整张大表',
       summary: '主卡直接显示正在上的课和剩余时间，课上完后自动转为当日小结；时间轴在当前时刻画红线，并标出半小时以上的空档。',
       points: [
         ['本周日期条', '一眼看清每天有几节课，左右滑动可跨周末与跨学期浏览。'],
-        ['液态玻璃底栏', '按住手机里的底栏胶囊左右拖动，体验与 App 同源的果冻弹簧拉扯与回弹。'],
-        ['深浅外观随手切', '切到底栏「设置」页拨动深色开关，再切回「今天」即可看到实机深色效果。'],
+        ['液态玻璃底栏', '按住手机里的底栏胶囊左右拖动，透镜会鼓起、折射底下的画面，与 App 同一套着色器和弹簧。'],
+        ['右下角圆钮', '跟着页面换事做：今天、课表页是添加，AI 页回到输入框，设置页切换深浅色。'],
       ],
     },
     week: {
-      lightImg: './assets/screenshots/week.png',
-      darkImg: './assets/screenshots/week-dark.png',
-      alt: '咕嘎课程表周课表视图预览',
+      img: shot('week'),
+      alt: '咕嘎课程表周课表页面预览',
+      accessory: true,
       heading: '整周排课清晰排布，调课不改原值',
       summary: '点顶部星期栏就能跳到当天，右上角随时切换不同学期课表；停课、调课、换教室均独立记成调整，刷新教务也能保留。',
       points: [
         ['非破坏性调课', '支持按全部周次、当周或指定周次修改教师与教室，随时恢复教务原值。'],
-        ['分季作息方案', '支持基础作息与按日期自动生效的夏季、冬季作息，增删节次自动同步。'],
+        ['「下一节」胶囊', '底栏上方的玻璃胶囊随时告诉你下一节课在哪、还有多久。'],
         ['防误删保护', '左滑删除课表提供 5 秒撤销，删除的课程在回收列表里随时找回。'],
       ],
     },
-    import: {
-      lightImg: './assets/screenshots/import.png',
-      darkImg: './assets/screenshots/import.png',
-      alt: '咕嘎课程表学校导入界面',
-      heading: '333 个高校教务入口，先预览再写入',
-      summary: '内置正方、强智、青果、乘方、树维、URP 等常见教务适配；不在列表里的学校填教务登录网址同样可用。',
+    ai: {
+      img: shot('ai'),
+      alt: '咕嘎 AI 页面预览',
+      accessory: false,
+      heading: '咕嘎 AI：问课表、识图、按通知调课',
+      summary: '接上你自己的模型接口，就能直接问课表、识别课表截图或调课通知、找出空闲时间、按考试安排复习；改动课表前都会先请你确认。',
       points: [
-        ['系统安全登录', '在系统 WebView 中完成教务认证，密码和 Cookie 由系统托管，应用不接触密码。'],
-        ['多格式文件兼容', '支持完整备份、JSON、WakeUp 模板 CSV、HTML 表格与 ICS 日历。'],
-        ['核对后再落盘', '所有导入都会先展示课程、作息与开学周次预览，确认无误再保存。'],
+        ['技能分只读与需确认', '查日程、找空闲、课时统计只读；识别课表、处理调课这类会改课表的技能，执行前先给你过目。'],
+        ['没有接口也能用', '复制课表提示词给任意外部 AI，再把它的回复粘贴回来导入。'],
+        ['数据去向写在明处', '输入框上方写明对话、附件和查询结果会发到哪个接口。'],
       ],
     },
     settings: {
-      lightImg: null,
-      darkImg: null,
-      alt: '咕嘎课程表设置与外观偏好',
-      heading: '在设置页里随手切深浅色，所有偏好只存本机',
-      summary: '直接在左侧手机的「设置」界面里拨动「深色模式」液态玻璃开关，再点击底栏「今天」或「课表」即可实时对比实机浅色与深色画面。',
+      img: shot('settings'),
+      alt: '咕嘎课程表设置页面预览',
+      accessory: true,
+      heading: '右下角点一下，深浅色从圆钮处揭开',
+      summary: '设置页的玻璃圆钮就是深浅色开关：新外观从按钮处画圆揭开，和 App 的切换动画一样。课表、作息、提醒和系统日历同步也都在这里。',
       points: [
-        ['实时深浅切换', '支持跟随系统或手动切换浅色白瓷与 OLED 深色模式，底栏玻璃质感同步适配。'],
-        ['外观高度自定义', '可自定义课表背景图、壁纸取色、遮罩模糊，以及课程块颜色、透明度和字号。'],
-        ['零账号纯本机', '全部课表和偏好只保存在本机私有快照中，无账号、不上传任何数据。'],
+        ['圆形揭开', '先定格旧画面，再从圆钮处挖开一个越来越大的圆，露出新外观。'],
+        ['课表与存档', '多张课表、开学第一周、教学周与作息、已删除的课程集中管理。'],
+        ['零账号纯本机', '全部课表和偏好只保存在本机，无账号、不上传任何数据。'],
       ],
     },
     detail: {
-      lightImg: './assets/screenshots/course-detail.png',
-      darkImg: './assets/screenshots/course-detail.png',
-      alt: '咕嘎课程表课程详情与调课调整界面',
-      heading: '临时调课或换教室，两步就能记好',
-      summary: '点击任意课程弹出详情卡片，直接修改单周或指定周次的教室与老师，也可停课或临时补课，不影响教务原始排课。',
+      img: { light: './assets/theater/course-detail.png', dark: './assets/theater/course-detail.png' },
+      alt: '咕嘎课程表课程详情预览',
+      accessory: false,
+      heading: '点开任意课程，调整安排两步就能记好',
+      summary: '课程详情列出老师、教室、时间与周次；「调整课程安排」可按周换教室、停课或补课，不影响教务原始排课。',
       points: [
-        ['精准按周调整', '单周换教室或补课不影响其余周次排课，一目了然。'],
-        ['随时还原原值', '教务调整有变时，一键即可把单门课恢复为教务原始排课。'],
-        ['识图辅助调课', '完整版可直接把教务调课通知截图交给自定义接口识别并应用。'],
-      ],
-    },
-    preview: {
-      lightImg: './assets/screenshots/import-preview.png',
-      darkImg: './assets/screenshots/import-preview.png',
-      alt: '咕嘎课程表导入预览核对界面',
-      heading: '导入预览：先核对课程、作息与开学日期',
-      summary: '无论是教务直连、文件导入还是截图识图，写入前都会完整列出识别结果与开学第一周核对项，避免覆盖错课表。',
-      points: [
-        ['开学周次校对', '遇到不返回开学日期的教务时主动提示核对，导入后也可随时修改。'],
-        ['写入方式任选', '可更新当前课表，也可单独存为一张全新的学期课表。'],
-        ['解析透明可见', '所有课程与无法解析的条目逐项列出，所见即所得。'],
+        ['精准按周调整', '单周换教室或补课不影响其余周次排课。'],
+        ['随时还原原值', '教务调整有变时，一键把单门课恢复为教务原始排课。'],
+        ['识图辅助调课', '也可以把调课通知截图交给咕嘎 AI 识别后再确认应用。'],
       ],
     },
   };
 
+  /** 右下圆钮在各标签下的图标、读屏文字和点按提示（lib/schedule_page.dart dockAction）。 */
+  function dockActionFor(tab, theme) {
+    if (tab === 'settings') {
+      return theme === 'dark'
+        ? { icon: 'light', label: '切换到浅色' }
+        : { icon: 'dark', label: '切换到深色' };
+    }
+    if (tab === 'ai') return { icon: 'edit', label: '输入消息', toast: '在 App 里，点这里回到 AI 输入框' };
+    return { icon: 'add', label: '添加课程、考试或咕嘎 AI', toast: '在 App 里，点这里添加课程、考试或咕嘎 AI' };
+  }
+
+  const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const easeOut = (t) => 1 - (1 - t) * (1 - t);
+  const easeOutBack = (t) => {
+    const c1 = 1.70158;
+    const c3 = c1 + 1;
+    return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
+  };
+
   let jumpToTheaterScreen = null;
+
+  /** 一根弹簧（Flutter SpringDescription.withDurationAndBounce + AnimationController.animateWith）。
+   *  target 记着正奔去的终点：终点没变就不打断（App 的 _to 表）；中途反向时接着当前速度走。 */
+  class DockSpring {
+    constructor(value) {
+      this.value = value;
+      this.velocity = 0;
+      this.target = value;
+      this.active = false;
+      this.done = null;
+    }
+
+    to(target, [response, bounce], { velocity = null, done = null, still = false } = {}) {
+      if (velocity == null && this.target === target) {
+        if (done && !this.active) done();
+        else if (done) this.done = done;
+        return;
+      }
+      this.target = target;
+      this.done = done;
+      if (velocity != null) this.velocity = velocity;
+      if (still) {
+        this.value = target;
+        this.velocity = 0;
+        this.active = false;
+        this.done = null;
+        done?.();
+        return;
+      }
+      this.k = Math.pow((2 * Math.PI) / response, 2);
+      this.c = (4 * Math.PI * (1 - bounce)) / response;
+      this.active = true;
+    }
+
+    step(dt) {
+      if (!this.active) return;
+      for (let left = dt; left > 1e-9; left -= 1 / 480) {
+        const h = Math.min(left, 1 / 480);
+        this.velocity += ((this.target - this.value) * this.k - this.velocity * this.c) * h;
+        this.value += this.velocity * h;
+      }
+      // Flutter 的容差 1e-3：停时对齐到终点。
+      if (Math.abs(this.target - this.value) < 1e-3 && Math.abs(this.velocity) < 1e-3) {
+        this.value = this.target;
+        this.velocity = 0;
+        this.active = false;
+        const done = this.done;
+        this.done = null;
+        done?.();
+      }
+    }
+  }
 
   function initTheater() {
     const phone = document.getElementById('theater-phone');
+    const row = document.getElementById('dock-row');
+    const capsule = document.getElementById('dock-capsule');
+    const mini = document.getElementById('dock-mini');
+    const tabsClip = document.getElementById('dock-tabs-clip');
     const dock = document.getElementById('glass-dock');
     const lens = document.getElementById('dock-lens');
     const dockTabs = Array.from(document.querySelectorAll('.dock-tab'));
     const img = document.getElementById('theater-img');
-    const settingsView = document.getElementById('phone-settings-view');
-    const darkSwitch = document.getElementById('ps-dark-switch');
-    const darkThumb = document.getElementById('ps-dark-thumb');
-    const darkStatus = document.getElementById('ps-dark-status');
-    const segBtns = Array.from(document.querySelectorAll('[data-phone-mode]'));
-    const peekBtns = Array.from(document.querySelectorAll('[data-peek-screen]'));
+    const actionHost = document.getElementById('dock-action');
+    const field = document.getElementById('dock-field');
+    const accessory = document.getElementById('dock-accessory');
+    const accName = accessory?.querySelector('.acc-text b');
+    const accDetail = accessory?.querySelector('.acc-detail');
+    const pet = document.getElementById('dock-pet');
     const heading = document.getElementById('theater-heading');
     const summary = document.getElementById('theater-summary');
     const points = document.getElementById('theater-points');
     const extraActions = document.getElementById('story-extra-actions');
     const note = document.getElementById('theater-mode-note');
     const panel = document.getElementById('theater-panel');
-    if (!phone || !dock || !lens || !dockTabs.length || !img) return;
+    if (!phone || !row || !capsule || !mini || !tabsClip || !dock || !dockTabs.length || !img || !actionHost) return;
+    const ICONS = (window.GugaGlass && window.GugaGlass.ICONS) || {};
+    const SCENES = window.GUGA_THEATER_SCENES || {};
+    const still = REDUCED_MOTION;
 
     let activeTab = 'today';
-    let peekScreen = null; // optional 'detail' or 'preview'
-    let phoneTheme = 'light'; // 'light' | 'dark'
+    let peekScreen = null; // 'detail'
+    let phoneTheme = 'light';
+    let revealing = false;
+    // App 的 dockCollapsed / aiTabs：往下滚收起底栏；AI 页点左边小圆把标签展开。
+    let collapsed = false;
+    let aiTabs = false;
 
-    // 1. Liquid Glass Jelly Physics for the In-Phone Dock
-    const dockFluid = new LiquidGlassDynamics({
-      maxIndex: DOCK_SCREENS.length - 1,
-      index: 0,
-      shapeElasticity: 1.4,
-      onUpdate: ({ x, y, pressure, stretch, bendX }) => {
-        const sx = 1 + stretch + pressure * 0.14;
-        const sy = 1 - stretch * 0.44 + pressure * 0.1;
-        const skew = -bendX * 1.1;
-        lens.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scaleX(${sx.toFixed(4)}) scaleY(${sy.toFixed(4)}) skewX(${skew.toFixed(2)}deg)`;
-      },
+    // 所有画面先载入，切标签、揭开深浅色时不等图。
+    Object.values(STORY_DATA).forEach((d) => [d.img.light, d.img.dark].forEach((src) => { new Image().src = src; }));
+
+    // 底栏图标统一用 App 的 Material 字形（CSS 降级版本也用得上）。
+    const TAB_ICONS = { today: 'today', week: 'week', ai: 'ai', settings: 'settings' };
+    const TAB_NAMES = { today: '今天', week: '课表', ai: 'AI', settings: '设置' };
+    dockTabs.forEach((tab) => {
+      const svg = tab.querySelector('.dock-icon');
+      const d = ICONS[TAB_ICONS[tab.dataset.screen]];
+      if (svg && d) {
+        svg.setAttribute('fill', 'currentColor');
+        svg.setAttribute('stroke', 'none');
+        svg.innerHTML = `<path d="${d}"></path>`;
+      }
     });
 
-    function measureDock() {
-      const innerWidth = dock.clientWidth - 8; // 4px padding each side
-      if (innerWidth > 0) {
-        dockFluid.configure(innerWidth / DOCK_SCREENS.length);
+    const currentData = () => STORY_DATA[peekScreen || activeTab] || STORY_DATA.today;
+    const currentSrc = () => currentData().img[phoneTheme];
+    // 各页的底色（取自截图边缘）：换标签时页面滑进来，露出的是页面自己的底色。
+    const PAGE_BG = {
+      today: { light: '#F5F7FC', dark: '#14161A' },
+      week: { light: '#FEF9F3', dark: '#14161A' },
+      ai: { light: '#FFFFFF', dark: '#14161A' },
+      settings: { light: '#F2F2F7', dark: '#14161A' },
+    };
+    const stretched = () => activeTab === 'ai' && !aiTabs;
+    const folded = () => !stretched() && collapsed && activeTab !== 'ai';
+    const hasAccessory = () => Boolean(STORY_DATA[activeTab]?.accessory) && !peekScreen;
+
+    /* ---------- 液态玻璃（glass.js）；不支持 WebGL2 时退回 CSS 毛玻璃 ---------- */
+    const sceneImages = new Map();
+    let dockGlass = null;
+    let miniGlass = null;
+    let actionGlass = null;
+    const glasses = () => [dockGlass, miniGlass, actionGlass].filter(Boolean);
+    const refreshScene = () => glasses().forEach((g) => g.sceneChanged());
+    const env = {
+      reduced: REDUCED_MOTION,
+      dp: () => phone.clientWidth / 432,
+      phoneSize: () => [phone.clientWidth, phone.clientHeight],
+      // 玻璃宿主套在底栏一行里：一路加到手机为止（不算弹簧写的 transform）。
+      offsetOf: (el) => {
+        let x = 0;
+        let y = 0;
+        for (let node = el; node && node !== phone; node = node.offsetParent) {
+          x += node.offsetLeft;
+          y += node.offsetTop;
+        }
+        return [x, y];
+      },
+      // 颜色取自 App：GugaAccent.blue、AppPalette.textPrimary、glass_bar.dart 的底栏底色。
+      theme: () => {
+        const rgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+        return phoneTheme === 'dark'
+          ? { dark: true, accent: '#7AB0FF', ink: '#F2F4F3', nav: rgb('#2A2E31'), font: GLASS_FONT }
+          : { dark: false, accent: '#2F7CF6', ink: '#1F2328', nav: rgb('#F8F8F6'), font: GLASS_FONT };
+      },
+      // 折射取样用内联的底部条（data URL），直接打开本地文件时 WebGL 也读得到像素。
+      scene: () => {
+        const src = currentSrc();
+        const strip = SCENES[src];
+        if (strip) {
+          let image = sceneImages.get(src);
+          if (!image) {
+            image = new Image();
+            image.onload = refreshScene;
+            image.src = strip.src;
+            sceneImages.set(src, image);
+          }
+          if (image.complete && image.naturalWidth) {
+            return { key: `strip:${src}`, image, top: strip.top, width: strip.width };
+          }
+        }
+        const color = phoneTheme === 'dark' ? '#14161A' : '#F4F6FB';
+        return { key: `color:${color}`, color };
+      },
+    };
+
+    // App 的 _PressBounce：按下 1.04（snappy），松手弹回（bouncy）。
+    const bounce = window.GugaGlass ? new window.GugaGlass.IosSpringValue(1, (v) => {
+      dock.style.transform = v === 1 ? '' : `scale(${v.toFixed(4)})`;
+    }) : null;
+    const pressBounce = (down) => {
+      if (still || !bounce) return;
+      if (down) bounce.to(1.04, 250, 0.15);
+      else bounce.to(1, 350, 0.25);
+    };
+
+    if (window.GugaGlass && window.GugaGlass.supported()) {
+      try {
+        dockGlass = new window.GugaGlass.GlassBar({
+          host: dock,
+          env,
+          items: [
+            { icon: 'today', label: '今天' },
+            { icon: 'week', label: '课表' },
+            { icon: 'ai', label: 'AI' },
+            { icon: 'settings', label: '设置' },
+          ],
+          selected: 0,
+          iconSize: 24,
+          onTap: (i) => selectTab(DOCK_SCREENS[i]),
+          onPress: pressBounce,
+        });
+        miniGlass = new window.GugaGlass.GlassBar({
+          host: mini,
+          env,
+          items: [{ icon: 'today', label: '' }],
+          selected: null,
+          alwaysAccent: true,
+          iconSize: 24,
+          contentOpacity: 0,
+          onTap: () => expandFromMini(),
+        });
+        actionGlass = new window.GugaGlass.GlassBar({
+          host: actionHost,
+          env,
+          items: [{ icon: 'add', label: '' }],
+          selected: null,
+          alwaysAccent: true,
+          iconSize: 28,
+          onTap: () => runAction(),
+        });
+        phone.classList.add('is-shader');
+        // 点按交给玻璃自己的指针处理；读屏软件等没有指针的激活（click 的 detail 为 0）照样能用。
+        const assistive = (el, fn) => el.addEventListener('click', (e) => { if (e.detail === 0) fn(); });
+        dockTabs.forEach((tab) => assistive(tab, () => selectTab(tab.dataset.screen)));
+        assistive(actionHost, () => runAction());
+        assistive(mini, () => expandFromMini());
+        window.addEventListener('resize', refreshScene, { passive: true });
+        if (window.ResizeObserver) new ResizeObserver(refreshScene).observe(phone);
+      } catch (err) {
+        phone.classList.remove('is-shader');
+        dockGlass = null;
+        miniGlass = null;
+        actionGlass = null;
+        document.querySelectorAll('.glass-canvas').forEach((c) => c.remove());
       }
     }
-    measureDock();
-    window.addEventListener('resize', measureDock, { passive: true });
 
-    // 2. Liquid Glass Jelly Physics for the Settings Dark-Mode Toggle Switch
-    const switchFluid = new LiquidGlassDynamics({
-      maxIndex: 1,
-      index: 0,
-      shapeElasticity: 1.25,
-      onUpdate: ({ x, pressure, stretch }) => {
-        if (!darkThumb) return;
-        const sx = 1 + stretch * 1.2 + pressure * 0.12;
-        const sy = 1 - stretch * 0.32 + pressure * 0.06;
-        darkThumb.style.transform = `translate3d(${x.toFixed(2)}px, 0, 0) scaleX(${sx.toFixed(4)}) scaleY(${sy.toFixed(4)})`;
-      },
-    });
-    switchFluid.configure(24); // 56px track - 8px pad - 24px thumb = 24px travel
-
-    function setPhoneTheme(nextTheme, animateSwitch = true) {
-      phoneTheme = nextTheme === 'dark' ? 'dark' : 'light';
-      const isDark = phoneTheme === 'dark';
-      phone.setAttribute('data-phone-theme', phoneTheme);
-      if (darkSwitch) darkSwitch.setAttribute('aria-checked', String(isDark));
-      if (darkStatus) {
-        darkStatus.textContent = isDark
-          ? '已切换深色，点底栏「今天 / 课表」查看深色实机'
-          : '当前为浅色，切换后点「今天 / 课表」查看';
+    // CSS 降级：透镜用同一套弹簧，只做点按切换。
+    let dockFluid = null;
+    if (!dockGlass) {
+      if (lens) {
+        dockFluid = new LiquidGlassDynamics({
+          maxIndex: DOCK_SCREENS.length - 1,
+          index: 0,
+          shapeElasticity: 1.4,
+          onUpdate: ({ x, y, pressure, stretch, bendX }) => {
+            const sx = 1 + stretch + pressure * 0.14;
+            const sy = 1 - stretch * 0.44 + pressure * 0.1;
+            lens.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0) scaleX(${sx.toFixed(4)}) scaleY(${sy.toFixed(4)}) skewX(${(-bendX * 1.1).toFixed(2)}deg)`;
+          },
+        });
+        const measure = () => dockFluid.configure((dock.clientWidth - 8 * env.dp()) / DOCK_SCREENS.length);
+        measure();
+        window.addEventListener('resize', measure, { passive: true });
       }
-      segBtns.forEach((btn) => {
-        btn.setAttribute('aria-pressed', String(btn.dataset.phoneMode === phoneTheme));
-      });
-      if (animateSwitch) {
-        switchFluid.tapTo(isDark ? 1 : 0);
+      dockTabs.forEach((tab) => tab.addEventListener('click', () => selectTab(tab.dataset.screen)));
+      actionHost.addEventListener('click', () => runAction());
+      mini.addEventListener('click', () => expandFromMini());
+    }
+
+    /* ---------- 底栏形变（lib/glass_dock.dart _GugaDockState） ---------- */
+    const FULL = 328; // 胶囊：四个入口各 80，左右各留 4
+    const H = 64; // 底栏高
+    const ACC_H = 50; // 「下一节」托在上方时的高度
+    const LIFT = ACC_H + 10;
+    const INSET = H + 8;
+    const TRAVEL = 70; // 拖一格（收起与展开之间）对应的手指位移
+    // 收起和展开时各根弹簧的（响应秒数, 回弹），快慢不同，动作自然错开。
+    const COLLAPSE = { narrow: [0.40, 0.33], across: [0.30, 0.25], drop: [0.50, 0.35], grow: [0.48, 0.37] };
+    const EXPAND = { narrow: [0.48, 0.35], across: [0.48, 0.31], drop: [0.36, 0.30], grow: [0.38, 0.30] };
+    const sp = {
+      narrow: new DockSpring(0),
+      across: new DockSpring(0),
+      drop: new DockSpring(0),
+      grow: new DockSpring(0),
+      presence: new DockSpring(0),
+      search: new DockSpring(0),
+      press: new DockSpring(1), // 「下一节」按压（IosPressable 1.04）
+      swipe: new DockSpring(0), // DockSwipe 上下拖的橡皮筋
+    };
+    const MORPH = ['narrow', 'across', 'drop', 'grow'];
+    const squish = { sx: 1, sy: 1 };
+    let accShown = false;
+    let accDragging = false;
+    let morphRaf = null;
+    let lastTs = null;
+
+    const kick = () => {
+      if (morphRaf == null) {
+        lastTs = null;
+        morphRaf = requestAnimationFrame(tick);
+      }
+    };
+    function tick(ts) {
+      const dt = lastTs == null ? 1 / 60 : Math.min(0.05, (ts - lastTs) / 1000);
+      lastTs = ts;
+      Object.values(sp).forEach((s) => s.step(dt));
+      layout();
+      const moving = Object.values(sp).some((s) => s.active);
+      morphRaf = moving ? requestAnimationFrame(tick) : null;
+    }
+    const spring = (key, target, tune, opts = {}) => {
+      sp[key].to(target, tune, { ...opts, still });
+      kick();
+    };
+
+    function layout() {
+      const dp = env.dp();
+      const px = (v) => `${(v * dp).toFixed(2)}px`;
+
+      // 胶囊收成小圆：回弹时略缩过头；缩得快时被挤得略高，像一滴被捏扁的玻璃。
+      const narrow = sp.narrow.value;
+      const squeeze = still ? 0 : Math.min(0.06, (Math.abs(sp.narrow.velocity) * (FULL - H)) / 8000);
+      capsule.style.width = px(clamp(FULL + (H - FULL) * narrow, H - 10, FULL + 12));
+      capsule.style.transform = squeeze > 1e-4 ? `scale(${(1 - squeeze * 0.4).toFixed(4)}, ${(1 + squeeze).toFixed(4)})` : '';
+      const isMini = stretched() || folded();
+      const n = clamp(narrow, 0, 1);
+      // 标签在 0.1～0.6 淡出，小圆图标在 0.45～0.75 接上。
+      const icon = Math.round(clamp((n - 0.45) / 0.3, 0, 1) * 20) / 20;
+      mini.style.visibility = isMini || n > 0.001 ? 'visible' : 'hidden';
+      mini.style.pointerEvents = isMini && n > 0.98 ? 'auto' : 'none';
+      mini.tabIndex = isMini ? 0 : -1;
+      miniGlass?.setContentOpacity(icon);
+      const miniIcon = mini.querySelector('.mini-icon');
+      if (miniIcon) miniIcon.style.opacity = String(icon);
+      tabsClip.style.opacity = String(clamp((0.6 - n) / 0.5, 0, 1));
+      tabsClip.style.visibility = !isMini || n < 0.999 ? 'visible' : 'hidden';
+      tabsClip.style.pointerEvents = isMini ? 'none' : '';
+      dockTabs.forEach((t) => { t.tabIndex = isMini ? -1 : 0; });
+
+      // 右侧同一块玻璃：平时是圆钮，AI 页向左拉长成输入框；拉得快时被拉得略扁。
+      const s = sp.search.value;
+      const stretch = still ? 0 : Math.min(0.05, (Math.abs(sp.search.velocity) * (FULL - H)) / 9000);
+      actionHost.style.width = px(clamp(H + (FULL - H) * s, H - 6, FULL + 10));
+      const sy = squish.sy * (1 - stretch);
+      actionHost.style.transform = squish.sx !== 1 || Math.abs(sy - 1) > 1e-4
+        ? `scale(${squish.sx.toFixed(4)}, ${sy.toFixed(4)})`
+        : '';
+      const iconOpacity = clamp(1 - s * 2.5, 0, 1);
+      actionGlass?.setContentOpacity(iconOpacity);
+      const actionIcon = actionHost.querySelector('.action-icon');
+      if (actionIcon) actionIcon.style.opacity = String(iconOpacity);
+      if (field) {
+        const content = clamp((s - 0.35) / 0.4, 0, 1);
+        field.style.opacity = String(content);
+        field.style.visibility = content > 0 ? 'visible' : 'hidden';
+      }
+
+      // 「下一节」：收起时先收窄到两颗圆钮之间，再落进底栏、长到底栏的高度；出现时从底栏弹出来。
+      if (accessory) {
+        accessory.classList.toggle('is-shown', accShown);
+        accessory.tabIndex = accShown && hasAccessory() ? 0 : -1;
+        if (accShown) {
+          const across = clamp(sp.across.value, -0.15, 1.1);
+          const drop = clamp(sp.drop.value, -0.5, 1.3);
+          const grow = clamp(sp.grow.value, -0.3, 1.2);
+          const presence = clamp(sp.presence.value, 0, 1.1);
+          const accStretch = still ? 0 : Math.min(0.07, (Math.abs(sp.drop.velocity) * LIFT) / 4200);
+          const scale = (0.6 + 0.4 * presence) * sp.press.value;
+          const sink = (1 - Math.min(1, presence)) * 22;
+          accessory.style.left = px(INSET * across);
+          accessory.style.right = px(INSET * across);
+          accessory.style.top = px(-LIFT * (1 - drop) + sink);
+          accessory.style.height = px(ACC_H + (H - ACC_H) * grow);
+          accessory.style.opacity = String(clamp(presence * 1.4, 0, 1));
+          accessory.style.transform = `scale(${((1 - accStretch * 0.5) * scale).toFixed(4)}, ${((1 + accStretch) * scale).toFixed(4)})`;
+          accessory.style.pointerEvents = hasAccessory() ? '' : 'none';
+          // 内容跟着 fold 形变：地点在前半程淡出，课名略放大，左边距多 2。
+          const f = clamp(grow, 0, 1);
+          const place = clamp(1 - f * 2, 0, 1);
+          accessory.style.paddingLeft = px(14 + 2 * f);
+          if (accName) accName.style.fontSize = px(14.5 + 0.5 * f);
+          if (accDetail) {
+            accDetail.style.opacity = String(place);
+            accDetail.style.display = place > 0 ? '' : 'none';
+          }
+        }
+      }
+
+      // DockSwipe：整行带橡皮筋跟手，松手弹回。
+      row.style.transform = Math.abs(sp.swipe.value) > 0.01 ? `translateY(${px(sp.swipe.value)})` : '';
+
+      glasses().forEach((g) => g.invalidate());
+    }
+
+    /** didUpdateWidget：按当前状态给每根弹簧定终点。 */
+    function syncDock() {
+      if (!accDragging) {
+        const fold = folded() ? 1 : 0;
+        const narrow = stretched() || folded() ? 1 : 0;
+        const tune = fold === 1 || narrow === 1 ? COLLAPSE : EXPAND;
+        spring('narrow', narrow, tune.narrow);
+        ['across', 'drop', 'grow'].forEach((k) => spring(k, fold, tune[k]));
+      }
+      const searching = stretched() ? 1 : 0;
+      spring('search', searching, searching === 1 ? COLLAPSE.narrow : EXPAND.narrow);
+      if (hasAccessory()) {
+        accShown = true;
+        spring('presence', 1, [0.46, 0.35]);
+      } else if (accShown) {
+        spring('presence', 0, [0.32, 0.25], {
+          done: () => {
+            if (!hasAccessory()) {
+              accShown = false;
+              layout();
+            }
+          },
+        });
+      }
+      // 小圆显示当前标签。
+      const tabIcon = TAB_ICONS[activeTab];
+      if (miniGlass && miniGlass.items[0].icon !== tabIcon) miniGlass.setItems([{ icon: tabIcon, label: '' }]);
+      const miniPath = mini.querySelector('.mini-icon path');
+      if (miniPath && ICONS[tabIcon]) miniPath.setAttribute('d', ICONS[tabIcon]);
+      mini.setAttribute('aria-label', `${TAB_NAMES[activeTab]}，展开标签栏`);
+      // 小咕嘎坐在输入框上，输入框收回时跟着藏起来（PetPresence）。
+      setPet(stretched() && !peekScreen);
+      kick();
+      layout();
+    }
+
+    let petHop = null;
+    function setPet(visible) {
+      if (!pet) return;
+      const was = pet.classList.contains('is-shown');
+      pet.classList.toggle('is-shown', visible);
+      clearTimeout(petHop);
+      if (visible && !was && !still) {
+        pet.classList.remove('is-hop');
+        // 出现后 200ms 蹦一下（GugaPet 的 initState）。
+        petHop = setTimeout(() => {
+          pet.classList.add('is-hop');
+          pet.addEventListener('animationend', () => pet.classList.remove('is-hop'), { once: true });
+        }, 200);
+      }
+    }
+
+    let scrollTravel = 0;
+    function foldDock(next) {
+      scrollTravel = 0;
+      if (next === collapsed) return;
+      collapsed = next;
+      syncDock();
+      renderExtras();
+    }
+
+    function expandFromMini() {
+      if (stretched()) {
+        aiTabs = true;
+        syncDock();
+        updateAction(false);
+        renderExtras();
       } else {
-        switchFluid.snapTo(isDark ? 1 : 0);
+        foldDock(false);
       }
+    }
+
+    /* 往下滚收起、往回滚展开（schedule_page.dart dockScroll）：同一方向连续滚过 48 才收起，往回 28 就展开。
+       截图画面不能真的滚，滚轮和触摸滑动在手机上照样算作滚动的方向；不拦截，网页照常滚。 */
+    function feedScroll(deltaDp) {
+      if (peekScreen || activeTab === 'ai' || deltaDp === 0) return;
+      if (scrollTravel !== 0 && (deltaDp > 0) !== (scrollTravel > 0)) scrollTravel = 0;
+      scrollTravel += deltaDp;
+      if (scrollTravel >= 48) foldDock(true);
+      else if (scrollTravel <= -28) foldDock(false);
+    }
+    /* 滚轮落在手机上只滚手机：网页不跟着走；画面是截图滚不动，就像滚到头那样带橡皮筋跟手、停下弹回。 */
+    let pull = 0;
+    let pullShown = 0;
+    let pullVelocity = 0;
+    let pullRaf = null;
+    let pullIdle = null;
+    let pullLast = null;
+    const PULL_LIMIT = 26; // dp，最多被拽出这么远
+    const showPull = () => {
+      img.style.translate = Math.abs(pullShown) > 0.05 ? `0 ${(pullShown * env.dp()).toFixed(2)}px` : '';
+    };
+    const springBack = (ts) => {
+      // 不过冲的弹簧（IosSpring.smooth：0.4s、回弹 0）把画面拉回原位。
+      const dt = pullLast == null ? 1 / 60 : Math.min(0.05, (ts - pullLast) / 1000);
+      pullLast = ts;
+      const k = Math.pow((2 * Math.PI) / 0.4, 2);
+      const c = (4 * Math.PI) / 0.4;
+      for (let left = dt; left > 1e-9; left -= 1 / 480) {
+        const h = Math.min(left, 1 / 480);
+        pullVelocity += (-pullShown * k - pullVelocity * c) * h;
+        pullShown += pullVelocity * h;
+      }
+      if (Math.abs(pullShown) < 0.05 && Math.abs(pullVelocity) < 0.5) {
+        pullShown = 0;
+        pullVelocity = 0;
+        pullRaf = null;
+      } else {
+        pullRaf = requestAnimationFrame(springBack);
+      }
+      showPull();
+    };
+    phone.addEventListener('wheel', (e) => {
+      if (revealing) return;
+      e.preventDefault();
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? phone.clientHeight : 1;
+      const delta = (e.deltaY * unit) / env.dp();
+      if (!e.target.closest('.inphone-dockrow')) feedScroll(delta);
+      if (still) return;
+      if (pullRaf != null) {
+        cancelAnimationFrame(pullRaf);
+        pullRaf = null;
+        // 接着正在回弹的位置继续拽，不跳。
+        const x = Math.abs(pullShown) / PULL_LIMIT;
+        pull = Math.sign(pullShown) * (x < 1 ? (x / (1 - x)) * PULL_LIMIT / 0.55 : 0);
+      }
+      pull -= delta * 0.5;
+      const r = (1 - 1 / ((Math.abs(pull) * 0.55) / PULL_LIMIT + 1)) * PULL_LIMIT;
+      pullShown = Math.sign(pull) * r;
+      pullVelocity = 0;
+      showPull();
+      clearTimeout(pullIdle);
+      pullIdle = setTimeout(() => {
+        pull = 0;
+        pullLast = null;
+        pullRaf = requestAnimationFrame(springBack);
+      }, 90);
+    }, { passive: false });
+    let touchY = null;
+    phone.addEventListener('touchstart', (e) => {
+      touchY = e.target.closest('.inphone-dockrow') ? null : e.touches[0].clientY;
+    }, { passive: true });
+    phone.addEventListener('touchmove', (e) => {
+      if (touchY == null) return;
+      const y = e.touches[0].clientY;
+      feedScroll((touchY - y) / env.dp());
+      touchY = y;
+    }, { passive: true });
+
+    const velocityOf = (samples) => {
+      if (samples.length < 2) return 0;
+      const [t0, y0] = samples[0];
+      const [t1, y1] = samples[samples.length - 1];
+      return t1 > t0 ? (y1 - y0) / ((t1 - t0) / 1000) : 0;
+    };
+
+    /* 按住「下一节」上下拖：形变直接跟手，松手按位置和速度决定收起或展开；不拖只点就回到今天。 */
+    const rubber = (x, limit) => (1 - 1 / ((x * 0.55) / limit + 1)) * limit;
+    if (accessory) {
+      let drag = null;
+      accessory.addEventListener('pointerdown', (e) => {
+        if (drag || !hasAccessory() || (e.pointerType === 'mouse' && e.button !== 0)) return;
+        try { accessory.setPointerCapture(e.pointerId); } catch (_) { /* 合成事件没有真实指针 */ }
+        drag = { id: e.pointerId, y: e.clientY, startY: e.clientY, moved: false, at: 0, samples: [] };
+        spring('press', 1.04, [0.25, 0.15]);
+      });
+      accessory.addEventListener('pointermove', (e) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const dp = env.dp();
+        if (!drag.moved) {
+          if (Math.abs(e.clientY - drag.startY) / dp < 6) return;
+          drag.moved = true;
+          accDragging = true;
+          drag.at = folded() ? 1 : 0;
+          drag.y = e.clientY;
+          MORPH.forEach((k) => { sp[k].active = false; sp[k].velocity = 0; });
+        }
+        drag.at += (e.clientY - drag.y) / dp / TRAVEL;
+        drag.y = e.clientY;
+        drag.samples.push([performance.now(), e.clientY / dp]);
+        if (drag.samples.length > 6) drag.samples.shift();
+        let f = drag.at;
+        if (f < 0) f = -rubber(-f * TRAVEL, 22) / TRAVEL;
+        if (f > 1) f = 1 + rubber((f - 1) * TRAVEL, 14) / TRAVEL;
+        // 跟手时横向收窄比下落快，和弹簧走的先后一致。
+        sp.across.value = f <= 0 || f >= 1 ? f : Math.min(1, f * 1.7);
+        sp.drop.value = f;
+        sp.grow.value = f;
+        sp.narrow.value = f;
+        MORPH.forEach((k) => { sp[k].target = null; });
+        layout();
+      });
+      const end = (e, cancelled) => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const d = drag;
+        drag = null;
+        spring('press', 1, [0.35, 0.25]);
+        if (!d.moved) {
+          if (!cancelled) selectTab('today');
+          return;
+        }
+        accDragging = false;
+        const velocity = velocityOf(d.samples) / TRAVEL;
+        const projected = sp.drop.value + velocity * 0.16;
+        const fold = projected > 0.5 ? 1 : 0;
+        const tune = fold === 1 ? COLLAPSE : EXPAND;
+        MORPH.forEach((k) => spring(k, fold, tune[k], { velocity }));
+        if ((fold === 1) !== collapsed) {
+          collapsed = fold === 1;
+          scrollTravel = 0;
+          renderExtras();
+        }
+      };
+      accessory.addEventListener('pointerup', (e) => end(e, false));
+      accessory.addEventListener('pointercancel', (e) => end(e, true));
+      accessory.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          selectTab('today');
+        }
+      });
+    }
+
+    /* 按住底栏上下拖（DockSwipe）：带 iOS 橡皮筋阻尼跟手，往上最多 36、往下只给 16，松手弹回；
+       收起时往上拖过 24 或往上甩，就把底栏拉回来。AI 页拉长成输入框时不响应。 */
+    {
+      let swipe = null;
+      const swipeRubber = (x) => {
+        const limit = x < 0 ? 36 : 16;
+        const r = (1 - 1 / ((Math.abs(x) * 0.55) / limit + 1)) * limit;
+        return x < 0 ? -r : r;
+      };
+      row.addEventListener('pointerdown', (e) => {
+        if (swipe || stretched() || e.target.closest('.inphone-accessory')) return;
+        swipe = { id: e.pointerId, y: e.clientY, x: e.clientX, live: false, samples: [] };
+      });
+      row.addEventListener('pointermove', (e) => {
+        if (!swipe || e.pointerId !== swipe.id) return;
+        const dp = env.dp();
+        const dy = (e.clientY - swipe.y) / dp;
+        const dx = (e.clientX - swipe.x) / dp;
+        if (!swipe.live) {
+          if (Math.abs(dy) < 8 || Math.abs(dy) < Math.abs(dx)) return;
+          swipe.live = true;
+        }
+        swipe.samples.push([performance.now(), e.clientY / dp]);
+        if (swipe.samples.length > 6) swipe.samples.shift();
+        if (!still) {
+          sp.swipe.active = false;
+          sp.swipe.value = swipeRubber(dy);
+          sp.swipe.target = null;
+          layout();
+        }
+        if (dy < -24 && collapsed) foldDock(false);
+      });
+      const end = (e) => {
+        if (!swipe || e.pointerId !== swipe.id) return;
+        const s = swipe;
+        swipe = null;
+        if (!s.live) return;
+        if (velocityOf(s.samples) < -500 && collapsed) foldDock(false);
+        spring('swipe', 0, [0.4, 0]);
+      };
+      row.addEventListener('pointerup', end);
+      row.addEventListener('pointercancel', end);
+    }
+
+    /* ---------- 右下圆钮：换标签时先压扁、在最扁处换图标再回弹（_ActionButton.squish） ---------- */
+    let shownAction = dockActionFor(activeTab, phoneTheme);
+    let squishRaf = null;
+    const actionPath = actionHost.querySelector('.action-icon path');
+    function paintActionIcon(icon) {
+      if (actionPath && ICONS[icon]) actionPath.setAttribute('d', ICONS[icon]);
+      if (actionGlass && actionGlass.items[0].icon !== icon) actionGlass.setItems([{ icon, label: '' }]);
+    }
+    function updateAction(animate) {
+      const next = dockActionFor(activeTab, phoneTheme);
+      const from = shownAction.icon;
+      shownAction = next;
+      actionHost.setAttribute('aria-label', stretched() ? '输入消息（演示）' : next.label);
+      if (squishRaf != null) cancelAnimationFrame(squishRaf);
+      squishRaf = null;
+      if (!animate || still) {
+        squish.sx = 1;
+        squish.sy = 1;
+        paintActionIcon(next.icon);
+        layout();
+        return;
+      }
+      const start = performance.now();
+      const frame = (now) => {
+        const t = Math.min(1, (now - start) / 460);
+        if (t < 0.35) {
+          const e = easeOut(t / 0.35);
+          squish.sx = 1 - 0.16 * e;
+          squish.sy = 1 + 0.08 * e;
+        } else {
+          const e = easeOutBack((t - 0.35) / 0.65);
+          squish.sx = 0.84 + 0.16 * e;
+          squish.sy = 1.08 - 0.08 * e;
+        }
+        if (t >= 1) {
+          squish.sx = 1;
+          squish.sy = 1;
+        }
+        paintActionIcon(t < 0.35 ? from : next.icon);
+        layout();
+        squishRaf = t < 1 ? requestAnimationFrame(frame) : null;
+      };
+      squishRaf = requestAnimationFrame(frame);
+    }
+    paintActionIcon(shownAction.icon);
+
+    function runAction() {
+      if (peekScreen) return;
+      if (stretched()) {
+        showToast('在 App 里，点这里就能问咕嘎 AI');
+        return;
+      }
+      if (activeTab === 'ai') {
+        // 「输入消息」：标签收回小圆，圆钮重新拉长成输入框。
+        aiTabs = false;
+        syncDock();
+        updateAction(false);
+        renderExtras();
+        return;
+      }
+      if (activeTab === 'settings') {
+        revealTheme(phoneTheme === 'dark' ? 'light' : 'dark');
+        return;
+      }
+      showToast(dockActionFor(activeTab, phoneTheme).toast);
+    }
+    actionHost.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        runAction();
+      }
+    });
+    mini.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        expandFromMini();
+      }
+    });
+
+    /* ---------- 换标签：新页面从切换方向滑进来（schedule_page.dart _TabEntrance，290ms easeOutCubic） ---------- */
+    let entranceRaf = null;
+    function playEntrance(direction) {
+      if (entranceRaf != null) cancelAnimationFrame(entranceRaf);
+      entranceRaf = null;
+      if (still || !direction) {
+        img.style.transform = '';
+        return;
+      }
+      const start = performance.now();
+      const frame = (now) => {
+        const p = clamp((now - start) / 290, 0, 1);
+        const t = Math.pow(1 - p, 3); // 1 - easeOutCubic(p)
+        img.style.transform = t > 1e-4
+          ? `translateX(${(direction * 38 * t * env.dp()).toFixed(2)}px) scale(${(1 - 0.025 * t).toFixed(4)})`
+          : '';
+        entranceRaf = p < 1 ? requestAnimationFrame(frame) : null;
+      };
+      frame(start);
+    }
+
+    /* ---------- 深浅色：从圆钮处揭开（lib/theme_reveal.dart，560ms easeInOutCubic） ---------- */
+    async function revealTheme(next) {
+      if (revealing || next === phoneTheme) return;
+      if (still) {
+        setPhoneTheme(next);
+        return;
+      }
+      revealing = true;
+      // 先定格旧画面：克隆整台手机盖在原位，玻璃画布换成同样内容的 2D 画布。
+      const snap = phone.cloneNode(true);
+      snap.removeAttribute('id');
+      snap.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+      const live = phone.querySelectorAll('canvas');
+      snap.querySelectorAll('canvas').forEach((c, i) => {
+        const copy = document.createElement('canvas');
+        copy.className = c.className;
+        copy.width = live[i].width;
+        copy.height = live[i].height;
+        try { copy.getContext('2d').drawImage(live[i], 0, 0); } catch (_) { /* 画不出就留空 */ }
+        c.replaceWith(copy);
+      });
+      snap.classList.add('theme-snapshot');
+      snap.setAttribute('aria-hidden', 'true');
+      Object.assign(snap.style, {
+        position: 'absolute',
+        left: `${phone.offsetLeft}px`,
+        top: `${phone.offsetTop}px`,
+        width: `${phone.offsetWidth}px`,
+        height: `${phone.offsetHeight}px`,
+        margin: '0',
+        pointerEvents: 'none',
+        zIndex: '20',
+      });
+      (phone.offsetParent || phone.parentElement).appendChild(snap);
+
+      setPhoneTheme(next);
+      try { await img.decode(); } catch (_) { /* 解码失败也照样揭开 */ }
+
+      const [ax, ay] = env.offsetOf(actionHost);
+      const cx = ax + actionHost.offsetWidth / 2;
+      const cy = ay + actionHost.offsetHeight / 2;
+      const w = phone.offsetWidth;
+      const h = phone.offsetHeight;
+      const far = Math.max(Math.hypot(cx, cy), Math.hypot(w - cx, cy), Math.hypot(cx, h - cy), Math.hypot(w - cx, h - cy));
+      const start = performance.now();
+      await new Promise((resolve) => {
+        const frame = (now) => {
+          const t = Math.min(1, (now - start) / 560);
+          const r = far * easeInOutCubic(t);
+          const mask = `radial-gradient(circle at ${cx}px ${cy}px, transparent ${r.toFixed(1)}px, #000 ${(r + 0.75).toFixed(1)}px)`;
+          snap.style.webkitMaskImage = mask;
+          snap.style.maskImage = mask;
+          if (t < 1) requestAnimationFrame(frame);
+          else resolve();
+        };
+        requestAnimationFrame(frame);
+      });
+      snap.remove();
+      revealing = false;
+    }
+
+    function setPhoneTheme(next) {
+      phoneTheme = next === 'dark' ? 'dark' : 'light';
+      phone.setAttribute('data-phone-theme', phoneTheme);
       renderTheaterContent();
+      updateAction(false);
+    }
+
+    /** 右侧说明区的按钮和提示（随底栏收展、AI 页状态变化）。 */
+    function renderExtras() {
+      if (extraActions) {
+        extraActions.innerHTML = '';
+        const ghost = (text, pressed, onClick) => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'story-ghost-btn';
+          if (pressed != null) btn.setAttribute('aria-pressed', String(pressed));
+          btn.textContent = text;
+          btn.addEventListener('click', onClick);
+          extraActions.append(btn);
+        };
+        if (activeTab === 'ai') {
+          ghost(aiTabs ? '收回输入框' : '展开标签栏', aiTabs, () => {
+            if (aiTabs) runAction();
+            else expandFromMini();
+          });
+        } else if (!peekScreen) {
+          ghost(collapsed ? '展开底栏' : '收起底栏', collapsed, () => foldDock(!collapsed));
+        }
+        if (activeTab === 'week') {
+          ghost(peekScreen === 'detail' ? '返回周课表' : '查看「课程详情」', peekScreen === 'detail', () => {
+            peekScreen = peekScreen === 'detail' ? null : 'detail';
+            renderTheaterContent();
+            syncDock();
+          });
+        } else if (activeTab === 'settings') {
+          ghost(phoneTheme === 'dark' ? '切回浅色' : '切换深色', null, () => revealTheme(phoneTheme === 'dark' ? 'light' : 'dark'));
+        }
+      }
+      if (!note) return;
+      if (peekScreen) {
+        note.textContent = '当前在看课程详情，点底栏任意标签回到主页面。';
+      } else if (activeTab === 'ai') {
+        note.textContent = aiTabs
+          ? '点右下角的铅笔，标签收回小圆、圆钮重新拉长成输入框。'
+          : '底栏收成左边的小圆、右边拉长成输入框；点小圆展开标签。';
+      } else if (collapsed) {
+        note.textContent = '底栏已收起：点左边小圆、往回滚动，或把「下一节」往上拖都能展开。';
+      } else if (activeTab === 'settings') {
+        note.textContent = phoneTheme === 'dark'
+          ? '点手机右下角的太阳圆钮，从圆钮处揭开浅色外观。'
+          : '点手机右下角的月亮圆钮，从圆钮处揭开深色外观。';
+      } else {
+        note.textContent = '鼠标停在手机上往下滚动，底栏会收成小圆；往回滚就展开。';
+      }
     }
 
     function renderTheaterContent() {
-      const displayKey = peekScreen || activeTab;
-      const data = STORY_DATA[displayKey] || STORY_DATA.today;
-
+      const data = currentData();
       dockTabs.forEach((tab) => {
         const selected = tab.dataset.screen === activeTab;
         tab.setAttribute('aria-selected', String(selected));
         if (selected && panel) panel.setAttribute('aria-labelledby', tab.id);
       });
 
-      const showSettings = activeTab === 'settings' && !peekScreen;
-      if (settingsView) {
-        settingsView.classList.toggle('is-active', showSettings);
-        settingsView.setAttribute('aria-hidden', String(!showSettings));
+      const src = currentSrc();
+      if (img.getAttribute('src') !== src) {
+        img.src = src;
+        img.addEventListener('load', refreshScene, { once: true });
       }
-
-      if (showSettings) {
-        img.classList.add('is-hidden');
-      } else {
-        img.classList.remove('is-hidden');
-        const targetSrc = phoneTheme === 'dark' ? data.darkImg : data.lightImg;
-        if (targetSrc && img.getAttribute('src') !== targetSrc) {
-          img.classList.add('is-switching');
-          window.setTimeout(() => {
-            img.src = targetSrc;
-            img.alt = data.alt;
-            img.classList.remove('is-switching');
-          }, 110);
-        }
-      }
+      img.alt = data.alt;
+      phone.classList.toggle('is-peek', Boolean(peekScreen));
+      phone.style.backgroundColor = PAGE_BG[activeTab][phoneTheme];
+      refreshScene();
 
       if (heading) heading.textContent = data.heading;
       if (summary) summary.textContent = data.summary;
@@ -650,199 +1585,59 @@
           points.append(li);
         });
       }
-
-      // Contextual quick pills on the right story panel
-      if (extraActions) {
-        extraActions.innerHTML = '';
-        if (activeTab === 'week') {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'story-ghost-btn';
-          btn.setAttribute('aria-pressed', String(peekScreen === 'detail'));
-          btn.textContent = peekScreen === 'detail' ? '返回周课表' : '查看「课程详情与调课」弹窗';
-          btn.addEventListener('click', () => {
-            peekScreen = peekScreen === 'detail' ? null : 'detail';
-            renderTheaterContent();
-          });
-          extraActions.append(btn);
-        } else if (activeTab === 'import') {
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'story-ghost-btn';
-          btn.setAttribute('aria-pressed', String(peekScreen === 'preview'));
-          btn.textContent = peekScreen === 'preview' ? '返回学校列表' : '查看「导入预览」核对页';
-          btn.addEventListener('click', () => {
-            peekScreen = peekScreen === 'preview' ? null : 'preview';
-            renderTheaterContent();
-          });
-          extraActions.append(btn);
-        } else if (activeTab === 'settings') {
-          const goToday = document.createElement('button');
-          goToday.type = 'button';
-          goToday.className = 'story-ghost-btn';
-          goToday.textContent = phoneTheme === 'dark' ? '去「今天」看深色效果' : '去「今天」看浅色效果';
-          goToday.addEventListener('click', () => selectTab('today', true));
-
-          const goWeek = document.createElement('button');
-          goWeek.type = 'button';
-          goWeek.className = 'story-ghost-btn';
-          goWeek.textContent = phoneTheme === 'dark' ? '去「课表」看深色效果' : '去「课表」看浅色效果';
-          goWeek.addEventListener('click', () => selectTab('week', true));
-
-          extraActions.append(goToday, goWeek);
-        }
-      }
-
-      if (note) {
-        if (peekScreen) {
-          note.textContent = '当前正在查看子页面演示图，点击底栏任意标签可切回主页面。';
-        } else if (activeTab === 'settings') {
-          note.textContent =
-            phoneTheme === 'dark'
-              ? '已开启深色模式，现在拖动或点击底栏「今天 / 课表」即可查看深色实机画面。'
-              : '在左侧「设置」页拨动深色模式开关，即可切换手机的深浅外观。';
-        } else {
-          note.textContent =
-            phoneTheme === 'dark'
-              ? '当前为深色外观（可点底栏「设置」切回浅色）；按住底栏胶囊可左右拖动。'
-              : '当前为浅色外观（点底栏「设置」可切深色）；按住底栏胶囊可左右拖动。';
-        }
-      }
+      renderExtras();
     }
 
-    function selectTab(tabKey, useTapSpring = true) {
+    function selectTab(tabKey) {
       const idx = DOCK_SCREENS.indexOf(tabKey);
       if (idx < 0) return;
-      activeTab = tabKey;
-      peekScreen = null;
-      measureDock();
-      if (useTapSpring) {
-        dockFluid.tapTo(idx);
-      } else {
-        dockFluid.releaseTo(idx);
-      }
-      renderTheaterContent();
-    }
-
-    // Pointer-driven Drag & Tap Interaction on the In-Phone Liquid Glass Dock
-    let activePointerId = null;
-    let startClientX = 0;
-    let startClientY = 0;
-    let isDragging = false;
-
-    function indexFromClientX(clientX) {
-      const rect = dock.getBoundingClientRect();
-      const innerLeft = rect.left + 4;
-      const innerWidth = Math.max(1, rect.width - 8);
-      const itemW = innerWidth / DOCK_SCREENS.length;
-      const raw = (clientX - innerLeft - itemW / 2) / itemW;
-      return Math.max(0, Math.min(DOCK_SCREENS.length - 1, raw));
-    }
-
-    dock.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 && e.pointerType === 'mouse') return;
-      measureDock();
-      activePointerId = e.pointerId;
-      startClientX = e.clientX;
-      startClientY = e.clientY;
-      isDragging = false;
-      dock.setPointerCapture(e.pointerId);
-      dockFluid.grab(1);
-    });
-
-    dock.addEventListener('pointermove', (e) => {
-      if (e.pointerId !== activePointerId) return;
-      const dx = e.clientX - startClientX;
-      const dy = e.clientY - startClientY;
-      if (!isDragging && Math.hypot(dx, dy) > 6) {
-        isDragging = true;
-      }
-      if (isDragging) {
-        const floatIdx = indexFromClientX(e.clientX);
-        dockFluid.dragTo(floatIdx, dy * 0.14, 1.08);
-        const hoveredIdx = Math.round(floatIdx);
-        const hoveredTab = DOCK_SCREENS[hoveredIdx];
-        if (hoveredTab && hoveredTab !== activeTab) {
-          activeTab = hoveredTab;
+      const from = DOCK_SCREENS.indexOf(activeTab);
+      if (tabKey === activeTab) {
+        // 再点当前标签：AI 页把输入框拉回来，课程详情回到主页面。
+        if (tabKey === 'ai' && aiTabs) runAction();
+        if (peekScreen) {
           peekScreen = null;
           renderTheaterContent();
+          syncDock();
         }
+        return;
       }
-    });
-
-    function endDockPointer(e) {
-      if (e.pointerId !== activePointerId) return;
-      if (dock.hasPointerCapture(e.pointerId)) {
-        dock.releasePointerCapture(e.pointerId);
-      }
-      const targetIdx = Math.round(indexFromClientX(e.clientX));
-      const targetTab = DOCK_SCREENS[targetIdx] || activeTab;
-      activePointerId = null;
-      if (isDragging) {
-        selectTab(targetTab, false);
-      } else {
-        selectTab(targetTab, true);
-      }
-      isDragging = false;
+      activeTab = tabKey;
+      peekScreen = null;
+      collapsed = false;
+      aiTabs = false;
+      scrollTravel = 0;
+      if (dockGlass) dockGlass.setSelected(idx);
+      // 注意 LiquidGlassDynamics 里 tapTo 字段会盖住同名方法，这里用 releaseTo。
+      else if (dockFluid) dockFluid.releaseTo(idx);
+      renderTheaterContent();
+      playEntrance(idx > from ? 1 : -1);
+      syncDock();
+      updateAction(true);
     }
 
-    dock.addEventListener('pointerup', endDockPointer);
-    dock.addEventListener('pointercancel', endDockPointer);
-
-    // Keyboard accessibility for dock tabs
+    // 键盘：左右键在标签间移动。
     dockTabs.forEach((tab, idx) => {
       tab.addEventListener('keydown', (e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          selectTab(tab.dataset.screen, true);
-        } else if (e.key === 'ArrowRight') {
+          selectTab(tab.dataset.screen);
+        } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
           e.preventDefault();
-          const next = (idx + 1) % DOCK_SCREENS.length;
+          const step = e.key === 'ArrowRight' ? 1 : -1;
+          const next = (idx + step + DOCK_SCREENS.length) % DOCK_SCREENS.length;
           dockTabs[next].focus();
-          selectTab(DOCK_SCREENS[next], true);
-        } else if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          const prev = (idx - 1 + DOCK_SCREENS.length) % DOCK_SCREENS.length;
-          dockTabs[prev].focus();
-          selectTab(DOCK_SCREENS[prev], true);
+          selectTab(DOCK_SCREENS[next]);
         }
-      });
-    });
-
-    // Settings screen controls
-    if (darkSwitch) {
-      darkSwitch.addEventListener('pointerdown', () => {
-        switchFluid.grab(1);
-      });
-      darkSwitch.addEventListener('click', () => {
-        setPhoneTheme(phoneTheme === 'dark' ? 'light' : 'dark', true);
-      });
-    }
-
-    segBtns.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        setPhoneTheme(btn.dataset.phoneMode || 'light', true);
-      });
-    });
-
-    peekBtns.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const key = btn.dataset.peekScreen;
-        if (!key) return;
-        peekScreen = key;
-        renderTheaterContent();
       });
     });
 
     jumpToTheaterScreen = (screenKey) => {
       if (!DOCK_SCREENS.includes(screenKey)) return;
-      selectTab(screenKey, true);
+      selectTab(screenKey);
       const theaterEl = document.getElementById('theater');
-      if (theaterEl) {
-        theaterEl.scrollIntoView({ behavior: REDUCED_MOTION ? 'auto' : 'smooth' });
-      }
+      if (theaterEl) theaterEl.scrollIntoView({ behavior: still ? 'auto' : 'smooth' });
     };
-
     document.querySelectorAll('[data-jump-screen]').forEach((card) => {
       card.addEventListener('click', () => {
         const key = card.dataset.jumpScreen;
@@ -850,9 +1645,10 @@
       });
     });
 
-    setPhoneTheme('light', false);
-    dockFluid.snapTo(0);
-    renderTheaterContent();
+    setPhoneTheme('light');
+    syncDock();
+    dockFluid?.snapTo(0);
+    window.addEventListener('resize', layout, { passive: true });
   }
 
   /* --------------------------------------------------------------------------
@@ -1411,23 +2207,34 @@
   }
 
   /* --------------------------------------------------------------------------
-   * 2b. Living Fluid Ambient Color Orbs (Organic Orbit + Mouse Pointer Physics)
+   * 2b. Soft-Body Elastic Collision Color Orbs (Orb-to-Orb Bounce + Mouse Billiard Push)
    * -------------------------------------------------------------------------- */
   function createOrbField(section, orbSpecs, cursorEl) {
     if (!section || REDUCED_MOTION) return;
+
+    const initRect = section.getBoundingClientRect();
+    let width = Math.max(320, initRect.width || window.innerWidth);
+    let height = Math.max(360, initRect.height || 680);
 
     const orbs = orbSpecs
       .map((spec) => {
         const el = section.querySelector(`[data-orb="${spec.id}"]`);
         if (!el) return null;
+        const size = el.offsetWidth || spec.size || 420;
+        const radius = size / 2;
         return {
           ...spec,
           el,
-          ox: 0,
-          oy: 0,
-          vx: 0,
-          vy: 0,
-          scale: 1,
+          size,
+          radius,
+          colR: radius * 0.62,
+          mass: (radius / 200) * (radius / 200),
+          x: width * spec.rx,
+          y: height * spec.ry,
+          vx: spec.vx,
+          vy: spec.vy,
+          squash: 0,
+          squashAngle: 0,
         };
       })
       .filter(Boolean);
@@ -1435,12 +2242,14 @@
     if (!orbs.length) return;
 
     let pointerActive = false;
-    let pointerX = 0;
-    let pointerY = 0;
-    let cursorX = 0;
-    let cursorY = 0;
-    let cursorVx = 0;
-    let cursorVy = 0;
+    let pointerX = width * 0.5;
+    let pointerY = height * 0.5;
+    let prevPointerX = pointerX;
+    let prevPointerY = pointerY;
+    let pointerVx = 0;
+    let pointerVy = 0;
+    let cursorX = pointerX;
+    let cursorY = pointerY;
     let pulse = 0;
     let isVisible = true;
     let rafId = null;
@@ -1451,6 +2260,8 @@
       const rect = section.getBoundingClientRect();
       pointerX = e.clientX - rect.left;
       pointerY = e.clientY - rect.top;
+      prevPointerX = pointerX;
+      prevPointerY = pointerY;
       if (!pointerActive) {
         cursorX = pointerX;
         cursorY = pointerY;
@@ -1469,11 +2280,28 @@
 
     section.addEventListener('pointerleave', () => {
       pointerActive = false;
+      pointerVx = 0;
+      pointerVy = 0;
       if (cursorEl) cursorEl.classList.remove('is-active');
     });
 
-    section.addEventListener('pointerdown', () => {
+    section.addEventListener('pointerdown', (e) => {
+      const rect = section.getBoundingClientRect();
+      const cx = e.clientX - rect.left;
+      const cy = e.clientY - rect.top;
       pulse = 1;
+      orbs.forEach((orb) => {
+        const dx = orb.x - cx;
+        const dy = orb.y - cy;
+        const dist = Math.hypot(dx, dy) || 1;
+        if (dist < 560) {
+          const boost = (1 - dist / 560) * 260;
+          orb.vx += (dx / dist) * boost;
+          orb.vy += (dy / dist) * boost;
+          orb.squash = Math.min(0.28, orb.squash + 0.16);
+          orb.squashAngle = Math.atan2(dy, dx);
+        }
+      });
     });
 
     function tick(ts) {
@@ -1482,75 +2310,170 @@
         lastTs = null;
         return;
       }
-      const dt = lastTs == null ? 1 / 60 : Math.min(0.05, (ts - lastTs) / 1000);
+      const dt = lastTs == null ? 1 / 60 : Math.min(0.04, (ts - lastTs) / 1000);
       lastTs = ts;
       time += dt;
-      pulse = Math.max(0, pulse - dt * 1.45);
+      pulse = Math.max(0, pulse - dt * 1.6);
 
       const rect = section.getBoundingClientRect();
-      const w = Math.max(1, rect.width);
-      const h = Math.max(1, rect.height);
+      width = Math.max(320, rect.width);
+      height = Math.max(360, rect.height);
 
-      // Update floating pointer aura orb with fluid velocity stretch
-      if (cursorEl) {
-        const dx = pointerX - cursorX;
-        const dy = pointerY - cursorY;
-        const prevX = cursorX;
-        const prevY = cursorY;
-        const ease = 1 - Math.exp(-7.5 * dt);
-        cursorX += dx * ease;
-        cursorY += dy * ease;
-        cursorVx = (cursorX - prevX) / Math.max(0.004, dt);
-        cursorVy = (cursorY - prevY) / Math.max(0.004, dt);
-        const speed = Math.hypot(cursorVx, cursorVy);
-        const angle = Math.atan2(cursorVy, cursorVx);
-        const stretch = Math.min(0.26, speed / 2600);
-        const cw = cursorEl.offsetWidth || 340;
-        const ch = cursorEl.offsetHeight || 340;
-        const bloom = 1 + pulse * 0.22;
-        cursorEl.style.transform = `translate3d(${(cursorX - cw / 2).toFixed(1)}px, ${(cursorY - ch / 2).toFixed(1)}px, 0) rotate(${angle.toFixed(3)}rad) scaleX(${((1 + stretch) * bloom).toFixed(3)}) scaleY(${((1 - stretch * 0.45) * bloom).toFixed(3)})`;
+      // Compute smoothed pointer velocity
+      if (pointerActive && dt > 0.001) {
+        const rawVx = (pointerX - prevPointerX) / dt;
+        const rawVy = (pointerY - prevPointerY) / dt;
+        pointerVx = pointerVx * 0.6 + Math.max(-1400, Math.min(1400, rawVx)) * 0.4;
+        pointerVy = pointerVy * 0.6 + Math.max(-1400, Math.min(1400, rawVy)) * 0.4;
+        prevPointerX = pointerX;
+        prevPointerY = pointerY;
       }
 
-      // Update each ambient color orb: Lissajous orbit + magnetic/repulsive pointer force
+      // Floating cursor aura orb
+      if (cursorEl) {
+        const ease = 1 - Math.exp(-9 * dt);
+        cursorX += (pointerX - cursorX) * ease;
+        cursorY += (pointerY - cursorY) * ease;
+        const cSpeed = Math.hypot(pointerVx, pointerVy);
+        const cAngle = Math.atan2(pointerVy, pointerVx);
+        const cStretch = Math.min(0.24, cSpeed / 2400);
+        const cw = cursorEl.offsetWidth || 300;
+        const ch = cursorEl.offsetHeight || 300;
+        const bloom = 1 + pulse * 0.24;
+        cursorEl.style.transform = `translate3d(${(cursorX - cw / 2).toFixed(1)}px, ${(cursorY - ch / 2).toFixed(1)}px, 0) rotate(${cAngle.toFixed(3)}rad) scaleX(${((1 + cStretch) * bloom).toFixed(3)}) scaleY(${((1 - cStretch * 0.42) * bloom).toFixed(3)})`;
+      }
+
+      // 1) Integrate orb positions, gentle drag, cruising speed floor, wall bounce & mouse push
+      const minSpeed = 52;
+      const maxSpeed = 340;
+      const pointerRadius = 155;
+
       orbs.forEach((orb) => {
-        const driftX = Math.sin(time * orb.fx + orb.phase) * orb.ampX + Math.cos(time * orb.fx * 0.55) * (orb.ampX * 0.35);
-        const driftY = Math.cos(time * orb.fy + orb.phase * 1.3) * orb.ampY + Math.sin(time * orb.fy * 0.6) * (orb.ampY * 0.3);
-
-        let targetIx = 0;
-        let targetIy = 0;
-
+        // Mouse elastic bumper interaction
         if (pointerActive) {
-          const baseCx = orb.el.offsetLeft + orb.el.offsetWidth / 2 + driftX;
-          const baseCy = orb.el.offsetTop + orb.el.offsetHeight / 2 + driftY;
-          const vx = pointerX - baseCx;
-          const vy = pointerY - baseCy;
-          const dist = Math.hypot(vx, vy) || 1;
-          const influence = Math.max(0, 1 - dist / Math.max(w * 0.72, 540));
-
-          if (orb.mode === 'attract') {
-            targetIx = (vx / dist) * influence * orb.force;
-            targetIy = (vy / dist) * influence * orb.force;
-          } else {
-            // Repel with subtle liquid swirl perpendicular component
-            const nx = -vx / dist;
-            const ny = -vy / dist;
-            targetIx = (nx * 0.85 - ny * 0.35) * influence * orb.force;
-            targetIy = (ny * 0.85 + nx * 0.35) * influence * orb.force;
+          const dx = orb.x - pointerX;
+          const dy = orb.y - pointerY;
+          const dist = Math.hypot(dx, dy) || 1;
+          const touchDist = orb.colR + pointerRadius;
+          if (dist < touchDist) {
+            const nx = dx / dist;
+            const ny = dy / dist;
+            const overlap = (touchDist - dist) / touchDist;
+            const push = (420 * overlap + Math.hypot(pointerVx, pointerVy) * 0.22) * dt;
+            orb.vx += nx * push + pointerVx * overlap * 0.14 * dt * 8;
+            orb.vy += ny * push + pointerVy * overlap * 0.14 * dt * 8;
+            orb.squash = Math.min(0.26, Math.max(orb.squash, overlap * 0.24));
+            orb.squashAngle = Math.atan2(ny, nx);
           }
         }
 
-        // Spring step for buttery fluid lag
-        const stiffness = 22;
-        const damping = 6.2;
-        orb.vx += ((targetIx - orb.ox) * stiffness - orb.vx * damping) * dt;
-        orb.vy += ((targetIy - orb.oy) * stiffness - orb.vy * damping) * dt;
-        orb.ox += orb.vx * dt;
-        orb.oy += orb.vy * dt;
+        // Gentle drag toward comfortable cruising speed
+        const speed = Math.hypot(orb.vx, orb.vy) || 1;
+        if (speed > 125) {
+          const damp = Math.exp(-1.15 * dt);
+          orb.vx *= damp;
+          orb.vy *= damp;
+        } else if (speed < minSpeed) {
+          const boost = (minSpeed / speed - 1) * Math.min(1, dt * 2.4) + 1;
+          orb.vx *= boost;
+          orb.vy *= boost;
+        }
+        if (speed > maxSpeed) {
+          orb.vx = (orb.vx / speed) * maxSpeed;
+          orb.vy = (orb.vy / speed) * maxSpeed;
+        }
 
-        const breath = 1 + Math.sin(time * orb.bs + orb.phase) * 0.1 + pulse * 0.12;
-        const totalX = driftX + orb.ox;
-        const totalY = driftY + orb.oy;
-        orb.el.style.transform = `translate3d(${totalX.toFixed(1)}px, ${totalY.toFixed(1)}px, 0) scale(${breath.toFixed(3)})`;
+        orb.x += orb.vx * dt;
+        orb.y += orb.vy * dt;
+
+        // Soft viewport wall bounce across full width & height
+        const padX = orb.radius * 0.28;
+        const padY = orb.radius * 0.22;
+        if (orb.x < padX) {
+          orb.x = padX;
+          orb.vx = Math.abs(orb.vx) * 0.94;
+          orb.squash = Math.min(0.22, orb.squash + 0.12);
+          orb.squashAngle = 0;
+        } else if (orb.x > width - padX) {
+          orb.x = width - padX;
+          orb.vx = -Math.abs(orb.vx) * 0.94;
+          orb.squash = Math.min(0.22, orb.squash + 0.12);
+          orb.squashAngle = 0;
+        }
+
+        if (orb.y < padY) {
+          orb.y = padY;
+          orb.vy = Math.abs(orb.vy) * 0.94;
+          orb.squash = Math.min(0.22, orb.squash + 0.12);
+          orb.squashAngle = Math.PI / 2;
+        } else if (orb.y > height - padY) {
+          orb.y = height - padY;
+          orb.vy = -Math.abs(orb.vy) * 0.94;
+          orb.squash = Math.min(0.22, orb.squash + 0.12);
+          orb.squashAngle = Math.PI / 2;
+        }
+
+        // Relax squash smoothly
+        orb.squash *= Math.exp(-5.2 * dt);
+      });
+
+      // 2) Pairwise Elastic Orb-to-Orb Collision (Kiss, Squash & Bounce Apart!)
+      for (let i = 0; i < orbs.length; i += 1) {
+        for (let j = i + 1; j < orbs.length; j += 1) {
+          const a = orbs[i];
+          const b = orbs[j];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dist = Math.hypot(dx, dy) || 0.001;
+          const minDist = a.colR + b.colR;
+
+          if (dist < minDist) {
+            const nx = dx / dist;
+            const ny = dy / dist;
+            const overlap = minDist - dist;
+
+            // Separate orbs proportional to inverse mass
+            const totalInvMass = 1 / a.mass + 1 / b.mass;
+            const sepA = (overlap * (1 / a.mass)) / totalInvMass;
+            const sepB = (overlap * (1 / b.mass)) / totalInvMass;
+            a.x -= nx * sepA * 0.55;
+            a.y -= ny * sepA * 0.55;
+            b.x += nx * sepB * 0.55;
+            b.y += ny * sepB * 0.55;
+
+            // Relative velocity along collision normal
+            const rvx = b.vx - a.vx;
+            const rvy = b.vy - a.vy;
+            const velAlongNormal = rvx * nx + rvy * ny;
+
+            if (velAlongNormal < 0) {
+              const restitution = 0.96;
+              const impulse = (-(1 + restitution) * velAlongNormal) / totalInvMass;
+              a.vx -= (impulse / a.mass) * nx;
+              a.vy -= (impulse / a.mass) * ny;
+              b.vx += (impulse / b.mass) * nx;
+              b.vy += (impulse / b.mass) * ny;
+
+              // Trigger soft-body squash on both colliding orbs
+              const impact = Math.min(0.26, Math.abs(velAlongNormal) / 360 + 0.1);
+              const angle = Math.atan2(ny, nx);
+              a.squash = Math.max(a.squash, impact);
+              a.squashAngle = angle;
+              b.squash = Math.max(b.squash, impact);
+              b.squashAngle = angle;
+            }
+          }
+        }
+      }
+
+      // 3) Render GPU transforms
+      orbs.forEach((orb) => {
+        const breath = 1 + Math.sin(time * orb.bs + orb.phase) * 0.05;
+        const sx = breath * (1 - orb.squash * 0.55);
+        const sy = breath * (1 + orb.squash * 0.45);
+        const tx = orb.x - orb.radius;
+        const ty = orb.y - orb.radius;
+        orb.el.style.transform = `translate3d(${tx.toFixed(1)}px, ${ty.toFixed(1)}px, 0) rotate(${orb.squashAngle.toFixed(3)}rad) scaleX(${sx.toFixed(3)}) scaleY(${sy.toFixed(3)})`;
       });
 
       rafId = window.requestAnimationFrame(tick);
@@ -1580,10 +2503,10 @@
     createOrbField(
       document.getElementById('hero-section'),
       [
-        { id: 'hero-rose', fx: 0.42, fy: 0.34, ampX: 78, ampY: 56, phase: 0.3, bs: 0.55, mode: 'attract', force: 72 },
-        { id: 'hero-azure', fx: 0.36, fy: 0.44, ampX: 90, ampY: 64, phase: 2.1, bs: 0.48, mode: 'repel', force: 88 },
-        { id: 'hero-peach', fx: 0.48, fy: 0.31, ampX: 74, ampY: 60, phase: 4.0, bs: 0.62, mode: 'repel', force: 78 },
-        { id: 'hero-mint', fx: 0.39, fy: 0.47, ampX: 84, ampY: 54, phase: 5.2, bs: 0.52, mode: 'attract', force: 68 },
+        { id: 'hero-rose', rx: 0.2, ry: 0.28, vx: 82, vy: 54, phase: 0.4, bs: 0.6 },
+        { id: 'hero-azure', rx: 0.78, ry: 0.3, vx: -78, vy: 62, phase: 2.1, bs: 0.52 },
+        { id: 'hero-peach', rx: 0.26, ry: 0.76, vx: 72, vy: -64, phase: 3.8, bs: 0.65 },
+        { id: 'hero-mint', rx: 0.74, ry: 0.74, vx: -86, vy: -52, phase: 5.0, bs: 0.58 },
       ],
       document.querySelector('[data-cursor-orb="hero"]')
     );
@@ -1591,17 +2514,20 @@
     createOrbField(
       document.getElementById('theater'),
       [
-        { id: 'dark-a', fx: 0.38, fy: 0.32, ampX: 88, ampY: 64, phase: 0.8, bs: 0.46, mode: 'attract', force: 82 },
-        { id: 'dark-b', fx: 0.33, fy: 0.41, ampX: 82, ampY: 68, phase: 2.7, bs: 0.54, mode: 'repel', force: 92 },
-        { id: 'dark-c', fx: 0.45, fy: 0.36, ampX: 76, ampY: 58, phase: 4.5, bs: 0.58, mode: 'attract', force: 74 },
+        { id: 'dark-a', rx: 0.22, ry: 0.32, vx: 76, vy: 58, phase: 0.9, bs: 0.48 },
+        { id: 'dark-b', rx: 0.78, ry: 0.68, vx: -84, vy: -54, phase: 2.6, bs: 0.55 },
+        { id: 'dark-c', rx: 0.52, ry: 0.24, vx: -62, vy: 74, phase: 4.3, bs: 0.62 },
       ],
       document.querySelector('[data-cursor-orb="theater"]')
     );
   }
 
   initScrollChoreography();
+  initCollapsibleHeader();
+  initHeroCardSwap();
   initPointerEffects();
   initAmbientOrbs();
+  initSoftSnap();
   initTheater();
   initSchoolFinder();
   initMirrorControls();

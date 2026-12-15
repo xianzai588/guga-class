@@ -9,6 +9,8 @@ import 'package:share_plus/share_plus.dart';
 import '../../about_page.dart';
 import '../../glass_dock.dart';
 import '../../ios.dart';
+import 'answer_format.dart';
+import 'components/availability_binding.dart';
 
 String previewDocument(String html) {
   const policy =
@@ -49,6 +51,33 @@ String withoutPayload(String text) {
     }
   }
   return text;
+}
+
+final _rawUi = RegExp(
+  r'^\s*(?:guga[-_]ui\s*)?(\{[^\n]*"kind"\s*:\s*"start"[\s\S]*)$',
+);
+final _openComponent = RegExp(
+  r'^```guga[-_](ui|card)[ \t]*\r?\n([\s\S]*)$',
+  multiLine: true,
+  caseSensitive: false,
+);
+
+/// 复制人能阅读的回答。常规代码、公式和 HTML 原样保留。
+String copyableReply(String text) {
+  if (_rawUi.hasMatch(text)) return '[互动图解]';
+  final prose = withoutPayload(text);
+  if (prose.isEmpty && text.isNotEmpty) return '[课表变更]';
+  String label(String kind) =>
+      kind.toLowerCase().endsWith('ui') ? '[互动图解]' : '[互动卡片]';
+  return prose
+      .replaceAllMapped(fences, (m) {
+        final lang = m[1]!.trim().toLowerCase();
+        return RegExp(r'^guga[-_](ui|card)$').hasMatch(lang)
+            ? label(lang)
+            : m[0]!;
+      })
+      .replaceFirstMapped(_openComponent, (m) => label(m[1]!))
+      .trim();
 }
 
 /// HTML 里的标题：先找 <title>，再找第一个 <h1>。
@@ -219,7 +248,11 @@ class _HtmlSheetState extends State<_HtmlSheet> {
                 const SizedBox(width: 5),
                 Text(
                   '离线沙盒运行 · 不联网、不读取文件',
-                  style: TextStyle(fontSize: 12.5, color: ios.secondary),
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onSurfaceVariant,
+                  ),
                 ),
               ],
             ),
@@ -230,11 +263,52 @@ class _HtmlSheetState extends State<_HtmlSheet> {
   }
 }
 
-/// 一条回复：Markdown 正文、浅色代码卡、HTML 交付卡。
+Future<void> confirmAnswerLink(BuildContext context, String? url) async {
+  if (url == null || Uri.tryParse(url)?.scheme != 'https') return;
+  final open = await showCupertinoDialog<bool>(
+    context: context,
+    builder: (ctx) => CupertinoAlertDialog(
+      title: const Text('使用浏览器打开？'),
+      content: Text(url),
+      actions: [
+        CupertinoDialogAction(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('取消'),
+        ),
+        CupertinoDialogAction(
+          isDefaultAction: true,
+          onPressed: () => Navigator.pop(ctx, true),
+          child: const Text('打开'),
+        ),
+      ],
+    ),
+  );
+  if (open == true && context.mounted) openExternalLink(context, url);
+}
+
+/// 一条回复：Markdown 正文、浅色代码卡、原生业务卡（guga-card）、生成式交互组件（guga-ui）、HTML 交付卡。
 class Answer extends StatelessWidget {
-  const Answer(this.text, {super.key, this.streaming = false});
+  const Answer(
+    this.text, {
+    super.key,
+    this.streaming = false,
+    this.cardBuilder,
+    this.uiBuilder,
+    this.verifiedLinks,
+  });
+
+  /// 联网综合回答只允许打开本轮检索返回的结构化来源。
+  final Set<String>? verifiedLinks;
   final bool streaming;
   final String text;
+  final Widget Function(String body, WidgetBuilder fallback)? cardBuilder;
+  final Widget Function(
+    String body,
+    int blockIndex,
+    bool blockStreaming,
+    WidgetBuilder fallback,
+  )?
+  uiBuilder;
 
   MarkdownStyleSheet sheet(BuildContext context) {
     final ios = IosColors.of(context);
@@ -244,7 +318,7 @@ class Answer extends StatelessWidget {
     return MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
       p: body,
       listBullet: body,
-      blockSpacing: 10,
+      blockSpacing: 14,
       h1: body.copyWith(
         fontSize: 21,
         fontWeight: FontWeight.w700,
@@ -282,48 +356,64 @@ class Answer extends StatelessWidget {
     final children = <Widget>[];
     final style = sheet(context);
     void markdown(String s) {
+      s = prepareAnswerMath(s, streaming: streaming);
       if (s.trim().isEmpty) return;
       children.add(
         MarkdownBody(
           data: s.trim(),
+          inlineSyntaxes: [FormulaSyntax(), CjkStrongSyntax()],
+          builders: {'formula': FormulaBuilder()},
           selectable: !streaming,
           styleSheet: style,
           sizedImageBuilder: (config) => Text(config.alt ?? '图片已阻止'),
-          onTapLink: (label, url, title) async {
-            if (url == null || Uri.tryParse(url)?.scheme != 'https') return;
-            final open = await showCupertinoDialog<bool>(
-              context: context,
-              builder: (ctx) => CupertinoAlertDialog(
-                title: const Text('使用浏览器打开？'),
-                content: Text(url),
-                actions: [
-                  CupertinoDialogAction(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('取消'),
-                  ),
-                  CupertinoDialogAction(
-                    isDefaultAction: true,
-                    onPressed: () => Navigator.pop(ctx, true),
-                    child: const Text('打开'),
-                  ),
-                ],
-              ),
-            );
-            if (open == true && context.mounted) openExternalLink(context, url);
+          onTapLink: (label, url, title) {
+            if (verifiedLinks == null || verifiedLinks!.contains(url)) {
+              confirmAnswerLink(context, url);
+            }
           },
         ),
       );
     }
 
-    void code(String lang, String body) {
+    var uiBlockIndex = 0;
+    void code(String lang, String body, {bool blockStreaming = false}) {
+      if ((lang == 'guga-ui' || lang == 'guga_ui') && uiBuilder != null) {
+        final idx = uiBlockIndex++;
+        children.add(
+          uiBuilder!(
+            body,
+            idx,
+            blockStreaming,
+            (_) => const Text('图解暂时无法显示，请参考文字说明。'),
+          ),
+        );
+        return;
+      }
+      if ((lang == 'guga-card' || lang == 'guga_card') &&
+          (cardBuilder != null || uiBuilder != null)) {
+        if (streaming &&
+            (blockStreaming ||
+                cardBuilder == null ||
+                availabilityRequest('guga-card', body) == null)) {
+          children.add(const Text('正在整理卡片…'));
+        } else if (cardBuilder != null) {
+          children.add(cardBuilder!(body, (_) => CodeCard(lang, body)));
+        } else {
+          children.add(const Text('卡片暂时无法显示，请参考文字说明。'));
+        }
+        return;
+      }
       children.add(
-        lang == 'html'
-            ? PageCard(body, streaming: streaming)
+        lang == 'html' && verifiedLinks == null
+            ? PageCard(body, streaming: streaming || blockStreaming)
             : CodeCard(lang, body),
       );
     }
 
-    if (RegExp(
+    final rawUi = uiBuilder == null ? null : _rawUi.firstMatch(text);
+    if (rawUi != null) {
+      code('guga-ui', rawUi[1]!, blockStreaming: streaming);
+    } else if (RegExp(
       r'^\s*<(?:!doctype html|html)',
       caseSensitive: false,
     ).hasMatch(text)) {
@@ -335,13 +425,26 @@ class Answer extends StatelessWidget {
         code(match[1]!.trim().toLowerCase(), match[2]!);
         start = match.end;
       }
-      markdown(text.substring(start));
+      final tail = text.substring(start);
+      final open = uiBuilder != null || cardBuilder != null
+          ? _openComponent.firstMatch(tail)
+          : null;
+      if (open != null) {
+        markdown(tail.substring(0, open.start));
+        code(
+          'guga-${open[1]!.toLowerCase()}',
+          open[2]!,
+          blockStreaming: streaming,
+        );
+      } else {
+        markdown(tail);
+      }
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (final (i, c) in children.indexed) ...[
-          if (i > 0) const SizedBox(height: 10),
+          if (i > 0) const SizedBox(height: 16),
           c,
         ],
       ],
@@ -349,7 +452,7 @@ class Answer extends StatelessWidget {
   }
 }
 
-/// 代码卡：浅色圆角，左上语言名，右上复制；长代码先收起，点「展开」看全部。
+/// 代码卡使用中性灰底，左上显示语言，右上提供复制，长代码可以展开。
 class CodeCard extends StatefulWidget {
   const CodeCard(this.lang, this.body, {super.key});
   final String lang, body;
@@ -359,16 +462,36 @@ class CodeCard extends StatefulWidget {
 
 class _CodeCardState extends State<CodeCard> {
   bool open = false;
+  TextSpan? cached;
+  bool? cachedDark;
+  @override
+  void didUpdateWidget(CodeCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.body != widget.body || oldWidget.lang != widget.lang) {
+      cached = null;
+      open = false;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final ios = IosColors.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final long = '\n'.allMatches(widget.body).length > 13;
+    final colors = codeBlockColors(ios.dark);
+    if (cachedDark != ios.dark) {
+      cached = null;
+      cachedDark = ios.dark;
+    }
+    final lines = widget.body.trimRight().split('\n');
+    final long = lines.length > 12;
+    final source = long && !open
+        ? lines.take(10).join('\n')
+        : widget.body.trimRight();
     final text = SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.fromLTRB(14, 2, 14, 12),
-      child: SelectableText(
-        widget.body.trimRight(),
+      child: SelectableText.rich(
+        cached ??= codeSpan(source, widget.lang, ios.dark),
         style: TextStyle(
           fontFamily: 'monospace',
           fontSize: 13,
@@ -380,7 +503,8 @@ class _CodeCardState extends State<CodeCard> {
     return Container(
       clipBehavior: Clip.antiAlias,
       decoration: BoxDecoration(
-        color: ios.fill.withValues(alpha: ios.dark ? .5 : .45),
+        color: colors.surface,
+        border: Border.all(color: colors.edge),
         borderRadius: BorderRadius.circular(16),
       ),
       child: Column(
@@ -395,19 +519,6 @@ class _CodeCardState extends State<CodeCard> {
                   style: TextStyle(fontSize: 12.5, color: ios.secondary),
                 ),
               ),
-              if (long)
-                IconButton(
-                  tooltip: open ? '收起' : '展开',
-                  visualDensity: VisualDensity.compact,
-                  onPressed: () => setState(() => open = !open),
-                  icon: Icon(
-                    open
-                        ? Icons.close_fullscreen_rounded
-                        : Icons.open_in_full_rounded,
-                    size: 16,
-                    color: ios.secondary,
-                  ),
-                ),
               IconButton(
                 tooltip: '复制代码',
                 visualDensity: VisualDensity.compact,
@@ -420,28 +531,21 @@ class _CodeCardState extends State<CodeCard> {
               const SizedBox(width: 4),
             ],
           ),
-          if (long && !open)
-            ShaderMask(
-              blendMode: BlendMode.dstIn,
-              shaderCallback: (r) => const LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                stops: [.7, 1],
-                colors: [Colors.black, Colors.transparent],
-              ).createShader(r),
-              child: SizedBox(
-                height: 240,
-                child: ClipRect(
-                  child: OverflowBox(
-                    alignment: Alignment.topLeft,
-                    maxHeight: double.infinity,
-                    child: text,
-                  ),
-                ),
+          Divider(height: 1, thickness: .5, color: colors.edge),
+          const SizedBox(height: 10),
+          text,
+          if (long)
+            TextButton.icon(
+              onPressed: () => setState(() {
+                open = !open;
+                cached = null;
+              }),
+              icon: Icon(
+                open ? Icons.expand_less : Icons.expand_more,
+                size: 18,
               ),
-            )
-          else
-            text,
+              label: Text(open ? '收起代码' : '展开剩余 ${lines.length - 10} 行'),
+            ),
         ],
       ),
     );

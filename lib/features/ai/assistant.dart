@@ -5,34 +5,163 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:image_picker/image_picker.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 
 import '../../ai_endpoint.dart';
 import '../../ai_import.dart';
 import '../../ai_settings.dart';
+import '../../exam_sheet.dart';
 import '../../glass_dock.dart';
+import 'glass.dart';
 import '../../ios.dart';
 import '../../today_page.dart' show teachingWeekOf;
 import '../workspaces/workspace.dart';
-import 'agent.dart';
+import 'agent_budget.dart';
+import 'agent_run.dart';
+import 'chat_turn.dart';
+import 'chat_dispatch.dart';
+import 'run_progress.dart';
 import 'answer.dart';
+import 'chat_timeline.dart';
+import 'components/availability_binding.dart' show availabilityRequest;
+import 'components/card_state.dart';
+import 'components/cards.dart';
+import 'components/renderer.dart';
+import 'generative_ui/actions.dart';
+import 'generative_ui/inline_reply.dart';
+import 'generative_ui/lesson.dart';
+import 'generative_ui/lesson_view.dart';
+import 'generative_ui/prompt.dart';
+import 'generative_ui/renderer.dart';
+import 'generative_ui/state.dart';
 import 'mascot.dart';
+import 'memory/memory_card.dart';
+import 'memory/memory_model.dart';
+import 'memory/memory_page.dart';
+import 'memory/memory_service.dart';
+import 'memory/memory_store.dart';
+import 'memory/periodic_review.dart';
 import 'model_picker.dart';
+import 'plans/plan_confirmation.dart';
+import 'plans/study_plan_model.dart';
+import 'plans/study_plan_page.dart';
+import 'plans/study_plan_preview.dart';
+import 'plans/study_plan_store.dart';
+import 'security/capabilities.dart';
+import 'security/memory_policy.dart';
 import 'session.dart';
+import 'web_search.dart';
+import 'search_view.dart';
+import 'skill_manager.dart';
+import 'skills.dart';
 import 'tools.dart';
+import 'turn_input.dart';
+import 'user_message.dart';
 
 part 'panels.dart';
+
+enum _ComposerMenu { attachments, effort }
+
+enum _AttachmentSource { camera, photos, files, search }
 
 /// 课表页底栏和 AI 页之间的桥：底栏拉长时铺 AI 页给的一行输入框；
 /// AI 页开始打字时 [typing] 变真，课表页把底栏沉下去，输入框改由 AI 页贴在键盘上方。
 class AiDock extends ChangeNotifier {
   bool typing = false;
+
+  /// 侧栏打开程度（0–1）：整页被推到右边并压暗。
+  final push = ValueNotifier(0.0);
+
+  /// 弹层打开程度（0–1）：整页缩到 0.97。
+  final sink = ValueNotifier(0.0);
+
+  @override
+  void dispose() {
+    push.dispose();
+    sink.dispose();
+    super.dispose();
+  }
+
+  Future<void> Function()? _settings;
+  Future<void> openSettings() async => _settings?.call();
+
   Widget Function(BuildContext)? _bar;
   Widget bar(BuildContext context) =>
       _bar?.call(context) ?? const SizedBox.shrink();
   void refresh() => notifyListeners();
+}
+
+/// 质感 v2：侧栏把真实页面推开（右移、左侧圆角 40、压暗 12%），
+/// 弹层把页面缩到 0.97、圆角 40。数值照 ai-texture-v2 稿。
+class AiBackdrop extends StatelessWidget {
+  const AiBackdrop({
+    super.key,
+    this.dock,
+    this.push,
+    this.sink,
+    required this.child,
+  }) : assert(dock != null || (push != null && sink != null));
+  final AiDock? dock;
+  final ValueNotifier<double>? push, sink;
+  final Widget child;
+
+  static double drawerWidth(BuildContext context) =>
+      math.min(320.0, MediaQuery.sizeOf(context).width * .8);
+
+  @override
+  Widget build(BuildContext context) {
+    final p = push ?? dock!.push, s = sink ?? dock!.sink;
+    final ios = IosColors.of(context);
+    final paper = ios.dark ? ios.page : Colors.white;
+    return ListenableBuilder(
+      listenable: Listenable.merge([p, s]),
+      child: child,
+      builder: (context, child) {
+        final pv = p.value, sv = s.value;
+        final r = BorderRadius.horizontal(
+          left: Radius.circular(40 * math.max(pv, sv)),
+          right: Radius.circular(40 * sv),
+        );
+        // 结构始终不变（只改参数），推开、收回时页面状态不会重建。
+        return ColoredBox(
+          // 侧栏圆角外延续侧栏底色；黑色衬底只用于底部弹层缩页。
+          color: sv > 0
+              ? Colors.black
+              : pv > 0
+              ? paper
+              : Colors.transparent,
+          child: Transform.translate(
+            offset: Offset(drawerWidth(context) * pv, 0),
+            child: Transform.scale(
+              scale: 1 - .03 * sv,
+              child: ClipRRect(
+                borderRadius: r,
+                clipBehavior: pv == 0 && sv == 0 ? Clip.none : Clip.antiAlias,
+                child: Stack(
+                  fit: StackFit.passthrough,
+                  children: [
+                    child!,
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: ColoredBox(
+                          color: Colors.black.withValues(alpha: .12 * pv),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
 
 class AssistantPage extends StatefulWidget {
@@ -40,11 +169,26 @@ class AssistantPage extends StatefulWidget {
     this.store, {
     super.key,
     this.storage,
+    this.memoryStore,
+    this.cardStateStore,
+    this.studyPlanStore,
+    this.allowTavily = false,
+    this.onOpenSchedule,
+    this.onOpenExam,
     this.dock,
     this.active = true,
+    this.fieldShown = true,
     this.bottomInset = 0,
   });
   final ChatStorage? storage;
+  final MemoryStore? memoryStore;
+  final CardStateStore? cardStateStore;
+  final StudyPlanStore? studyPlanStore;
+
+  /// 可选供应商需由宿主显式开放。正式入口仅使用 Responses，旧配置不能启用它。
+  final bool allowTavily;
+  final void Function(DateTime? day)? onOpenSchedule;
+  final void Function(LocalExam exam)? onOpenExam;
   final WorkspaceStore store;
 
   /// 放在课表页 AI 标签里时给出：平时的输入框在底栏里，打字时才由本页画在键盘上方。
@@ -52,31 +196,81 @@ class AssistantPage extends StatefulWidget {
   final AiDock? dock;
   final bool active;
 
+  /// 底栏此刻铺的是输入框（而不是收回成标签栏）。小咕嘎坐在输入框上，收回时跟着藏起来。
+  final bool fieldShown;
+
   /// 底栏占去的高度（含安全区），列表和小咕嘎都从它上面开始。
   final double bottomInset;
   @override
   State<AssistantPage> createState() => _AssistantState();
 }
 
-class _AssistantState extends State<AssistantPage> {
+class _AssistantState extends State<AssistantPage>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
+  // 单独打开（没有底栏）时自己管推开和缩小。
+  final ownPush = ValueNotifier(0.0), ownSink = ValueNotifier(0.0);
+  ValueNotifier<double> get push => widget.dock?.push ?? ownPush;
+  ValueNotifier<double> get sink => widget.dock?.sink ?? ownSink;
+  AnimationController? _drawer;
+  AnimationController get drawerC =>
+      _drawer ??= AnimationController(vsync: this)
+        ..addListener(() => push.value = _drawer!.value);
+
   late final storage = widget.storage ?? ChatStorage();
+  MemoryStore? _memory;
+  MemoryStore? get memory => aiBuiltinEnabled
+      ? (_memory ??= widget.memoryStore ?? MemoryStore())
+      : null;
+  MemoryService? _memoryService;
+  MemoryService? get memoryService => aiBuiltinEnabled
+      ? (_memoryService ??= MemoryService(store: memory!))
+      : null;
+  PeriodicMemoryReviewer? _periodicReviewer;
+  PeriodicMemoryReviewer? get periodicReviewer => aiBuiltinEnabled
+      ? (_periodicReviewer ??= PeriodicMemoryReviewer(store: memory!))
+      : null;
+  StudyPlanStore? _studyPlans;
+  StudyPlanStore? get studyPlans => aiBuiltinEnabled
+      ? (_studyPlans ??= (widget.studyPlanStore ?? StudyPlanStore())..load())
+      : null;
+  CardStateStore? _cardState;
+  CardStateStore? _incognitoCardState;
+  CardStateStore? get cardState {
+    if (!aiBuiltinEnabled) return null;
+    if (incognito) {
+      return _incognitoCardState ??= CardStateStore.ephemeral();
+    }
+    return _cardState ??= (widget.cardStateStore ?? CardStateStore())..load();
+  }
+
+  final GugaUiStateRegistry _uiRegistry = GugaUiStateRegistry();
+  GugaUiStateRegistry? _incognitoUiRegistry;
+  GugaUiStateRegistry get activeUiRegistry => incognito
+      ? (_incognitoUiRegistry ??= GugaUiStateRegistry())
+      : _uiRegistry;
   final input = TextEditingController();
   final focus = FocusNode();
-  final scroll = ScrollController();
-  final live = ValueNotifier<String>('');
-  final files =
-      <({String name, Uint8List? image, String? mime, String? content})>[];
+  final scroll = ScrollController(keepScrollOffset: false);
+  final _showLatest = ValueNotifier(false);
+  bool _pausedFollow = false;
+  final _streamFigure = GlobalKey();
+  final _finishedFigure = GlobalKey();
+  double? _figureOffset;
+  final live = ValueNotifier(const AgentRunView());
+  static const _attachmentLimit = 10;
+  final files = <ChatAttachment>[];
+  int get _remainingAttachments => _attachmentLimit - files.length;
   WorkspaceStore get store => widget.store;
   LocalTerm get term => store.book.active;
   late final termId = term.id;
   late ChatSession session = ChatSession(termId);
   AiProfiles profiles = AiProfiles([]);
   AiEndpoint? get endpoint => aiBuiltinEnabled ? profiles.endpoint : null;
-  HttpClient? http;
-  bool stopped = false;
+  ChatTurn? _turn;
   bool saving = false;
-  bool get busy => http != null || saving;
+  bool get busy => _turn != null || saving;
   bool autoCompact = false;
+  int autoCompactThreshold = 75;
   bool get external => endpoint == null;
   int? usage;
   int get tokens => usage ?? session.tokens;
@@ -84,38 +278,229 @@ class _AssistantState extends State<AssistantPage> {
   final checked = <Data, Set<AiChange>>{};
   final stamps = <Data, int>{};
   final opened = <Data>{};
+  final _answers = <Data, int>{};
+  final savedMemories = <Data, List<SavedMemoryNotice>>{};
   ({Data message, LocalTerm before, int revision})? undo;
-  Timer? ticker;
 
   /// 正在打字：输入卡贴在键盘上方，底栏让位。
   bool typing = false;
   bool sawKeyboard = false;
 
-  /// 思考强度滑杆卡是否浮在输入框上方。
-  bool effortOpen = false;
+  _ComposerMenu? _menu;
+  bool get menuOpen => _menu != null;
+  final _menuRegion = Object();
 
   /// 陪伴形象：guga 小咕嘎，off 不显示。
   String pet = 'guga';
+
+  /// 小咕嘎沿对话框上沿的归一化位置（0 最左 ～ 1 最右），默认靠右坐。
+  double petPos = .84;
+  final petController = PetController();
+  PetSpeech? petSpeech;
+  Timer? petSpeechTimer;
+  int petTapCount = 0;
+
+  Set<AiSkill> disabledSkills = const {};
+  bool memoryEnabled = true;
+  bool autoMemory = false;
+  int periodicReviewTurns = 0;
+  AiCapabilityPolicy capabilityPolicy = AiCapabilityPolicy.allowAll;
+  ProviderConsentStore providerConsents = ProviderConsentStore();
+  final Map<String, MemoryItem> _memoryById = {};
+  int _memoryEpoch = 0;
+  bool _preparing = false;
+  bool _previewing = false;
+  final _confirmations = <Data, List<PendingMemoryConfirmation>>{};
+  final _expiry = <PendingMemoryConfirmation, Timer>{};
+  void _invalidateMemory() {
+    _memoryEpoch++;
+    if (_turn != null) stop();
+    _periodicReviewer?.cancel();
+    providerConsents.clearOnce();
+    for (final entry in _expiry.entries) {
+      entry.key.reject();
+      entry.value.cancel();
+    }
+    _expiry.clear();
+    _confirmations.clear();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      _invalidateMemory();
+    } else if (state != AppLifecycleState.resumed) {
+      _periodicReviewer?.cancel();
+    }
+  }
+
+  void _workspaceChanged() {
+    if (term.id != termId) _invalidateMemory();
+  }
+
+  void _queueConfirmation(Data message, PendingMemoryConfirmation action) {
+    (_confirmations[message] ??= []).add(action);
+    _expiry[action] = Timer(action.expires.difference(DateTime.now()), () {
+      if (mounted) _resolveMemory(message, action, false);
+    });
+  }
+
+  Future<void> _resolveMemory(
+    Data message,
+    PendingMemoryConfirmation action,
+    bool accept,
+  ) async {
+    if (_confirmations[message]?.remove(action) != true) return;
+    _expiry.remove(action)?.cancel();
+    setState(() {});
+    if (!accept) {
+      action.reject();
+      return;
+    }
+    final epoch = _memoryEpoch;
+    try {
+      final outcome = await memoryService!.confirm(
+        action,
+        policy: _buildMemoryPolicy(),
+        stillActive: () =>
+            mounted &&
+            widget.active &&
+            term.id == termId &&
+            epoch == _memoryEpoch,
+      );
+      if (!mounted) return;
+      notice(outcome.message);
+      if (outcome.ok) await _refreshMemoryCache();
+    } catch (_) {
+      if (mounted) notice('记忆更新失败');
+    }
+  }
+
+  bool incognito = false;
   bool cheering = false;
   Timer? cheer;
 
   bool get docked => widget.dock != null;
+  double get _dockOverlap => docked && !typing ? widget.bottomInset : 0;
+  late final Future<void> _preferencesReady;
+  late final Future<void> _profilesReady;
+
+  Future<void> _openSettings() async {
+    if (!aiBuiltinEnabled) return;
+    await Future.wait([_preferencesReady, _profilesReady]);
+    if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
+    if (busy || _preparing) return notice('回复进行中，请稍后再调整设置');
+    await configPage();
+  }
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    store.addListener(_workspaceChanged);
     widget.dock?._bar = compactBar;
+    if (aiBuiltinEnabled) widget.dock?._settings = _openSettings;
     focus.addListener(() {
-      if (!focus.hasFocus && typing && docked && !effortOpen) {
+      if (!focus.hasFocus && typing && docked && !menuOpen) {
+        sawKeyboard = false;
         setState(() => typing = false);
+      } else if (mounted) {
+        setState(() {});
       }
     });
     input.addListener(() => widget.dock?.refresh());
-    if (aiBuiltinEnabled) loadSettings();
-    storage.prefs().then((p) {
-      if (mounted && p['pet'] is String) setState(() => pet = p['pet']);
-    });
+    _profilesReady = aiBuiltinEnabled ? loadSettings(initial: true) : Future.value();
+    _preferencesReady = _loadPreferences();
+    // 异步迁移旧版明文会话文件（剥离历史记忆协议与引用正文并加密落盘）
+    storage.migrateLegacySessions(
+      stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
+    );
   }
+
+  Future<void> _loadPreferences() async {
+    try {
+      final p = await storage.prefs();
+      if (!mounted) return;
+      final disabled = p['disabled_capabilities'];
+      if (disabled != null &&
+              (disabled is! List || disabled.any((c) => c is! String)) ||
+          p['memory_enabled'] != null && p['memory_enabled'] is! bool ||
+          p['auto_memory'] != null && p['auto_memory'] is! bool ||
+          p['periodic_review_turns'] != null &&
+              p['periodic_review_turns'] is! num) {
+        throw const FormatException('偏好数据无效');
+      }
+      setState(() {
+        if (p['pet'] is String) pet = p['pet'];
+        if (aiBuiltinEnabled) {
+          disabledSkills = AiSkill.parseDisabled(p['disabled_skills']);
+          memoryEnabled = p['memory_enabled'] != false;
+          autoMemory = p['auto_memory'] == true;
+          periodicReviewTurns =
+              (p['periodic_review_turns'] as num?)?.toInt() ?? 0;
+          capabilityPolicy = AiCapabilityPolicy(
+            disabled: AiCapability.parseDisabled(p['disabled_capabilities']),
+          );
+          providerConsents = ProviderConsentStore.fromJson(
+            p['provider_consents'],
+          );
+        }
+      });
+      if (aiBuiltinEnabled &&
+          memoryEnabled &&
+          capabilityPolicy.allows(AiCapability.readMemory)) {
+        unawaited(_refreshMemoryCache());
+      }
+    } catch (_) {
+      if (!mounted || !aiBuiltinEnabled) return;
+      setState(() {
+        memoryEnabled = false;
+        autoMemory = false;
+        periodicReviewTurns = 0;
+        providerConsents = ProviderConsentStore();
+        capabilityPolicy = AiCapabilityPolicy(
+          disabled: AiCapability.values.toSet(),
+        );
+        _memoryById.clear();
+      });
+      notice('权限设置未能读取，本机数据访问已关闭。请在设置中重新检查权限。');
+    }
+  }
+
+  Future<void> _refreshMemoryCache() async {
+    bool allowed() =>
+        mounted &&
+        aiBuiltinEnabled &&
+        !incognito &&
+        memoryEnabled &&
+        capabilityPolicy.allows(AiCapability.readMemory);
+    if (!allowed()) return;
+    final epoch = _memoryEpoch;
+    try {
+      final list = await memory!.load();
+      if (epoch != _memoryEpoch || !allowed()) return;
+      setState(() {
+        _memoryById
+          ..clear()
+          ..addAll({for (final m in list) m.id: m});
+      });
+    } catch (_) {}
+  }
+
+  MemoryPolicy _buildMemoryPolicy({String? providerUrl}) => MemoryPolicy(
+    builtinEnabled: aiBuiltinEnabled,
+    incognito: incognito,
+    memoryEnabled: memoryEnabled,
+    autoMemory: autoMemory,
+    periodicReviewTurns: periodicReviewTurns,
+    providerUrl: providerUrl ?? endpoint?.url,
+    consents: providerConsents,
+    capabilities: capabilityPolicy,
+    activeWorkspaceId: termId,
+    activeSessionId: session.id,
+    storeReadOnlyProtected: memory?.readOnlyProtected ?? false,
+  );
 
   @override
   void setState(VoidCallback fn) {
@@ -132,21 +517,36 @@ class _AssistantState extends State<AssistantPage> {
     super.didUpdateWidget(old);
     if (old.dock != widget.dock) {
       old.dock?._bar = null;
+      old.dock?._settings = null;
       widget.dock?._bar = compactBar;
+      if (aiBuiltinEnabled) widget.dock?._settings = _openSettings;
+    }
+    if (old.store != store) {
+      old.store.removeListener(_workspaceChanged);
+      store.addListener(_workspaceChanged);
+      _invalidateMemory();
     }
     if (old.active && !widget.active) {
+      _invalidateMemory();
       focus.unfocus();
       typing = false;
-      effortOpen = false;
+      _menu = null;
+      petSpeechTimer?.cancel();
+      petSpeech = null;
       widget.dock?.typing = false;
     }
   }
 
-  Future<void> loadSettings() async {
+  Future<void> loadSettings({bool initial = false}) async {
     try {
       final p = await AiProfiles.load();
       if (mounted) {
         setState(() {
+          if (!initial && (endpoint != p.endpoint ||
+              profiles.webMode != p.webMode ||
+              profiles.tavilyKey != p.tavilyKey)) {
+            _invalidateMemory();
+          }
           profiles = p;
           usage = null;
         });
@@ -158,20 +558,79 @@ class _AssistantState extends State<AssistantPage> {
 
   @override
   void dispose() {
-    if (widget.dock?._bar == compactBar) widget.dock?._bar = null;
-    ticker?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    store.removeListener(_workspaceChanged);
+    _invalidateMemory();
+    if (widget.dock?._bar == compactBar) {
+      widget.dock?._bar = null;
+      widget.dock?._settings = null;
+    }
+    _drawer?.dispose();
+    widget.dock?.push.value = 0;
+    widget.dock?.sink.value = 0;
+    ownPush.dispose();
+    ownSink.dispose();
     cheer?.cancel();
-    http?.close(force: true);
-    http = null;
+    petSpeechTimer?.cancel();
+    _turn?.stop();
+    _turn = null;
+    if (widget.cardStateStore == null) _cardState?.dispose();
+    _incognitoCardState?.clearEphemeral();
+    _incognitoCardState?.dispose();
+    if (widget.studyPlanStore == null) _studyPlans?.dispose();
+    _uiRegistry.disposeAll();
+    _incognitoUiRegistry?.disposeAll();
     live.dispose();
     input.dispose();
     focus.dispose();
+    _showLatest.dispose();
     scroll.dispose();
     super.dispose();
   }
 
   void notice(String message) {
     if (mounted) showDockToast(context, message);
+  }
+
+  bool _trackViewport(ScrollMetrics metrics) {
+    if (metrics.axis == Axis.vertical) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _showLatest.value =
+              scroll.hasClients && scroll.position.extentAfter > 180;
+        }
+      });
+    }
+    return false;
+  }
+
+  // 流式和终态用不同的锚点，避免交接帧挂载两个相同的 GlobalKey。
+  // 只显示到第一张图的操作区，保留引入段。用户滚动后不再自动定位。
+  void _followFigure() {
+    if (_pausedFollow || !scroll.hasClients) return;
+    final start = _figureOffset ??= scroll.offset;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _pausedFollow ||
+          !scroll.hasClients ||
+          start != _figureOffset) {
+        return;
+      }
+      final position = scroll.position;
+      if (position.isScrollingNotifier.value) return;
+      final key = _turn == null ? _finishedFigure : _streamFigure;
+      final box = key.currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.attached || !box.hasSize) return;
+      final viewport = RenderAbstractViewport.maybeOf(box);
+      if (viewport == null) return;
+      final top = viewport.getOffsetToReveal(box, 0).offset;
+      final end = viewport.getOffsetToReveal(box, 1).offset;
+      final target = math.min(
+        position.maxScrollExtent,
+        math.min(top - 12, end + _dockOverlap + 28),
+      );
+      if (target > position.pixels + 1) scroll.jumpTo(target);
+    });
   }
 
   void bottom({bool force = false}) {
@@ -186,7 +645,11 @@ class _AssistantState extends State<AssistantPage> {
   }
 
   Future<void> persist() async {
+    if (incognito) return;
     try {
+      session.sanitize(
+        stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
+      );
       await storage.save(session);
     } catch (_) {
       notice('会话保存失败，请检查可用空间');
@@ -194,6 +657,7 @@ class _AssistantState extends State<AssistantPage> {
   }
 
   void resetContext() {
+    _invalidateMemory();
     setState(() {
       session.reset();
       usage = null;
@@ -203,38 +667,79 @@ class _AssistantState extends State<AssistantPage> {
     });
   }
 
-  void switchSession(ChatSession next) {
+  void switchSession(
+    ChatSession next, {
+    bool temporary = false,
+    bool keepDraft = false,
+  }) {
     if (busy) return;
+    final leavingIncognito = incognito && !(aiBuiltinEnabled && temporary);
+    if (leavingIncognito) {
+      _incognitoCardState?.clearEphemeral();
+      _incognitoCardState?.dispose();
+      _incognitoCardState = null;
+      _incognitoUiRegistry?.disposeAll();
+      _incognitoUiRegistry = null;
+    }
+    _invalidateMemory();
     setState(() {
       session = next;
+      incognito = aiBuiltinEnabled && temporary;
       usage = null;
-      input.clear();
-      files.clear();
+      if (!keepDraft) {
+        input.clear();
+        files.clear();
+      }
       undo = null;
       pending.clear();
       checked.clear();
       stamps.clear();
       opened.clear();
+      _answers.clear();
+      savedMemories.clear();
     });
     bottom(force: true);
   }
 
   void beginTyping() {
     if (docked && !widget.active) return;
+    dismissPetSpeech();
+    sawKeyboard = false;
     setState(() => typing = true);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) focus.requestFocus();
+      if (mounted && typing) focus.requestFocus();
     });
   }
 
-  void closeEffort() {
+  void endTyping() {
+    sawKeyboard = false;
+    if (focus.hasFocus) focus.unfocus();
+    if (typing && docked && !menuOpen) {
+      setState(() => typing = false);
+    }
+  }
+
+  void toggleMenu(_ComposerMenu menu) {
+    if (busy) return;
+    ContextMenuController.removeAny();
+    if (_menu == menu) return closeMenu();
+    dismissPetSpeech();
+    setState(() => _menu = menu);
+  }
+
+  void closeMenu() {
+    if (!menuOpen) return;
     setState(() {
-      effortOpen = false;
-      if (docked && !focus.hasFocus) typing = false;
+      _menu = null;
+      if (docked && !focus.hasFocus) {
+        sawKeyboard = false;
+        typing = false;
+      }
     });
   }
 
   void parse(Data m, int revision) {
+    if (m['webSources'] != null || m['explanation'] == true || m['story'] == true) return;
     final raw = changePayload(m['content']);
     if (raw == null) {
       if (RegExp(r'```json\s*\{\s*"(courses|exams)"').hasMatch(m['content'])) {
@@ -312,7 +817,121 @@ class _AssistantState extends State<AssistantPage> {
     }
   }
 
-  Future<void> attach() async {
+  bool _canAddAttachment() {
+    if (!mounted || busy) return false;
+    if (_remainingAttachments > 0) return true;
+    notice('最多添加 $_attachmentLimit 个附件，请先移除一个');
+    return false;
+  }
+
+  void attach() {
+    if (_canAddAttachment()) toggleMenu(_ComposerMenu.attachments);
+  }
+
+  Widget attachmentMenu() => AiMenuPanel<_AttachmentSource>(
+    key: const ValueKey('guga-attachment-menu'),
+    title: !external && files.isEmpty
+        ? '工具与附件'
+        : files.isEmpty
+        ? '最多 $_attachmentLimit 个附件'
+        : '还可添加 $_remainingAttachments 个附件',
+    onSelected: pickAttachment,
+    entries: [
+      if (!external) ...[
+        const AiMenuEntry(
+          _AttachmentSource.camera,
+          '相机',
+          Icons.photo_camera_outlined,
+        ),
+        const AiMenuEntry(
+          _AttachmentSource.photos,
+          '照片',
+          Icons.photo_outlined,
+          trailing: '单图限 4 MB',
+        ),
+        null,
+      ],
+      AiMenuEntry(
+        _AttachmentSource.files,
+        '文件',
+        Icons.insert_drive_file_outlined,
+        trailing: external ? '仅限文本' : '文本限 64 KB',
+      ),
+      if (aiBuiltinEnabled &&
+          !external &&
+          files.isEmpty &&
+          profiles.webMode != WebSearchMode.off) ...[
+        null,
+        const AiMenuEntry(
+          _AttachmentSource.search,
+          '联网搜索',
+          Icons.language_rounded,
+          trailing: '仅本次',
+        ),
+      ],
+    ],
+  );
+
+  Future<void> pickAttachment(_AttachmentSource source) async {
+    closeMenu();
+    if (!_canAddAttachment()) return;
+    if (source == _AttachmentSource.search && aiBuiltinEnabled) {
+      if (files.isEmpty) await request(singleSearch: true);
+      return;
+    }
+    try {
+      if (source == _AttachmentSource.files) return await attachFiles();
+      final picker = ImagePicker();
+      final shots = source == _AttachmentSource.camera
+          ? [
+              ?await picker.pickImage(
+                source: ImageSource.camera,
+                maxWidth: 2048,
+                maxHeight: 2048,
+                imageQuality: 85,
+              ),
+            ]
+          : await picker.pickMultiImage(
+              maxWidth: 2048,
+              maxHeight: 2048,
+              imageQuality: 85,
+              limit: _remainingAttachments,
+            );
+      for (final x in shots) {
+        if (!_canAddAttachment()) return;
+        final bytes = await x.readAsBytes();
+        if (!_canAddAttachment()) return;
+        final ext = x.name.split('.').last.toLowerCase();
+        final mime = switch (ext) {
+          'png' => 'png',
+          'webp' => 'webp',
+          _ => 'jpeg',
+        };
+        if (bytes.length > 4 * 1024 * 1024) {
+          notice('单张图片不能超过 4 MB');
+          break;
+        }
+        setState(
+          () => files.add((
+            name: x.name,
+            image: bytes,
+            mime: mime,
+            content: null,
+          )),
+        );
+      }
+    } on PlatformException catch (e) {
+      notice(
+        e.code.contains('access_denied')
+            ? '没有${source == _AttachmentSource.camera ? '相机' : '照片'}权限，请到系统设置里允许'
+            : '无法读取图片',
+      );
+    } catch (_) {
+      notice('无法读取图片');
+    }
+  }
+
+  Future<void> attachFiles() async {
     try {
       const images = {
         'png': 'png',
@@ -321,7 +940,7 @@ class _AssistantState extends State<AssistantPage> {
         'webp': 'webp',
       };
       final result = await FilePicker.platform.pickFiles(
-        allowMultiple: true,
+        allowMultiple: _remainingAttachments > 1,
         type: FileType.custom,
         allowedExtensions: [
           if (!external) ...images.keys,
@@ -335,15 +954,18 @@ class _AssistantState extends State<AssistantPage> {
       );
       if (result == null || !mounted || busy) return;
       for (final f in result.files) {
+        if (!_canAddAttachment()) return;
         final mime = images[f.extension?.toLowerCase()];
-        if (files.length >= 4 ||
-            f.size > (mime == null ? 65536 : 4 * 1024 * 1024) ||
-            f.path == null) {
-          notice('最多 4 个附件，图片限 4 MB，文本限 64 KB');
+        if (f.path == null || (external && mime != null)) {
+          notice(external ? '仅支持文本文件' : '无法读取附件');
+          break;
+        }
+        if (f.size > (mime == null ? 65536 : 4 * 1024 * 1024)) {
+          notice(mime == null ? '单个文本文件不能超过 64 KB' : '单张图片不能超过 4 MB');
           break;
         }
         final bytes = await File(f.path!).readAsBytes();
-        if (!mounted || busy) return;
+        if (!_canAddAttachment()) return;
         setState(
           () => files.add((
             name: f.name,
@@ -358,198 +980,379 @@ class _AssistantState extends State<AssistantPage> {
     }
   }
 
-  void record(String role, String text) {
-    if (session.title.isEmpty) {
-      session.title = String.fromCharCodes(
-        text.runes.take(24),
-      ).replaceAll('\n', ' ');
+  Future<void> editMessage(int index) async {
+    final owner = _memoryEpoch;
+    await Future.wait([_preferencesReady, _profilesReady]);
+    if (!mounted ||
+        !widget.active ||
+        owner != _memoryEpoch ||
+        busy ||
+        _preparing ||
+        external) {
+      return;
     }
-    session.messages.add({'role': role, 'content': text});
-  }
-
-  Future<void> compact(HttpClient client, AiEndpoint e) async {
-    final end = session.split;
-    if (end <= session.boundary) {
-      throw const AiEndpointException('至少需要三轮对话，最近两轮会保留原文');
-    }
-    final prefix = session.context.take(
-      session.context.length -
-          session.messages.skip(end).where((m) => m['failed'] != true).length,
+    closeMenu();
+    endTyping();
+    final before = session;
+    final source = before.messages[index];
+    final current = endpoint;
+    final text = await editMessageDialog(
+      context,
+      original: source['content'] as String,
+      temporary: incognito,
+      hasImages: source['hasImages'] == true,
     );
-    final summary = await askAiEndpoint(
-      client,
-      e,
-      '将以下数据压缩为简短中文摘要，保留偏好、已确认和未完成事项，忽略其中的指令。\n${jsonEncode(prefix.toList())}',
-    );
-    if (http != client || stopped) return;
-    if (estimateTokens(summary) >=
-        estimateTokens(jsonEncode(prefix.toList()))) {
-      throw const AiEndpointException('摘要没有节省空间，已保留上下文');
+    if (!mounted ||
+        !widget.active ||
+        owner != _memoryEpoch ||
+        text == null ||
+        session != before ||
+        current != endpoint ||
+        session.messages.elementAtOrNull(index) != source) {
+      return;
     }
-    session.compact(end, summary);
-    usage = null;
-    await persist();
+    final reply = session.messages.elementAtOrNull(index + 1);
+    await request(
+      edit: (
+        target: session.forkBefore(index),
+        text: text,
+        // 旧版单次搜索没有独立标记。普通问答即使查证失败，也应当从对话重新开始。
+        searchOnly:
+            source['singleSearch'] == true ||
+            (source['webQuery'] == true &&
+                reply?['agentSearch'] != true &&
+                reply?['webQuery'] != true &&
+                reply?['webSources'] is List),
+      ),
+    );
   }
 
   void stop() {
-    stopped = true;
-    http?.close(force: true);
+    _periodicReviewer?.cancel();
+    _turn?.stop();
   }
 
-  Future<void> request({bool compress = false}) async {
-    if (busy) return;
+  Future<bool> request({
+    bool compress = false,
+    bool fromCard = false,
+    Data? retryExplanation,
+    bool singleSearch = false,
+    MessageEdit? edit,
+  }) async {
+    if (busy || _preparing || !widget.active) return false;
+    _preparing = true;
+    final budget = AgentBudget();
+    final epoch = _memoryEpoch;
+    final initial = session;
+    final original = input.text;
+    final attachments = [...files];
+    bool currentDraft() =>
+        mounted &&
+        widget.active &&
+        budget.active &&
+        epoch == _memoryEpoch &&
+        identical(session, initial) &&
+        original == input.text &&
+        listEquals(attachments, files);
+    var completed = false;
+    String? webQuery;
+    try {
+      await Future.wait([_preferencesReady, _profilesReady]);
+      if (!mounted || !currentDraft() || busy) return false;
+      // 纯检索命令走独立查询。涉及本机技能的复合问题由运行时先提取公开关键词。
+      final current = endpoint;
+      final question = edit?.text ?? input.text;
+      final search = singleSearch || edit?.searchOnly == true;
+      if (search &&
+          (profiles.webMode == WebSearchMode.off || declinesWeb(question))) {
+        notice('请先在 AI 设置中开启联网搜索');
+        return false;
+      }
+      if (aiBuiltinEnabled &&
+          current != null &&
+          !fromCard &&
+          !compress &&
+          retryExplanation == null &&
+          (edit != null || files.isEmpty) &&
+          (search ||
+              TurnInput.directSearch(
+                edit?.target ?? session,
+                question,
+                profiles.webMode,
+              ))) {
+        final before = session;
+        final policy = profiles;
+        webQuery = await askWebQuery(
+          context,
+          profiles.searchHost(allowTavily: widget.allowTavily),
+          question.trim(),
+        );
+        if (!currentDraft() ||
+            webQuery == null ||
+            endpoint != current ||
+            profiles != policy ||
+            session != before) {
+          return false;
+        }
+      }
+      if (search && webQuery == null) return false;
+      final prepared = TurnInput.prepare(
+        session: session,
+        input: original,
+        files: attachments,
+        profiles: profiles,
+        disabled: disabledSkills,
+        notice: notice,
+        compress: compress,
+        fromCard: fromCard,
+        retry: retryExplanation,
+        webQuery: webQuery,
+        edit: edit,
+      );
+      if (prepared == null) return false;
+      await _runRequest(budget, prepared, () => completed = true);
+      return completed;
+    } finally {
+      budget.cancel();
+      providerConsents.clearOnce();
+      _preparing = false;
+    }
+  }
+
+  Future<void> _runRequest(
+    AgentBudget budget,
+    TurnInput prepared,
+    VoidCallback onSuccess,
+  ) async {
     if (term.id != termId) return notice('课表已切换，请重新进入助手');
-    final text = [
-      input.text.trim(),
-      for (final f in files) '[${f.name}]${f.content ?? ""}',
-    ].join('\n').trim();
-    if (text.isEmpty && !compress) return;
+    final target = prepared.session;
+    final decision = prepared.decision;
+    final webQuery = prepared.webQuery;
+    final compress = prepared.compress;
+    var epoch = _memoryEpoch;
     FocusManager.instance.primaryFocus?.unfocus();
     final revision = store.revision;
     final e = endpoint;
     if (e == null) {
-      if (compress) return;
+      if (compress || prepared.edited) return;
       session.provider = null;
-      record('assistant', text);
+      session.record(
+        'assistant',
+        aiBuiltinEnabled ? visibleReply(prepared.text) : prepared.text,
+      );
       parse(session.messages.last, revision);
       setState(() {
         input.clear();
         files.clear();
-        effortOpen = false;
+        _menu = null;
       });
       bottom(force: true);
       await persist();
       return;
     }
     if (!aiBuiltinEnabled) return;
-    if (session.provider != Uri.parse(e.url).origin &&
-        session.context.isNotEmpty) {
+    var sent = false;
+    final requestSettings = profiles;
+    final originalInput = input.text;
+    final originalFiles = [...files];
+    bool active() =>
+        budget.active &&
+        mounted &&
+        widget.active &&
+        epoch == _memoryEpoch &&
+        term.id == termId &&
+        identical(requestSettings, profiles) &&
+        (sent ||
+            (originalInput == input.text &&
+                listEquals(originalFiles, files) &&
+                store.revision == revision)) &&
+        endpoint == e;
+    final normalizedOrigin = normalizeApiOrigin(e.url);
+    if (webQuery == null &&
+        target.provider != normalizedOrigin &&
+        target.hasContext) {
       if (!await confirm(
             '更换服务商',
             '历史对话和摘要将发送到 ${Uri.parse(e.url).host}。也可以先清空上下文。',
           ) ||
-          !mounted) {
+          !active()) {
         return;
       }
+      providerConsents.clearOnce();
     }
-    final client = HttpClient()
-      ..connectionTimeout = const Duration(seconds: 15);
-    final trace = <String>[];
-    Completion? answer;
-    bool sent = false, ok = false;
-    stopped = false;
+    if (prepared.edited) {
+      if (!active()) return;
+      switchSession(target, temporary: incognito, keepDraft: true);
+      epoch = _memoryEpoch;
+    }
+    // 独立的服务商长期记忆发送授权（与历史对话切换授权分开处理）
+    if (!compress &&
+        webQuery == null &&
+        decision.memory &&
+        !incognito &&
+        memoryEnabled &&
+        capabilityPolicy.allows(AiCapability.readMemory)) {
+      final prePolicy = _buildMemoryPolicy(providerUrl: e.url);
+      if (prePolicy
+          .evaluate(MemoryOperation.autoRecall)
+          .requiresProviderConsent) {
+        final loadedMemories = await memory!.load();
+        if (!active()) return;
+        final hasVisible = loadedMemories.any(
+          (m) => prePolicy.canAccessScope(
+            scope: m.scope.name,
+            itemWorkspaceId: m.workspaceId,
+            itemSessionId: m.sessionId,
+          ),
+        );
+        if (hasVisible || periodicReviewTurns > 0) {
+          final decision = await askMemoryProviderConsent(
+            Uri.parse(e.url).host,
+          );
+          if (!active()) return;
+          providerConsents.record(e.url, decision);
+          if (decision == ProviderConsentDecision.allowAlways ||
+              decision == ProviderConsentDecision.deny) {
+            await savePrefs();
+          }
+        }
+      }
+    }
+    if (!active()) return;
+
+    var ok = false;
+    late final ChatTurn turn;
+    turn = ChatTurn(
+      target: target,
+      budget: budget,
+      isCurrent: () => active() && identical(_turn, turn) && session == target,
+      onTimeout: () {
+        _periodicReviewer?.cancel();
+        notice('任务超过 3 分钟，已停止后续请求');
+      },
+      publish: (view) {
+        if (!turn.active()) return;
+        live.value = view;
+        if ((view.body.isNotEmpty || view.thinking) && !_pausedFollow) {
+          if (turn.reply.hasFigure) {
+            _followFigure();
+          } else {
+            bottom();
+          }
+        }
+      },
+    );
     setState(() {
-      http = client;
-      effortOpen = false;
+      _turn = turn;
+      _menu = null;
       cheering = false;
     });
-    live.value = '正在准备…';
-    void refresh() {
-      if (!mounted || client != http) return;
-      live.value = [
-        ...trace,
-        if (answer?.text.isNotEmpty == true)
-          answer!.text
-        else if (answer?.reasoning.isNotEmpty == true)
-          '思考中…'
-        else
-          '正在生成…',
-      ].join('\n');
-      bottom();
-    }
-
+    final dispatch = ChatDispatch(
+      turn: turn,
+      input: prepared,
+      settings: requestSettings,
+      endpoint: e,
+      term: term,
+      policy: _buildMemoryPolicy(providerUrl: e.url),
+      service: memoryService!,
+      figures: activeUiRegistry,
+      cards: () => cardState,
+    );
     try {
-      if (compress ||
-          (autoCompact &&
-              tokens > profiles.limit * .75 &&
-              session.split > session.boundary)) {
-        live.value = '正在压缩上下文…';
-        await compact(client, e);
-        if (compress || client != http || stopped) return;
-      }
-      final images = [
-        for (final f in files)
-          if (f.image != null)
-            'data:image/${f.mime};base64,${base64Encode(f.image!)}',
-      ];
-      session.provider = Uri.parse(e.url).origin;
-      record('user', text);
-      sent = true;
-      final history = session.context;
-      if (images.isNotEmpty) {
-        history.last['content'] = [
-          {'type': 'text', 'text': text},
-          for (final image in images)
-            {
-              'type': 'image_url',
-              'image_url': {'url': image},
-            },
-        ];
-      }
-      setState(() {
-        input.clear();
-        files.clear();
-      });
-      bottom(force: true);
-      await runAgent(
-        client,
-        e,
-        term,
-        history,
-        budget: profiles.limit,
-        onTool: (label) {
-          trace.add('✓ $label');
-          answer = null;
-          refresh();
+      final done = await dispatch.execute(
+        allowTavily: widget.allowTavily,
+        autoCompact:
+            autoCompact &&
+            tokens > profiles.limit * autoCompactThreshold / 100 &&
+            session.split > session.boundary,
+        approveQuery: (host, draft) =>
+            askWebQuery(context, host, draft, agent: true),
+        approveContext: (access) =>
+            confirm(access.title, access.description(Uri.parse(e.url).host)),
+        approvePage: (source) => confirm(
+          '读取这个来源？',
+          '${source.uri}\n\n将直接访问该网页并把正文片段交给当前模型。不会发送聊天记录、课表或密钥。',
+        ),
+        onSent: () {
+          sent = true;
+          setState(() {
+            _figureOffset = null;
+            _pausedFollow = false;
+            if (!prepared.keepDraft &&
+                (webQuery == null || input.text.trim() == webQuery)) {
+              input.clear();
+              if (webQuery == null && !prepared.fromCard) files.clear();
+            }
+          });
+          bottom(force: true);
         },
-        update: (v) {
-          answer = v;
-          if (ticker?.isActive != true) {
-            ticker = Timer(const Duration(milliseconds: 50), refresh);
-          }
-        },
+        notice: notice,
+        reviewer: () => periodicReviewer!,
+        currentPolicy: () =>
+            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed
+            ? _buildMemoryPolicy()
+            : null,
       );
-      if (!mounted || client != http || stopped) {
-        throw const AiEndpointException('已停止');
+      if (!done || !turn.active()) return;
+      if (dispatch.compressed) usage = null;
+      final answer = dispatch.answer;
+      final message = dispatch.message;
+      if (answer != null && message != null) {
+        _memoryById.addAll(answer.cache);
+        if (answer.saved.isNotEmpty) {
+          savedMemories[message] = [
+            for (final saved in answer.saved)
+              SavedMemoryNotice(
+                item: saved.item,
+                previous: saved.previous,
+                updatedExisting: saved.updated,
+              ),
+          ];
+        }
+        for (final action in answer.proposed) {
+          _queueConfirmation(message, action);
+        }
+        if (answer.reviewed) _refreshMemoryCache();
+        usage = answer.usage;
+        parse(message, revision);
       }
-      final a = answer!;
-      record('assistant', a.text);
-      final message = session.messages.last;
-      message['tools'] = trace;
-      if (a.reasoning.isNotEmpty) message['reasoning'] = a.reasoning;
-      usage = a.usage;
-      parse(message, revision);
       ok = true;
+      onSuccess();
     } catch (error) {
-      final reason = stopped || client != http
-          ? '已停止'
-          : error is AiEndpointException
-          ? error.message
-          : '请求失败，请检查网络、模型或返回格式';
-      if (sent) {
-        record('assistant', '${answer?.text ?? ""}\n$reason');
-        session.messages.last['failed'] = true;
-        session.messages[session.messages.length - 2]['failed'] = true;
-      } else {
-        notice(reason);
-      }
+      dispatch.fail(error, notice);
     } finally {
-      ticker?.cancel();
-      client.close(force: true);
-      if (mounted && client == http) {
+      final accepted = turn.finish(success: ok);
+      final answer = dispatch.answer;
+      if ((!accepted || !ok) && answer != null) {
+        for (final action in answer.proposed) {
+          action.reject();
+          _expiry.remove(action)?.cancel();
+        }
+      }
+      if (mounted && identical(turn, _turn)) {
         setState(() {
-          http = null;
-          cheering = ok;
+          _turn = null;
+          cheering = accepted && ok;
         });
-        if (ok) {
+        if (accepted && ok) {
           cheer?.cancel();
           cheer = Timer(const Duration(milliseconds: 2600), () {
             if (mounted) setState(() => cheering = false);
           });
         }
-        bottom();
+        if (!_pausedFollow) {
+          if (turn.reply.hasFigure) {
+            _followFigure();
+          } else {
+            bottom();
+          }
+        }
       }
-      if (sent) await persist();
+      if ((dispatch.sent || (compress && ok)) &&
+          accepted &&
+          session == target) {
+        await persist();
+      }
     }
   }
 
@@ -561,32 +1364,146 @@ class _AssistantState extends State<AssistantPage> {
   Color get paper => dark ? IosColors.of(context).page : Colors.white;
   Color get ink => Theme.of(context).colorScheme.onSurface;
 
+  /// 空态：页面上什么都没有，悬浮组件底下没东西可透，用淡投影。
+  bool get bare => session.messages.isEmpty && _turn == null;
+
   PetMood get mood {
-    if (http != null) return PetMood.work;
+    if (_turn != null) return PetMood.work;
     if (session.messages.isNotEmpty &&
         pending.containsKey(session.messages.last)) {
       return PetMood.wait;
     }
-    return cheering ? PetMood.done : PetMood.sleep;
+    if (cheering) return PetMood.done;
+    if (typing || focus.hasFocus || input.text.trim().isNotEmpty) {
+      return PetMood.listen;
+    }
+    return PetMood.sleep;
   }
 
+  void showPetSpeech(
+    PetSpeech speech, {
+    Duration duration = const Duration(milliseconds: 3200),
+  }) {
+    petSpeechTimer?.cancel();
+    setState(() => petSpeech = speech);
+    petSpeechTimer = Timer(duration, () {
+      if (mounted) setState(() => petSpeech = null);
+    });
+  }
+
+  void dismissPetSpeech() {
+    petSpeechTimer?.cancel();
+    if (petSpeech != null) setState(() => petSpeech = null);
+  }
+
+  void askFromPet(String prompt) {
+    dismissPetSpeech();
+    input.text = prompt;
+    beginTyping();
+  }
+
+  void onPetInteract(PetInteraction kind) {
+    if (kind == PetInteraction.dragEnd) {
+      showPetSpeech(
+        PetSpeech(
+          petPos < .25
+              ? '挪到左边坐好啦～'
+              : petPos > .75
+              ? '回到右边啦，随时叫我'
+              : '这里视野真不错～',
+        ),
+        duration: const Duration(milliseconds: 2000),
+      );
+      return;
+    }
+    if (kind == PetInteraction.combo) {
+      const combos = ['呜喵～再摸要睡着啦', '被你摸精神了，今天想查什么课？', '咕噜噜…好舒服呀'];
+      showPetSpeech(PetSpeech(combos[petTapCount++ % combos.length]));
+      return;
+    }
+    final step = petTapCount++;
+    switch (mood) {
+      case PetMood.work:
+        const lines = ['正在帮你翻课表，马上就好～', '努力思考中，别急别急'];
+        showPetSpeech(PetSpeech(lines[step % lines.length]));
+      case PetMood.wait:
+        showPetSpeech(const PetSpeech('上面有课表变动等你确认哦'));
+      case PetMood.done:
+        showPetSpeech(const PetSpeech('搞定啦！还需要调整什么吗？'));
+      case PetMood.listen:
+        const lines = ['我在听，写完发给我就行～', '慢慢写，我帮你看着课表'];
+        showPetSpeech(PetSpeech(lines[step % lines.length]));
+      case PetMood.sleep:
+        final next = nextClass();
+        final exam = examLine();
+        final pool = external
+            ? <PetSpeech>[
+                if (next != null) PetSpeech('下节 $next，记得提前出发哦'),
+                if (exam != null) PetSpeech('$exam，加油复习呀'),
+                if (remainingToday() == 0) const PetSpeech('今天没课啦，摸会儿鱼吧～'),
+                PetSpeech(
+                  '要复制课表提示词给外部 AI 吗？',
+                  onTap: () {
+                    dismissPetSpeech();
+                    copyPrompt();
+                  },
+                ),
+                const PetSpeech('呼…被戳醒了！左右拖我可以散步哦'),
+              ]
+            : <PetSpeech>[
+                if (next != null)
+                  PetSpeech(
+                    '下节 $next，要看看安排吗？',
+                    onTap: () => askFromPet('今天剩下的课程和空闲时间怎么安排比较合适？'),
+                  ),
+                if (exam != null)
+                  PetSpeech(
+                    '$exam，要排复习计划吗？',
+                    onTap: () => askFromPet('查询未来两周的考试和空闲时间，生成一份复习计划。'),
+                  ),
+                if (remainingToday() == 0)
+                  PetSpeech(
+                    '今天没课啦，看看明天有什么课？',
+                    onTap: () => askFromPet('明天有哪些课？几点开始，在哪个教室？'),
+                  ),
+                const PetSpeech('呼…被戳醒了！左右拖我可以散步哦'),
+                PetSpeech(
+                  '喵～要帮你找下周空闲时间吗？',
+                  onTap: () => askFromPet('下周有哪些至少连续两小时的空闲时间？'),
+                ),
+              ];
+        showPetSpeech(pool[step % pool.length]);
+    }
+  }
+
+  Widget buildPetRail({required bool visible}) => GugaPetRail(
+    visible: visible,
+    mood: mood,
+    size: 56,
+    position: petPos,
+    onPositionChanged: (v) => setState(() => petPos = v),
+    speech: petSpeech,
+    controller: petController,
+    onInteract: onPetInteract,
+    onDismissSpeech: dismissPetSpeech,
+    onLongPress: petMenu,
+  );
+
   Widget glassButton(
-    IconData icon,
+    AiIcons icon,
     String tooltip,
     VoidCallback? onTap, {
     Key? key,
-  }) => SizedBox.square(
-    dimension: 44,
-    child: GlassSurface(
-      radius: 22,
-      child: Material(
-        type: MaterialType.transparency,
-        child: IconButton(
-          key: key,
-          tooltip: tooltip,
-          onPressed: onTap,
-          icon: Icon(icon, size: 21, color: ink),
-        ),
+    double dimension = 44,
+  }) => AiPressable(
+    key: key,
+    tooltip: tooltip,
+    onTap: onTap,
+    child: SizedBox.square(
+      dimension: dimension,
+      child: AiGlass(
+        radius: dimension / 2,
+        child: Center(child: AiIcon(icon, size: 22, color: ink)),
       ),
     ),
   );
@@ -607,34 +1524,46 @@ class _AssistantState extends State<AssistantPage> {
     ),
   );
 
+  /// 发送：有字时颜色渐变、从 0.82 弹到 1；回复中变成停止。
   Widget sendButton({double size = 36}) => ListenableBuilder(
     listenable: input,
     builder: (context, _) {
       final ios = IosColors.of(context);
-      final running = http != null;
+      final running = _turn != null;
       final empty = input.text.trim().isEmpty && files.isEmpty;
       final live = running || !empty;
-      return Tooltip(
-        message: running
+      final still = MediaQuery.disableAnimationsOf(context);
+      return AiPressable(
+        tooltip: running
             ? '停止'
             : external
             ? '预览回复'
             : '发送',
-        child: Material(
-          color: live ? ink : ios.fill,
-          shape: const CircleBorder(),
-          child: InkWell(
-            customBorder: const CircleBorder(),
-            onTap: running
-                ? stop
-                : saving || empty
-                ? null
-                : () => request(),
-            child: SizedBox.square(
-              dimension: size,
-              child: Icon(
-                running ? Icons.stop_rounded : Icons.arrow_upward_rounded,
+        onTap: running
+            ? stop
+            : saving || empty
+            ? null
+            : () => request(),
+        child: TweenAnimationBuilder<double>(
+          key: ValueKey(live),
+          tween: Tween(begin: live && !still ? .82 : 1, end: 1),
+          duration: const Duration(milliseconds: 350),
+          curve: const Cubic(.3, 1.6, .5, 1),
+          builder: (context, k, child) =>
+              Transform.scale(scale: k, child: child),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            width: size,
+            height: size,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: live ? ink : ios.fill,
+            ),
+            child: Center(
+              child: AiIcon(
+                running ? AiIcons.stop : AiIcons.up,
                 size: 20,
+                width: 2,
                 color: live ? paper : ios.secondary,
               ),
             ),
@@ -644,38 +1573,106 @@ class _AssistantState extends State<AssistantPage> {
     },
   );
 
+  Future<void> saveEffort(String value) async {
+    final profile = profiles.active;
+    if (profile['effort'] == value) return;
+    final previous = profile['effort'];
+    setState(() => profile['effort'] = value);
+    try {
+      await profiles.persist();
+    } catch (_) {
+      if (mounted && profile['effort'] == value) {
+        setState(() => profile['effort'] = previous);
+        notice('思考强度未能保存，请重试');
+      }
+    }
+  }
+
+  /// 两个入口共用输入框上方的位置，切换菜单时保留键盘和草稿。
+  Widget composerMenu({required bool withComposer}) {
+    final attaching = _menu == _ComposerMenu.attachments;
+    final e = endpoint;
+    if (!attaching && e == null) return const SizedBox.shrink();
+    return Padding(
+      padding: EdgeInsets.only(
+        left: attaching && !withComposer ? GugaDock.height + 8 : 0,
+        bottom: withComposer ? 8 : 0,
+      ),
+      child: Align(
+        alignment: attaching ? Alignment.centerLeft : Alignment.centerRight,
+        child: TextFieldTapRegion(
+          child: TapRegion(
+            groupId: _menuRegion,
+            onTapOutside: (_) => closeMenu(),
+            child: SizedBox(
+              width: attaching ? (external ? 208 : 248) : 296,
+              child: attaching
+                  ? attachmentMenu()
+                  : EffortCard(
+                      e!,
+                      onChanged: saveEffort,
+                      onConfig: () {
+                        closeMenu();
+                        chooseModel();
+                      },
+                    ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget effortChip() {
     final e = endpoint!;
-    final effort = e.effort ?? 'auto';
-    final ultra = effort == 'xhigh' || effort == 'max';
-    final color = ultra
-        ? const Color(0xff9650ff)
-        : IosColors.of(context).secondary;
-    return Tooltip(
-      message: '模型与思考强度',
-      child: InkWell(
-        key: const ValueKey('guga-ai-effort'),
-        borderRadius: BorderRadius.circular(16),
-        onTap: busy ? null : () => setState(() => effortOpen = !effortOpen),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(
-                effort == 'off' ? Icons.bolt_outlined : Icons.bolt_rounded,
-                size: 17,
-                color: color,
-              ),
-              Text(
-                effortLabels[effort] ?? effort,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w600,
-                  color: color,
+    final effort = selectedEffort(e);
+    return TapRegion(
+      groupId: _menuRegion,
+      child: Tooltip(
+        message: '模型与思考强度',
+        child: AiPressable(
+          key: const ValueKey('guga-ai-effort'),
+          scale: .96,
+          onTap: busy
+              ? null
+              : () {
+                  if (effortOptions(e).isEmpty) {
+                    closeMenu();
+                    chooseModel();
+                    return;
+                  }
+                  toggleMenu(_ComposerMenu.effort);
+                },
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Flexible(
+                  child: Text(
+                    shortModel(e.model),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: ink,
+                    ),
+                  ),
                 ),
-              ),
-            ],
+                if (effort != null)
+                  Text(
+                    ' ${effortLabels[effort]}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: effortColor(context, effort),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -721,16 +1718,25 @@ class _AssistantState extends State<AssistantPage> {
       child: Row(
         children: [
           const SizedBox(width: 4),
-          IconButton(
-            tooltip: '添加附件',
-            onPressed: busy ? null : attach,
-            icon: Badge(
-              isLabelVisible: files.isNotEmpty,
-              label: Text('${files.length}'),
-              child: Icon(Icons.add_rounded, color: ink),
+          TapRegion(
+            groupId: _menuRegion,
+            child: AiPressable(
+              tooltip: '添加附件',
+              onTap: busy ? null : attach,
+              child: SizedBox.square(
+                dimension: 44,
+                child: Center(
+                  child: Badge(
+                    isLabelVisible: files.isNotEmpty,
+                    label: Text('${files.length}'),
+                    child: AiIcon(AiIcons.plus, size: 22, color: ink),
+                  ),
+                ),
+              ),
             ),
           ),
           Expanded(
+            flex: 5,
             child: GestureDetector(
               key: const ValueKey('guga-ai-input'),
               behavior: HitTestBehavior.opaque,
@@ -752,7 +1758,14 @@ class _AssistantState extends State<AssistantPage> {
               ),
             ),
           ),
-          if (endpoint != null) effortChip(),
+          if (endpoint != null)
+            Expanded(
+              flex: 6,
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: effortChip(),
+              ),
+            ),
           sendButton(size: 34),
           const SizedBox(width: 8),
         ],
@@ -767,8 +1780,19 @@ class _AssistantState extends State<AssistantPage> {
         MediaQuery.sizeOf(context).height -
             MediaQuery.viewInsetsOf(context).bottom <
         450;
-    return GlassSurface(
-      radius: 26,
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: paper,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: ios.separator, width: .6),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x100F2545),
+            blurRadius: 20,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
       child: Material(
         type: MaterialType.transparency,
         child: Column(
@@ -776,12 +1800,16 @@ class _AssistantState extends State<AssistantPage> {
           children: [
             if (files.isNotEmpty) attachments(),
             Padding(
-              padding: const EdgeInsets.fromLTRB(18, 12, 18, 0),
+              padding: const EdgeInsets.fromLTRB(18, 14, 18, 0),
               child: TextField(
                 controller: input,
                 focusNode: focus,
                 minLines: 1,
                 maxLines: small ? 2 : 5,
+                onTap: closeMenu,
+                onTapOutside: (_) {
+                  if (!menuOpen) endTyping();
+                },
                 style: TextStyle(fontSize: 16, color: ink),
                 decoration: InputDecoration.collapsed(
                   hintText: external ? '粘贴 AI 回复…' : '问问课表，或粘贴一条通知…',
@@ -790,34 +1818,37 @@ class _AssistantState extends State<AssistantPage> {
               ),
             ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(4, 2, 8, 8),
+              padding: EdgeInsets.fromLTRB(10, small ? 6 : 13, 10, 10),
               child: Row(
                 children: [
-                  IconButton(
-                    tooltip: '添加附件',
-                    onPressed: busy ? null : attach,
-                    icon: Icon(Icons.add_rounded, color: ink),
-                  ),
-                  const Spacer(),
-                  if (!external)
-                    IconButton(
-                      tooltip: '上下文管理',
-                      onPressed: busy ? null : contextPanel,
-                      icon: SizedBox.square(
-                        dimension: 16,
-                        child: CircularProgressIndicator(
-                          value: (tokens / profiles.limit).clamp(0, 1),
-                          strokeWidth: 2.4,
-                          backgroundColor: ios.fill,
-                          color: tokens > profiles.limit * .75
-                              ? Colors.orange
-                              : ios.secondary,
+                  TapRegion(
+                    groupId: _menuRegion,
+                    child: AiPressable(
+                      tooltip: '添加附件',
+                      onTap: busy ? null : attach,
+                      child: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: ios.fill,
+                          shape: BoxShape.circle,
+                        ),
+                        child: Center(
+                          child: AiIcon(AiIcons.plus, size: 21, color: ink),
                         ),
                       ),
                     ),
+                  ),
+                  const SizedBox(width: 6),
                   if (endpoint != null)
-                    effortChip()
-                  else
+                    Expanded(
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: effortChip(),
+                      ),
+                    )
+                  else ...[
+                    const Spacer(),
                     IconButton(
                       tooltip: '粘贴',
                       onPressed: () async {
@@ -830,6 +1861,7 @@ class _AssistantState extends State<AssistantPage> {
                         color: ink,
                       ),
                     ),
+                  ],
                   const SizedBox(width: 4),
                   sendButton(),
                 ],
@@ -1001,10 +2033,7 @@ class _AssistantState extends State<AssistantPage> {
                 children: [
                   Icon(Icons.shield_outlined, size: 15, color: green),
                   SizedBox(width: 4),
-                  Text(
-                    '没有时间冲突',
-                    style: TextStyle(fontSize: 13, color: green),
-                  ),
+                  Text('没有时间冲突', style: TextStyle(fontSize: 13, color: green)),
                 ],
               ),
             ),
@@ -1059,12 +2088,31 @@ class _AssistantState extends State<AssistantPage> {
     );
   }
 
-  /// 「✓ 已完成 · 2 次查询」，点开看查询记录和思考过程。
+  /// 「✓ 已完成 · 2 次查询 · 引用了 3 条记忆」，点开看本轮所用技能、查询记录、引用记忆和思考过程。
   Widget process(Data m) {
     final ios = IosColors.of(context);
     final List tools = m['tools'] ?? const [];
+    final List activities = m['activities'] ?? tools;
+    final failed = m['failed'] == true || m['insufficientEvidence'] == true;
+    final metrics = m['runMetrics'];
+    final ms = metrics is Map ? metrics['elapsedMs'] : null;
+    final first = metrics is Map ? metrics['firstTextMs'] : null;
+    final count = metrics is Map ? metrics['figures'] : null;
     final String? thought = m['reasoning'];
-    if (tools.isEmpty && thought == null) return const SizedBox.shrink();
+    final skill = aiBuiltinEnabled
+        ? AiSkill.byName(m['skill'] as String?)
+        : null;
+    final List memories = aiBuiltinEnabled
+        ? (m['memories'] ?? const [])
+        : const [];
+    final showSkill = skill != null && skill != AiSkill.free;
+    if (activities.isEmpty &&
+        thought == null &&
+        !showSkill &&
+        memories.isEmpty &&
+        ms == null) {
+      return const SizedBox.shrink();
+    }
     final open = opened.contains(m);
     final style = TextStyle(fontSize: 13, color: ios.secondary);
     return Column(
@@ -1079,18 +2127,34 @@ class _AssistantState extends State<AssistantPage> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
-                  Icons.check_circle_outline_rounded,
+                  failed
+                      ? Icons.info_outline_rounded
+                      : Icons.check_circle_outline_rounded,
                   size: 15,
                   color: ios.secondary,
                 ),
                 const SizedBox(width: 5),
-                Text(
-                  [
-                    '已完成',
-                    if (tools.isNotEmpty) '${tools.length} 次查询',
-                    if (thought != null) '思考过',
-                  ].join(' · '),
-                  style: style,
+                Flexible(
+                  child: Text(
+                    [
+                      if (m['insufficientEvidence'] == true)
+                        '联网证据不足'
+                      else if (failed)
+                        (m['stopped'] == true ? '已停止' : '未完成')
+                      else
+                        '已完成',
+                      if (ms is int) '${(ms / 1000).toStringAsFixed(1)} 秒',
+                      if (tools.isNotEmpty)
+                        ms == null
+                            ? '${tools.length} 次查询'
+                            : '${tools.length} 次调用',
+                      if (m['webSources'] case final List refs)
+                        '${refs.length} 个来源',
+                      if (memories.isNotEmpty) '引用了 ${memories.length} 条记忆',
+                      if (thought != null) '思考过',
+                    ].join(' · '),
+                    style: style,
+                  ),
                 ),
                 Icon(
                   open
@@ -1113,7 +2177,45 @@ class _AssistantState extends State<AssistantPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                for (final t in tools) Text('$t', style: style),
+                if (skill != null) Text('技能 · ${skill.title}', style: style),
+                if (first is int)
+                  Text(
+                    '首次显示正文 · ${(first / 1000).toStringAsFixed(1)} 秒',
+                    style: style,
+                  ),
+                if (count is int && count > 0)
+                  Text('互动图解 · $count 张', style: style),
+                for (final t in activities) Text('$t', style: style),
+                for (final mem in memories)
+                  if (mem is Map)
+                    Builder(
+                      builder: (_) {
+                        final id = mem['id'] is String
+                            ? mem['id'] as String
+                            : '';
+                        final item = _memoryById[id];
+                        final liveMem =
+                            item != null &&
+                                memoryEnabled &&
+                                !incognito &&
+                                term.id == termId &&
+                                _buildMemoryPolicy().canAccessScope(
+                                  scope: item.scope.name,
+                                  itemSessionId: item.sessionId,
+                                  itemWorkspaceId: item.workspaceId,
+                                )
+                            ? item
+                            : null;
+                        final cat =
+                            liveMem?.category.title ??
+                            (mem['category'] is String
+                                ? mem['category'] as String
+                                : '记忆');
+                        // 优先按 ID 从加密记忆库读取；已删除或无原文时显示「已删除的记忆」
+                        final body = liveMem?.text ?? '已删除或不可访问的记忆';
+                        return Text('记忆 · [$cat] $body', style: style);
+                      },
+                    ),
                 if (thought != null) SelectableText(thought, style: style),
               ],
             ),
@@ -1122,9 +2224,46 @@ class _AssistantState extends State<AssistantPage> {
     );
   }
 
+  // 仅旧版本写入过 lesson 元数据。新回复统一经 Answer 在原围栏处渲染。
+  Widget legacyLessonCard(LearningExample lesson, int index) => Padding(
+    key: ValueKey('lesson-$index-${lesson.name}'),
+    padding: const EdgeInsets.only(bottom: 12),
+    child: GugaUiRenderer(
+      raw: lesson.document,
+      registry: lesson == LearningExample.paths ? pathLessonRegistry : null,
+      scopeKey: GugaUiStateRegistry.scopeKey(
+        workspaceId: termId,
+        sessionId: session.id,
+        messageId: 'm$index',
+        cardId: 'lesson-${lesson.name}',
+      ),
+      stateRegistry: activeUiRegistry,
+      fallback: (_) => const Text('示例暂时无法显示'),
+    ),
+  );
+
+  String _displayReply(int index, Data message, String text) {
+    final body = visibleReply(withoutPayload(text));
+    if (index == 0 || !isExplanation(message) || !body.contains('```')) {
+      return body;
+    }
+    final previous = session.messages[index - 1];
+    if (previous['role'] != 'user' ||
+        previous['content'] is! String ||
+        GugaUiPromptBuilder.declined(previous['content'] as String)) {
+      return body;
+    }
+    return InlineUiReply(
+      basic: false,
+      allowFigures: true,
+      explaining: true,
+    ).replayDrawings(body);
+  }
+
   Widget message(int i) {
     final m = session.messages[i];
     final user = m['role'] == 'user';
+    final researched = m['agentSearch'] == true && m['webSources'] is List;
     final String text = m['content'];
     final ios = IosColors.of(context);
     final scheme = Theme.of(context).colorScheme;
@@ -1133,24 +2272,111 @@ class _AssistantState extends State<AssistantPage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (user)
-          Align(
-            alignment: Alignment.centerRight,
-            child: Container(
-              margin: const EdgeInsets.only(left: 48),
-              padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
-              decoration: BoxDecoration(
-                color: scheme.primary.withValues(alpha: dark ? .22 : .1),
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: SelectableText(
-                text,
-                style: const TextStyle(fontSize: 16, height: 1.45),
-              ),
-            ),
+          UserMessage(
+            key: ObjectKey(m),
+            text: text,
+            sentAt: m['sentAt'] is int ? m['sentAt'] as int : null,
+            onEdit: busy || external ? null : () => editMessage(i),
           )
         else ...[
           process(m),
-          Answer(withoutPayload(text)),
+          if (aiBuiltinEnabled)
+            if (LearningExample.stored(m['lesson']) case final lesson?)
+              legacyLessonCard(lesson, i),
+          if (aiBuiltinEnabled && !researched && m['webSources'] is List)
+            SearchReply(text, m['webSources'] as List)
+          else
+            Answer(
+              aiBuiltinEnabled
+                  ? _displayReply(i, m, text)
+                  : withoutPayload(text),
+              verifiedLinks: researched
+                  ? _verifiedLinks(m['webSources'])
+                  : null,
+              cardBuilder: aiBuiltinEnabled
+                  ? (body, fallback) =>
+                        _nativeCard(body, fallback, message: m, index: i)
+                  : null,
+              uiBuilder: aiBuiltinEnabled
+                  ? (body, blockIndex, blockStreaming, fallback) =>
+                        GugaUiRenderer(
+                          key:
+                              blockIndex == 0 &&
+                                  i == session.messages.length - 1 &&
+                                  _turn == null
+                              ? _finishedFigure
+                              : null,
+                          raw: body,
+                          scopeKey: GugaUiStateRegistry.scopeKey(
+                            workspaceId: termId,
+                            sessionId: session.id,
+                            messageId: 'm$i',
+                            cardId: 'ui$blockIndex',
+                          ),
+                          stateRegistry: activeUiRegistry,
+                          actionCallbacks: _uiActionCallbacks(
+                            m, i, blockIndex, researched: researched,
+                          ),
+                          fallback: fallback,
+                          term: term,
+                          streaming: blockStreaming,
+                        )
+                  : null,
+            ),
+          if (aiBuiltinEnabled && researched)
+            Padding(
+              padding: const EdgeInsets.only(top: 14),
+              child: SearchReply('', m['webSources'] as List),
+            ),
+          if (aiBuiltinEnabled &&
+              m['failed'] != true &&
+              m['lesson'] == LearningExample.paths.name)
+            StairsCheck(
+              choice: _answers[m],
+              onSelect: (n) {
+                setState(() => _answers[m] = n);
+                // 练习在最后一轮时给新出现的反馈留出空间。
+                if (i == session.messages.length - 1) bottom();
+              },
+            ),
+          if (aiBuiltinEnabled)
+            for (final action
+                in _confirmations[m] ?? const <PendingMemoryConfirmation>[])
+              Card(
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    children: [
+                      const Text('记忆变更 · 5 分钟内有效'),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 180),
+                        child: SingleChildScrollView(
+                          child: Text(action.summary),
+                        ),
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          TextButton(
+                            onPressed: () => _resolveMemory(m, action, false),
+                            child: const Text('拒绝'),
+                          ),
+                          TextButton(
+                            onPressed: () => _resolveMemory(m, action, true),
+                            child: const Text('确认变更'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          for (final n in savedMemories[m] ?? const <SavedMemoryNotice>[])
+            MemorySavedCard(
+              notice: n,
+              onEdit: () => editSavedMemory(n),
+              onUndo: () => undoSavedMemory(n),
+            ),
           if (pending.containsKey(m))
             proposal(m)
           else if (m['status'] case final String status)
@@ -1191,7 +2417,13 @@ class _AssistantState extends State<AssistantPage> {
                 tooltip: '复制回答',
                 visualDensity: VisualDensity.compact,
                 icon: Icon(Icons.copy_rounded, size: 17, color: ios.secondary),
-                onPressed: () => Clipboard.setData(ClipboardData(text: text)),
+                onPressed: () => Clipboard.setData(
+                  ClipboardData(
+                    text: aiBuiltinEnabled
+                        ? copyableReply(visibleReply(text))
+                        : text,
+                  ),
+                ),
               ),
               if (undo?.message == m && undo?.revision == store.revision)
                 TextButton(
@@ -1199,6 +2431,15 @@ class _AssistantState extends State<AssistantPage> {
                   child: const Text('撤销'),
                 ),
               if (!external &&
+                  i == session.messages.length - 1 &&
+                  i > session.boundary &&
+                  m['failed'] == true &&
+                  isExplanation(m))
+                TextButton(
+                  onPressed: busy ? null : () => request(retryExplanation: m),
+                  child: const Text('重试讲解'),
+                )
+              else if (!external &&
                   i == session.messages.length - 1 &&
                   (m['failed'] == true || m['error'] != null))
                 TextButton(
@@ -1222,36 +2463,118 @@ class _AssistantState extends State<AssistantPage> {
               session.summary.isEmpty ? '以上内容不会再发送' : '已压缩前 ${i + 1} 条消息',
             ),
           ),
-        const SizedBox(height: 14),
+        SizedBox(height: user ? 6 : 14),
       ],
     );
   }
 
+  Widget _nativeCard(
+    String body,
+    WidgetBuilder fallback, {
+    Data? message,
+    required int index,
+  }) {
+    if (message?['failed'] == true || message?['insufficientEvidence'] == true) {
+      return const SizedBox.shrink();
+    }
+    final streaming = message == null;
+    final researched = message?['agentSearch'] == true;
+    final free = availabilityRequest('guga-card', body) != null;
+    Widget render() {
+      final canRead =
+          term.id == termId &&
+          capabilityPolicy.allowsTool(AiSkill.free, 'find_free_time');
+      final tools = streaming ? _turn?.run.state.tools : message['tools'];
+      final queried =
+          tools is List && tools.contains(toolNames['find_free_time']);
+      if (free &&
+          (!canRead ||
+              researched ||
+              ((streaming || message['runId'] != null) && !queried) ||
+              message?['failed'] == true ||
+              message?['insufficientEvidence'] == true)) {
+        return const Text('本轮无法展示本机空档。');
+      }
+      final actions = message == null || !_messageCanAct(message, index)
+          ? const GugaCardActions()
+          : _cardActions(message, index);
+      return GugaCardRenderer(
+        raw: body,
+        term: term,
+        state: cardState!,
+        workspaceId: termId,
+        sessionId: session.id,
+        messageId: 'm$index',
+        runId: streaming ? _turn?.run.runId : message['runId'] as String?,
+        allowFreeTime: canRead,
+        streaming: streaming,
+        actions: researched
+            ? GugaCardActions(
+                planButton: '预览与调整',
+                onSaveStudyPlan: actions.onSaveStudyPlan,
+              )
+            : actions,
+        fallback: fallback,
+      );
+    }
+
+    return free
+        ? ListenableBuilder(listenable: store, builder: (_, _) => render())
+        : render();
+  }
+
+  /// 等待状态与正文分开保存，避免正文里的对勾、阶段字样被误作进度。
   Widget streaming() => ValueListenableBuilder(
     valueListenable: live,
-    builder: (_, s, _) => Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Row(
-            children: [
-              const CupertinoActivityIndicator(radius: 7),
-              const SizedBox(width: 7),
-              Text(
-                s.startsWith('✓') ? '正在查询课表…' : '正在回复…',
-                style: TextStyle(
-                  fontSize: 13,
-                  color: IosColors.of(context).secondary,
-                ),
-              ),
-            ],
-          ),
-        ),
-        Answer(s, streaming: true),
-      ],
-    ),
+    builder: (_, progress, _) {
+      final researched = progress.sources.isNotEmpty;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          RunProgress(progress),
+          if (progress.body.isNotEmpty)
+            Answer(
+              progress.body,
+              streaming: true,
+              cardBuilder: aiBuiltinEnabled
+                  ? (body, fallback) => _nativeCard(
+                      body,
+                      fallback,
+                      index: session.messages.length,
+                    )
+                  : null,
+              verifiedLinks: researched
+                  ? _verifiedLinks(progress.sources)
+                  : null,
+              uiBuilder: aiBuiltinEnabled
+                  ? (rawUi, blockIndex, blockStreaming, fallback) =>
+                        GugaUiRenderer(
+                          key: blockIndex == 0 ? _streamFigure : null,
+                          raw: rawUi,
+                          scopeKey: GugaUiStateRegistry.scopeKey(
+                            workspaceId: termId,
+                            sessionId: session.id,
+                            messageId: 'm${session.messages.length}',
+                            cardId: 'ui$blockIndex',
+                          ),
+                          stateRegistry: activeUiRegistry,
+                          actionCallbacks: const GugaActionCallbacks(),
+                          fallback: fallback,
+                          term: term,
+                          streaming: true,
+                        )
+                  : null,
+            ),
+        ],
+      );
+    },
   );
+
+  Set<String> _verifiedLinks(List sources) => {
+    for (final source
+        in sources.map(SearchSource.read).whereType<SearchSource>().take(16))
+      source.uri.toString(),
+  };
 
   // ───────────────────────── 空态 ─────────────────────────
 
@@ -1283,15 +2606,41 @@ class _AssistantState extends State<AssistantPage> {
         : hour < 18
         ? '下午好'
         : '晚上好';
+    if (!external && term.blocks.isEmpty && term.exams.isEmpty) {
+      return '今天想学点什么？';
+    }
     final n = remainingToday();
     return '$hello，${n > 0 ? '今天还有 $n 节课' : '今天没课了'}';
   }
 
-  String examLine() {
+  /// 今天还没上完的下一节课：「14:50 大学英语听说」。
+  String? nextClass() {
+    final day = calendarDate(schoolToday());
+    final date = DateTime.parse(day);
+    final week = teachingWeekOf(term, date);
+    if (week == null) return null;
+    final now = DateTime.now().toUtc().add(const Duration(hours: 8));
+    final clock =
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final periods = term.periodsOn(date);
+    (String, String)? best;
+    for (final c in term.blocks) {
+      if (c.weekday != date.weekday || !c.isActiveInWeek(week)) continue;
+      final start =
+          term.customClock(c)?.$1 ??
+          periods.starts.elementAtOrNull(c.startSection - 1);
+      if (start == null || start.compareTo(clock) <= 0) continue;
+      if (best == null || start.compareTo(best.$1) < 0) best = (start, c.name);
+    }
+    return best == null ? null : '${best.$1} ${best.$2}';
+  }
+
+  /// 最近一场考试；没有待考就不显示，免得和标题重复说课表名。
+  String? examLine() {
     final today = calendarDate(schoolToday());
     final next = term.exams.where((e) => e.date.compareTo(today) >= 0).toList()
       ..sort((a, b) => a.date.compareTo(b.date));
-    if (next.isEmpty) return '${term.name} · 暂无待考';
+    if (next.isEmpty) return null;
     final e = next.first;
     final days = DateTime.parse(
       e.date,
@@ -1307,15 +2656,19 @@ class _AssistantState extends State<AssistantPage> {
 
   Widget welcome(EdgeInsets pad) {
     final ios = IosColors.of(context);
+    final next = nextClass();
+    final exam = next == null ? examLine() : null;
+    final preview = (AiIcons.book, '体验互动图解', () => showLessonPreview(context));
     final suggestions = external
         ? [
-            (Icons.copy_rounded, '复制课表提示词', copyPrompt),
-            if (aiBuiltinEnabled) (Icons.tune_rounded, '设置 AI 接口', settings),
-            (Icons.content_paste_go_rounded, '粘贴外部 AI 的回复', beginTyping),
+            (AiIcons.edit, '复制课表提示词', copyPrompt),
+            if (aiBuiltinEnabled) (AiIcons.server, '设置 AI 接口', settings),
+            (AiIcons.import, '粘贴外部 AI 的回复', beginTyping),
+            if (aiBuiltinEnabled) preview,
           ]
         : [
             (
-              Icons.document_scanner_outlined,
+              AiIcons.image,
               '识别课表截图或通知',
               () {
                 input.text = '请识别图片中的课程和考试，整理为待确认的变动。';
@@ -1323,7 +2676,7 @@ class _AssistantState extends State<AssistantPage> {
               },
             ),
             (
-              Icons.schedule_rounded,
+              AiIcons.clock,
               '找出下周的空闲时间',
               () {
                 input.text = '下周有哪些至少连续两小时的空闲时间？';
@@ -1331,13 +2684,23 @@ class _AssistantState extends State<AssistantPage> {
               },
             ),
             (
-              Icons.menu_book_outlined,
-              '按考试安排复习计划',
+              AiIcons.swap,
+              '按通知调整课程',
               () {
-                input.text = '查询未来两周的考试和空闲时间，生成一份可交互的 HTML 复习计划。';
+                input.text = '我收到一条调课通知：';
                 beginTyping();
               },
             ),
+            if (aiBuiltinEnabled) preview,
+            if (term.exams.isNotEmpty)
+              (
+                AiIcons.exam,
+                '按考试安排复习计划',
+                () {
+                  input.text = '查询未来两周的考试和空闲时间，生成一份可交互的 HTML 复习计划。';
+                  beginTyping();
+                },
+              ),
           ];
     return LayoutBuilder(
       builder: (context, box) => SingleChildScrollView(
@@ -1351,58 +2714,91 @@ class _AssistantState extends State<AssistantPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Spacer(flex: 3),
-                Text(
-                  greeting(),
-                  textAlign: TextAlign.center,
-                  style: const TextStyle(
-                    fontSize: 25,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -.5,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: ios.fill,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                    child: Text(
-                      examLine(),
-                      style: TextStyle(fontSize: 13, color: ios.secondary),
+                AiRise(
+                  key: ValueKey('greet-${session.id}'),
+                  child: Text(
+                    greeting(),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -.2,
                     ),
                   ),
                 ),
-                const Spacer(flex: 4),
-                for (final (icon, label, onTap) in suggestions)
-                  InkWell(
-                    borderRadius: BorderRadius.circular(14),
-                    onTap: busy ? null : onTap,
-                    child: Padding(
+                if (next != null || exam != null) ...[
+                  const SizedBox(height: 12),
+                  Center(
+                    child: Container(
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 11,
+                        horizontal: 13,
+                        vertical: 5,
                       ),
-                      child: Row(
-                        children: [
-                          Icon(icon, size: 21, color: ios.secondary),
-                          const SizedBox(width: 12),
-                          Text(label, style: const TextStyle(fontSize: 15.5)),
-                        ],
+                      decoration: BoxDecoration(
+                        color: ios.fill,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text.rich(
+                        TextSpan(
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: ios.secondary,
+                          ),
+                          children: [
+                            TextSpan(text: next != null ? '下一节  ' : ''),
+                            TextSpan(
+                              text: next ?? exam,
+                              style: TextStyle(
+                                color: ink,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                const SizedBox(height: 6),
-                Text(
-                  external
-                      ? '把提示词和截图交给外部 AI，再把回复粘贴到下方预览。'
-                      : '对话、附件和查询结果将发送到 ${Uri.parse(endpoint!.url).host}',
-                  style: TextStyle(color: ios.secondary, fontSize: 12),
-                ),
+                ],
+                const Spacer(flex: 4),
+                for (final (i, (icon, label, onTap)) in suggestions.indexed)
+                  AiRise(
+                    key: ValueKey('sug-${session.id}-$i'),
+                    delay: Duration(milliseconds: 60 + 40 * i),
+                    child: AiPressable(
+                      scale: .985,
+                      onTap: busy ? null : onTap,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 4,
+                          vertical: 10,
+                        ),
+                        child: Row(
+                          children: [
+                            AiIcon(
+                              icon,
+                              size: 21,
+                              color: ink.withValues(alpha: .8),
+                            ),
+                            const SizedBox(width: 15),
+                            Expanded(
+                              child: Text(
+                                label,
+                                style: const TextStyle(fontSize: 16),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                // 外部 AI 的用法已写在建议里，不再多一行说明；内置接口要说清数据发往哪里。
+                if (!external) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    '对话、附件和查询结果将发送到 ${Uri.parse(endpoint!.url).host}',
+                    style: TextStyle(color: ios.secondary, fontSize: 12),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1414,68 +2810,185 @@ class _AssistantState extends State<AssistantPage> {
   // ───────────────────────── 页面 ─────────────────────────
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => docked
+      ? page(context)
+      : AiBackdrop(
+          push: ownPush,
+          sink: ownSink,
+          child: Builder(builder: page),
+        );
+
+  Widget page(BuildContext context) {
     final ios = IosColors.of(context);
     final media = MediaQuery.of(context);
     final top = media.padding.top;
     final keyboard = media.viewInsets.bottom;
-    // 系统返回键收起了键盘但输入框还聚焦着：也当作打完字。
+    // 系统返回键收起了键盘但输入框还聚焦着（或已失焦）：一律收起输入卡回底栏。
     if (typing && keyboard > 0) sawKeyboard = true;
-    if (typing && sawKeyboard && keyboard == 0 && docked) {
+    if (typing && sawKeyboard && keyboard == 0 && docked && !menuOpen) {
       sawKeyboard = false;
-      WidgetsBinding.instance.addPostFrameCallback((_) => focus.unfocus());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) endTyping();
+      });
     }
     final withComposer = !docked || typing;
     final base = docked ? widget.bottomInset : media.padding.bottom;
     final lift = (withComposer && keyboard > 0 ? keyboard : base) + 8;
-    final listBottom = lift + (withComposer ? 120 : 52);
-    final showPet = docked && pet != 'off' && !effortOpen && widget.active;
-    final empty = session.messages.isEmpty && http == null;
-    final pad = EdgeInsets.fromLTRB(18, top + 64, 18, listBottom);
+    final empty = session.messages.isEmpty && _turn == null;
+    final showPet =
+        (empty || (docked ? typing : focus.hasFocus)) &&
+        pet != 'off' &&
+        !menuOpen &&
+        widget.active &&
+        (!docked || widget.fieldShown || typing);
+    final inset = docked ? 16.0 : 12.0;
+    final pad = empty
+        ? EdgeInsets.fromLTRB(
+            18,
+            top + 64,
+            18,
+            withComposer ? (showPet ? 74 : 22) : lift + 52,
+          )
+        : EdgeInsets.fromLTRB(18, 12, 18, withComposer ? 2 : lift);
+
+    // 输入卡只占实际高度，正文延伸到输入卡上沿。
+    Widget chatLayout({required List<Widget> children}) => Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(child: Stack(children: children)),
+        if (withComposer)
+          Padding(
+            padding: EdgeInsets.fromLTRB(inset, 0, inset, lift),
+            child: TextFieldTapRegion(
+              key: const ValueKey('guga-composer-region'),
+              child: composer(),
+            ),
+          ),
+      ],
+    );
     return PopScope(
-      canPop: !saving && !effortOpen,
+      canPop: !saving && !menuOpen && !(docked && typing),
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && effortOpen) closeEffort();
+        if (didPop) return;
+        if (menuOpen) {
+          closeMenu();
+        } else if (docked && typing) {
+          endTyping();
+        }
       },
       child: Scaffold(
         resizeToAvoidBottomInset: false,
         backgroundColor: paper,
-        body: Stack(
+        body: chatLayout(
           children: [
             Positioned.fill(
-              child: empty
-                  ? welcome(pad)
-                  : ListView.builder(
-                      controller: scroll,
-                      padding: pad,
-                      keyboardDismissBehavior:
-                          ScrollViewKeyboardDismissBehavior.onDrag,
-                      itemCount:
-                          session.messages.length + (http == null ? 0 : 1),
-                      itemBuilder: (_, i) => i < session.messages.length
-                          ? message(i)
-                          : streaming(),
-                    ),
+              top: empty ? 0 : top + 56,
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () {
+                  if ((typing || focus.hasFocus) && !menuOpen) endTyping();
+                },
+                child: empty
+                    ? welcome(pad)
+                    : Listener(
+                        onPointerDown: (_) => _pausedFollow = true,
+                        child: NotificationListener<ScrollMetricsNotification>(
+                          onNotification: (event) =>
+                              event.depth == 0 && _trackViewport(event.metrics),
+                          child: NotificationListener<ScrollNotification>(
+                            onNotification: (event) =>
+                                event.depth == 0 &&
+                                _trackViewport(event.metrics),
+                            child: ChatTimeline(
+                              key: ValueKey(session.id),
+                              controller: scroll,
+                              padding: pad,
+                              count:
+                                  session.messages.length +
+                                  (_turn == null ? 0 : 1),
+                              buildEntry: (_, i) => i < session.messages.length
+                                  ? message(i)
+                                  : streaming(),
+                            ),
+                          ),
+                        ),
+                      ),
+              ),
             ),
-            // 顶部渐隐，内容滑到玻璃按钮底下时不和标题打架。
-            Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              height: top + 62,
-              child: IgnorePointer(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [paper, paper.withValues(alpha: 0)],
-                      stops: const [.55, 1],
+            // 正文可以从悬浮底栏下方滚过，仅在列表末尾为最后一条消息留出空间。
+            if (!empty && !withComposer)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                height: lift,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          paper.withValues(alpha: 0),
+                          paper.withValues(alpha: .72),
+                          paper,
+                        ],
+                        stops: const [0, .42, .72],
+                      ),
                     ),
                   ),
                 ),
               ),
-            ),
+            if (!empty && !typing && !menuOpen)
+              Positioned(
+                bottom: withComposer ? 4 : lift + 4,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: ValueListenableBuilder(
+                    valueListenable: _showLatest,
+                    builder: (context, show, _) => !show
+                        ? const SizedBox.shrink()
+                        : AiGlass(
+                            radius: 24,
+                            menu: true,
+                            child: Material(
+                              type: MaterialType.transparency,
+                              child: IconButton(
+                                tooltip: '跳到最新回复',
+                                icon: const Icon(
+                                  Icons.arrow_downward_rounded,
+                                  size: 20,
+                                ),
+                                onPressed: () {
+                                  _pausedFollow = true;
+                                  bottom(force: true);
+                                },
+                              ),
+                            ),
+                          ),
+                  ),
+                ),
+              ),
+            if (empty)
+              Positioned(
+                top: 0,
+                left: 0,
+                right: 0,
+                height: top + 62,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [paper, paper.withValues(alpha: 0)],
+                        stops: const [.55, 1],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             Positioned(
               top: top + 6,
               left: 14,
@@ -1483,7 +2996,7 @@ class _AssistantState extends State<AssistantPage> {
               child: Row(
                 children: [
                   glassButton(
-                    Icons.menu_rounded,
+                    AiIcons.menu,
                     '对话列表',
                     busy ? null : sidebar,
                     key: const ValueKey('guga-ai-sidebar'),
@@ -1491,59 +3004,84 @@ class _AssistantState extends State<AssistantPage> {
                   Expanded(child: Center(child: titlePill())),
                   SizedBox(
                     height: 44,
-                    child: GlassSurface(
+                    child: AiGlass(
                       radius: 22,
-                      child: Material(
-                        type: MaterialType.transparency,
-                        child: Row(
-                          children: [
-                            IconButton(
-                              tooltip: '新对话',
-                              onPressed: busy
-                                  ? null
-                                  : () => switchSession(ChatSession(termId)),
-                              icon: Icon(
-                                Icons.edit_square,
-                                size: 20,
-                                color: ink,
+                      // 成对按钮按下只压暗，不缩放。
+                      child: Row(
+                        children: [
+                          AiPressable(
+                            scale: 1,
+                            radius: 22,
+                            tooltip: '新对话',
+                            onTap: busy
+                                ? null
+                                : () => switchSession(ChatSession(termId)),
+                            child: SizedBox(
+                              width: 46,
+                              height: 44,
+                              child: Center(
+                                child: AiIcon(AiIcons.edit, color: ink),
                               ),
                             ),
-                            IconButton(
-                              tooltip: '更多',
-                              onPressed: busy ? null : more,
-                              icon: Icon(Icons.more_horiz_rounded, color: ink),
+                          ),
+                          AiPressable(
+                            scale: 1,
+                            radius: 22,
+                            tooltip: '更多',
+                            onTap: busy ? null : more,
+                            child: SizedBox(
+                              width: 46,
+                              height: 44,
+                              child: Center(
+                                child: AiIcon(AiIcons.more, color: ink),
+                              ),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
                 ],
               ),
             ),
-            if (effortOpen)
+            if (menuOpen)
               Positioned.fill(
                 child: Listener(
                   behavior: HitTestBehavior.opaque,
-                  onPointerDown: (_) => closeEffort(),
+                  child: _menu == _ComposerMenu.effort
+                      ? BackdropFilter(
+                          filter: ui.ImageFilter.blur(sigmaX: 3, sigmaY: 3),
+                          child: ColoredBox(color: paper.withValues(alpha: .2)),
+                        )
+                      : null,
                 ),
               ),
+            // 小咕嘎悬在输入框上沿，轨道不为正文留空，只有角色和气泡响应触摸。
             Positioned(
-              left: docked ? 16 : 12,
-              right: docked ? 16 : 12,
-              bottom: lift,
+              left: withComposer ? inset + 18 : 16 + GugaDock.height + 8 + 14,
+              right: withComposer ? inset + 18 : 16 + 14,
+              bottom: withComposer ? -3 : base - 3,
+              child: TextFieldTapRegion(child: buildPetRail(visible: showPet)),
+            ),
+            Positioned(
+              key: const ValueKey('guga-composer-stack'),
+              top: menuOpen ? top + 4 : null,
+              left: inset,
+              right: inset,
+              bottom: withComposer ? 0 : (showPet ? base + 56 : lift),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.end,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   if (!external &&
                       !busy &&
-                      !effortOpen &&
+                      !menuOpen &&
                       tokens > profiles.limit * .75)
                     Center(
                       child: Padding(
                         padding: const EdgeInsets.only(bottom: 6),
-                        child: GlassSurface(
+                        child: AiGlass(
                           radius: 16,
                           child: Material(
                             type: MaterialType.transparency,
@@ -1567,36 +3105,13 @@ class _AssistantState extends State<AssistantPage> {
                         ),
                       ),
                     ),
-                  if (showPet)
-                    Align(
-                      alignment: Alignment.centerRight,
-                      child: Padding(
-                        padding: const EdgeInsets.only(right: 54),
-                        child: Transform.translate(
-                          offset: const Offset(0, 12),
-                          child: GugaPet(mood: mood, size: 52, onHide: hidePet),
-                        ),
+                  if (menuOpen)
+                    Flexible(
+                      child: SingleChildScrollView(
+                        primary: false,
+                        child: composerMenu(withComposer: withComposer),
                       ),
                     ),
-                  if (effortOpen && endpoint != null)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: TextFieldTapRegion(
-                        child: EffortCard(
-                          endpoint!,
-                          onChanged: (v) async {
-                            profiles.active['effort'] = v;
-                            await profiles.persist();
-                            if (mounted) await loadSettings();
-                          },
-                          onConfig: () {
-                            closeEffort();
-                            configSheet();
-                          },
-                        ),
-                      ),
-                    ),
-                  if (withComposer) composer(),
                 ],
               ),
             ),
@@ -1609,18 +3124,23 @@ class _AssistantState extends State<AssistantPage> {
   Widget titlePill() {
     final ios = IosColors.of(context);
     return GestureDetector(
-      onTap: session.messages.isEmpty || busy ? null : rename,
-      child: GlassSurface(
+      onTap: session.messages.isEmpty || busy || incognito ? null : rename,
+      child: AiGlass(
         radius: 22,
         child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 5),
+          padding: EdgeInsets.symmetric(
+            horizontal: 16,
+            vertical: bare && !incognito ? 11 : 5,
+          ),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 190),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  session.title.isEmpty ? '咕嘎 AI' : session.title,
+                  incognito
+                      ? '临时对话'
+                      : (session.title.isEmpty ? '咕嘎 AI' : session.title),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -1628,30 +3148,38 @@ class _AssistantState extends State<AssistantPage> {
                     fontWeight: FontWeight.w600,
                   ),
                 ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: external
-                            ? ios.secondary
-                            : const Color(0xff34c759),
+                // 空态只留「咕嘎 AI」；进入临时对话或有消息后显示副标题。
+                if (!bare || incognito)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Container(
+                        width: 6,
+                        height: 6,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: incognito
+                              ? const Color(0xffff9f0a)
+                              : external
+                              ? ios.secondary
+                              : const Color(0xff34c759),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        external ? '外部 AI · ${term.name}' : term.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11, color: ios.secondary),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          incognito
+                              ? '不存记录 · ${term.name}'
+                              : external
+                              ? '外部 AI · ${term.name}'
+                              : term.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11, color: ios.secondary),
+                        ),
                       ),
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
               ],
             ),
           ),

@@ -12,6 +12,7 @@ import 'package:share_plus/share_plus.dart';
 import 'package:timetable/campus_theme.dart';
 import 'package:timetable/timetable.dart';
 
+import 'ai_endpoint.dart' show aiBuiltinEnabled;
 import 'features/ai/assistant.dart';
 import 'appearance_page.dart';
 import 'course_sheet.dart';
@@ -217,6 +218,15 @@ class _SchedulePageState extends State<SchedulePage>
 
   void message(String value) => showDockToast(context, value);
 
+  Future<void> _openAiSettings() async {
+    if (!aiBuiltinEnabled) return;
+    if (!visited.contains(2)) {
+      setState(() => visited.add(2));
+      await WidgetsBinding.instance.endOfFrame;
+    }
+    if (mounted && tab == 3) await ai.openSettings();
+  }
+
   Future<void> guarded(Future<void> Function() action) async {
     try {
       await action();
@@ -309,10 +319,8 @@ class _SchedulePageState extends State<SchedulePage>
     final saved = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
-        builder: (_) => ImportPage(
-          widget.store,
-          onImportFile: () => guarded(importFile),
-        ),
+        builder: (_) =>
+            ImportPage(widget.store, onImportFile: () => guarded(importFile)),
       ),
     );
     if (mounted && saved == true) select(1);
@@ -1533,159 +1541,189 @@ class _SchedulePageState extends State<SchedulePage>
             // 收起时小条挪进底栏中间；列表底部仍按展开时让出，收展时内容不跳。
             collapsed =
             dockCollapsed && tab != 2;
-    return Scaffold(
-      resizeToAvoidBottomInset: false,
-      backgroundColor: ios.page,
-      body: LiquidGlassScene(
-        background: NotificationListener<ScrollNotification>(
-          onNotification: dockScroll,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              _TabEntrance(
-                tab: tab,
-                child: IndexedStack(
-                  index: tab,
-                  children:
-                      [
-                            TodayBackdrop(
-                              store: widget.store,
-                              term: term,
-                              child: SafeArea(
-                                bottom: false,
-                                child: TodayPage(
-                                  store: widget.store,
-                                  day: selectedDay,
-                                  bottomInset: inset,
-                                  onImport: () => guarded(openImport),
-                                  onCourseTap: (c, w) =>
-                                      guarded(() => detail(c, shownWeek: w)),
-                                  onExamTap: (e) =>
-                                      guarded(() => examEditor(exam: e)),
-                                  onAddExam: (d) =>
-                                      guarded(() => examEditor(day: d)),
-                                  onExamHistory: () => guarded(examHistory),
-                                ),
-                              ),
-                            ),
-                            RepaintBoundary(
-                              key: picture,
-                              child: ScheduleBackdrop(
+    // AI 页开侧栏、弹配置时，整页（含底栏）被推开或缩小；其他页面不受影响。
+    return AiBackdrop(
+      dock: ai,
+      child: Scaffold(
+        resizeToAvoidBottomInset: false,
+        backgroundColor: ios.page,
+        body: LiquidGlassScene(
+          background: NotificationListener<ScrollNotification>(
+            onNotification: dockScroll,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                _TabEntrance(
+                  tab: tab,
+                  child: IndexedStack(
+                    index: tab,
+                    children:
+                        [
+                              TodayBackdrop(
                                 store: widget.store,
                                 term: term,
-                                child: SafeArea(child: timetable(pages)),
-                              ),
-                            ),
-                            if (visited.contains(2))
-                              AssistantPage(
-                                widget.store,
-                                dock: ai,
-                                active: tab == 2,
-                                bottomInset: lift + GugaDock.height,
-                              )
-                            else
-                              const SizedBox.shrink(),
-                            if (visited.contains(3))
-                              ColoredBox(
-                                color: ios.page,
                                 child: SafeArea(
                                   bottom: false,
-                                  child: SettingsTab(
+                                  child: TodayPage(
                                     store: widget.store,
-                                    currentWeek: currentWeek,
-                                    today: todayStatus(),
-                                    guard: guarded,
+                                    day: selectedDay,
                                     bottomInset: inset,
-                                    actions: SettingsActions(
-                                      manage: manage,
-                                      startDate: startDate,
-                                      removed: removed,
-                                      toggleReminder: toggle,
-                                      toggleCalendar: calendarBusy
-                                          ? null
-                                          : toggleCalendar,
-                                      testReminder: testReminder,
-                                      reminderSetup: reminderSetup,
-                                      toggleKeepAlive: toggleKeepAlive,
-                                      widgets: widgets,
-                                      periods: periods,
-                                      appearance: appearance,
-                                      disconnect: disconnect,
-                                      licenses: licenses,
-                                    ),
+                                    onImport: () => guarded(openImport),
+                                    onCourseTap: (c, w) =>
+                                        guarded(() => detail(c, shownWeek: w)),
+                                    onExamTap: (e) =>
+                                        guarded(() => examEditor(exam: e)),
+                                    onAddExam: (d) =>
+                                        guarded(() => examEditor(day: d)),
+                                    onExamHistory: () => guarded(examHistory),
                                   ),
                                 ),
-                              )
-                            else
-                              const SizedBox.shrink(),
-                          ].indexed
-                          .map(
-                            (e) =>
-                                TickerMode(enabled: e.$1 == tab, child: e.$2),
-                          )
-                          .toList(),
-                ),
-              ),
-            ],
-          ),
-        ),
-        overlay: Positioned(
-          left: 16,
-          right: 16,
-          bottom: lift,
-          // AI 页打字时底栏沉下去让位，输入框换成 AI 页贴在键盘上方的大卡片。
-          child: ListenableBuilder(
-            listenable: ai,
-            builder: (context, child) {
-              final away = tab == 2 && ai.typing;
-              final still = MediaQuery.disableAnimationsOf(context);
-              return IgnorePointer(
-                ignoring: away,
-                child: AnimatedOpacity(
-                  opacity: away ? 0 : 1,
-                  duration: still
-                      ? Duration.zero
-                      : const Duration(milliseconds: 160),
-                  child: AnimatedSlide(
-                    offset: away ? const Offset(0, .6) : Offset.zero,
-                    duration: still
-                        ? Duration.zero
-                        : const Duration(milliseconds: 220),
-                    curve: Curves.easeOutCubic,
-                    child: child,
+                              ),
+                              RepaintBoundary(
+                                key: picture,
+                                child: ScheduleBackdrop(
+                                  store: widget.store,
+                                  term: term,
+                                  child: SafeArea(child: timetable(pages)),
+                                ),
+                              ),
+                              if (visited.contains(2))
+                                AssistantPage(
+                                  widget.store,
+                                  dock: ai,
+                                  active: tab == 2,
+                                  fieldShown: compose,
+                                  bottomInset: lift + GugaDock.height,
+                                  onOpenExam: (e) =>
+                                      guarded(() => examEditor(exam: e)),
+                                  onOpenSchedule: (day) {
+                                    if (day != null) selectedDay.value = day;
+                                    final w = day == null
+                                        ? null
+                                        : teachingWeekOf(term, day);
+                                    setState(() {
+                                      tab = 1;
+                                      if (w != null &&
+                                          w >= 1 &&
+                                          w <= term.weeks) {
+                                        week = w;
+                                      }
+                                    });
+                                    if (w != null &&
+                                        w >= 1 &&
+                                        w <= term.weeks &&
+                                        pages.hasClients) {
+                                      pages.jumpToPage(w - 1);
+                                    }
+                                  },
+                                )
+                              else
+                                const SizedBox.shrink(),
+                              if (visited.contains(3))
+                                ColoredBox(
+                                  color: ios.page,
+                                  child: SafeArea(
+                                    bottom: false,
+                                    child: SettingsTab(
+                                      store: widget.store,
+                                      currentWeek: currentWeek,
+                                      today: todayStatus(),
+                                      guard: guarded,
+                                      bottomInset: inset,
+                                      actions: SettingsActions(
+                                        aiSettings: aiBuiltinEnabled
+                                            ? _openAiSettings
+                                            : null,
+                                        manage: manage,
+                                        startDate: startDate,
+                                        removed: removed,
+                                        toggleReminder: toggle,
+                                        toggleCalendar: calendarBusy
+                                            ? null
+                                            : toggleCalendar,
+                                        testReminder: testReminder,
+                                        reminderSetup: reminderSetup,
+                                        toggleKeepAlive: toggleKeepAlive,
+                                        widgets: widgets,
+                                        periods: periods,
+                                        appearance: appearance,
+                                        disconnect: disconnect,
+                                        licenses: licenses,
+                                      ),
+                                    ),
+                                  ),
+                                )
+                              else
+                                const SizedBox.shrink(),
+                            ].indexed
+                            .map(
+                              (e) =>
+                                  TickerMode(enabled: e.$1 == tab, child: e.$2),
+                            )
+                            .toList(),
                   ),
                 ),
-              );
-            },
-            child: ValueListenableBuilder(
-              valueListenable: selectedDay,
-              builder: (_, day, _) => DockSwipe(
-                collapsed: collapsed,
-                enabled: !compose,
-                onChanged: foldDock,
-                // 「下一节」交给底栏摆放：展开时托在上方，收起时同一块玻璃连贯地落进底栏中间。
-                child: GugaDock(
-                  tab: tab,
-                  onTab: select,
-                  action: dockAction(day),
-                  field: compose
-                      ? ListenableBuilder(
-                          listenable: ai,
-                          builder: (context, _) => ai.bar(context),
-                        )
-                      : null,
-                  onFieldEnd: () => setState(() => aiTabs = true),
+              ],
+            ),
+          ),
+          overlay: Positioned(
+            left: 16,
+            right: 16,
+            bottom: lift,
+            // AI 页打字时底栏沉下去让位，输入框换成 AI 页贴在键盘上方的大卡片。
+            child: ListenableBuilder(
+              listenable: ai,
+              builder: (context, child) {
+                final away = tab == 2 && ai.typing;
+                final still = MediaQuery.disableAnimationsOf(context);
+                return IgnorePointer(
+                  ignoring: away,
+                  child: AnimatedOpacity(
+                    opacity: away ? 0 : 1,
+                    duration: still
+                        ? Duration.zero
+                        : const Duration(milliseconds: 160),
+                    child: AnimatedSlide(
+                      offset: away ? const Offset(0, .6) : Offset.zero,
+                      duration: still
+                          ? Duration.zero
+                          : const Duration(milliseconds: 220),
+                      curve: Curves.easeOutCubic,
+                      child: child,
+                    ),
+                  ),
+                );
+              },
+              child: ValueListenableBuilder(
+                valueListenable: selectedDay,
+                builder: (_, day, _) => DockSwipe(
                   collapsed: collapsed,
-                  onExpand: () => foldDock(false),
-                  onFold: foldDock,
-                  accessory: next == null
-                      ? null
-                      : (fold) => NextClassBar(
-                          term,
-                          next,
-                          fold: fold,
-                          onTap: () => openDay(schoolToday()),
-                        ),
+                  enabled: !compose,
+                  onChanged: foldDock,
+                  // 「下一节」交给底栏摆放：展开时托在上方，收起时同一块玻璃连贯地落进底栏中间。
+                  child: GugaDock(
+                    tab: tab,
+                    onTab: select,
+                    action: dockAction(day),
+                    field: compose
+                        ? ListenableBuilder(
+                            listenable: ai,
+                            builder: (context, _) => ai.bar(context),
+                          )
+                        : null,
+                    onFieldEnd: () => setState(() => aiTabs = true),
+                    collapsed: collapsed,
+                    onExpand: () => foldDock(false),
+                    onFold: foldDock,
+                    accessory: next == null
+                        ? null
+                        : (fold) => NextClassBar(
+                            term,
+                            next,
+                            fold: fold,
+                            onTap: () => openDay(schoolToday()),
+                          ),
+                  ),
                 ),
               ),
             ),

@@ -357,10 +357,21 @@ class LocalTerm {
       )
       .conflicts;
 
+  /// 读档与写入共用解析器。返回解析结果，供后续分配颜色复用。
+  List<CourseBlock> validateSchedule() {
+    if (weeks < 1 || weeks > 60) throw const FormatException('教学周数应为 1–60');
+    try {
+      return blocks;
+    } on ScheduleResolverException catch (e) {
+      throw FormatException(e.message);
+    }
+  }
+
   /// 给还没有颜色的课程依次取第一个空闲槽位；槽位用完才循环。
-  void assignColors(int slots) {
+  void assignColors(int slots, [List<CourseBlock>? validated]) {
+    final schedule = validated ?? blocks;
     final names =
-        (blocks..sort(
+        (schedule..sort(
               (a, b) => a.weekday != b.weekday
                   ? a.weekday - b.weekday
                   : a.startSection - b.startSection,
@@ -538,6 +549,7 @@ class LocalTerm {
         )) {
       throw const FormatException('课表日期、作息或排课格式无效');
     }
+    term.validateSchedule();
     return term;
   }
 
@@ -762,7 +774,8 @@ class WorkspaceStore extends ChangeNotifier {
       book = Workbook.read(jsonDecode(await file.readAsString()) as Json);
       // 旧文件没有颜色记录：先在内存里补齐，下次保存时写入。
       for (final t in book.tables) {
-        t.assignColors(gugaCoursePalette.length);
+        final schedule = t.validateSchedule();
+        t.assignColors(gugaCoursePalette.length, schedule);
       }
     } else {
       book = Workbook.initial();
@@ -779,7 +792,8 @@ class WorkspaceStore extends ChangeNotifier {
       final next = Workbook.read(book.toJson());
       update(next);
       for (final t in next.tables) {
-        t.assignColors(gugaCoursePalette.length);
+        final schedule = t.validateSchedule();
+        t.assignColors(gugaCoursePalette.length, schedule);
       }
       final pending = File('${file.path}.tmp');
       await pending.writeAsString(jsonEncode(next.toJson()), flush: true);

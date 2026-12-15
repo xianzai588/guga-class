@@ -91,6 +91,10 @@
 	<string>咕嘎课程表需要日历权限，用于更新应用创建的课表日历。使用 iCloud 或其他同步账户时，课程会随该账户同步。</string>
 	<key>NSCalendarsUsageDescription</key>
 	<string>咕嘎课程表需要日历权限，用于更新应用创建的课表日历。使用 iCloud 或其他同步账户时，课程会随该账户同步。</string>
+	<key>NSCameraUsageDescription</key>
+	<string>咕嘎 AI 需要使用相机，拍下课表或通知后交给 AI 识别。</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>咕嘎 AI 需要读取你选中的照片，用来识别课表截图或通知。</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSExceptionDomains</key>

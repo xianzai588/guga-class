@@ -375,12 +375,20 @@ private struct Countdown: View {
     let stage: Stage
     var body: some View {
         if let target = stage.target {
-            Text(timerInterval: min(stage.now, target)...target, countsDown: true)
-                .monospacedDigit()
-                .multilineTextAlignment(.trailing)
+            if #available(iOSApplicationExtension 17.0, *) {
+                timer(target).contentTransition(.numericText())
+            } else {
+                timer(target).contentTransition(.opacity)
+            }
         } else {
             Image(systemName: "checkmark")
         }
+    }
+
+    private func timer(_ target: Date) -> some View {
+        Text(timerInterval: min(stage.now, target)...target, countsDown: true)
+            .monospacedDigit()
+            .multilineTextAlignment(.trailing)
     }
 }
 

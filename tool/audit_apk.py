@@ -6,6 +6,8 @@ with the built-in AI (--play is kept as an alias).
 """
 from pathlib import Path
 from zipfile import ZipFile
+from urllib.parse import urljoin, urlsplit
+from urllib.request import url2pathname
 import json
 import sys
 from update_config import read_update_config
@@ -78,6 +80,22 @@ with ZipFile(apk) as z:
         "fonts/MaterialIcons-Regular.otf", "shaders/ink_sparkle.frag", "shaders/stretch_effect.frag",
         "shaders/guga_glass.frag", "shaders/guga_switch.frag",
     }
+    package_config = app / ".dart_tool/package_config.json"
+    packages = json.loads(package_config.read_text(encoding="utf-8"))["packages"]
+    math_package = next(package for package in packages if package["name"] == "flutter_math_fork")
+    root_uri = urlsplit(urljoin(package_config.as_uri(), math_package["rootUri"]))
+    package_root = Path(url2pathname(root_uri.path))
+    math_fonts = package_root / "lib/katex_fonts/fonts"
+    math_assets = {
+        f"packages/flutter_math_fork/lib/katex_fonts/fonts/{path.name}": path
+        for path in math_fonts.glob("KaTeX_*.ttf") if path.is_file()
+    }
+    if not math_assets:
+        raise SystemExit("Missing flutter_math_fork fonts in package cache")
+    for resource, path in math_assets.items():
+        if marker + resource not in names or z.read(marker + resource) != path.read_bytes():
+            raise SystemExit(f"Packed dependency resource differs from flutter_math_fork: {resource}")
+    engine_assets.update(math_assets)
     unexpected = {n.removeprefix(marker) for n in names if n.startswith(marker)} - expected - engine_assets
     if unexpected:
         raise SystemExit(f"Unexpected Flutter assets: {sorted(unexpected)}")
@@ -91,6 +109,14 @@ with ZipFile(apk) as z:
         raise SystemExit("Full build lacks the AI endpoint (built without --dart-define=GUGA_EDITION=full?)")
     if not full and endpoint:
         raise SystemExit(f"App-store build contains the built-in AI: {endpoint}")
+    memory_code = [
+        n for n in names
+        if n.endswith("/libapp.so") and (b"ai_memory" in z.read(n) or b"memory_candidates" in z.read(n))
+    ]
+    if full and not memory_code:
+        raise SystemExit("Full build lacks the AI memory module")
+    if not full and memory_code:
+        raise SystemExit(f"App-store build contains AI memory code: {memory_code}")
     update_markers = (b"api.github.com/repos/zhouwu97/guga-class/releases?per_page=",
                       b"github.com/zhouwu97/guga-class/releases/download/adapter-stable-v1/",
                       b"gitee.com/api/v5/repos/",

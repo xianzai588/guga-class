@@ -19,6 +19,17 @@ void main() {
     password: 'p@ss"\'</script>\\',
   );
 
+  test('不把凭据注入明文或带用户信息的来源', () {
+    for (final origin in [
+      'http://school.example',
+      'https://a@school.example',
+      '',
+    ]) {
+      expect(autofillScript(origin, sylu), "('skip')");
+    }
+    expect(autofillScript('https://school.example', sylu), contains(sylu.user));
+  });
+
   test('只给绑定的那所学校填，换学校、关开关、没填密码都不填', () async {
     final fill = memory();
     await fill.load();

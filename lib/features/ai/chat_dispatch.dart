@@ -1,0 +1,256 @@
+import 'dart:async';
+import 'dart:io';
+
+import '../../ai_endpoint.dart';
+import '../../ai_settings.dart';
+import '../workspaces/workspace.dart';
+import 'chat_turn.dart';
+import 'components/availability_binding.dart';
+import 'components/card_state.dart';
+import 'context_request.dart';
+import 'generative_ui/prompt.dart';
+import 'generative_ui/state.dart';
+import 'lesson_topic.dart';
+import 'memory/memory_service.dart';
+import 'memory/periodic_review.dart';
+import 'security/memory_policy.dart';
+import 'session.dart';
+import 'skills.dart';
+import 'turn_answer.dart';
+import 'turn_history.dart';
+import 'turn_input.dart';
+import 'web_search.dart';
+
+/// 一次已经完成输入检查与服务商授权的请求。与页面无关，所有分支共用同一个
+/// ChatTurn。页面接收进度和最终结果，不能自行重建历史或复用工具批准。
+class ChatDispatch {
+  ChatDispatch({
+    required this.turn,
+    required this.input,
+    required this.settings,
+    required this.endpoint,
+    required this.term,
+    required this.policy,
+    required this.service,
+    required this.figures,
+    required this.cards,
+  });
+
+  final ChatTurn turn;
+  final TurnInput input;
+  final AiProfiles settings;
+  final AiEndpoint endpoint;
+  final LocalTerm term;
+  final MemoryPolicy policy;
+  final MemoryService service;
+  final GugaUiStateRegistry figures;
+  final CardStateStore? Function() cards;
+  ChatSession get session => turn.target;
+  TurnAnswer? answer;
+  Data? message;
+  bool _started = false, sent = false, compressed = false;
+
+  void _check() {
+    if (!aiBuiltinEnabled ||
+        !turn.active() ||
+        !identical(input.session, session) ||
+        session.term != term.id ||
+        policy.activeSessionId != session.id ||
+        policy.activeWorkspaceId != term.id ||
+        policy.providerUrl != endpoint.url) {
+      throw const AiEndpointException('本轮请求已失效');
+    }
+  }
+
+  Future<bool> execute({
+    required bool allowTavily,
+    required bool autoCompact,
+    required Future<String?> Function(String host, String draft) approveQuery,
+    required Future<bool> Function(SearchSource source) approvePage,
+    required ApproveContext approveContext,
+    required void Function() onSent,
+    required void Function(String message) notice,
+    required PeriodicMemoryReviewer Function() reviewer,
+    required MemoryPolicy? Function() currentPolicy,
+  }) async {
+    _check();
+    if (_started) throw StateError('同一请求不能重复运行');
+    _started = true;
+    final decision = input.decision;
+    final run = turn.run;
+    final reply = turn.reply;
+    final question = input.question;
+    final query = input.webQuery;
+    final origin = normalizeApiOrigin(endpoint.url);
+    turn.start(
+      profiles: settings,
+      question: decision.story ? '' : question,
+      allowTavily: allowTavily,
+      enableResearch: input.canResearch,
+      approveQuery: (host, draft) async {
+        _check();
+        if (TurnInput.containsCredential(settings, draft)) return null;
+        final allowed = await approveQuery(host, draft);
+        _check();
+        if (allowed == null ||
+            TurnInput.containsCredential(settings, allowed)) {
+          return null;
+        }
+        return allowed;
+      },
+      approvePage: approvePage,
+    );
+    reply.refresh();
+    if (query == null && (input.compress || autoCompact)) {
+      reply.stage('正在压缩上下文');
+      compressed = await turn.compact(
+        endpoint,
+        settings.limit,
+        clean: visibleReply,
+        manual: input.compress,
+        scene: decision.scene,
+      );
+      _check();
+      if (input.compress) return compressed;
+    }
+    final sameContext =
+        query == null &&
+        origin != null &&
+        session.provider == origin &&
+        !input.contextual &&
+        !input.keepDraft &&
+        settings.webMode != WebSearchMode.required &&
+        decision.explanationOnly;
+    final previousTopic = sameContext
+        ? LessonTopic.previous(session, decision, question)
+        : null;
+    final continuing = sameContext && !decision.startsTopic
+        ? session.lastLessonRunId
+        : null;
+    // 仅在这次讲解完成后重新建立衔接。失败、停止和切走都不能沿用旧题名。
+    session.lastLessonRunId = null;
+    if (query == null) {
+      session.provider = origin;
+      reply.configure(
+        allowBusinessCards: decision.schedule,
+        narrative: decision.story,
+        availability: AvailabilityBinding(
+          turn.availability,
+          question,
+          automatic: decision.readScopes.contains(AiSkill.freeTime),
+          allowed: () =>
+              turn.active() &&
+              session.term == term.id &&
+              !input.contextual &&
+              !turn.review.needsReview &&
+              turn.research?.attempted != true &&
+              decision.allowsQuery('find_free_time', policy.capabilities),
+        ),
+        basic: GugaUiPromptBuilder.usesBasic(
+          settings.uiMode,
+          compact: settings.limit < 8000,
+        ),
+        question: question,
+        explaining: decision.teaching,
+      );
+    }
+    _check();
+    input.recordQuestion(
+      reviewOrigin: policy.evaluate(MemoryOperation.periodicReview).isAllowed
+          ? origin
+          : null,
+    );
+    sent = true;
+    if (query != null) {
+      onSent();
+      await turn.searchOnce(query);
+      _check();
+      final result = session.record('assistant', run.state.body);
+      if (turn.review.missing) result['insufficientEvidence'] = true;
+      result['excludeFromReview'] = true;
+      result['webSources'] = run.state.sources;
+      if (run.state.reasoning.isNotEmpty) {
+        result['reasoning'] = visibleReply(run.state.reasoning);
+      }
+      result['tools'] = run.state.tools;
+      result['runMetrics'] = run.metrics;
+      return true;
+    }
+    run.diagnostics?.newTopic = decision.startsTopic;
+    final prepared = TurnHistory.prepare(
+      session: session,
+      decision: decision,
+      term: term,
+      question: question,
+      content: input.content,
+      contextualInput: input.contextual,
+      figures: figures,
+      cards: cards,
+      allowAvailability: policy.capabilities.allowsTool(
+        AiSkill.free,
+        'find_free_time',
+      ),
+      privacy: turn.research?.privacy,
+    );
+    reply.followUp(prepared.lookup);
+    onSent();
+    _check();
+    final completion = answer = TurnAnswer(
+      approveContext: input.contextual ? null : approveContext,
+      turn: turn,
+      endpoint: endpoint,
+      settings: settings,
+      term: term,
+      decision: decision,
+      history: prepared,
+      continuedLessonRunId: continuing,
+      previousTopic:
+          previousTopic != null &&
+              !TurnInput.containsCredential(settings, previousTopic.name)
+          ? previousTopic
+          : null,
+      question: question,
+      contextualInput: input.contextual,
+      spokenAt: input.spokenAt,
+      policy: policy,
+      service: service,
+    );
+    message = await completion.finish(
+      notice: notice,
+      reviewer: reviewer,
+      currentPolicy: currentPolicy,
+    );
+    _check();
+    return true;
+  }
+
+  /// 只保留当前会话可见的部分正文。不记录错误响应原文或尚未核实的联网结论。
+  void fail(Object error, void Function(String) notice) {
+    if (!turn.active()) return;
+    final partial = turn.research?.attempted == true ? '' : turn.reply.visible;
+    final reason = switch (error) {
+      AiEndpointException e => e.message,
+      TimeoutException() =>
+        partial.isNotEmpty ? '回复中断，已保留收到的部分' : '等待模型回复超时，请稍后重试',
+      HandshakeException() => '无法建立安全连接，请检查接口地址和证书',
+      SocketException() => '无法连接到 AI 服务，请检查网络和接口地址',
+      HttpException() => '与 AI 服务的连接中断，请稍后重试',
+      FormatException() when input.webQuery != null => '无法解析搜索结果，请检查接口是否支持联网搜索',
+      FormatException() => '接口返回的内容无法解析，请检查是否兼容聊天接口',
+      _ => '未能完成回复，请稍后重试',
+    };
+    if (!sent || session.messages.lastOrNull?['role'] != 'user') {
+      notice(reason);
+      return;
+    }
+    session.messages.last['failed'] = true;
+    final failed = session.record('assistant', '$partial\n$reason'.trim());
+    failed['runMetrics'] = turn.run.metrics;
+    failed['tools'] = turn.run.state.tools;
+    failed['activities'] = turn.run.state.activities;
+    if (input.decision.teaching && input.webQuery == null) {
+      failed['explanation'] = true;
+    }
+    failed['failed'] = true;
+  }
+}

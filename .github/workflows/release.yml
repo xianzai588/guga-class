@@ -142,6 +142,7 @@ jobs:
                 | awk 'NF && !seen[$0]++ { print "- " $0 }'
             } > "$notes"
           fi
+          printf '\n完整版联网搜索仅开放 Responses。Tavily、直接读取网页原文和页内定位尚未开放。每次检索需单独确认，已经发出的请求可能计费。\n' >> "$notes"
           echo "----- notes -----"; cat "$notes"
 
       - name: Publish GitHub Release

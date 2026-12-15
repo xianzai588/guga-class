@@ -22,7 +22,7 @@ class IosColors {
   Color get separator =>
       dark ? const Color(0x80545458) : const Color(0x243C3C43);
   Color get secondary =>
-      dark ? const Color(0xFF8E8E93) : const Color(0xFF8A8A8E);
+      dark ? const Color(0xFFADAEB6) : const Color(0xFF686870);
   Color get chevron => dark ? const Color(0xFF5A5A5E) : const Color(0xFFC4C4C7);
   Color get fill => dark ? const Color(0x3D767680) : const Color(0x1F767680);
   Color get pressed => dark ? const Color(0xFF2A2E35) : const Color(0xFFE5E5EA);
@@ -262,6 +262,45 @@ class IosHeader extends StatelessWidget {
   );
 }
 
+/// 分组设置页面使用同一标题和操作位置，滚动内容始终从标题下方开始。
+class IosSettingsBar extends StatelessWidget implements PreferredSizeWidget {
+  const IosSettingsBar(
+    this.title, {
+    super.key,
+    required this.actions,
+    this.onBack,
+    this.busy = false,
+  });
+  final String title;
+  final List<Widget> actions;
+  final VoidCallback? onBack;
+  final bool busy;
+
+  @override
+  Size get preferredSize => const Size.fromHeight(kToolbarHeight);
+
+  @override
+  Widget build(BuildContext context) => AppBar(
+    elevation: 0,
+    scrolledUnderElevation: 0,
+    backgroundColor: IosColors.of(context).page,
+    surfaceTintColor: Colors.transparent,
+    centerTitle: true,
+    leading: IconButton(
+      tooltip: '返回',
+      onPressed: busy ? null : onBack ?? () => Navigator.maybePop(context),
+      icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
+    ),
+    title: Text(
+      title,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w600),
+    ),
+    actions: [...actions, const SizedBox(width: 8)],
+  );
+}
+
 /// 圆角分组：行之间画细分隔线，有图标的行分隔线从文字处开始。
 class IosGroup extends StatelessWidget {
   const IosGroup({super.key, this.header, this.footer, required this.children});
@@ -464,11 +503,21 @@ class IosRow extends StatelessWidget {
                 ),
               ),
               if (value != null)
-                Padding(
-                  padding: const EdgeInsets.only(left: 8),
-                  child: Text(
-                    value!,
-                    style: TextStyle(fontSize: 16, color: c.secondary),
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxWidth: math.max(
+                      0,
+                      (MediaQuery.sizeOf(context).width - 80 - inset) * .55,
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: Text(
+                      value!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 16, color: c.secondary),
+                    ),
                   ),
                 ),
               ?trailing,

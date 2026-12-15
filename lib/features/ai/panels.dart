@@ -1,6 +1,37 @@
 part of 'assistant.dart';
 
 extension _Panels on _AssistantState {
+  Future<ProviderConsentDecision> askMemoryProviderConsent(String host) async =>
+      await showCupertinoDialog<ProviderConsentDecision>(
+        context: context,
+        builder: (ctx) => CupertinoAlertDialog(
+          title: const Text('允许向此服务商发送长期记忆？'),
+          content: Text(
+            '即将把相关长期记忆（个人偏好、作息习惯、学习目标与情景记忆）发送给 $host。\n'
+            '本次允许仅限本轮及工具调用。周期整理需始终允许。可在记忆管理中重置授权。',
+          ),
+          actions: [
+            CupertinoDialogAction(
+              onPressed: () =>
+                  Navigator.pop(ctx, ProviderConsentDecision.allowOnce),
+              child: const Text('本次允许'),
+            ),
+            CupertinoDialogAction(
+              isDefaultAction: true,
+              onPressed: () =>
+                  Navigator.pop(ctx, ProviderConsentDecision.allowAlways),
+              child: const Text('始终允许此服务商'),
+            ),
+            CupertinoDialogAction(
+              isDestructiveAction: true,
+              onPressed: () => Navigator.pop(ctx, ProviderConsentDecision.deny),
+              child: const Text('不允许，继续无记忆对话'),
+            ),
+          ],
+        ),
+      ) ??
+      ProviderConsentDecision.deny;
+
   Future<bool> confirm(String title, String body) async =>
       await showCupertinoDialog<bool>(
         context: context,
@@ -27,20 +58,13 @@ extension _Panels on _AssistantState {
     notice('已复制含课表和考试信息的提示词');
   }
 
+  /// AI 接口是二级页（设计稿 11），从右边推进来，左上是返回键。
   Future<void> settings() async {
+    _periodicReviewer?.cancel();
     if (!aiBuiltinEnabled) return;
-    await showModalBottomSheet(
-      context: context,
-      useSafeArea: true,
-      isScrollControlled: true,
-      clipBehavior: Clip.antiAlias,
-      builder: (ctx) => FractionallySizedBox(
-        heightFactor: .91,
-        child: Padding(
-          padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
-          child: const AiSettingsPage(),
-        ),
-      ),
+    await Navigator.push(
+      context,
+      CupertinoPageRoute<void>(builder: (_) => const AiSettingsPage()),
     );
     if (mounted) await loadSettings();
   }
@@ -51,55 +75,80 @@ extension _Panels on _AssistantState {
   );
 
   /// 毛玻璃底部面板，内容是一串 iOS 分组。
+  /// 质感 v2 的弹层：曲线 (.32,.72,0,1) 500ms 上滑，背后整页压暗 18% 并缩到 0.97。
+  Future<T?> aiSheet<T>(WidgetBuilder builder, {bool scroll = false}) async {
+    final still = MediaQuery.disableAnimationsOf(context);
+    Animation<double>? bound;
+    void follow() => sink.value = bound!.value;
+    try {
+      return await showModalBottomSheet<T>(
+        context: context,
+        isScrollControlled: scroll,
+        useSafeArea: true,
+        backgroundColor: Colors.transparent,
+        barrierColor: Colors.black.withValues(alpha: .18),
+        sheetAnimationStyle: AnimationStyle(
+          duration: Duration(milliseconds: still ? 0 : 500),
+          reverseDuration: Duration(milliseconds: still ? 0 : 320),
+          curve: const Cubic(.32, .72, 0, 1),
+          reverseCurve: Curves.easeInCubic,
+        ),
+        builder: (ctx) {
+          final a = ModalRoute.of(ctx)?.animation;
+          if (a != null && bound == null && !still) {
+            bound = a..addListener(follow);
+          }
+          return builder(ctx);
+        },
+      );
+    } finally {
+      bound?.removeListener(follow);
+      sink.value = 0;
+    }
+  }
+
   Future<T?> frosted<T>(
     List<Widget> Function(BuildContext, StateSetter) build,
-  ) => showModalBottomSheet<T>(
-    context: context,
-    isScrollControlled: true,
-    useSafeArea: true,
-    backgroundColor: Colors.transparent,
-    barrierColor: Colors.black.withValues(alpha: .2),
-    builder: (ctx) {
-      final night = Theme.of(ctx).brightness == Brightness.dark;
-      return ClipRRect(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
-        child: BackdropFilter(
-          filter: ui.ImageFilter.blur(sigmaX: 30, sigmaY: 30),
-          child: ColoredBox(
-            color: night ? const Color(0xEB1E2126) : const Color(0xEBF4F4F7),
-            child: SafeArea(
-              top: false,
-              child: StatefulBuilder(
-                builder: (c, update) => SingleChildScrollView(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Center(
-                        child: Container(
-                          margin: const EdgeInsets.symmetric(vertical: 8),
-                          width: 36,
-                          height: 5,
-                          decoration: BoxDecoration(
-                            color: IosColors.of(
-                              c,
-                            ).secondary.withValues(alpha: .4),
-                            borderRadius: BorderRadius.circular(3),
-                          ),
+  ) => aiSheet<T>(scroll: true, (ctx) {
+    final night = Theme.of(ctx).brightness == Brightness.dark;
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(sigmaX: 30, sigmaY: 30),
+        child: ColoredBox(
+          color: night ? const Color(0xEB1E2126) : const Color(0xEBF4F4F7),
+          child: SafeArea(
+            top: false,
+            child: StatefulBuilder(
+              builder: (c, update) => SingleChildScrollView(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Center(
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(vertical: 8),
+                        width: 36,
+                        height: 5,
+                        decoration: BoxDecoration(
+                          color: IosColors.of(
+                            c,
+                          ).secondary.withValues(alpha: .4),
+                          borderRadius: BorderRadius.circular(3),
                         ),
                       ),
-                      ...build(c, update),
-                    ],
-                  ),
+                    ),
+                    ...build(c, update),
+                  ],
                 ),
               ),
             ),
           ),
         ),
-      );
-    },
-  );
+      ),
+    );
+  });
 
   Widget sheetTitle(String text) => Padding(
     padding: const EdgeInsets.only(bottom: 8),
@@ -117,16 +166,403 @@ extension _Panels on _AssistantState {
       ? Uri.parse(p['url']).host
       : '接口 ${i + 1}';
 
+  Future<void> savePrefs() async {
+    try {
+      await storage.savePrefs({
+        'pet': pet,
+        if (aiBuiltinEnabled && disabledSkills.isNotEmpty)
+          'disabled_skills': [for (final s in disabledSkills) s.name],
+        if (aiBuiltinEnabled && !memoryEnabled) 'memory_enabled': false,
+        if (aiBuiltinEnabled && autoMemory) 'auto_memory': true,
+        if (aiBuiltinEnabled && periodicReviewTurns > 0)
+          'periodic_review_turns': periodicReviewTurns,
+        if (aiBuiltinEnabled && capabilityPolicy.disabled.isNotEmpty)
+          'disabled_capabilities': capabilityPolicy.serializeDisabled(),
+        if (aiBuiltinEnabled) 'provider_consents': providerConsents.toJson(),
+      });
+    } catch (_) {
+      if (mounted) notice('设置未能保存，重启后请重新核对权限');
+    }
+  }
+
   Future<void> savePet(String value) async {
     setState(() => pet = value);
+    await savePrefs();
+  }
+
+  Future<void> saveDisabledSkills(Set<AiSkill> value) async {
+    setState(() => disabledSkills = value);
+    await savePrefs();
+  }
+
+  Future<void> saveMemoryEnabled(bool value) async {
+    _invalidateMemory();
+    setState(() => memoryEnabled = value);
+    await savePrefs();
+  }
+
+  Future<void> saveAutoMemory(bool value) async {
+    _invalidateMemory();
+    setState(() => autoMemory = value);
+    await savePrefs();
+  }
+
+  Future<void> savePeriodicReviewTurns(int value) async {
+    _invalidateMemory();
+    setState(() => periodicReviewTurns = value);
+    await savePrefs();
+  }
+
+  Future<void> saveCapabilityPolicy(AiCapabilityPolicy next) async {
+    _invalidateMemory();
+    setState(() => capabilityPolicy = next);
+    await savePrefs();
+  }
+
+  Future<void> skillManager() async {
+    if (!aiBuiltinEnabled) return;
+    final here = ModalRoute.of(context);
+    await Navigator.push(
+      context,
+      CupertinoPageRoute<void>(
+        builder: (_) => SkillManagerPage(
+          disabled: disabledSkills,
+          onChanged: saveDisabledSkills,
+          // 试用技能：回到对话，把示例问题填进输入框，等用户自己发送。
+          onTry: (text) {
+            Navigator.popUntil(context, (r) => r == here || r.isFirst);
+            input.value = TextEditingValue(
+              text: text,
+              selection: TextSelection.collapsed(offset: text.length),
+            );
+            beginTyping();
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> memoryManager() async {
+    _periodicReviewer?.cancel();
+    if (!aiBuiltinEnabled) return;
+    final workspaceNames = {for (final t in store.book.tables) t.id: t.name};
+    await Navigator.push(
+      context,
+      CupertinoPageRoute<void>(
+        builder: (_) => MemoryPage(
+          store: memory!,
+          memoryEnabled: memoryEnabled,
+          onMemoryEnabledChanged: saveMemoryEnabled,
+          autoMemory: autoMemory,
+          onAutoMemoryChanged: saveAutoMemory,
+          periodicReviewTurns: periodicReviewTurns,
+          onPeriodicReviewChanged: savePeriodicReviewTurns,
+          activeWorkspaceId: termId,
+          workspaceNames: workspaceNames,
+          consents: providerConsents,
+          onConsentsChanged: () {
+            _invalidateMemory();
+            savePrefs();
+          },
+        ),
+      ),
+    );
+    await _refreshMemoryCache();
+  }
+
+  Future<void> studyPlansManager() async {
+    if (!aiBuiltinEnabled) return;
+    await Navigator.push(
+      context,
+      CupertinoPageRoute<void>(
+        builder: (_) => StudyPlansPage(
+          store: studyPlans!,
+          term: term,
+          onAskReplan: (plan) {
+            input.text = '请结合我的课表冲突，重新安排复习计划「${plan.title}」。';
+            beginTyping();
+          },
+        ),
+      ),
+    );
+  }
+
+  Future<void> editSavedMemory(SavedMemoryNotice item) async {
+    if (!aiBuiltinEnabled || item.undone) return;
+    final edited = await showIosInput(
+      context,
+      title: '编辑记忆',
+      value: item.item.text,
+      placeholder: '记忆内容',
+    );
+    if (edited == null || edited.trim().isEmpty || !mounted) return;
     try {
-      await storage.savePrefs({'pet': value});
-    } catch (_) {}
+      final next = item.item.copyWith(text: edited.trim());
+      await memory!.update(next);
+      if (!mounted) return;
+      setState(() => item.item = next);
+      notice('已更新记忆');
+    } on FormatException catch (e) {
+      notice(e.message);
+    }
+  }
+
+  Future<void> undoSavedMemory(SavedMemoryNotice item) async {
+    if (!aiBuiltinEnabled || item.undone) return;
+    final ok = await memory!.undoChange(
+      itemId: item.item.id,
+      expectedRevision: item.item.revision,
+      previous: item.previous,
+    );
+    if (!mounted) return;
+    if (!ok) {
+      notice('该记忆已被后续修改，无法撤销旧变更');
+      return;
+    }
+    setState(() => item.undone = true);
+    await _refreshMemoryCache();
+    notice('已撤销记忆');
+  }
+
+  void toggleIncognito() {
+    if (!aiBuiltinEnabled || busy) return;
+    final next = !incognito;
+    switchSession(ChatSession(termId), temporary: next);
+    notice(next ? '已进入临时对话：不读记忆、不写记忆、不保存记录' : '已退出临时对话');
+  }
+
+  bool _messageCanAct(Data message, int index) =>
+      mounted &&
+      aiBuiltinEnabled &&
+      widget.active &&
+      term.id == termId &&
+      identical(session.messages.elementAtOrNull(index), message) &&
+      message['role'] == 'assistant' &&
+      message['failed'] != true &&
+      message['insufficientEvidence'] != true;
+
+  Future<bool> _previewPlan(
+    Data message,
+    int index,
+    String key,
+    StudyPlan Function(String origin) create, {
+    bool previewOnly = false,
+  }) async {
+    final epoch = _memoryEpoch;
+    bool current() =>
+        _messageCanAct(message, index) &&
+        epoch == _memoryEpoch &&
+        !busy &&
+        !_preparing &&
+        capabilityPolicy.allowsTool(AiSkill.free, 'check_conflicts');
+    if (_previewing || !current()) return false;
+    final origin = PlanConfirmation.origin(message, session.id, index, key);
+    final confirmation = PlanConfirmation(
+      workspace: store,
+      initial: create(origin),
+      allowSave: !previewOnly && !incognito,
+      current: current,
+    );
+    _previewing = true;
+    try {
+      final plan = await showModalBottomSheet<StudyPlan>(
+        context: context,
+        backgroundColor: Colors.transparent,
+        useSafeArea: true,
+        isScrollControlled: true,
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.86,
+          maxWidth: 600,
+        ),
+        builder: (_) => StudyPlanPreview(
+          plan: confirmation.initial,
+          workspace: confirmation.workspace,
+          revision: confirmation.revision,
+          allowSave: confirmation.allowSave,
+          previewOnly: previewOnly,
+          validFor: PlanConfirmation.lifetime,
+        ),
+      );
+      if (plan == null || !current() || incognito || studyPlans == null) {
+        return false;
+      }
+      await confirmation.confirm(plan, studyPlans!);
+      if (current()) notice('已保存到复习计划，可在侧栏查看');
+      return true;
+    } on PlanAlreadySaved {
+      if (current()) notice('这份计划已保存在侧栏');
+    } on StateError {
+      if (current()) notice('课表或会话已变化，请重新预览计划');
+    } catch (_) {
+      if (current()) notice('保存计划失败，请稍后重试');
+    } finally {
+      _previewing = false;
+    }
+    return false;
+  }
+
+  GugaCardActions _cardActions(Data message, int index) => GugaCardActions(
+    onOpenExam: (exam) async {
+      if (widget.onOpenExam != null) {
+        widget.onOpenExam!(exam);
+        return;
+      }
+      final names = <String>{
+        for (final b in term.blocks)
+          if (b.name.trim().isNotEmpty) b.name.trim(),
+      }.toList()..sort();
+      await showExamSheet(
+        context,
+        exam: exam,
+        courseNames: names,
+        onSave: (saved) async {
+          await store.change((b) => b.active.saveExam(saved));
+        },
+        onDelete: (id) async {
+          await store.change((b) => b.active.removeExam(id));
+        },
+      );
+    },
+    onOpenSchedule: (date) {
+      final parsed = DateTime.tryParse(date);
+      if (widget.onOpenSchedule != null) {
+        widget.onOpenSchedule!(parsed);
+      } else {
+        Navigator.maybePop(context);
+      }
+    },
+    planButton: '预览与调整',
+    onSaveStudyPlan: (spec) => _previewPlan(
+      message,
+      index,
+      spec.cardKey,
+      (origin) => draftStudyPlan(
+        spec,
+        termId,
+        origin: origin,
+        sourceUrls: planSourceUrls(message),
+      ),
+    ),
+    onReplanStudyPlan: (spec) {
+      input.text = '请重新安排「${spec.title}」，避开现有课程冲突并调整时间段。';
+      beginTyping();
+    },
+  );
+
+  GugaActionCallbacks _uiActionCallbacks(
+    Data message,
+    int index,
+    int blockIndex, {
+    required bool researched,
+  }) {
+    if (!_messageCanAct(message, index)) return const GugaActionCallbacks();
+    bool enabled() => _messageCanAct(message, index) && !busy && !_preparing;
+    Future<bool> preview(StudyPlanDraft draft, {bool previewOnly = false}) {
+      if (!enabled() ||
+          !capabilityPolicy.allowsTool(AiSkill.free, 'find_free_time')) {
+        return Future.value(false);
+      }
+      return _previewPlan(
+        message,
+        index,
+        'ui$blockIndex',
+        (origin) => scheduleStudyDraft(draft, term, origin: origin),
+        previewOnly: previewOnly,
+      );
+    }
+
+    return GugaActionCallbacks(
+      onStatus: (text) {
+        if (_messageCanAct(message, index)) notice(text);
+      },
+      onDraftPrompt: researched
+          ? null
+          : (question) {
+              if (!enabled() || external || input.text.isNotEmpty || files.isNotEmpty) {
+                return false;
+              }
+              input.value = TextEditingValue(
+                text: question,
+                selection: TextSelection.collapsed(offset: question.length),
+              );
+              beginTyping();
+              return true;
+            },
+      onSendPrompt: researched || isExplanation(message)
+          ? null
+          : (promptText) async {
+              if (!enabled() ||
+                  external ||
+                  input.text.isNotEmpty ||
+                  files.isNotEmpty) {
+                return false;
+              }
+              input.text = promptText;
+              return request(fromCard: true);
+            },
+      onOpenSchedule: researched
+          ? null
+          : (date) async {
+              final parsed = date == null ? null : DateTime.tryParse(date);
+              if (!enabled() ||
+                  widget.onOpenSchedule == null ||
+                  (date != null && parsed == null)) {
+                return false;
+              }
+              widget.onOpenSchedule!(parsed);
+              return true;
+            },
+      onOpenExam: researched
+          ? null
+          : (examId) async {
+              if (!enabled() ||
+                  !capabilityPolicy.allows(AiCapability.readExams)) {
+                return false;
+              }
+              final target = term.exams
+                  .where((e) => examId == null || e.id == examId)
+                  .firstOrNull;
+              if (target == null || widget.onOpenExam == null) return false;
+              widget.onOpenExam!(target);
+              return true;
+            },
+      onPreviewPlan: researched
+          ? null
+          : (draft) async {
+              await preview(draft, previewOnly: true);
+            },
+      onSavePlan: researched ? null : preview,
+    );
   }
 
   void hidePet() {
+    dismissPetSpeech();
     savePet('off');
     notice(aiBuiltinEnabled ? '已隐藏小咕嘎，可在「配置」里重新打开' : '已隐藏小咕嘎，可在右上角「···」里重新打开');
+  }
+
+  Future<void> petMenu() async {
+    final moved = (petPos - .84).abs() > .08;
+    final v = await showIosActions(
+      context,
+      title: '小咕嘎',
+      message: '点我说话、连点摸头、左右拖动在对话框上散步。',
+      actions: ['摸摸头', if (!external) '看看明天的课', if (moved) '回到右侧', '隐藏小咕嘎'],
+      destructive: const {'隐藏小咕嘎'},
+    );
+    if (!mounted || v == null) return;
+    switch (v) {
+      case '摸摸头':
+        petController.pet();
+        onPetInteract(PetInteraction.combo);
+      case '看看明天的课':
+        askFromPet('明天有哪些课？几点开始，在哪个教室？');
+      case '回到右侧':
+        setState(() => petPos = .84);
+        petController.hop();
+      case '隐藏小咕嘎':
+        hidePet();
+    }
   }
 
   Future<void> choosePet(BuildContext ctx) async {
@@ -141,159 +577,211 @@ extension _Panels on _AssistantState {
     if (v != null) await savePet(v == '不显示' ? 'off' : 'guga');
   }
 
-  /// 「配置」：接口、模型、强度、陪伴形象，管理接口与 API Key 的入口。
-  Future<void> configSheet() async {
+  Future<void> _settingsPage(
+    String title,
+    List<Widget> Function(BuildContext, StateSetter) rows,
+  ) => Navigator.push<void>(
+    context,
+    CupertinoPageRoute<void>(
+      builder: (ctx) => Scaffold(
+        backgroundColor: IosColors.of(ctx).page,
+        appBar: IosSettingsBar(title, actions: const []),
+        body: SafeArea(
+          top: false,
+          child: StatefulBuilder(
+            builder: (ctx, update) => ListView(
+              padding: const EdgeInsets.only(bottom: 32),
+              children: rows(ctx, update),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  Future<void> _capabilities() async {
+    await _settingsPage(
+      '能力权限',
+      (ctx, update) => [
+        const SizedBox(height: 16),
+        IosGroup(
+          footer: '这些权限同样适用于自由对话。课表变更仍需你确认。',
+          children: [
+            for (final cap in AiCapability.values)
+              IosRow(
+                title: cap.title,
+                subtitle: cap.description,
+                trailing: IosSwitch(
+                  value: capabilityPolicy.allows(cap),
+                  onChanged: (v) async {
+                    final next = Set<AiCapability>.from(
+                      capabilityPolicy.disabled,
+                    );
+                    if (v) {
+                      next.remove(cap);
+                    } else {
+                      next.add(cap);
+                    }
+                    await saveCapabilityPolicy(
+                      AiCapabilityPolicy(disabled: next),
+                    );
+                    if (ctx.mounted) update(() {});
+                  },
+                ),
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Future<void> configPage() async {
     if (!aiBuiltinEnabled) return;
-    Future<void> change(StateSetter update, void Function() fn) async {
+    Future<void> change(
+      BuildContext ctx,
+      StateSetter update,
+      void Function() fn,
+    ) async {
+      if (!ctx.mounted || !mounted) return;
       fn();
-      await profiles.persist();
+      try {
+        await profiles.persist();
+      } catch (_) {
+        notice('未能保存设置，请重试');
+      }
       if (mounted) await loadSettings();
-      update(() {});
+      if (ctx.mounted) update(() {});
     }
 
-    var manage = false;
-    await frosted<void>((ctx, update) {
+    await _settingsPage('AI 设置', (ctx, update) {
       final e = endpoint;
-      final ios = IosColors.of(ctx);
+      Future<void> open(Future<void> Function() page) async {
+        await page();
+        if (ctx.mounted) update(() {});
+      }
+
       return [
-        sheetTitle('配置'),
-        if (e != null)
-          IosGroup(
-            footer: '强度越高，想得越久，Token 用量也越多。',
-            children: [
-              IosRow(
-                title: '接口',
-                value: profileName(profiles.active, 0),
-                onTap: () async {
-                  final names = [
-                    for (final (i, p) in profiles.items.indexed)
-                      '${i + 1}. ${profileName(p, i)}',
-                  ];
-                  final v = await showIosActions(
-                    ctx,
-                    title: '接口',
-                    actions: names,
-                    selected: names.first,
-                  );
-                  final i = v == null ? -1 : names.indexOf(v);
-                  if (i > 0) {
-                    await change(update, () {
-                      profiles.items.insert(0, profiles.items.removeAt(i));
-                    });
-                  }
-                },
-              ),
-              IosRow(
-                title: '模型',
-                value: e.model,
-                onTap: () async {
-                  final models = {
-                    e.model,
-                    ...List<String>.from(profiles.active['models'] ?? []),
-                  }.toList();
-                  final v = await showIosActions(
-                    ctx,
-                    title: '模型',
-                    actions: models,
-                    selected: e.model,
-                  );
-                  if (v != null && v != e.model) {
-                    await change(update, () => profiles.active['model'] = v);
-                  }
-                },
-              ),
-              IosRow(
-                title: '强度',
-                value: effortLabels[e.effort ?? 'auto'],
-                onTap: () async {
-                  final options = effortOptions(e);
-                  final labels = {
-                    for (final o in options) effortLabels[o] ?? o: o,
-                  };
-                  final v = await showIosActions(
-                    ctx,
-                    title: '思考强度',
-                    actions: labels.keys.toList(),
-                    selected: effortLabels[e.effort ?? 'auto'],
-                    subtitles: {
-                      for (final MapEntry(:key, :value) in labels.entries)
-                        key: effortNotes[value] ?? '',
-                    },
-                  );
-                  if (v != null) {
-                    await change(
-                      update,
-                      () => profiles.active['effort'] = labels[v],
-                    );
-                  }
-                },
-              ),
-            ],
-          ),
         IosGroup(
-          footer: '坐在输入框上，跟着回复换动作。只在 AI 页显示。',
+          header: '对话',
           children: [
+            if (e != null) ...[
+              if (profiles.items.length > 1)
+                IosRow(
+                  icon: Icons.dns_rounded,
+                  title: '接口',
+                  value: profileName(profiles.active, 0),
+                  onTap: () async {
+                    final names = [
+                      for (final (i, p) in profiles.items.indexed)
+                        '${i + 1}. ${profileName(p, i)}',
+                    ];
+                    final v = await showIosActions(
+                      ctx,
+                      title: '接口',
+                      actions: names,
+                      selected: names.first,
+                    );
+                    final i = v == null ? -1 : names.indexOf(v);
+                    if (i > 0 && ctx.mounted) {
+                      await change(ctx, update, () {
+                        profiles.items.insert(0, profiles.items.removeAt(i));
+                      });
+                    }
+                  },
+                ),
+              IosRow(
+                icon: Icons.bubble_chart_rounded,
+                title: '模型',
+                value: shortModel(e.model),
+                onTap: () => open(chooseModel),
+              ),
+              if (effortOptions(e).isNotEmpty)
+                IosRow(
+                  icon: Icons.tune_rounded,
+                  title: '思考强度',
+                  value: effortLabels[selectedEffort(e)],
+                  onTap: () async {
+                    final v = await showEffortPicker(ctx, e);
+                    if (v != null && ctx.mounted) {
+                      await open(() => saveEffort(v));
+                    }
+                  },
+                ),
+            ],
+            IosRow(
+              icon: Icons.key_rounded,
+              title: '管理接口与 API Key',
+              onTap: () => open(settings),
+            ),
+          ],
+        ),
+        IosGroup(
+          header: '个性化',
+          children: [
+            IosRow(
+              icon: Icons.bookmark_rounded,
+              tint: const Color(0xff7061cf),
+              title: '记忆',
+              trailing: IosSwitch(
+                key: const ValueKey('config-memory-switch'),
+                value: memoryEnabled,
+                onChanged: (v) async {
+                  await saveMemoryEnabled(v);
+                  if (ctx.mounted) update(() {});
+                },
+              ),
+            ),
+            IosRow(
+              icon: Icons.collections_bookmark_rounded,
+              tint: const Color(0xff7061cf),
+              title: '管理记忆',
+              onTap: () => open(memoryManager),
+            ),
             IosRow(
               leading: const SizedBox(
                 width: 38,
-                child: Center(child: GugaPet(mood: PetMood.sleep, size: 30)),
+                child: Center(
+                  child: GugaPet(
+                    mood: PetMood.sleep,
+                    size: 30,
+                    interactive: false,
+                  ),
+                ),
               ),
               title: '陪伴形象',
               value: pet == 'off' ? '不显示' : '小咕嘎',
-              onTap: () async {
-                await choosePet(ctx);
-                update(() {});
-              },
+              onTap: () => open(() => choosePet(ctx)),
             ),
           ],
         ),
-        if (e != null)
-          IosGroup(
-            children: [
-              IosRow(
-                title: '重置为默认设置',
-                titleColor: Theme.of(ctx).colorScheme.primary,
-                chevron: false,
-                onTap: () => change(update, () {
-                  profiles.active['effort'] = 'auto';
-                }),
-              ),
-            ],
-          ),
+        const SizedBox(height: 16),
         IosGroup(
           children: [
             IosRow(
-              title: '管理接口与 API Key',
-              onTap: () {
-                manage = true;
-                Navigator.pop(ctx);
-              },
+              icon: Icons.shield_outlined,
+              tint: const Color(0xff35836d),
+              title: '能力权限',
+              onTap: _capabilities,
             ),
           ],
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
-          child: SizedBox(
-            height: 50,
-            child: FilledButton(
-              style: FilledButton.styleFrom(
-                backgroundColor: Theme.of(ctx).colorScheme.onSurface,
-                foregroundColor: Theme.of(ctx).brightness == Brightness.dark
-                    ? ios.page
-                    : Colors.white,
-                shape: const StadiumBorder(),
-              ),
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text(
-                '完成',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-              ),
-            ),
-          ),
-        ),
       ];
     });
-    if (manage && mounted) await settings();
+  }
+
+  Future<void> chooseModel() async {
+    final e = endpoint;
+    if (e == null) return;
+    final v = await showModelPicker(
+      context,
+      e.model,
+      List<String>.from(profiles.active['models'] ?? []),
+    );
+    if (v == null || v == e.model || !mounted) return;
+    profiles.active['model'] = v;
+    profiles.active['effort'] = profiles.endpoint?.effort;
+    await profiles.persist();
+    if (mounted) await loadSettings();
   }
 
   String kilo(int n) => n >= 1000 ? '${(n / 1000).toStringAsFixed(1)}k' : '$n';
@@ -374,7 +862,7 @@ extension _Panels on _AssistantState {
         ),
         if (!external) ...[
           IosGroup(
-            footer: '超过 75% 后，在下次发送前压缩。压缩会额外调用当前接口，可能产生费用。保留最近两轮和本地历史。',
+            footer: '达到设定比例后，在下次发送前压缩。压缩会额外调用当前接口，可能产生费用。保留最近两轮和本地历史。',
             children: [
               IosRow(
                 title: '本次打开期间自动压缩',
@@ -383,6 +871,30 @@ extension _Panels on _AssistantState {
                   onChanged: (v) => update(() => autoCompact = v),
                 ),
               ),
+              if (autoCompact)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
+                  child: Column(
+                    children: [
+                      Row(
+                        children: [
+                          Text('压缩时机', style: TextStyle(color: ios.secondary)),
+                          const Spacer(),
+                          Text('$autoCompactThreshold%'),
+                        ],
+                      ),
+                      Slider(
+                        value: autoCompactThreshold.toDouble(),
+                        min: 25,
+                        max: 95,
+                        divisions: 14,
+                        label: '$autoCompactThreshold%',
+                        onChanged: (v) =>
+                            update(() => autoCompactThreshold = v.round()),
+                      ),
+                    ],
+                  ),
+                ),
             ],
           ),
           Padding(
@@ -446,59 +958,126 @@ extension _Panels on _AssistantState {
 
   Future<void> remove([ChatSession? target]) async {
     final s = target ?? session;
+    var deleteDerivedMemories = false;
+    if (aiBuiltinEnabled && !incognito) {
+      final allMems = await memory!.load();
+      final derivedCount = allMems
+          .where((m) => m.sessionId == s.id || m.evidence?.sessionId == s.id)
+          .length;
+      if (derivedCount > 0 && mounted) {
+        final choice = await showIosActions(
+          context,
+          title: '删除对话',
+          message: '此对话派生了 $derivedCount 条长期记忆。删除对话与删除记忆是独立操作。',
+          actions: const ['仅删除对话（保留记忆）', '同时删除对话和派生记忆'],
+          destructive: const {'同时删除对话和派生记忆'},
+        );
+        if (choice == null || !mounted) return;
+        deleteDerivedMemories = choice == '同时删除对话和派生记忆';
+      }
+    }
     try {
       await storage.save(s, delete: true);
+      if (deleteDerivedMemories) {
+        await memory!.removeBySession(s.id);
+        await _refreshMemoryCache();
+      }
     } catch (_) {
       return notice('删除失败');
     }
+    _uiRegistry.clearSession(s.id);
     if (mounted && s.id == session.id) switchSession(ChatSession(termId));
-    notice('已删除对话');
+    notice(deleteDerivedMemories ? '已删除对话及派生记忆' : '已删除对话');
   }
 
-  /// 右上角 ···：对话本身的操作和外部 AI 入口。
+  /// 右上角 ···（设计稿 7）：顶部写对话名，对话操作、上下文、外部 AI 各一组，删除标红放最后。
   Future<void> more() async {
     final has = session.messages.isNotEmpty;
-    final v = await showGlassMenu<String>(
+    final pct = (tokens / profiles.limit * 100).clamp(0, 100);
+    final v = await showAiMenu<String>(
       context,
       top: MediaQuery.paddingOf(context).top + 56,
-      right: 14,
+      title: has
+          ? (incognito
+                ? '临时对话'
+                : (session.title.isEmpty ? '未命名对话' : session.title))
+          : (incognito ? '临时对话' : null),
       entries: [
-        if (has) ...[
-          const GlassMenuEntry('rename', '重命名', Icons.edit_outlined),
-          GlassMenuEntry(
+        if (has && !incognito) ...[
+          const AiMenuEntry('rename', '重命名', Icons.edit_outlined),
+          AiMenuEntry(
             'pin',
             session.pinned ? '取消置顶' : '置顶',
             Icons.push_pin_outlined,
           ),
+          null,
         ],
-        const GlassMenuEntry('context', '上下文', Icons.donut_large_rounded),
-        if (aiBuiltinEnabled)
-          const GlassMenuEntry('config', '配置', Icons.tune_rounded)
-        else
-          const GlassMenuEntry('pet', '陪伴形象', Icons.pets_rounded),
+        ...[
+          if (aiBuiltinEnabled)
+            AiMenuEntry(
+              'incognito',
+              incognito ? '退出临时对话' : '临时对话',
+              Icons.visibility_off_outlined,
+              trailing: incognito ? '进行中' : null,
+            ),
+          AiMenuEntry(
+            'context',
+            '上下文',
+            Icons.layers_outlined,
+            trailing: '${pct.toStringAsFixed(pct < 10 ? 1 : 0)}%',
+          ),
+          if (has && !busy && !external)
+            const AiMenuEntry(
+              'compact',
+              '压缩上下文',
+              Icons.close_fullscreen_rounded,
+            ),
+          if (aiBuiltinEnabled)
+            AiMenuEntry(
+              'skills',
+              '技能',
+              Icons.auto_awesome_outlined,
+              trailing: disabledSkills.isEmpty
+                  ? '${AiSkill.values.length} 个'
+                  : '${AiSkill.values.length - disabledSkills.length}/${AiSkill.values.length}',
+            ),
+        ],
+        if (!aiBuiltinEnabled)
+          const AiMenuEntry('pet', '陪伴形象', Icons.pets_outlined),
         null,
-        const GlassMenuEntry('prompt', '复制课表提示词', Icons.copy_rounded),
-        const GlassMenuEntry(
+        const AiMenuEntry('prompt', '复制课表提示词', Icons.copy_rounded),
+        const AiMenuEntry(
           'external',
           '外部 AI 导入',
           Icons.content_paste_go_rounded,
         ),
-        if (has) ...[
+        if (has && !incognito) ...[
           null,
-          const GlassMenuEntry('delete', '删除对话', Icons.delete_outline_rounded),
+          const AiMenuEntry(
+            'delete',
+            '删除',
+            Icons.delete_outline_rounded,
+            red: true,
+          ),
         ],
       ],
     );
     if (!mounted) return;
     switch (v) {
+      case 'incognito':
+        toggleIncognito();
       case 'rename':
         await rename();
       case 'pin':
         await togglePin();
       case 'context':
         await contextPanel();
+      case 'compact':
+        await request(compress: true);
+      case 'skills':
+        await skillManager();
       case 'config':
-        await configSheet();
+        await _openSettings();
       case 'pet':
         await choosePet(context);
       case 'prompt':
@@ -510,7 +1089,8 @@ extension _Panels on _AssistantState {
     }
   }
 
-  /// ☰ 侧栏：搜索、新对话、本课表的对话（置顶在前），底部是接口和外部 AI 入口。
+  /// ☰ 侧栏（设计稿 8）：整屏抽屉，主界面被推到右边露出一条；大标题、入口、分隔线、
+  /// 本课表的对话（置顶在前、当前项灰底），底部是配置圆钮和黑色「新对话」。
   Future<void> sidebar() async {
     List<ChatSession> items;
     try {
@@ -523,222 +1103,359 @@ extension _Panels on _AssistantState {
     }
     if (!mounted || busy) return;
     var query = '';
+    var searching = false;
     VoidCallback? after;
+    // 质感 v2：真实页面被推到右边并压暗（AiBackdrop 跟着 drawerC 走），
+    // 抽屉从 -30% 视差滑入；曲线 (.32,.72,0,1) 420ms，可以跟手拖。
+    const curve = Cubic(.32, .72, 0, 1);
+    final still = MediaQuery.disableAnimationsOf(context);
+    Duration span(int ms) => Duration(milliseconds: still ? 0 : ms);
+    drawerC.value = 0;
+    drawerC.animateTo(1, duration: span(420), curve: curve);
+    var closing = false;
     final next = await showGeneralDialog<ChatSession>(
       context: context,
-      barrierDismissible: true,
-      barrierLabel: '关闭',
-      barrierColor: Colors.black.withValues(alpha: .18),
-      transitionDuration: const Duration(milliseconds: 280),
-      transitionBuilder: (_, a, _, child) => SlideTransition(
-        position: Tween(begin: const Offset(-1, 0), end: Offset.zero).animate(
-          CurvedAnimation(
-            parent: a,
-            curve: Curves.easeOutCubic,
-            reverseCurve: Curves.easeInCubic,
-          ),
-        ),
-        child: child,
-      ),
-      pageBuilder: (ctx, _, _) {
+      barrierDismissible: false,
+      barrierColor: Colors.transparent,
+      transitionDuration: Duration.zero,
+      pageBuilder: (ctx, anim, _) {
         final ios = IosColors.of(ctx);
-        final width = math.min(340.0, MediaQuery.sizeOf(ctx).width * .84);
-        return Align(
-          alignment: Alignment.centerLeft,
-          child: SizedBox(
-            width: width,
-            height: double.infinity,
-            child: Material(
+        final pad = MediaQuery.paddingOf(ctx);
+        final drawer = AiBackdrop.drawerWidth(ctx);
+        Future<void> close([ChatSession? result]) async {
+          if (closing) return;
+          closing = true;
+          await drawerC.animateTo(0, duration: span(320), curve: curve);
+          if (ctx.mounted) Navigator.pop(ctx, result);
+        }
+
+        void go(VoidCallback fn) {
+          after = fn;
+          close();
+        }
+
+        void drag(DragUpdateDetails d) {
+          if (!closing) drawerC.value -= d.primaryDelta! / drawer;
+        }
+
+        void release(DragEndDetails d) {
+          final v = d.primaryVelocity ?? 0;
+          if (v < -300 || (v <= 300 && drawerC.value < .5)) {
+            close();
+          } else {
+            drawerC.animateTo(1, duration: span(260), curve: curve);
+          }
+        }
+
+        Widget nav(AiIcons icon, String label, VoidCallback fn) => AiPressable(
+          scale: .985,
+          onTap: () => go(fn),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 11),
+            child: Row(
+              children: [
+                AiIcon(icon, size: 21, color: ink),
+                const SizedBox(width: 14),
+                Text(label, style: const TextStyle(fontSize: 16.5)),
+              ],
+            ),
+          ),
+        );
+
+        return StatefulBuilder(
+          builder: (ctx, update) {
+            final q = query.trim().toLowerCase();
+            final rows =
+                items
+                    .where(
+                      (s) =>
+                          q.isEmpty ||
+                          s.title.toLowerCase().contains(q) ||
+                          s.messages.any(
+                            (m) => '${m['content']}'.toLowerCase().contains(q),
+                          ),
+                    )
+                    .toList()
+                  ..sort(
+                    (a, b) => a.pinned == b.pinned
+                        ? b.updated.compareTo(a.updated)
+                        : a.pinned
+                        ? -1
+                        : 1,
+                  );
+            final list = Material(
               color: paper,
-              elevation: 16,
-              child: SafeArea(
-                child: StatefulBuilder(
-                  builder: (ctx, update) {
-                    final q = query.trim().toLowerCase();
-                    final rows =
-                        items
-                            .where(
-                              (s) =>
-                                  q.isEmpty ||
-                                  s.title.toLowerCase().contains(q) ||
-                                  s.messages.any(
-                                    (m) => '${m['content']}'
-                                        .toLowerCase()
-                                        .contains(q),
+              child: Padding(
+                padding: EdgeInsets.only(top: pad.top),
+                child: SizedBox(
+                  width: drawer,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 12, 14, 8),
+                        child: searching
+                            ? Row(
+                                children: [
+                                  Expanded(
+                                    child: CupertinoSearchTextField(
+                                      autofocus: true,
+                                      placeholder: '搜索对话',
+                                      onChanged: (v) => update(() => query = v),
+                                    ),
                                   ),
-                            )
-                            .toList()
-                          ..sort(
-                            (a, b) => a.pinned == b.pinned
-                                ? b.updated.compareTo(a.updated)
-                                : a.pinned
-                                ? -1
-                                : 1,
-                          );
-                    Widget link(IconData icon, String label, VoidCallback go) =>
-                        InkWell(
-                          onTap: () {
-                            after = go;
-                            Navigator.pop(ctx);
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 20,
-                              vertical: 12,
-                            ),
-                            child: Row(
-                              children: [
-                                Icon(icon, size: 21, color: ios.secondary),
-                                const SizedBox(width: 12),
-                                Text(
-                                  label,
-                                  style: const TextStyle(fontSize: 15),
+                                  TextButton(
+                                    onPressed: () => update(() {
+                                      searching = false;
+                                      query = '';
+                                    }),
+                                    child: const Text('取消'),
+                                  ),
+                                ],
+                              )
+                            : Row(
+                                children: [
+                                  const Expanded(
+                                    child: Text(
+                                      '咕嘎 AI',
+                                      style: TextStyle(
+                                        fontSize: 30,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: -.5,
+                                      ),
+                                    ),
+                                  ),
+                                  glassButton(
+                                    AiIcons.search,
+                                    '搜索对话',
+                                    () => update(() => searching = true),
+                                    dimension: 40,
+                                  ),
+                                ],
+                              ),
+                      ),
+                      if (!searching) ...[
+                        if (aiBuiltinEnabled) ...[
+                          nav(AiIcons.server, 'AI 接口', settings),
+                          nav(AiIcons.brain, '记忆', memoryManager),
+                          nav(AiIcons.book, '复习计划', studyPlansManager),
+                        ],
+                        nav(AiIcons.import, '外部 AI 导入', externalImport),
+                        Container(
+                          height: .5,
+                          margin: const EdgeInsets.fromLTRB(24, 8, 24, 6),
+                          color: ios.separator,
+                        ),
+                      ],
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 8, 24, 4),
+                        child: Text(
+                          term.name,
+                          style: TextStyle(fontSize: 13, color: ios.secondary),
+                        ),
+                      ),
+                      Expanded(
+                        child: rows.isEmpty
+                            ? Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  24,
+                                  10,
+                                  24,
+                                  0,
                                 ),
-                              ],
-                            ),
-                          ),
-                        );
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 10, 16, 8),
-                          child: CupertinoSearchTextField(
-                            placeholder: '搜索对话',
-                            onChanged: (v) => update(() => query = v),
-                          ),
-                        ),
-                        link(
-                          Icons.edit_square,
-                          '新对话',
-                          () => switchSession(ChatSession(termId)),
-                        ),
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
-                          child: Text(
-                            term.name,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: ios.secondary,
-                            ),
-                          ),
-                        ),
-                        Expanded(
-                          child: rows.isEmpty
-                              ? Center(
-                                  child: Text(
-                                    q.isEmpty ? '还没有对话' : '没有找到',
-                                    style: TextStyle(color: ios.secondary),
+                                child: Text(
+                                  q.isEmpty ? '还没有对话' : '没有找到',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    color: ios.secondary,
                                   ),
-                                )
-                              : ListView.builder(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                  ),
-                                  itemCount: rows.length,
-                                  itemBuilder: (_, i) {
-                                    final s = rows[i];
-                                    return InkWell(
-                                      borderRadius: BorderRadius.circular(14),
-                                      onTap: () => Navigator.pop(ctx, s),
-                                      onLongPress: () async {
-                                        final a = await showIosActions(
-                                          ctx,
-                                          title: s.title,
-                                          actions: [
-                                            s.pinned ? '取消置顶' : '置顶',
-                                            '重命名',
-                                            '删除',
-                                          ],
-                                          destructive: const {'删除'},
-                                        );
-                                        if (a == null || !mounted) return;
-                                        if (a == '删除') {
-                                          await remove(s);
-                                          items.remove(s);
-                                        } else if (a == '重命名') {
-                                          await rename(s);
-                                        } else {
-                                          await togglePin(s);
-                                        }
-                                        if (ctx.mounted) update(() {});
-                                      },
-                                      child: Ink(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 10,
-                                          vertical: 9,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: s.id == session.id
-                                              ? ios.fill
-                                              : null,
-                                          borderRadius: BorderRadius.circular(
-                                            14,
-                                          ),
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            Expanded(
-                                              child: Column(
-                                                crossAxisAlignment:
-                                                    CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(
-                                                    s.title.isEmpty
-                                                        ? '未命名对话'
-                                                        : s.title,
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: const TextStyle(
-                                                      fontSize: 15,
-                                                      fontWeight:
-                                                          FontWeight.w500,
-                                                    ),
-                                                  ),
-                                                  Text(
-                                                    '${calendarDate(DateTime.fromMillisecondsSinceEpoch(s.updated))} · ${s.messages.length} 条',
-                                                    style: TextStyle(
-                                                      fontSize: 12,
-                                                      color: ios.secondary,
-                                                    ),
-                                                  ),
-                                                ],
+                                ),
+                              )
+                            : ListView.builder(
+                                padding: const EdgeInsets.fromLTRB(
+                                  10,
+                                  0,
+                                  10,
+                                  96,
+                                ),
+                                itemCount: rows.length,
+                                itemBuilder: (_, i) {
+                                  final s = rows[i];
+                                  final cur = s.id == session.id;
+                                  return AiPressable(
+                                    scale: .985,
+                                    onTap: () => close(s),
+                                    onLongPress: () async {
+                                      final a = await showIosActions(
+                                        ctx,
+                                        title: s.title,
+                                        actions: [
+                                          s.pinned ? '取消置顶' : '置顶',
+                                          '重命名',
+                                          '删除',
+                                        ],
+                                        destructive: const {'删除'},
+                                      );
+                                      if (a == null || !mounted) return;
+                                      if (a == '删除') {
+                                        await remove(s);
+                                        items.remove(s);
+                                      } else if (a == '重命名') {
+                                        await rename(s);
+                                      } else {
+                                        await togglePin(s);
+                                      }
+                                      if (ctx.mounted) update(() {});
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 14,
+                                        vertical: 10,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: cur ? ios.fill : null,
+                                        borderRadius: BorderRadius.circular(16),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          Expanded(
+                                            child: Text(
+                                              s.title.isEmpty
+                                                  ? '未命名对话'
+                                                  : s.title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                fontSize: 16,
                                               ),
                                             ),
-                                            if (s.pinned)
-                                              Icon(
-                                                Icons.push_pin_rounded,
-                                                size: 15,
-                                                color: ios.secondary,
-                                              ),
-                                          ],
-                                        ),
+                                          ),
+                                          if (s.pinned)
+                                            Icon(
+                                              Icons.push_pin_outlined,
+                                              size: 15,
+                                              color: ios.secondary,
+                                            ),
+                                        ],
                                       ),
-                                    );
-                                  },
+                                    ),
+                                  );
+                                },
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+            return PopScope(
+              canPop: false,
+              onPopInvokedWithResult: (did, _) {
+                if (!did) close();
+              },
+              child: GestureDetector(
+                onHorizontalDragUpdate: drag,
+                onHorizontalDragEnd: release,
+                child: AnimatedBuilder(
+                  animation: drawerC,
+                  builder: (ctx, _) {
+                    final v = drawerC.value;
+                    return Material(
+                      type: MaterialType.transparency,
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: FractionalTranslation(
+                              translation: Offset((v - 1) * .3, 0),
+                              child: Opacity(
+                                opacity: v.clamp(0.0, 1.0),
+                                child: Align(
+                                  alignment: Alignment.topLeft,
+                                  child: list,
                                 ),
-                        ),
-                        Divider(height: 1, color: ios.separator),
-                        if (aiBuiltinEnabled)
-                          link(Icons.tune_rounded, 'AI 接口与模型', settings),
-                        link(
-                          Icons.content_paste_go_rounded,
-                          '外部 AI 导入',
-                          externalImport,
-                        ),
-                        link(Icons.copy_rounded, '复制课表提示词', copyPrompt),
-                      ],
+                              ),
+                            ),
+                          ),
+                          // 右边露出的是被推开的真实页面（画在下层），这里只接点按收起。
+                          Positioned(
+                            top: 0,
+                            bottom: 0,
+                            left: drawer * v,
+                            right: 0,
+                            child: GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: close,
+                            ),
+                          ),
+                          // 底部：配置圆钮 + 黑色「新对话」。
+                          Positioned(
+                            left: 20,
+                            width: drawer - 40,
+                            bottom: pad.bottom + 24,
+                            child: Opacity(
+                              opacity: v.clamp(0.0, 1.0),
+                              child: Row(
+                                children: [
+                                  glassButton(
+                                    AiIcons.gear,
+                                    aiBuiltinEnabled ? '配置' : '陪伴形象',
+                                    () => go(
+                                      aiBuiltinEnabled
+                                          ? _openSettings
+                                          : () => choosePet(context),
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  AiPressable(
+                                    scale: .96,
+                                    onTap: () => go(
+                                      () => switchSession(ChatSession(termId)),
+                                    ),
+                                    child: Container(
+                                      height: 50,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 22,
+                                      ),
+                                      decoration: ShapeDecoration(
+                                        color: ink,
+                                        shape: const StadiumBorder(),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          AiIcon(
+                                            AiIcons.edit,
+                                            size: 19,
+                                            color: paper,
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            '新对话',
+                                            style: TextStyle(
+                                              fontSize: 15,
+                                              fontWeight: FontWeight.w600,
+                                              color: paper,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     );
                   },
                 ),
               ),
-            ),
-          ),
+            );
+          },
         );
       },
     );
+    drawerC.value = 0;
     if (!mounted) return;
     if (next != null && next.id != session.id) switchSession(next);
     after?.call();

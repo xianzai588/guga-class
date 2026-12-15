@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" class="snap-page">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -13,7 +13,7 @@
 </head>
 <body>
   <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
-  <header class="site-header">
+  <header class="site-header" id="site-header">
     <div class="header-pill">
       <a class="brand" href="#top" aria-label="咕嘎课程表首页">
         <img class="brand-icon" src="./assets/icon.png" alt="咕嘎课程表图标" width="34" height="34">
@@ -42,9 +42,13 @@
     </div>
   </header>
 
+  <button class="header-orb-btn" id="header-orb-btn" type="button" aria-label="展开顶部导航栏" aria-expanded="false" title="展开导航栏">
+    <img src="./assets/icon.png" alt="展开导航" width="42" height="42">
+  </button>
+
   <main id="top">
-    <!-- Hero: Prominent Mascot Icon + Headline + 3-Phone Depth Showcase -->
-    <section class="hero" id="hero-section" aria-labelledby="hero-title">
+    <!-- Hero: Prominent Mascot Icon + Headline + 2 Layered Full-Size Phones -->
+    <section class="hero snap-section" id="hero-section" aria-labelledby="hero-title">
       <div class="ambient-layer" id="hero-ambient" aria-hidden="true">
         <div class="ambient-orb ambient-orb--rose" data-orb="hero-rose"></div>
         <div class="ambient-orb ambient-orb--azure" data-orb="hero-azure"></div>
@@ -53,13 +57,17 @@
         <div class="ambient-orb ambient-orb--cursor" data-cursor-orb="hero"></div>
       </div>
 
-      <div class="container">
+      <div class="container hero-grid">
         <div class="hero-top">
           <div class="hero-icon-stage">
             <img class="hero-app-icon" id="hero-app-icon" src="./assets/icon.png" alt="咕嘎课程表应用图标" width="112" height="112">
+            <div class="hero-icon-meta">
+              <h1 id="hero-title">咕嘎课程表</h1>
+              <span class="hero-icon-tag">Android 正式版与 iOS 开源构建</span>
+            </div>
           </div>
 
-          <h1 id="hero-title">打开就是今天的课</h1>
+          <p class="hero-tagline">打开就是今天的课</p>
           <p class="hero-lead">不用注册、不连服务器的开源本机课程表，内置 333 个高校教务入口，课表只存在你自己的手机上。</p>
 
           <div class="hero-actions">
@@ -80,22 +88,22 @@
           </div>
         </div>
 
-        <div class="hero-fan" id="hero-fan">
-          <figure class="phone-card phone-card--left" data-jump-screen="week" title="点击进入周课表交互预览">
-            <img src="./assets/screenshots/week.png" alt="咕嘎课程表周视图，完整呈现整周排课与底部玻璃导航栏" width="320" height="693">
-          </figure>
-          <figure class="phone-card phone-card--center" data-jump-screen="today" title="点击进入今天交互预览">
-            <img src="./assets/screenshots/today.png" alt="咕嘎课程表今天视图，展示当日课程小结、时间轴与空档提醒" width="380" height="823">
-          </figure>
-          <figure class="phone-card phone-card--right" data-jump-screen="import" title="点击进入学校导入交互预览">
-            <img src="./assets/screenshots/import.png" alt="咕嘎课程表学校导入界面，支持快速检索数百所高校教务" width="320" height="693">
-          </figure>
+        <div class="hero-visual-col" id="hero-visual-col">
+          <div class="hero-fan" id="hero-fan">
+            <figure class="phone-card is-front" id="hero-card-today" tabindex="0" role="button" aria-label="点击切换今天与周课表卡片前后顺序" title="点击切换前后展示">
+              <img src="./assets/screenshots/today.png?v=2" alt="咕嘎课程表今天视图，展示当日课程小结、时间轴与空档提醒" width="304" height="676">
+            </figure>
+            <figure class="phone-card is-back" id="hero-card-week" tabindex="0" role="button" aria-label="点击将周课表切到前面展示" title="点击切到前面">
+              <img src="./assets/screenshots/week.png" alt="咕嘎课程表周视图，完整呈现整周排课与底部玻璃导航栏" width="304" height="676">
+            </figure>
+          </div>
+          <span class="hero-swap-hint" id="hero-swap-hint">点击卡片切换「今天」与「周课表」前后展示</span>
         </div>
       </div>
     </section>
 
     <!-- Section 2: Interactive Liquid Glass App Theater (Deep Obsidian) -->
-    <section class="theater" id="theater" aria-labelledby="theater-title">
+    <section class="theater snap-section" id="theater" aria-labelledby="theater-title">
       <div class="ambient-layer" id="theater-ambient" aria-hidden="true">
         <div class="ambient-orb ambient-orb--dark-a" data-orb="dark-a"></div>
         <div class="ambient-orb ambient-orb--dark-b" data-orb="dark-b"></div>
@@ -107,7 +115,7 @@
         <div class="theater-head" data-reveal>
           <div>
             <h2 id="theater-title">液态玻璃底栏，按住拖动试试</h2>
-            <p class="theater-lead">底栏内置与 App 同源的果冻弹簧动力学：按住左右拖动或轻点切换「今天、课表、导入、设置」，在「设置」页内直接拨动液态玻璃开关切换深浅外观。</p>
+            <p class="theater-lead">底栏内置与 App 同源的果冻弹簧动力学：按住左右拖动或轻点切换「今天、课表、AI、设置」；右下角的玻璃圆钮跟着页面换事做，在「设置」页点它切换深浅外观。</p>
           </div>
         </div>
 
@@ -115,103 +123,76 @@
           <div class="theater-device-col" id="theater-device-col">
             <figure class="theater-phone" id="theater-phone" data-phone-theme="light">
               <div class="phone-glare" aria-hidden="true"></div>
-              <img class="phone-screen-img" id="theater-img" src="./assets/screenshots/today.png" alt="咕嘎课程表今天页面预览" width="344" height="745">
-
-              <!-- Interactive In-Phone Settings Screen -->
-              <div class="phone-settings-view" id="phone-settings-view" aria-hidden="true">
-                <div class="ps-header">
-                  <div class="ps-title">设置</div>
-                  <div class="ps-sub">外观与本机偏好演示</div>
-                </div>
-
-                <div class="ps-group">
-                  <div class="ps-row">
-                    <div class="ps-row-text">
-                      <span class="ps-row-title">深色模式</span>
-                      <span class="ps-row-desc" id="ps-dark-status">当前为浅色，切换后点「今天 / 课表」查看</span>
-                    </div>
-                    <button class="glass-switch" id="ps-dark-switch" type="button" role="switch" aria-checked="false" aria-label="切换深色模式">
-                      <span class="glass-switch-thumb" id="ps-dark-thumb"></span>
-                    </button>
-                  </div>
-
-                  <div class="ps-row">
-                    <div class="ps-row-text">
-                      <span class="ps-row-title">外观预设</span>
-                      <span class="ps-row-desc">浅色瓷白与夜幕深色随手切换</span>
-                    </div>
-                  </div>
-                  <div class="ps-segmented" role="group" aria-label="选择外观预设">
-                    <button class="ps-seg-btn" type="button" data-phone-mode="light" aria-pressed="true">浅色</button>
-                    <button class="ps-seg-btn" type="button" data-phone-mode="dark" aria-pressed="false">深色</button>
-                  </div>
-                </div>
-
-                <div class="ps-group">
-                  <div class="ps-row">
-                    <div class="ps-row-text">
-                      <span class="ps-row-title">课程详情与调课</span>
-                      <span class="ps-row-desc">查看停课、换教室演示画面</span>
-                    </div>
-                    <button class="ps-chip-btn" type="button" data-peek-screen="detail">预览</button>
-                  </div>
-
-                  <div class="ps-row">
-                    <div class="ps-row-text">
-                      <span class="ps-row-title">导入预览核对</span>
-                      <span class="ps-row-desc">写入前先核对课程与作息</span>
-                    </div>
-                    <button class="ps-chip-btn" type="button" data-peek-screen="preview">预览</button>
-                  </div>
-                </div>
-
-                <div class="ps-group">
-                  <div class="ps-row">
-                    <div class="ps-row-text">
-                      <span class="ps-row-title">本机存储与隐私</span>
-                      <span class="ps-row-desc">零账号、不连服务器、WebView 隔离</span>
-                    </div>
-                  </div>
-                </div>
-              </div>
+              <img class="phone-screen-img" id="theater-img" src="./assets/theater/today-light.png" alt="咕嘎课程表今天页面预览" width="344" height="745">
 
               <div class="phone-dock-scrim" aria-hidden="true"></div>
 
-              <!-- Real Draggable In-Phone Liquid Glass Dock -->
-              <div class="inphone-dock" id="glass-dock" role="tablist" aria-label="咕嘎液态玻璃底栏（支持点击与按住拖动）">
-                <div class="dock-lens" id="dock-lens" aria-hidden="true"></div>
-                <button class="dock-tab" type="button" role="tab" id="dock-today" aria-selected="true" aria-controls="theater-panel" data-screen="today">
-                  <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="3" y="4" width="18" height="17" rx="3"></rect>
-                    <path d="M8 2v4M16 2v4M3 10h18"></path>
-                  </svg>
-                  <span>今天</span>
-                </button>
-                <button class="dock-tab" type="button" role="tab" id="dock-week" aria-selected="false" aria-controls="theater-panel" data-screen="week">
-                  <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="3" y="4" width="18" height="16" rx="3"></rect>
-                    <path d="M9 4v16M15 4v16"></path>
-                  </svg>
-                  <span>课表</span>
-                </button>
-                <button class="dock-tab" type="button" role="tab" id="dock-import" aria-selected="false" aria-controls="theater-panel" data-screen="import">
-                  <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M12 3v12"></path>
-                    <path d="m7 10 5 5 5-5"></path>
-                    <path d="M5 20h14"></path>
-                  </svg>
-                  <span>导入</span>
-                </button>
-                <button class="dock-tab" type="button" role="tab" id="dock-settings" aria-selected="false" aria-controls="theater-panel" data-screen="settings">
-                  <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <circle cx="12" cy="12" r="3"></circle>
-                    <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"></path>
-                  </svg>
-                  <span>设置</span>
-                </button>
+              <!-- AI 页坐在输入框上的小咕嘎：输入框收回时跟着藏起来 -->
+              <img class="inphone-pet" id="dock-pet" src="./assets/theater/pet.png" alt="" aria-hidden="true" width="89" height="89">
+
+              <!-- 底栏一整行（lib/glass_dock.dart GugaDock）：左边标签胶囊、右边圆钮、上方「下一节」小条。
+                   往下滚收起时胶囊收成小圆、小条落进中间；AI 页胶囊收成小圆、圆钮拉长成输入框。 -->
+              <div class="inphone-dockrow" id="dock-row">
+                <div class="dock-capsule" id="dock-capsule">
+                  <div class="dock-mini" id="dock-mini" role="button" tabindex="-1" aria-label="展开标签栏">
+                    <svg class="mini-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d=""></path></svg>
+                  </div>
+                  <div class="dock-tabs-clip" id="dock-tabs-clip">
+                    <!-- Real Draggable In-Phone Liquid Glass Dock -->
+                    <div class="inphone-dock" id="glass-dock" role="tablist" aria-label="咕嘎液态玻璃底栏（支持点击与按住拖动）">
+                    <div class="dock-lens" id="dock-lens" aria-hidden="true"></div>
+                    <button class="dock-tab" type="button" role="tab" id="dock-today" aria-selected="true" aria-controls="theater-panel" data-screen="today">
+                      <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="3" y="4" width="18" height="17" rx="3"></rect>
+                        <path d="M8 2v4M16 2v4M3 10h18"></path>
+                      </svg>
+                      <span>今天</span>
+                    </button>
+                    <button class="dock-tab" type="button" role="tab" id="dock-week" aria-selected="false" aria-controls="theater-panel" data-screen="week">
+                      <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+                        <path d="M9 4v16M15 4v16"></path>
+                      </svg>
+                      <span>课表</span>
+                    </button>
+                    <button class="dock-tab" type="button" role="tab" id="dock-ai" aria-selected="false" aria-controls="theater-panel" data-screen="ai">
+                      <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"></path>
+                      </svg>
+                      <span>AI</span>
+                    </button>
+                    <button class="dock-tab" type="button" role="tab" id="dock-settings" aria-selected="false" aria-controls="theater-panel" data-screen="settings">
+                      <svg class="dock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="3"></circle>
+                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"></path>
+                      </svg>
+                      <span>设置</span>
+                    </button>
+                    </div>
+                  </div>
+                </div>
+                <!-- 底栏右侧的玻璃圆钮：跟着标签换事做（＋ / 回到输入框 / 深浅色），AI 页拉长成输入框 -->
+                <div class="inphone-action" id="dock-action" role="button" tabindex="0" aria-label="添加课程、考试或咕嘎 AI">
+                  <svg class="action-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d=""></path></svg>
+                  <div class="dock-field" id="dock-field" aria-hidden="true">
+                    <div class="field-row">
+                      <svg class="field-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
+                      <span class="field-hint">问问课表</span>
+                      <span class="field-model">DeepSeek…</span>
+                      <span class="field-effort">低</span>
+                      <span class="field-send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"></path></svg></span>
+                    </div>
+                  </div>
+                </div>
+                <!-- 「下一节」玻璃小条：画在最上面，落进底栏时从缩回的胶囊上方经过 -->
+                <div class="inphone-accessory" id="dock-accessory" role="button" tabindex="-1" aria-label="下一节：大学英语听说，正在上课 · 外语楼-302，还剩 25 分钟">
+                  <span class="acc-dot"></span>
+                  <span class="acc-text"><b>大学英语听说</b><span class="acc-detail">正在上课 · 外语楼-302</span></span>
+                  <span class="acc-when">还剩 25 分钟</span>
+                </div>
               </div>
             </figure>
-            <p class="dock-hint">按住底栏液态玻璃胶囊左右拖动，或点「设置」切换深浅色</p>
+            <p class="dock-hint">点底栏切换页面；在手机上滚动滚轮可收起、展开底栏</p>
           </div>
 
           <div class="theater-story" id="theater-panel" role="tabpanel" aria-labelledby="dock-today">
@@ -232,7 +213,7 @@
     </section>
 
     <!-- Section 3: Live 333-School Search & Bento Highlights -->
-    <section class="section" id="schools" aria-labelledby="schools-title">
+    <section class="section snap-section" id="schools" aria-labelledby="schools-title">
       <div class="container">
         <div class="section-head" data-reveal>
           <div>
@@ -356,7 +337,7 @@
     </section>
 
     <!-- Section 4: Flagship Auto-Latest Download Hub -->
-    <section class="section section--alt" id="download" aria-labelledby="download-title">
+    <section class="section section--alt snap-section" id="download" aria-labelledby="download-title">
       <div class="container">
         <div class="section-head">
           <div>
@@ -513,9 +494,30 @@
     </div>
   </footer>
 
+  <nav class="section-rail" id="section-rail" aria-label="页面分区导航">
+    <a class="rail-dot" href="#hero-section" aria-current="location">
+      <span class="rail-dot-label">首页</span>
+      <span class="rail-dot-bar" aria-hidden="true"></span>
+    </a>
+    <a class="rail-dot" href="#theater">
+      <span class="rail-dot-label">液态玻璃</span>
+      <span class="rail-dot-bar" aria-hidden="true"></span>
+    </a>
+    <a class="rail-dot" href="#schools">
+      <span class="rail-dot-label">查学校</span>
+      <span class="rail-dot-bar" aria-hidden="true"></span>
+    </a>
+    <a class="rail-dot" href="#download">
+      <span class="rail-dot-label">下载</span>
+      <span class="rail-dot-bar" aria-hidden="true"></span>
+    </a>
+  </nav>
+
   <div class="site-toast" id="site-toast" role="status" aria-live="polite"></div>
 
   <script src="./schools-data.js" defer></script>
+  <script src="./assets/theater/scenes.js" defer></script>
+  <script src="./glass.js" defer></script>
   <script src="./app.js" defer></script>
 </body>
 </html>
