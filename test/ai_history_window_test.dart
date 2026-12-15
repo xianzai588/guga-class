@@ -167,6 +167,54 @@ void main() {
     );
   });
 
+  test('同一对象反复变更时保住首尾，近期模型反复提到标识也不能冲掉原始依据', () async {
+    final random = Random(71043);
+    for (int k = 0; k < 8; k++) {
+      final key = 'R-${1000 + random.nextInt(500)}-X';
+      final first = 20 + random.nextInt(50);
+      final latest = 520 + random.nextInt(110);
+      final data = <Data>[
+        for (int i = 0; i < 1000; i++) ...[
+          {
+            'role': 'user',
+            'content':
+                i == first ||
+                    i == latest ||
+                    i > first && i < latest && i % 8 == 0
+                ? '编号 $key 的座位调整为 $i 排。'
+                : '行程 $i 号的游记存放在东侧的柜子。',
+          },
+          {
+            'role': 'assistant',
+            'content': i >= 700 && i % 12 == 0
+                ? '另一条记录里提到 $key，可能坐在 $i 排，无法确认。'
+                : '第 $i 天的记录。',
+          },
+        ],
+      ];
+      final question = '查一下 $key 最初和最终的安排。';
+      data.add({'role': 'user', 'content': question});
+      final shown = await HistoryWindow(
+        question,
+        data.length - 1,
+      ).select(data, remaining: 1160);
+      expect(
+        shown,
+        containsAllInOrder([
+          data[first * 2],
+          data[first * 2 + 1],
+          data[latest * 2],
+          data[latest * 2 + 1],
+          data.last,
+        ]),
+      );
+      expect(
+        estimateTokens(jsonEncode(shown.take(shown.length - 1).toList())),
+        lessThanOrEqualTo(1160),
+      );
+    }
+  });
+
   test('重复的问法不能挤走具体对象，两次变更和另一对象要各自保留', () async {
     final rng = Random(294);
     for (var sample = 0; sample < 8; sample++) {

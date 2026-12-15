@@ -234,6 +234,7 @@ List<int> _select(_Input input) {
   }
   final distinctive = <int>{};
   final priority = <int>{};
+  final endpoints = <int>{};
   // 同一类问法在局部会话中可能频繁出现，却只占整段历史的极小比例。
   // 同时考虑当前查询中最有区分度的词，避免一长串重复问法压过少量主体线索。
   final frequencies = hits
@@ -252,6 +253,22 @@ List<int> _select(_Input input) {
         idf * (terms[i].length >= 3 ? 1.5 : 1.0) * (i < direct ? 1.0 : .42);
     if (matches.length <= absolute) distinctive.addAll(matches);
     if (matches.length <= specific) priority.addAll(matches);
+    // 一条线索的相关轮次本身就放不下时，按发生顺序保住两端。
+    // 只从用户原话定位，模型单方面的复述不能取代原始设定或最新修订。
+    if (i < direct &&
+        matches.length > 1 &&
+        matches.length <= math.max(3, turns.length ~/ 6) &&
+        matches.fold<int>(0, (n, index) => n + turns[index].cost) > left) {
+      int? first, last;
+      for (final index in matches) {
+        final row = rows[turns[index].first];
+        if (!row.user || !_contains(row.text.toLowerCase(), terms[i])) continue;
+        first ??= index;
+        last = index;
+      }
+      if (first != null) endpoints.add(first);
+      if (last != null) endpoints.add(last);
+    }
     for (final index in matches) {
       turns[index].relevance += weight;
     }
@@ -266,6 +283,9 @@ List<int> _select(_Input input) {
         for (var i = 0; i < turns.length; i++)
           if (turns[i].relevance > 0 && !picked.contains(i)) i,
       ]..sort((a, b) {
+        if (endpoints.contains(a) != endpoints.contains(b)) {
+          return endpoints.contains(a) ? -1 : 1;
+        }
         if (needsPriority && priority.contains(a) != priority.contains(b)) {
           return priority.contains(a) ? -1 : 1;
         }
@@ -278,7 +298,9 @@ List<int> _select(_Input input) {
       turns.length > 60 &&
       distinctive.isNotEmpty &&
       distinctive.length <= math.max(12, turns.length ~/ 25);
-  final candidates = focused ? ranked.where(distinctive.contains) : ranked;
+  final candidates = focused
+      ? ranked.where((i) => distinctive.contains(i) || endpoints.contains(i))
+      : ranked;
   final anchors = <int>[];
   final other = left ~/ 4;
   final nearby = left ~/ 5;
