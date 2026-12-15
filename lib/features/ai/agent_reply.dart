@@ -165,7 +165,7 @@ class AgentReply {
         : !supplement || inline.hasFigure
         ? SupplementReason.notNeeded
         : SupplementReason.missingEvidence;
-    final cleaned = await normalizeUiAnswer(
+    var cleaned = await normalizeUiAnswer(
       assembled,
       diagnostics: run.diagnostics,
       candidate: candidate,
@@ -193,6 +193,18 @@ class AgentReply {
             },
     );
     if (!active()) throw const AiEndpointException('已停止');
+    // 可选插图失败不打断本来完整的讲解。明确要图或没有正文时仍告知失败。
+    if (inline.explaining &&
+        cleaned.contains(uiFallback) &&
+        !GugaUiPromptBuilder.explicitlyVisual(question) &&
+        !GugaUiPromptBuilder.requiresInteractivity(question) &&
+        uiBody(cleaned) == null) {
+      final prose = cleaned
+          .replaceAll(uiFallback, '')
+          .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+          .trim();
+      if (prose.isNotEmpty) cleaned = prose;
+    }
     if (inline.explaining && cleaned.isEmpty) {
       throw const AiEndpointException('模型没有返回有效讲解，请重试');
     }

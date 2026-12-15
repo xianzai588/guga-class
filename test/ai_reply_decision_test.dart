@@ -141,6 +141,51 @@ void main() {
     expect(await finish('解释 蒸发 → 压缩 → 冷凝', path), path);
   });
 
+  test('已知递推式、完整起点和独立终值可重建中间步骤，缺证、超界或相互矛盾则保留正文', () async {
+    const formula =
+        r'设样本满足 \[ m[k] = m[k-1] + m[k-2] \]，初始值为 \( m[3] = 2, m[4] = 6 \)。';
+    const broken = '```guga-ui\n{"kind":"steps","frames":[]}\n```';
+    for (final conclusion in [
+      'm[8]=36。',
+      '第 8 项为 **36**。',
+      '到 8 期共有 **36 个单位**。',
+    ]) {
+      final result = await finish(
+        '解释递推关系',
+        '$formula\n\n$broken\n\n$conclusion',
+      );
+      expect(result, contains('"type":"stepper"'));
+      expect(result, contains('m(8) = m(7) + m(6) = 36'));
+      expect(result, contains('m(6) = m(5) + m(4) = 14'));
+      expect(result, isNot(contains(uiFallback)));
+      expect(result, contains(conclusion));
+    }
+    for (final invalid in [
+      '$formula m[8]=35。',
+      '$formula m[5]=11，m[8]=36。',
+      '$formula 到8期共有36个。到9期共有37个。',
+      '$formula m[40]=36。',
+      '$formula 尚无最终数值。',
+      '$formula 第8项为36.9。',
+      '$formula 第8项为36%，还有其他情况。',
+      '$formula m[8]=36%。',
+      '$formula m[8]=36e3。',
+      '$formula 到8期共有36个。m[8]=35。',
+      r'设 a(t)=a(t-1)*a(t-2)，a(1)=99999999，a(2)=99999999，a(13)=1。',
+    ]) {
+      expect(await finish('解释数值推演', invalid), invalid);
+    }
+  });
+
+  test('非必要图解失败时讲解自然保留，明确要求图解时说明降级', () async {
+    const content = '原理是保持总量不变。';
+    const broken = '```guga-ui\n{"kind":"steps","frames":[]}\n```';
+    expect(await finish('解释原理', '$content\n\n$broken'), content);
+    final requested = await finish('画图解释原理', '$content\n\n$broken');
+    expect(requested, contains(content));
+    expect(requested, contains(uiFallback));
+  });
+
   test('诊断区分未出图、协议错误、客户端拒绝、能力不足和通过，绝不保存自由文本', () {
     for (final (body, expected) in [
       ('正文', FigureDecision.absent),

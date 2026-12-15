@@ -80,7 +80,7 @@ class TeachingEvidence {
     return true;
   }
 
-  /// 仅接受一条明确的二元递推关系。每个下标、每步输入和结果都必须出现在原文。
+  /// 用完整初值和唯一的二元递推式计算中间项。终值必须由正文独立给出并吻合。
   static Map<String, dynamic>? _recurrence(String task, String prose) {
     final source = _math(prose);
     final rules = _rule.allMatches(source).toList();
@@ -93,8 +93,15 @@ class TeachingEvidence {
     if (a == 0 || b == 0 || a == b) return null;
     final assignments = RegExp(
       '(?<![A-Za-z])$name'
-      r'\((\d{1,4})\)=(-?\d{1,8})(?![\d.+*/^=-])',
+      r'\((\d{1,4})\)=(-?\d{1,8})(?![\w.%％+*/^=-])',
     );
+    // 未解析的同名赋值可能是另一种表达式或不同的初值，不能当作缺项补算。
+    if (RegExp(
+      '$name'
+      r'\(\d+\)=',
+    ).hasMatch(source.replaceAll(assignments, ''))) {
+      return null;
+    }
     final terms = <int, int>{};
     for (final match in assignments.allMatches(source)) {
       final index = int.parse(match[1]!), value = int.parse(match[2]!);
@@ -102,9 +109,35 @@ class TeachingEvidence {
       terms[index] = value;
     }
     final offset = a > b ? a : b;
-    if (terms.length < offset + 2 || terms.length > 16) return null;
-    final keys = terms.keys.toList()..sort();
-    if (keys.last - keys.first + 1 != keys.length) return null;
+    if (terms.length < offset || terms.length > 16) return null;
+    // 除显式等式外，只接受一处带序号和结论的陈述，不从散落的数字猜测终点。
+    final conclusions =
+        RegExp(
+              r'(?:第|到)(\d{1,4})[\u3400-\u9fff]{0,3}?(?:共有|一共有|有|为|是|等于)(-?\d{1,8})(?![\w.%％+*/^=-])',
+            )
+            .allMatches(
+              source.replaceAllMapped(
+                RegExp(r'\*\*(-?\d{1,8}[\u3400-\u9fff]{0,12})\*\*'),
+                (m) => m[1]!,
+              ),
+            )
+            .take(2)
+            .toList();
+    if (conclusions.length > 1) return null;
+    if (conclusions.isNotEmpty) {
+      final end = int.parse(conclusions.single[1]!);
+      final value = int.parse(conclusions.single[2]!);
+      if (terms.keys.any((i) => i > end) ||
+          (terms.containsKey(end) && terms[end] != value)) {
+        return null;
+      }
+      terms[end] = value;
+    }
+    final indices = terms.keys.toList()..sort();
+    final count = indices.last - indices.first + 1;
+    if (count < offset + 2 || count > 16) return null;
+    final keys = List.generate(count, (i) => indices.first + i);
+    if (!keys.take(offset).every(terms.containsKey)) return null;
     final problem = _math(task);
     for (final rule in _rule.allMatches(problem)) {
       if (rule[0] != m[0]) return null;
@@ -123,7 +156,11 @@ class TeachingEvidence {
         '-' => x - y,
         _ => x * y,
       };
-      if (result != terms[i]) return null;
+      if (result.abs() > 99999999 ||
+          (terms.containsKey(i) && result != terms[i])) {
+        return null;
+      }
+      terms[i] = result;
       frames.add({
         'items': [
           for (final k in keys)
