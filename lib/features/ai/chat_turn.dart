@@ -44,7 +44,8 @@ class ChatTurn {
   final availability = SessionAvailability();
   late final NoticeReview review;
   late final SearchProvider _provider;
-  AgentResearch? research;
+  AgentResearch? _research;
+  AgentResearch? get research => _research;
   bool _closed = false;
 
   bool active() => !_closed && run.budget.active && isCurrent();
@@ -60,6 +61,8 @@ class ChatTurn {
   }) {
     reply.start();
     review = NoticeReview(question, schoolToday().year);
+    // 商店版不创建检索服务，即使从旧配置读到了启用联网的选项。
+    if (!aiBuiltinEnabled) return;
     _provider = profiles.searchProvider(
       client,
       allowTavily: allowTavily,
@@ -78,7 +81,7 @@ class ChatTurn {
       return;
     }
     final host = profiles.searchHost(allowTavily: allowTavily);
-    research = AgentResearch(
+    _research = AgentResearch(
       allowPages: false,
       review: review,
       mode: explicitlyRequestsWeb(question)
@@ -94,6 +97,7 @@ class ChatTurn {
   }
 
   Future<void> searchOnce(String query) async {
+    if (!aiBuiltinEnabled) throw const AiEndpointException('当前发行版不提供内置联网');
     if (!active()) throw const AiEndpointException('已停止');
     run.beginTool('web_search');
     final result = await run.budget.wait(

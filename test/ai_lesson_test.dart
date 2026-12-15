@@ -178,6 +178,33 @@ void _size(WidgetTester tester, Size size) {
 
 void main() {
   if (aiBuiltinEnabled) _chatFlowTests();
+  test('本轮检索服务按发行版创建，商店版不会因旧配置开启联网', () async {
+    final client = _Client([]);
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _Overrides(client);
+    addTearDown(() => HttpOverrides.global = previous);
+    final turn = ChatTurn(
+      target: ChatSession('term'),
+      budget: AgentBudget(),
+      isCurrent: () => true,
+      publish: (_) {},
+      onTimeout: () => fail('unexpected deadline'),
+    );
+    addTearDown(turn.stop);
+    turn.start(
+      profiles: AiProfiles([{..._profile, 'web_mode': 'required'}]),
+      question: '查公开资料',
+      allowTavily: false,
+      enableResearch: true,
+      approveQuery: (_, _) async => fail('不应发起授权'),
+      approvePage: (_) async => fail('不应发起读页'),
+    );
+    expect(turn.research != null, aiBuiltinEnabled);
+    if (!aiBuiltinEnabled) {
+      await expectLater(turn.searchOnce('公开资料'), throwsA(isA<AiEndpointException>()));
+    }
+    expect(client.requests, isEmpty);
+  });
   test('提问只改变能力说明和工具权限，既不选题也不注入本地演示数据', () {
     for (final topic in ['动态规划', '二分查找', '介绍一下相邻差分', '讲讲新概念']) {
       final instructions = GugaUiPromptBuilder.build(topic, explaining: true);

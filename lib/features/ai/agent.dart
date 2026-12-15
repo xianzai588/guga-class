@@ -134,9 +134,10 @@ Future<Completion> runAgent(
     onStage?.call(label);
   }
 
+  // 正式入口按发行版创建并注入本轮服务。执行器只消费传入的授权，
+  // 仍须检查对话状态、用户意愿和每次请求的确认。
   final web =
-      aiBuiltinEnabled &&
-          !story &&
+      !story &&
           research?.enabled == true &&
           content is String &&
           !declinesWeb(question)

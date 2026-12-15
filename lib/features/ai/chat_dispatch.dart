@@ -50,7 +50,8 @@ class ChatDispatch {
   bool _started = false, sent = false, compressed = false;
 
   void _check() {
-    if (!turn.active() ||
+    if (!aiBuiltinEnabled ||
+        !turn.active() ||
         !identical(input.session, session) ||
         session.term != term.id ||
         policy.activeSessionId != session.id ||
