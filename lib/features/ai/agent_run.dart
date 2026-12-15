@@ -1,9 +1,11 @@
 import 'dart:async';
 
 import 'package:ag_ui/ag_ui.dart' as ag;
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:uuid/uuid.dart';
 
 import 'agent_budget.dart';
+import 'decision_diagnostics.dart';
 
 /// 由 AG-UI 事件归并的界面快照。只显示服务商公开返回的说明与本机执行记录。
 class AgentRunView {
@@ -135,6 +137,7 @@ class AgentRun {
   final String threadId;
   final runId = const Uuid().v4();
   final state = AgentRunState();
+  final diagnostics = kDebugMode ? DecisionDiagnostics() : null;
   final _events = StreamController<ag.BaseEvent>.broadcast(sync: true);
   final _elapsed = Stopwatch();
   int _sequence = 0;
@@ -298,6 +301,7 @@ class AgentRun {
       _emit(ag.StepFinishedEvent(stepName: name));
     }
     _elapsed.stop();
+    diagnostics?.finish(failed: failed, stopped: stopped);
     _emit(
       failed || stopped
           ? ag.RunErrorEvent(

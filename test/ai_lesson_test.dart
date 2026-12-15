@@ -844,6 +844,61 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('同一接口的新对话、课表后、连续讲解、重复切题使用同一教学要求和当前算例', (tester) async {
+    if (!aiBuiltinEnabled) return;
+    _size(tester, const Size(393, 940));
+    _seed();
+    const target = '讲解离散系统的状态演变';
+    const text = '递推式 q(i)=q(i-1)+q(i-2)，取 q(1)=4，q(2)=7，q(3)=11，q(4)=18。';
+    final previous = HttpOverrides.current;
+    addTearDown(() => HttpOverrides.global = previous);
+    String? first;
+    for (final setup in [
+      <String>[],
+      ['查询今天的课表'],
+      ['讲解重心坐标', '解释角动量守恒'],
+      ['讲解相变动力学', '今天课表', '怎样晾衣服更快干？', '讲解几何投影'],
+    ]) {
+      final turns = [...setup, target];
+      final replies = List.generate(turns.length, (_) => _Response(200));
+      final client = _Client([...replies]);
+      HttpOverrides.global = _Overrides(client);
+      final storage = _Chat();
+      await tester.pumpWidget(_app(AssistantPage(_Store(), storage: storage)));
+      await tester.pumpAndSettle();
+      for (final (i, q) in turns.indexed) {
+        await tester.enterText(find.byType(TextField), q);
+        await tester.pump();
+        await tester.tap(find.byTooltip('发送'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        replies[i].delta(q == target ? text : '之前的短回答。');
+        unawaited(replies[i].finish());
+        for (int j = 0; j < 3; j++) {
+          await tester.pump(const Duration(milliseconds: 300));
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        }
+        await tester.pumpAndSettle();
+      }
+      expect(client.requests, hasLength(turns.length));
+      final sent = client.requests.last.body;
+      expect(sent['model'], _profile['model']);
+      expect(sent['reasoning_effort'], 'low');
+      expect(sent['messages'], hasLength(2));
+      final instructions = sent['messages'][0]['content'] as String;
+      first ??= instructions;
+      expect(instructions, first);
+      expect(instructions, contains(GugaUiPromptBuilder.answerPolicy));
+      final delivered = storage.saved!.messages.last['content'] as String;
+      expect(delivered, startsWith(text));
+      expect(delivered, contains('"type":"stepper"'));
+      expect(find.text('下一步'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets('追问沿用图上临时目标与当前比较，请求只携带有效数据和通用绘图规范', (tester) async {
     if (!aiBuiltinEnabled) return;
     _size(tester, const Size(393, 920));

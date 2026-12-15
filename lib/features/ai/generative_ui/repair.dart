@@ -1,4 +1,6 @@
 import 'dart:convert';
+import '../decision_diagnostics.dart';
+import 'teaching_evidence.dart';
 import 'expression.dart';
 import 'inline_steps.dart';
 import 'lookup_anchor.dart';
@@ -666,6 +668,7 @@ Future<String> normalizeUiAnswer(
   bool compact = false,
   Set<String> stableBlocks = const {},
   LookupAnchor? verifiedLookup,
+  DecisionDiagnostics? diagnostics,
 }) async {
   candidate = candidate || hasGugaUiDecisionMarker(answer);
   answer = stripGugaUiDecisionMarker(answer);
@@ -721,6 +724,8 @@ Future<String> normalizeUiAnswer(
         final issues = gugaTeachingIssues(doc, stepwise: stepwise);
         if (gugaTeachingNeedsUpgrade(issues)) {
           repairsUsed++;
+          diagnostics?.supplement = SupplementKind.upgrade;
+          diagnostics?.skipped = SupplementReason.rejected;
           // 升级只许变好：任何失败都保留这份已通过校验的原卡片。
           try {
             final reply = stripGugaUiDecisionMarker(
@@ -748,6 +753,7 @@ Future<String> normalizeUiAnswer(
                   upDoc,
                   GugaUiSemanticAnchor.extract(rawBody, intent),
                 );
+                diagnostics?.skipped = null;
                 return GugaUiPromptBuilder.wrap(up);
               }
             }
@@ -762,6 +768,8 @@ Future<String> normalizeUiAnswer(
           repairsUsed == 0 &&
           _canAttemptModelRepair(rawBody, active)) {
         repairsUsed++;
+        diagnostics?.supplement = SupplementKind.repair;
+        diagnostics?.skipped = SupplementReason.rejected;
         final anchor = GugaUiSemanticAnchor.extract(rawBody, userIntent);
         try {
           final reply = stripGugaUiDecisionMarker(
@@ -777,6 +785,7 @@ Future<String> normalizeUiAnswer(
             final doc = parseGugaUiJsonl(fixed);
             if (!unsafeReplacement(doc)) {
               validateRepairSemantics(doc, anchor);
+              diagnostics?.skipped = null;
               return GugaUiPromptBuilder.wrap(fixed);
             }
           }
@@ -800,14 +809,6 @@ Future<String> normalizeUiAnswer(
           s.isEmpty ||
           userIntent!.trim().length > 240 ||
           !(active?.call() ?? true) ||
-          !GugaUiPromptBuilder.shouldSupplement(
-            task,
-            s,
-            candidate:
-                candidate ||
-                (verifiedLookup != null &&
-                    GugaUiPromptBuilder.explicitlyVisual(task)),
-          ) ||
           RegExp(
             r'课表|记忆|附件|上面|上述|之前|刚才|这段|这个|这道|我的',
             caseSensitive: false,
@@ -818,21 +819,57 @@ Future<String> normalizeUiAnswer(
           ).hasMatch(s)) {
         return answer;
       }
+      final prose = s.replaceAll(uiFallback, '').trim();
+      final structured = TeachingEvidence.hasStructure(prose);
+      if (!GugaUiPromptBuilder.shouldSupplement(
+        task,
+        prose,
+        candidate: candidate || structured || lookup != null,
+      )) {
+        diagnostics?.skipped = SupplementReason.notNeeded;
+        return answer;
+      }
       if (lookup != null) {
         if (conflictingLookup ||
             !lookup.consistentWith(s) ||
             !allowed.contains('lookup')) {
+          diagnostics?.skipped = SupplementReason.inconsistent;
           return answer;
         }
         final fixed = expandInlineFigure(lookup.figure, basic: basic);
         final doc = parseGugaUiJsonl(fixed);
         validateUiRuntime(doc);
         if (!lookup.matches(doc)) return answer;
+        diagnostics?.supplement = SupplementKind.localLookup;
+        diagnostics?.skipped = null;
         return '$s\n\n${GugaUiPromptBuilder.wrap(fixed)}';
+      }
+      if (LookupAnchor.mentionsLookup(task)) return answer;
+      final grounded = TeachingEvidence.read(task, prose);
+      if (grounded != null) {
+        diagnostics?.supplement = grounded.kind;
+        diagnostics?.skipped = SupplementReason.rejected;
+        try {
+          final fixed = expandInlineFigure(grounded.block, basic: basic);
+          final doc = parseGugaUiJsonl(fixed);
+          validateUiRuntime(doc);
+          if (unsafeReplacement(doc, allowCopy: false)) return answer;
+          if (GugaUiPromptBuilder.requiresStepper(task) &&
+              !doc.nodes.values.any((node) => node.type == 'stepper')) {
+            return answer;
+          }
+          diagnostics?.skipped = null;
+          return '$prose\n\n${GugaUiPromptBuilder.wrap(fixed)}';
+        } on GugaUiProtocolException {
+          return answer;
+        }
+      }
+      if (structured) {
+        diagnostics?.skipped = SupplementReason.inconsistent;
+        return answer;
       }
       // 概念示意只允许无具体数字的任务。涉及算法、数组、数值或工具时不能仅凭题名补图。
       if (repair == null ||
-          LookupAnchor.mentionsLookup(task) ||
           GugaUiPromptBuilder.requiresStepper(task) ||
           GugaUiPromptBuilder.requiresInteractivity(task) ||
           RegExp(r'\d|\x60\x60\x60').hasMatch('$task\n$s') ||
@@ -840,6 +877,8 @@ Future<String> normalizeUiAnswer(
         return answer;
       }
       try {
+        diagnostics?.supplement = SupplementKind.concept;
+        diagnostics?.skipped = SupplementReason.rejected;
         final protocol = [
           GugaUiPromptBuilder.guidance,
           basic ? GugaUiPromptBuilder.basicRules : GugaUiPromptBuilder.rules,
@@ -892,6 +931,7 @@ Future<String> normalizeUiAnswer(
           return answer;
         }
         validateRepairSemantics(doc, GugaUiSemanticAnchor.extract('', task));
+        diagnostics?.skipped = null;
         return '$s\n\n${GugaUiPromptBuilder.wrap(fixed)}';
       } catch (_) {
         return answer;

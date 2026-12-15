@@ -4,10 +4,12 @@ import '../../ai_endpoint.dart';
 import 'agent_run.dart';
 import 'completion.dart';
 import 'components/availability_binding.dart';
+import 'decision_diagnostics.dart';
 import 'generative_ui/inline_reply.dart';
 import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/prompt.dart';
 import 'generative_ui/repair.dart';
+import 'generative_ui/teaching_evidence.dart';
 import 'memory/memory_protocol.dart';
 import 'session.dart' show estimateTokens;
 
@@ -46,6 +48,7 @@ class AgentReply {
     _inline = InlineUiReply(
       basic: basic,
       availability: availability,
+      diagnostics: run.diagnostics,
       question: question,
       allowFigures: !GugaUiPromptBuilder.declined(question),
       explaining: explaining,
@@ -138,18 +141,33 @@ class AgentReply {
     final isolated =
         !privateInput &&
         stripped.trim() == modelText.trim() &&
-        run.state.toolNames.every((tool) => tool == 'lookup_trace') &&
-        !_ambiguous;
+        !_ambiguous &&
+        run.state.toolNames.every(
+          const {'lookup_trace', 'calculate', 'describe_numbers'}.contains,
+        );
+    // 教学也能使用本轮可验证的关系。是否能补由证据和用户限制决定，不能只按题名生成。
     final supplement =
         isolated &&
-        (GugaUiPromptBuilder.explicitlyVisual(question) ||
-            (inline.lookup != null &&
-                GugaUiPromptBuilder.requiresStepper(question)) ||
+        inline.allowFigures &&
+        (inline.explaining ||
+            GugaUiPromptBuilder.explicitlyVisual(question) ||
+            inline.lookup != null ||
             candidate ||
-            verified != null) &&
-        (!inline.explaining || inline.lookup != null);
+            verified != null ||
+            GugaUiPromptBuilder.isVisualAnswer(stripped) ||
+            TeachingEvidence.hasStructure(stripped));
+    run.diagnostics?.skipped = !inline.allowFigures
+        ? SupplementReason.declined
+        : privateInput
+        ? SupplementReason.privateInput
+        : !isolated
+        ? SupplementReason.tools
+        : !supplement || inline.hasFigure
+        ? SupplementReason.notNeeded
+        : SupplementReason.missingEvidence;
     final cleaned = await normalizeUiAnswer(
       assembled,
+      diagnostics: run.diagnostics,
       candidate: candidate,
       stableBlocks: inline.compiledBlocks,
       mode: mode,
@@ -158,10 +176,16 @@ class AgentReply {
       verifiedLookup: verified ?? _previous,
       compact: budget < 8000,
       active: active,
-      repair: privateInput
+      repair: !isolated || run.state.toolNames.any((t) => t != 'lookup_trace')
           ? null
           : (prompt) async {
-              if (!active() || estimateTokens(prompt) + 512 > budget) return '';
+              if (!active() || estimateTokens(prompt) + 512 > budget) {
+                run.diagnostics?.skipped = active()
+                    ? SupplementReason.budget
+                    : SupplementReason.inactive;
+                return '';
+              }
+              run.diagnostics?.repairRequest(prompt);
               run.stage('正在核对图解');
               run.activity('请求图解校验与修复');
               publish(run.view);
@@ -172,6 +196,7 @@ class AgentReply {
     if (inline.explaining && cleaned.isEmpty) {
       throw const AiEndpointException('模型没有返回有效讲解，请重试');
     }
+    run.diagnostics?.delivered = uiBody(cleaned) != null;
     run.present(cleaned);
     return cleaned;
   }

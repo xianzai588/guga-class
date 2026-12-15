@@ -1,12 +1,15 @@
 import 'dart:convert';
 
 import '../components/availability_binding.dart';
+import '../decision_diagnostics.dart';
+import 'protocol.dart';
 import 'inline_steps.dart';
 import 'lookup_anchor.dart';
 import 'parser.dart';
 import 'prompt.dart';
 import 'repair.dart';
 import 'text_diagram.dart';
+import 'teaching_evidence.dart';
 
 final _block = RegExp(
   r'^[ \t]{0,3}```([^\r\n`]*)\r?\n([\s\S]*?)(^[ \t]{0,3}```[ \t]*\r?$|(?![\s\S]))',
@@ -45,10 +48,12 @@ class InlineUiReply {
     this.question = '',
     this.lookup,
     this.availability,
+    this.diagnostics,
   });
 
   LookupAnchor? lookup;
   final AvailabilityBinding? availability;
+  final DecisionDiagnostics? diagnostics;
   final String question;
   final bool basic, allowFigures, explaining;
   final _validated = <String, String?>{};
@@ -86,6 +91,7 @@ class InlineUiReply {
   bool hasFigure = false;
 
   String? _validate(String raw) {
+    var checkingRuntime = false;
     try {
       var doc = raw;
       var compiled = false;
@@ -103,14 +109,26 @@ class InlineUiReply {
       }
       doc = deterministicUiPreRepair(doc);
       final parsed = parseGugaUiJsonl(doc);
+      checkingRuntime = true;
       validateUiRuntime(parsed);
       if (!matchesFigureInput(question, parsed) ||
           (lookup != null && !lookup!.matches(parsed))) {
+        diagnostics?.observed(FigureDecision.rejected, FigureReason.mismatch);
         return null;
       }
-      if (compiled && parsed.nodes.values.any((n) => n.isDegraded)) return null;
+      if (parsed.nodes.values.any((n) => n.isDegraded)) {
+        diagnostics?.observed(
+          FigureDecision.unsupported,
+          FigureReason.capability,
+        );
+        if (compiled) return null;
+      }
       if (basic &&
           parsed.nodes.values.any((n) => !gugaUiBasicTypes.contains(n.type))) {
+        diagnostics?.observed(
+          FigureDecision.unsupported,
+          FigureReason.capability,
+        );
         return null;
       }
       if (explaining &&
@@ -120,11 +138,45 @@ class InlineUiReply {
                 n.type == 'timeline' ||
                 n.type == 'week_grid',
           )) {
+        diagnostics?.observed(FigureDecision.rejected, FigureReason.action);
         return null;
       }
       if (compiled) compiledBlocks.add(doc.trim());
+      if (!parsed.nodes.values.any((n) => n.isDegraded)) {
+        diagnostics?.observed(FigureDecision.accepted);
+      }
       return GugaUiPromptBuilder.wrap(doc);
-    } catch (_) {
+    } catch (error) {
+      if (diagnostics != null) {
+        final unsupported = RegExp(r'"type"\s*:\s*"([^"]+)"')
+            .allMatches(raw)
+            .any((m) {
+              final name = m[1]!;
+              return !const {
+                    'string',
+                    'number',
+                    'boolean',
+                    'copy',
+                  }.contains(name) &&
+                  (!gugaUiKnownTypes.contains(name) ||
+                      (basic && !gugaUiBasicTypes.contains(name)));
+            });
+        if (unsupported) {
+          diagnostics!.observed(
+            FigureDecision.unsupported,
+            FigureReason.capability,
+          );
+        } else if (checkingRuntime) {
+          diagnostics!.observed(FigureDecision.rejected, FigureReason.runtime);
+        } else {
+          diagnostics!.observed(
+            FigureDecision.invalid,
+            error is GugaUiProtocolException
+                ? FigureReason.schema
+                : FigureReason.syntax,
+          );
+        }
+      }
       // 完整回复仍可走一次受控修复。流式阶段不显示未通过校验的内容。
       return null;
     }
@@ -147,12 +199,41 @@ class InlineUiReply {
     }
 
     void figure(String raw, bool closed) {
-      if (!allowFigures) return;
+      if (!allowFigures) {
+        diagnostics?.observed(FigureDecision.rejected, FigureReason.declined);
+        return;
+      }
       if (streaming && !closed) {
         composing = true;
         return;
       }
       final content = raw.trim();
+      if (content.length <= 16000 &&
+          content.contains('"steps"') &&
+          content.contains('"labels"') &&
+          content.startsWith('{')) {
+        try {
+          final block = jsonDecode(content);
+          if (block is Map &&
+              block['kind'] == 'steps' &&
+              !TeachingEvidence.agreesWithSteps(
+                question,
+                out.toString(),
+                block,
+              )) {
+            diagnostics?.observed(
+              FigureDecision.rejected,
+              FigureReason.mismatch,
+            );
+            return;
+          }
+        } on FormatException {
+          // 常规解析器会处理多行 JSONL 及不完整格式。
+        }
+      }
+      if (!closed && !streaming) {
+        diagnostics?.observed(FigureDecision.invalid, FigureReason.incomplete);
+      }
       final valid = _validated.putIfAbsent(content, () => _validate(content));
       if (valid == null) {
         if (streaming) return;

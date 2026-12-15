@@ -1492,6 +1492,7 @@ class _AssistantState extends State<AssistantPage>
       sent = true;
       final startsTopic =
           explaining && GugaUiPromptBuilder.startsTopic(userText);
+      run.diagnostics?.newTopic = startsTopic;
       final lessonStart = explaining
           ? session.lessonStart(newTopic: startsTopic)
           : null;
@@ -1687,6 +1688,7 @@ class _AssistantState extends State<AssistantPage>
           privateInput:
               hasAttachments ||
               fromCard ||
+              recalled.isNotEmpty ||
               attemptedWeb ||
               review.needsReview ||
               hadMemoryPayload,

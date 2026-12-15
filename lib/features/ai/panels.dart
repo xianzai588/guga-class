@@ -385,6 +385,7 @@ extension _Panels on _AssistantState {
       ];
       final plan = await showModalBottomSheet<StudyPlan>(
         context: context,
+        backgroundColor: Colors.transparent,
         useSafeArea: true,
         isScrollControlled: true,
         constraints: BoxConstraints(
