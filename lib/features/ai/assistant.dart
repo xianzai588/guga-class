@@ -21,7 +21,6 @@ import 'glass.dart';
 import '../../ios.dart';
 import '../../today_page.dart' show teachingWeekOf;
 import '../workspaces/workspace.dart';
-import 'agent.dart';
 import 'agent_budget.dart';
 import 'agent_run.dart';
 import 'chat_turn.dart';
@@ -45,7 +44,6 @@ import 'memory/memory_card.dart';
 import 'memory/memory_model.dart';
 import 'memory/memory_page.dart';
 import 'memory/memory_protocol.dart';
-import 'memory/memory_recall.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
 import 'memory/periodic_review.dart';
@@ -65,6 +63,7 @@ import 'skills.dart';
 import 'tools.dart';
 import 'turn_decision.dart';
 import 'turn_history.dart';
+import 'turn_answer.dart';
 import 'user_message.dart';
 
 part 'panels.dart';
@@ -1254,8 +1253,7 @@ class _AssistantState extends State<AssistantPage>
           ChatSession.inConversation(previous) &&
           _isExplanation(previous),
     );
-    final proposed = <PendingMemoryConfirmation>[];
-    var savedCount = 0;
+    TurnAnswer? answer;
     final normalizedOrigin = normalizeApiOrigin(e.url);
     if (webQuery == null &&
         target.provider != normalizedOrigin &&
@@ -1309,7 +1307,6 @@ class _AssistantState extends State<AssistantPage>
     }
     if (!active()) return;
     var explaining = false;
-    AiSkill? usedSkill;
     var ok = false;
     late final ChatTurn turn;
     turn = ChatTurn(
@@ -1339,7 +1336,6 @@ class _AssistantState extends State<AssistantPage>
     });
     final run = turn.run;
     final reply = turn.reply;
-    final client = turn.client;
     final running = turn.active;
     final setStage = reply.stage;
     try {
@@ -1522,298 +1518,44 @@ class _AssistantState extends State<AssistantPage>
         }
       });
       bottom(force: true);
-      final policy = _buildMemoryPolicy(providerUrl: e.url);
-      var recalled = const <MemoryItem>[];
-      var memorySection = '';
-      var memoryProtocol = '';
-      if (decision.memory &&
-          policy.evaluate(MemoryOperation.autoRecall).isAllowed) {
-        setStage('正在检索记忆');
-        final loadRes = await memory!.loadDetailed();
-        if (!running()) throw const AiEndpointException('已停止');
-        if (loadRes.readOnlyProtected) {
-          notice('记忆库处于只读保护态，已暂停记忆写入');
-        }
-        final recallRes = recallMemoriesHierarchical(
-          loadRes.items,
-          skill: resolvedSkill,
-          query: text,
-          recentContext: prepared.recent,
-          workspaceId: termId,
-          sessionId: session.id,
-        );
-        recalled = recallRes.all;
-        run.activity('检索记忆 · ${recalled.length} 条相关记录');
-        for (final r in recalled) {
-          _memoryById[r.id] = r;
-        }
-        memorySection = formatMemorySection(recalled);
-        research?.privacy.protectValues(recalled.map((m) => m.text));
-      }
-      if (decision.memory &&
-          policy.evaluate(MemoryOperation.explicitWrite).isAllowed) {
-        memoryProtocol = memoryProtocolPrompt(
-          autoMemory: policy.evaluate(MemoryOperation.autoWrite).isAllowed,
-          nativeMemoryTools: true,
-        );
-      }
-      final a = await run.budget.wait(
-        runAgent(
-          client,
-          e,
-          term,
-          prepared.messages,
-          budget: profiles.limit,
-          selectedSkill: resolvedSkill,
-          disabledSkills: disabledSkills,
-          capabilities: capabilityPolicy,
-          memorySection: memorySection,
-          memoryProtocol: memoryProtocol,
-          cardProtocol: gugaCardProtocolPrompt,
-          decision: decision,
-          run: run,
-          research: research,
-          onStage: setStage,
-          generativeUiProtocol: GugaUiPromptBuilder.build(
-            userText,
-            explaining: explaining,
-            compact: compactUi,
-            mode: profiles.uiMode,
-          ),
-          memoryService: memoryService,
-          userText: userText,
-          spokenAt: spokenAt,
-          stillActive: running,
-          memoryPolicy: policy,
-          sessionId: session.id,
-          onPendingMemoryConfirmation: proposed.add,
-          onMemorySaved: (count) => savedCount += count,
-          maxTokens: !explaining && GugaUiPromptBuilder.interactive(userText)
-              ? 4096
-              : null,
-          onSkill: (s) => usedSkill = s,
-          onTool: (_) {},
-          onToolRound: reply.nextRound,
-          onLookup: reply.verifiedLookup,
-          previousLookup: prepared.lookup,
-          onFreeTime: availability.observe,
-          update: reply.update,
-        ),
+      answer = TurnAnswer(
+        turn: turn,
+        endpoint: e,
+        settings: requestSettings,
+        term: term,
+        decision: decision,
+        history: prepared,
+        question: userText,
+        contextualInput: hasAttachments || fromCard,
+        spokenAt: spokenAt,
+        policy: _buildMemoryPolicy(providerUrl: e.url),
+        service: memoryService!,
       );
-      if (!running()) throw const AiEndpointException('已停止');
-      // 保存回复前先解析并彻底剥离内部记忆协议，避免明文残留到聊天记录
-      final researched = research?.used == true;
-      final attemptedWeb = research?.attempted == true;
-      final badCitation =
-          researched &&
-          !WebSearchResult(a.text, research!.sources).referencesMatch();
-      final insufficient =
-          review.missing || (attemptedWeb && !researched) || badCitation;
-      if (insufficient || review.needsReview) {
-        // 仅使用本轮的引用和本机查询。陈旧通知、检索失败或拒绝后的自由回答不可作为事实。
-        a.text = [
-          if (badCitation)
-            '这段回答的引用与本轮检索结果不符，已保留实际取得的来源供核对。'
-          else if (review.needsReview)
-            review.summary(research?.sources ?? const [])
-          else
-            '本轮未取得联网证据，不能据此给出联网结论。',
-          if (resolvedSkill == AiSkill.study ||
-              resolvedSkill == AiSkill.freeTime)
-            if (insufficient || resolvedSkill != AiSkill.study)
-              availability.localReport
-            else
-              availability.preview(a.text),
-        ].join('\n\n');
-      }
-      final allowAutoWrite =
-          decision.memory &&
-          !attemptedWeb &&
-          policy.evaluate(MemoryOperation.autoWrite).isAllowed;
-      final allowExplicitWrite =
-          decision.memory &&
-          !attemptedWeb &&
-          policy.evaluate(MemoryOperation.explicitWrite).isAllowed;
-      final modelText = stripGugaUiDecisionMarker(a.text);
-      final drafts = !explaining && (allowExplicitWrite || allowAutoWrite)
-          ? authorizedMemoryPayloads(
-              modelText,
-              userText: userText,
-              allowAuto: allowAutoWrite,
-              workspaceId: termId,
-              spokenAt: spokenAt,
-            )
-          : (manual: const <MemoryDraft>[], auto: const <MemoryDraft>[]);
-      final strippedContent = withoutMemoryPayload(modelText);
-      final hadMemoryPayload = strippedContent.trim() != modelText.trim();
-      final cleanedContent = await run.budget.wait(
-        reply.finalize(
-          a,
-          question: userText,
-          privateInput:
-              scene.story ||
-              hasAttachments ||
-              fromCard ||
-              recalled.isNotEmpty ||
-              attemptedWeb ||
-              review.needsReview ||
-              hadMemoryPayload,
-          mode: profiles.uiMode,
-          budget: profiles.limit,
-          repair: (prompt) => repairUiCompletion(
-            client,
-            e,
-            prompt,
-            running,
-            budget: run.budget,
-          ),
-        ),
-      );
-      if (!running()) return;
-      record('assistant', run.state.body);
-      final message = session.messages.last;
-      message['runId'] = run.runId;
-      if (insufficient) message['insufficientEvidence'] = true;
-      if (researched) {
-        final question = messages[messages.length - 2];
-        question['webQuery'] = true;
-        question['excludeFromReview'] = true;
-        message['agentSearch'] = true;
-        message['webSources'] = run.state.sources;
-        if (insufficient) {
-          message['planSources'] = <String>[];
-        } else if (review.needsReview) {
-          message['planSources'] = [
-            for (final source in research!.sources)
-              if (review.accepts(source.uri)) source.uri.toString(),
-          ];
-        }
-        message['excludeFromReview'] = true;
-      }
-      if (explaining) message['explanation'] = true;
-      if (scene.story) {
-        message['story'] = true;
-        message['excludeFromReview'] = true;
-      }
-      if (startsTopic) message['startsTopic'] = true;
-      message['tools'] = run.state.tools;
-      if (run.state.activities.isNotEmpty) {
-        message['activities'] = run.state.activities;
-      }
-      message['runMetrics'] = run.metrics;
-      if (usedSkill != null) message['skill'] = usedSkill!.name;
-      // 记忆引用仅持久化 ID 与非敏感元信息，绝不持久化记忆正文
-      if (recalled.isNotEmpty) {
-        message['memories'] = [
-          for (final r in recalled)
-            {
-              'id': r.id,
-              'category': r.category.title,
-              'type': r.type.name,
-              'scope': r.scope.name,
-            },
-        ];
-      }
-      for (final action in proposed) {
-        _queueConfirmation(message, action);
-      }
-      if (!explaining && (allowExplicitWrite || allowAutoWrite) && !incognito) {
-        try {
-          if (allowExplicitWrite) {
-            final notices = <SavedMemoryNotice>[];
-            for (final d in drafts.manual) {
-              final res = await memory!.upsertWithOptions(
-                d,
-                sessionId: session.id,
-                canCommit: running,
-              );
-              if (!running()) return;
-              if (res.saved != null) {
-                savedCount++;
-                _memoryById[res.saved!.id] = res.saved!;
-                notices.add(
-                  SavedMemoryNotice(
-                    item: res.saved!,
-                    previous: res.previous,
-                    updatedExisting: res.updatedExisting,
-                  ),
-                );
-              }
-            }
-            if (notices.isNotEmpty) savedMemories[message] = notices;
-          }
-          if (allowAutoWrite) {
-            for (final d in drafts.auto) {
-              final res = await memory!.upsertWithOptions(
-                groundedDraft(
-                  d,
-                  session.id,
-                  quote: evidenceQuote(d.text, userText, spokenAt: spokenAt),
-                  now: spokenAt,
-                ),
-                sessionId: session.id,
-                canCommit: running,
-              );
-              if (!running()) return;
-              if (res.saved != null) {
-                savedCount++;
-                _memoryById[res.saved!.id] = res.saved!;
-              }
-            }
-          }
-        } catch (_) {
-          // 记忆解析或存储失败绝不影响正常 AI 回复
-        }
-      }
-      if (cleanedContent.trim().isEmpty) {
-        message['content'] = emptyReplyFallback(
-          savedCount: savedCount,
-          pendingConfirmations: proposed.length,
-          hadMemoryPayload: hadMemoryPayload,
-        );
-      }
-      if (run.state.reasoning.isNotEmpty) {
-        message['reasoning'] = _visibleReply(run.state.reasoning);
-      }
-      if (!running()) return;
-      // 用户启用的周期审查也归入本轮，避免停止后继续发请求或保存另一段会话。
-      if (!scene.story &&
-          decision.memory &&
-          !attemptedWeb &&
-          policy.evaluate(MemoryOperation.periodicReview).isAllowed &&
-          periodicReviewer!.shouldTrigger(session, policy)) {
-        setStage('正在整理记忆');
-        final res = await run.budget.wait(
-          periodicReviewer!.runIfDue(
-            session: session,
-            endpoint: e,
-            policy: policy,
-            beforeSend: run.budget.model,
-            currentPolicy: () =>
-                running() &&
-                    WidgetsBinding.instance.lifecycleState ==
-                        AppLifecycleState.resumed
+      final message = await answer.finish(
+        notice: notice,
+        reviewer: () => periodicReviewer!,
+        currentPolicy: () =>
+            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed
                 ? _buildMemoryPolicy()
                 : null,
-          ),
-        );
-        if (!running()) return;
-        if (res.executed) _refreshMemoryCache();
-        message['runMetrics'] = run.metrics;
-      }
-      if (recalled.isNotEmpty && !incognito && running()) {
-        try {
-          await memory!.recordUsage([
-            for (final item in recalled) item.id,
-          ], canCommit: running);
-        } on Exception {
-          // 使用统计失败不影响正文。
-        } on StateError {
-          if (!running()) return;
-        }
-      }
+      );
       if (!running()) return;
-      usage = a.usage;
+      _memoryById.addAll(answer.cache);
+      if (answer.saved.isNotEmpty) {
+        savedMemories[message] = [
+          for (final saved in answer.saved)
+            SavedMemoryNotice(
+              item: saved.item,
+              previous: saved.previous,
+              updatedExisting: saved.updated,
+            ),
+        ];
+      }
+      for (final action in answer.proposed) {
+        _queueConfirmation(message, action);
+      }
+      if (answer.reviewed) _refreshMemoryCache();
+      usage = answer.usage;
       parse(message, revision);
       ok = true;
       onSuccess();
@@ -1846,8 +1588,8 @@ class _AssistantState extends State<AssistantPage>
       }
     } finally {
       final accepted = turn.finish(success: ok);
-      if (!accepted || !ok) {
-        for (final action in proposed) {
+      if ((!accepted || !ok) && answer != null) {
+        for (final action in answer.proposed) {
           action.reject();
           _expiry.remove(action)?.cancel();
         }

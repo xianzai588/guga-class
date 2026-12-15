@@ -176,8 +176,9 @@ class ChatSession {
   static final _weights = Expando<({String role, String body, int weight})>();
 
   int get tokens {
-    if (messages.length - boundary < 256)
+    if (messages.length - boundary < 256) {
       return estimateTokens(jsonEncode(context));
+    }
     var total = 2; // []
     if (summary.isNotEmpty) total += _tokenWeight(jsonEncode(_summary));
     for (final m in messages.skip(boundary)) {
@@ -298,8 +299,9 @@ Future<ChatSession?> _openSession(Data envelope, List<int> key, bool large) {
     final nonce = envelope['nonce'];
     final ct = envelope['ct'];
     final mac = envelope['mac'];
-    if (id is! String || nonce is! String || ct is! String || mac is! String)
+    if (id is! String || nonce is! String || ct is! String || mac is! String) {
       return null;
+    }
     final box = SecretBox(
       base64Decode(ct),
       nonce: base64Decode(nonce),

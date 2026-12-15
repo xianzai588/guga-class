@@ -666,8 +666,9 @@ void _webEvidenceTests() {
       final last = flow.client.responses[2];
       last.delta(answer);
       await flow.flush(3);
-      if (!valid)
+      if (!valid) {
         expect(find.textContaining('展期确认了', findRichText: true), findsNothing);
+      }
       unawaited(last.finish());
       await flow.flush(6);
       await tester.pumpAndSettle();
