@@ -27,9 +27,17 @@ class _ChatFlow {
     ),
   );
 
-  Future<void> start() async {
+  Future<void> start({int? limit}) async {
     _size(tester, const Size(393, 940));
-    _seed();
+    if (limit == null) {
+      _seed();
+    } else {
+      FlutterSecureStorage.setMockInitialValues({
+        'ai.profiles': jsonEncode([
+          {..._profile, 'limit': limit},
+        ]),
+      });
+    }
     final previous = HttpOverrides.current;
     HttpOverrides.global = _Overrides(client);
     addTearDown(() => HttpOverrides.global = previous);
@@ -78,7 +86,189 @@ const _planner = '''
 ```
 ''';
 
+class _SeedChat extends _Chat {
+  _SeedChat(this.create);
+  final ChatSession Function(String id) create;
+  @override
+  Future<List<ChatSession>> list(String? term) async => [create(term!)];
+}
+
+void _turnPolicyTests() {
+  testWidgets('正式入口跨学科短标题按当前问题组织上下文，指代追问保留最近一轮', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(
+      tester,
+      List.generate(6, (_) => _Response(200)),
+      chat: chat,
+    );
+    await flow.start();
+    await flow.send('今天的日程');
+    await flow.reply(0, '前一次业务摘要');
+    for (final (index, title) in [
+      (1, '晶体塑性形变'),
+      (2, 'Modular forms'),
+      (3, '压强与流速的关系'),
+    ]) {
+      await flow.send(title);
+      final body = flow.client.requests[index].body;
+      final messages = body['messages'] as List;
+      expect(messages, hasLength(2));
+      expect(messages.first['content'], contains('正在辅导学生'));
+      expect(messages.last['content'], title);
+      expect(jsonEncode(body['tools']), isNot(contains('get_schedule')));
+      await flow.reply(index, '解释概念 $index。');
+    }
+    await flow.send('上一步能用更直观的方式说吗');
+    final last = flow.client.requests[4].body['messages'] as List;
+    expect(last, hasLength(4));
+    expect(jsonEncode(last), contains('解释概念 3'));
+    await flow.reply(4, '再用一种角度说明。');
+    await flow.send('只用文字解释驻波的成因');
+    final text = flow.client.requests[5].body;
+    expect(text['messages'], hasLength(2));
+    expect(text['messages'].first['content'], contains('不要生成图解'));
+    expect(jsonEncode(text['tools']), isNot(contains('get_schedule')));
+    await flow.reply(5, '文字解释。');
+    expect(chat.saved!.messages, hasLength(12));
+    expect(flow.client.requests, hasLength(6));
+  });
+
+  testWidgets('同轮讲解和查本地安排同时成立，工具最小授权且取到结果后保留教学要求', (tester) async {
+    final chat = _Chat();
+    final first = _Response(200);
+    final flow = _ChatFlow(tester, [first, _Response(200)], chat: chat);
+    await flow.start();
+    await flow.send('向初学者解释相位差，然后看我的空档，推荐今天适合做练习的时段。');
+    final request = flow.client.requests.single.body;
+    expect(request['messages'].first['content'], contains('正在辅导学生'));
+    final tools = jsonEncode(request['tools']);
+    expect(tools, contains('find_free_time'));
+    expect(tools, isNot(contains('get_schedule')));
+    expect(tools, isNot(contains('update_memory')));
+    first.chunk(
+      'data: ${jsonEncode({
+        'choices': [
+          {
+            'delta': {
+              'tool_calls': [
+                {
+                  'index': 0,
+                  'id': 'gap',
+                  'function': {'name': 'find_free_time', 'arguments': '{}'},
+                },
+              ],
+            },
+          },
+        ],
+      })}\n\n',
+    );
+    unawaited(first.finish());
+    await flow.flush(8);
+    expect(flow.client.requests, hasLength(2));
+    final next = flow.client.requests.last.body['messages'];
+    expect(next.first['content'], contains('正在辅导学生'));
+    expect(next.last['role'], 'tool');
+    await flow.reply(1, '将同一周期的两个位置相比较。');
+    expect(chat.saved!.messages.last['explanation'], isTrue);
+    expect(chat.saved!.messages.last['tools'], hasLength(1));
+  });
+}
+
+void _conversationTests() {
+  testWidgets('角色扮演中切换剧情和提及业务不会重置角色或变成真实操作，明确退出后隔离前文', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(
+      tester,
+      List.generate(5, (_) => _Response(200)),
+      chat: chat,
+    );
+    await flow.start();
+    for (final (i, pair) in [
+      ('现在开始角色扮演，你扮演木匠，我是顾客，钥匙交给邻居。', '木门开了。'),
+      ('记住我的课表上明天有考试，等我回来再修。', '工具留在木箱里。'),
+      ('钥匙转交给送货员，原来的邻居搬走了。', '交接已完成。'),
+      ('解释钥匙在哪', '在送货员那里。'),
+    ].indexed) {
+      await flow.send(pair.$1);
+      final body = flow.client.requests[i].body;
+      expect(body['messages'].first['content'], contains('虚构对话'));
+      expect(body['messages'], hasLength(2 + i * 2));
+      expect(body.containsKey('tools'), isFalse);
+      await flow.reply(i, pair.$2);
+    }
+    await flow.send('退出角色扮演，今天有哪些课？');
+    final fresh = flow.client.requests.last.body;
+    expect(fresh['messages'], hasLength(2));
+    expect(jsonEncode(fresh), isNot(contains('钥匙')));
+    expect(jsonEncode(fresh['tools']), contains('get_schedule'));
+    await flow.reply(4, '需要确认。');
+    expect(chat.saved!.messages, hasLength(10));
+    expect(
+      chat.saved!.messages.take(8).every((m) => m['excludeFromReview'] == true),
+      isTrue,
+    );
+  });
+
+  testWidgets('长会话选择整轮原文，保留首轮、中间修订和近期消息，清除边界之前的内容不出站', (tester) async {
+    final chat = _SeedChat(
+      (id) => ChatSession(id)
+        ..title = '会话选择检查'
+        ..provider = 'https://example.org'
+        ..boundary = 2
+        ..messages = [
+          {'role': 'user', 'content': '窗口外的信箱资料'},
+          {'role': 'assistant', 'content': '不应重现'},
+          {'role': 'user', 'content': '我们来角色扮演，你扮演飞行员，胸牌ZY982。'},
+          {'role': 'assistant', 'content': '我佩戴胸牌。'},
+          for (var i = 0; i < 80; i++) ...[
+            {
+              'role': 'user',
+              'content':
+                  '来信 $i：${i == 22
+                      ? '蜡封信箱移交到星光谷'
+                      : i == 49
+                      ? '蜡封信箱改送青塘岛'
+                      : '随笔内容' * 40}',
+            },
+            {'role': 'assistant', 'content': '回执 $i。'},
+          ],
+          {'role': 'user', 'content': '本轮网络信息禁止沿用', 'webQuery': true},
+          {'role': 'assistant', 'content': '外部网页', 'webSources': []},
+        ],
+    );
+    final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
+    await flow.start(limit: 4096);
+    await tester.tap(find.byTooltip('对话列表'));
+    await tester.pumpAndSettle();
+    await flow.tap('会话选择检查');
+    await flow.send('蜡封信箱的最后去向是？');
+    expect(flow.client.requests, hasLength(1));
+    final body = flow.client.requests.single.body;
+    final items = body['messages'] as List;
+    expect(estimateTokens(jsonEncode(items)), lessThanOrEqualTo(4096));
+    expect(items.last['content'], '蜡封信箱的最后去向是？');
+    final wire = jsonEncode(items);
+    for (final required in ['ZY982', '星光谷', '青塘岛', '回执 79。']) {
+      expect(wire, contains(required));
+    }
+    expect(wire.indexOf('星光谷'), lessThan(wire.indexOf('青塘岛')));
+    for (final hidden in ['窗口外', '不应重现', '本轮网络', '外部网页']) {
+      expect(wire, isNot(contains(hidden)));
+    }
+    for (int i = 1; i < items.length - 1; i += 2) {
+      expect(items[i]['role'], 'user');
+      expect(items[i + 1]['role'], 'assistant');
+    }
+    await flow.reply(0, '答复。');
+    expect(chat.saved!.boundary, 2);
+    expect(chat.saved!.messages, hasLength(168));
+    expect(chat.saved!.summary, isEmpty);
+  });
+}
+
 void _chatFlowTests() {
+  _conversationTests();
+  _turnPolicyTests();
   testWidgets('完整规划器经统一分行预览、调整和确认，重开仓库校验真实字段和来源去重', (tester) async {
     final dir = (await tester.runAsync(
       () => Directory.systemTemp.createTemp('plan-flow-'),

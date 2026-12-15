@@ -46,6 +46,7 @@ class InlineUiReply {
     required this.allowFigures,
     required this.explaining,
     this.question = '',
+    this.allowBusinessCards = false,
     this.lookup,
     this.availability,
     this.diagnostics,
@@ -55,7 +56,7 @@ class InlineUiReply {
   final AvailabilityBinding? availability;
   final DecisionDiagnostics? diagnostics;
   final String question;
-  final bool basic, allowFigures, explaining;
+  final bool basic, allowFigures, explaining, allowBusinessCards;
   final _validated = <String, String?>{};
   final compiledBlocks = <String>{};
   final _drawings = <String, String?>{};
@@ -191,7 +192,7 @@ class InlineUiReply {
     final leading = <String>[];
     var bound = false;
     void availabilityCard(Map request) {
-      if (bound || !allowFigures || explaining) return;
+      if (bound || !allowFigures || (explaining && !allowBusinessCards)) return;
       final card = availability?.card(request);
       if (card == null) return;
       out.write('\n\n$card\n\n');
@@ -292,7 +293,8 @@ class InlineUiReply {
               out.write(drawing);
             }
           }
-        } else if (lang != 'guga-card' || (allowFigures && !explaining)) {
+        } else if (lang != 'guga-card' ||
+            (allowFigures && (!explaining || allowBusinessCards))) {
           out.write(m[0]);
         }
         cursor = m.end;

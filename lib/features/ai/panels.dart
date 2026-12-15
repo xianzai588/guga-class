@@ -501,8 +501,9 @@ extension _Panels on _AssistantState {
           ? null
           : (examId) async {
               if (!enabled() ||
-                  !capabilityPolicy.allows(AiCapability.readExams))
+                  !capabilityPolicy.allows(AiCapability.readExams)) {
                 return false;
+              }
               final target = term.exams
                   .where((e) => examId == null || e.id == examId)
                   .firstOrNull;

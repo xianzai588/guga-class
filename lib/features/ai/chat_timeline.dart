@@ -28,23 +28,31 @@ class _ChatTimelineState extends State<ChatTimeline> {
   Widget build(BuildContext context) {
     final pivot = math.min(_initial, widget.count);
     final padding = widget.padding;
+    if (pivot == 0) {
+      return ListView.builder(
+        controller: widget.controller,
+        padding: padding,
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        itemCount: widget.count,
+        itemBuilder: widget.buildEntry,
+      );
+    }
     return CustomScrollView(
       controller: widget.controller,
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       center: _center,
       slivers: [
-        if (pivot > 0)
-          SliverPadding(
-            padding: padding.copyWith(bottom: 0),
-            sliver: SliverList.builder(
-              itemCount: pivot,
-              itemBuilder: (context, index) =>
-                  widget.buildEntry(context, pivot - 1 - index),
-            ),
+        SliverPadding(
+          padding: padding.copyWith(bottom: 0),
+          sliver: SliverList.builder(
+            itemCount: pivot,
+            itemBuilder: (context, index) =>
+                widget.buildEntry(context, pivot - 1 - index),
           ),
+        ),
         SliverPadding(
           key: _center,
-          padding: padding.copyWith(top: pivot > 0 ? 0 : padding.top),
+          padding: padding.copyWith(top: 0),
           sliver: SliverList.builder(
             itemCount: widget.count - pivot,
             itemBuilder: (context, i) => widget.buildEntry(context, pivot + i),

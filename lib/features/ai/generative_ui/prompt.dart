@@ -1,3 +1,4 @@
+import '../turn_shape.dart';
 import 'schema.dart';
 import 'expression.dart';
 import 'standard.dart';
@@ -107,7 +108,7 @@ class GugaUiPromptBuilder {
         ).hasMatch(text)) {
       return true;
     }
-    return (isTeachingTask(text) || interactive(text)) &&
+    return (isTeachingTask(text) || interactive(text) || TurnShape.title(text)) &&
         !RegExp(
           r'帮我写|安排|规划器|制定|课程|教室|任务清单|安排表|我今天|我的|文件|翻译|润色|帮我做',
         ).hasMatch(text);
@@ -118,40 +119,20 @@ class GugaUiPromptBuilder {
       RegExp(_explicitVisual, caseSensitive: false).hasMatch(text);
 
   /// 只有独立题名或明确引入的新主题才切分讲解上下文。指代、补充条件和比较仍需前文。
-  static bool startsTopic(String text) {
-    final topic = text.trim().replaceFirst(RegExp(r'[?？。！!]+$'), '');
-    if (_topic.stringMatch(topic) == topic) return true;
-    if (RegExp(
-      r'这|那|它|上[面次一轮个]|前[面文]|刚才|刚刚|之前|原来|继续|接着|再|改|换成|别的|另一个|还是|现在|为什么|区别|比较|对比|按照|沿用|刚说|如[果何]|[图表数据]中|第|^用|^按|图解|例子|上文|代码|细节|详细点|通俗|简单点|多一点|下一步|\b(this|that|it|previous|again|continue|same|compare)\b',
-      caseSensitive: false,
-    ).hasMatch(topic)) {
-      return false;
-    }
-    final subject = topic
-        .replaceFirst(
-          RegExp(
-            r'^(?:请)?(?:(?:讲讲|讲解|介绍|解释|教我)(?:一下|下)?|什么是|explain |what is )',
-            caseSensitive: false,
-          ),
-          '',
-        )
-        .trim();
-    return subject != topic && RegExp(r'^[^，。！？,?!]{2,40}$').hasMatch(subject);
-  }
+  static bool startsTopic(String text) => TurnShape.startsTopic(text);
+
+  /// 讲解风格和是否允许组件是不同的决定。限定纯文字仍可以充分解释。
+  static bool asksForExplanation(String text) =>
+      !RegExp(_nonUiIntent, caseSensitive: false).hasMatch(text) &&
+      (RegExp(_educationIntent, caseSensitive: false).hasMatch(text) ||
+          TurnShape.title(text));
 
   static String lessonGuidance(String text) {
-    if (declined(text) ||
-        RegExp(
-          r'简短|简述|一句话|简单定义|简单点|简要|简洁|简答|概括|字以内|长话短说|briefly|in one sentence',
-          caseSensitive: false,
-        ).hasMatch(text)) {
-      return '';
-    }
-    if (requiresStepper(text) || isComplexTask(text)) {
-      return '用同一小例子逐步推演，解释初始条件和每步依据，手算核对结果并点出易错边界。'
-          '有可追踪的状态或依赖时，把同一例子的原生交互图解放在推导处，用 kind="steps" 或联动组件展示来源和变化。图后解释关键一步。不要停在公式和结论，也不要用反问代替推演。';
-    }
-    return '追问优先解开问到的那一步。涉及多步变化时让读者能看到关键的前后状态和依据。';
+    if (declined(text) || TurnShape.concise(text)) return '';
+    return '独立的新概念按学习者基础解释它解决什么问题、为什么成立、何时失效；追问直接解开卡住的那一步。'
+        '遇到多步变化时，用同一小例子逐步推演，解释初始条件、每步依据并核对结果。'
+        '若跟踪状态或依赖能帮助理解，在推导处用 kind="steps" 或联动组件展示来源和变化，再解释关键一步。'
+        '不必为了插图另造数据，不要只列公式或用反问代替讲解。';
   }
 
   static const _shortFigures =
@@ -241,7 +222,7 @@ class GugaUiPromptBuilder {
       '$_diagramIntent|'
       r'交互(?!设计|逻辑|体验)|时间线|周课表|课表图|考试分布|考试日程|拖动|滑块|模拟器|计算器|规划器|可调|对比表|guga-ui|做.{0,6}交互|interactive demo';
   static const _educationIntent =
-      r'讲(?:讲|解)|教(?:我|下|一下|一遍)|解释|讲清|原理|为什么|为何|'
+      r'你(?:知道|了解)|讲(?:讲|解)|教(?:我|下|一下|一遍)|解释|讲清|原理|为什么|为何|'
       r'如何(?=理解|运作|运行|工作|推导|证明|变化|形成|构造)|'
       r'怎么(?=理解|运作|运行|工作|推导|证明|变化|形成|回事|推演|解|做|算)|'
       r'逐步|按步骤|每一步|推导|证明|机制|结构|流程|过程|'
@@ -254,7 +235,7 @@ class GugaUiPromptBuilder {
   static const _nonUiIntent =
       r'交互设计|交互逻辑|交互体验|报错|调试|修复|改错|翻译|润色|考试时间|几点上课|什么教室|心情|不想学|好累|好烦|背单词打卡|聊天|聊两句|陪我|笑话|怎么预约|如何预约|怎么查询|如何查询|怎么登录|如何登录';
   static const _stepwiseIntent =
-      r'背包|动态规划|算法|反推|逐步|按步骤|每一步|步骤演示|过程演示|形成过程|推导|证明|递归|排序|查找|搜索|流程|step[- ]by[- ]step|walk(?: me)? through|algorithm|binary search';
+      r'反推|逐步|按步骤|每一步|步骤演示|过程演示|形成过程|推导|证明|流程|step[- ]by[- ]step|walk(?: me)? through';
   static const _interactiveIntent =
       r'交互|互动|可调|拖动|滑块|参数.{0,8}(?:变化|影响|调整|改变)|(?:变化|影响|调整|改变).{0,8}参数|模拟器|计算器|规划器|what[- ]if|adjustable|interactive|slider|simulator|calculator|planner';
   static const _visualAnswerSignal =
@@ -292,24 +273,12 @@ class GugaUiPromptBuilder {
     if (RegExp(_nonUiIntent, caseSensitive: false).hasMatch(text)) {
       return false;
     }
-    final topic = _topic;
-    return (topic.hasMatch(text) &&
-            (RegExp(_educationIntent, caseSensitive: false).hasMatch(text) ||
-                RegExp(
-                  r'你?知道|你?了解|是什么|什么意思|怎么做|如何做|几种走法|多少种走法',
-                ).hasMatch(text) ||
-                topic.stringMatch(text) ==
-                    text.trim().replaceFirst(RegExp(r'[?？。！!]+$'), ''))) ||
-        RegExp(_educationIntent, caseSensitive: false).hasMatch(text) ||
+    return RegExp(_educationIntent, caseSensitive: false).hasMatch(text) ||
+        RegExp(r'几种走法|多少种走法').hasMatch(text) ||
         RegExp(
           r'(?:制定|安排|分配|规划|做|设计|拟).{0,16}(?:复习计划|学习计划|复习时间|学习时间)|(?:算|估|反推).{0,12}(?:绩点|期末.{0,4}分|加权平均)|(?:分析|比较|对比).{0,18}(?:数据|趋势|占比|分布).{0,20}\d',
         ).hasMatch(text);
   }
-
-  static final _topic = RegExp(
-    r'动态规划|爬楼梯|走楼梯|背包问题|递推|递归|二分查找|二维状态表|矩阵|网格路径|二叉树|图遍历|广度优先|深度优先|\b(?:bfs|dfs)\b|排序算法|快速排序|冒泡排序|归并排序|最短路径|斐波那契|二次函数|抛物线|一次函数|指数函数|一元二次方程|勾股定理|导数|概率分布|复利|等比数列|等差数列|欧几里得算法|最大公约数|辗转相除|二分法|quadratic|compound interest|pythagorean|euclidean algorithm|dynamic programming|climbing stairs|binary search|knapsack',
-    caseSensitive: false,
-  );
 
   /// 用户需要观察参数变化或操作多步过程时，结果必须包含真实联动控件。
   static bool requiresInteractivity(String text) =>
@@ -394,10 +363,17 @@ class GugaUiPromptBuilder {
   static bool isComplexTask(String text) =>
       RegExp(_stepwiseIntent, caseSensitive: false).hasMatch(text);
 
-  static bool requiresStepper(String text) => RegExp(
-    r'背包|动态规划|二分(?:法|查找|搜索)|排序(?:算法|过程|步骤|演示)|(?:讲讲|讲解|演示|冒泡|快速|归并|插入|选择|堆|希尔|桶|基数)排序|最短路|图遍历|树遍历|遍历(?:图|树|二叉树)|广度优先|深度优先|递归|递推|爬楼梯|走楼梯|选数不相邻|斐波那契|辗转相除|欧几里得算法|按步骤|逐步|每一步|步骤演示|过程演示|算法(?:过程|演示|步骤)|step[- ]by[- ]step|walk(?: me)? through|binary search|knapsack|dynamic programming|climbing stairs|recursion|tree traversal|sorting algorithm|\b(?:dfs|bfs|dijkstra)\b',
-    caseSensitive: false,
-  ).hasMatch(text);
+  static bool requiresStepper(String text) {
+    if (declined(text)) return false;
+    // 仅明确要求逐步观察的过程才约束控件，独立题名由回答中的实际关系决定。
+    return RegExp(
+      r'按步骤|逐步|每一步|一步一步|逐帧|逐项演示|步骤演示|过程演示|状态转移过程|'
+      r'(?:讲(?:讲|解)?|演示|推演|图解).{0,18}(?:遍历|查找|排序|递推|递归)(?:过程|算法|的步骤|[?？。！!]|$)|'
+      r'(?:查找|排序|遍历|递推|递归|算法)(?:过程|步骤|(?:交互)?演示)|'
+      r'step[- ]by[- ]step|walk(?: me)? through|trace (?:the|each) ',
+      caseSensitive: false,
+    ).hasMatch(text);
+  }
 
   static bool isVisualTask(String text) =>
       !declined(text) &&
@@ -413,6 +389,7 @@ class GugaUiPromptBuilder {
       !declined(text) &&
       !RegExp(_nonUiIntent, caseSensitive: false).hasMatch(text) &&
       (requiresStepper(text) ||
+          TurnShape.title(text) ||
           RegExp(_educationIntent, caseSensitive: false).hasMatch(text) ||
           RegExp(_diagramIntent, caseSensitive: false).hasMatch(text));
 

@@ -44,13 +44,16 @@ class AgentReply {
     required bool explaining,
     required bool basic,
     AvailabilityBinding? availability,
+    bool allowBusinessCards = false,
+    bool narrative = false,
   }) {
     _inline = InlineUiReply(
       basic: basic,
       availability: availability,
       diagnostics: run.diagnostics,
       question: question,
-      allowFigures: !GugaUiPromptBuilder.declined(question),
+      allowBusinessCards: allowBusinessCards,
+      allowFigures: !narrative && !GugaUiPromptBuilder.declined(question),
       explaining: explaining,
       lookup: LookupAnchor.fromTask(question),
     );

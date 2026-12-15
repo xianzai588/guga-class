@@ -75,8 +75,9 @@ List<String> planSourceUrls(Map<String, dynamic> message) {
   final selected = message['planSources'];
   if (message['agentSearch'] != true ||
       message['failed'] == true ||
-      message['insufficientEvidence'] == true)
+      message['insufficientEvidence'] == true) {
     return const [];
+  }
   return {
     if (message['webSources'] case final List raw)
       for (final source in raw.map(SearchSource.read).whereType<SearchSource>())

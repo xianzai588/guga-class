@@ -42,6 +42,8 @@ enum SupplementReason {
 /// 开发控制台只接收固定枚举、开关和长度。绝不保留消息、工具参数、错误原文或连接配置。
 class DecisionDiagnostics {
   String skill = 'free';
+  int? selectedHistory;
+  String depth = 'adaptive';
   bool teaching = false, newTopic = false, delivered = false;
   FigureDecision figure = FigureDecision.absent;
   final _failures = <FigureReason>{};
@@ -74,6 +76,8 @@ class DecisionDiagnostics {
     'skill': skill,
     'teaching': teaching,
     'newTopic': newTopic,
+    'depth': depth,
+    if (selectedHistory != null) 'selectedHistory': selectedHistory!,
     'systemChars': _system,
     'messagesChars': _messages,
     'schemasChars': _tools,

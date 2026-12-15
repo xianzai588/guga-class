@@ -310,8 +310,9 @@ List<StudyPlanConflict> detectStudyPlanConflicts(
   for (final task in plan.tasks) {
     if (task.start == null &&
         task.end == null &&
-        (task.date == null || validStudyDate(task.date)))
+        (task.date == null || validStudyDate(task.date))) {
       continue;
+    }
     if (!task.hasValidSlot) {
       out.add(
         StudyPlanConflict(

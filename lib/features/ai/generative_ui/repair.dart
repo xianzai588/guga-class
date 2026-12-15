@@ -720,7 +720,13 @@ Future<String> normalizeUiAnswer(
           repairsUsed == 0 &&
           isGugaTeachingTask(intent) &&
           _canAttemptModelRepair(rawBody, active)) {
-        final stepwise = GugaUiPromptBuilder.requiresStepper(intent);
+        // 从作品本身识别逐帧数据，不能依赖题目名称判定控件。
+        final frameSeries = doc.header.computed.values.any(
+          (value) => value is Map && value['op'] == 'at',
+        ) && doc.nodes.values.any(
+          (node) => node.type == 'cells' || node.type == 'code',
+        );
+        final stepwise = GugaUiPromptBuilder.requiresStepper(intent) || frameSeries;
         final issues = gugaTeachingIssues(doc, stepwise: stepwise);
         if (gugaTeachingNeedsUpgrade(issues)) {
           repairsUsed++;

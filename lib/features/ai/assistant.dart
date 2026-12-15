@@ -65,6 +65,7 @@ import 'search_view.dart';
 import 'skill_manager.dart';
 import 'skills.dart';
 import 'tools.dart';
+import 'turn_decision.dart';
 import 'user_message.dart';
 
 part 'panels.dart';
@@ -1084,7 +1085,9 @@ class _AssistantState extends State<AssistantPage>
               (profiles.webMode == WebSearchMode.auto &&
                   !declinesWeb(question) &&
                   explicitlyRequestsWeb(question) &&
-                  AiSkill.route(question) == AiSkill.free))) {
+                  AiSkill.route(question) == AiSkill.free &&
+                  !GugaUiPromptBuilder.asksForExplanation(question) &&
+                  !ConversationScene.resolve(edit?.target ?? session, question).story))) {
         final before = session;
         final policy = profiles;
         webQuery = await askWebQuery(
@@ -1153,6 +1156,12 @@ class _AssistantState extends State<AssistantPage>
         : messages[messages.length - 2]['content'] as String;
     final userText = fromCard ? '' : draft;
     final hasAttachments = !retry && edit == null && files.isNotEmpty;
+    final scene = compress || webQuery != null
+        ? const ConversationScene()
+        : ConversationScene.resolve(
+            target, userText,
+            end: retry ? messages.length - 2 : messages.length,
+          );
     if (aiBuiltinEnabled &&
         !compress &&
         (hasAttachments || fromCard) &&
@@ -1213,6 +1222,7 @@ class _AssistantState extends State<AssistantPage>
     }
     // 独立的服务商长期记忆发送授权（与历史对话切换授权分开处理）
     if (webQuery == null &&
+        !scene.story &&
         !incognito &&
         memoryEnabled &&
         capabilityPolicy.allows(AiCapability.readMemory)) {
@@ -1306,10 +1316,11 @@ class _AssistantState extends State<AssistantPage>
       },
     );
     final webMode = profiles.webMode;
-    final review = NoticeReview(userText, schoolToday().year);
+    final review = NoticeReview(scene.story ? '' : userText, schoolToday().year);
     final availability = SessionAvailability();
     final research =
         webQuery == null &&
+            !scene.story &&
             !compress &&
             !fromCard &&
             !hasAttachments &&
@@ -1427,7 +1438,7 @@ class _AssistantState extends State<AssistantPage>
                   'image_url': {'url': image},
                 },
             ];
-      final resolvedSkill = AiSkill.fromMessage(
+      final routed = AiSkill.fromMessage(
         content,
         disabled: disabledSkills,
       );
@@ -1445,19 +1456,21 @@ class _AssistantState extends State<AssistantPage>
       final previous = messages.length > session.boundary
           ? messages.last
           : null;
-      explaining =
-          !hasAttachments &&
-          !fromCard &&
-          resolvedSkill == AiSkill.free &&
-          (retry ||
-              GugaUiPromptBuilder.explanationOnly(
-                userText,
-                followingExplanation:
-                    previous != null &&
-                    previous['failed'] != true &&
-                    _isExplanation(previous),
-              ));
+      final decision = TurnDecision.resolve(
+        text: userText,
+        skill: routed,
+        scene: scene,
+        retry: retry,
+        contextualInput: hasAttachments || fromCard,
+        followingLesson: previous != null &&
+            previous['failed'] != true &&
+            _isExplanation(previous),
+      );
+      final resolvedSkill = decision.skill;
+      explaining = decision.teaching;
       reply.configure(
+        allowBusinessCards: decision.schedule,
+        narrative: scene.story,
         availability: AvailabilityBinding(
           availability,
           userText,
@@ -1481,8 +1494,12 @@ class _AssistantState extends State<AssistantPage>
       _figureOffset = null;
       _pausedFollow = false;
       record('user', text);
+      if (fromCard) session.messages.last['fromCard'] = true;
+      if (scene.marker(session.messages.length - 1) case final marker?) {
+        session.messages.last['scene'] = marker;
+      }
       if (images.isNotEmpty) session.messages.last['hasImages'] = true;
-      if (hasAttachments || fromCard) {
+      if (hasAttachments || fromCard || scene.story) {
         session.messages.last['excludeFromReview'] = true;
       }
       if (!_buildMemoryPolicy()
@@ -1493,16 +1510,17 @@ class _AssistantState extends State<AssistantPage>
         session.messages.last['reviewOrigin'] = normalizedOrigin;
       }
       sent = true;
-      final startsTopic =
-          explaining && GugaUiPromptBuilder.startsTopic(userText);
+      final startsTopic = decision.startsTopic;
       run.diagnostics?.newTopic = startsTopic;
       final lessonStart = explaining
           ? session.lessonStart(newTopic: startsTopic)
           : null;
-      final history = session.contextFrom(lessonStart);
+      final contextStart = lessonStart ?? scene.from;
+      final history = session.contextFrom(contextStart);
       final priorLookups = <LookupAnchor>[];
       // 仅下一次普通追问复用上一张图的当前数值。搜索、附件及跨会话不读取控件。
-      if (!hasAttachments &&
+      if (!scene.story &&
+          !hasAttachments &&
           !fromCard &&
           previous != null &&
           ChatSession.inConversation(previous) &&
@@ -1567,7 +1585,7 @@ class _AssistantState extends State<AssistantPage>
       var recalled = const <MemoryItem>[];
       var memorySection = '';
       var memoryProtocol = '';
-      if (policy.evaluate(MemoryOperation.autoRecall).isAllowed) {
+      if (!scene.story && policy.evaluate(MemoryOperation.autoRecall).isAllowed) {
         setStage('正在检索记忆');
         final loadRes = await memory!.loadDetailed();
         if (!running()) throw const AiEndpointException('已停止');
@@ -1576,9 +1594,9 @@ class _AssistantState extends State<AssistantPage>
         }
         final recentTexts = [
           for (final m in session.messages.reversed.take(
-            lessonStart == null
+            contextStart == null
                 ? 4
-                : (session.messages.length - lessonStart).clamp(1, 4),
+                : (session.messages.length - contextStart).clamp(1, 4),
           ))
             if (ChatSession.inConversation(m) && m['content'] is String)
               m['content'] as String,
@@ -1598,7 +1616,7 @@ class _AssistantState extends State<AssistantPage>
         }
         memorySection = formatMemorySection(recalled);
       }
-      if (policy.evaluate(MemoryOperation.explicitWrite).isAllowed) {
+      if (decision.memory && policy.evaluate(MemoryOperation.explicitWrite).isAllowed) {
         memoryProtocol = memoryProtocolPrompt(
           autoMemory: policy.evaluate(MemoryOperation.autoWrite).isAllowed,
           nativeMemoryTools: true,
@@ -1617,7 +1635,7 @@ class _AssistantState extends State<AssistantPage>
           memorySection: memorySection,
           memoryProtocol: memoryProtocol,
           cardProtocol: gugaCardProtocolPrompt,
-          explanationOnly: explaining,
+          decision: decision,
           run: run,
           research: research,
           onStage: setStage,
@@ -1668,9 +1686,9 @@ class _AssistantState extends State<AssistantPage>
         ].join('\n\n');
       }
       final allowAutoWrite =
-          !attemptedWeb && policy.evaluate(MemoryOperation.autoWrite).isAllowed;
+          decision.memory && !attemptedWeb && policy.evaluate(MemoryOperation.autoWrite).isAllowed;
       final allowExplicitWrite =
-          !attemptedWeb &&
+          decision.memory && !attemptedWeb &&
           policy.evaluate(MemoryOperation.explicitWrite).isAllowed;
       final modelText = stripGugaUiDecisionMarker(a.text);
       final drafts = !explaining && (allowExplicitWrite || allowAutoWrite)
@@ -1689,7 +1707,7 @@ class _AssistantState extends State<AssistantPage>
           a,
           question: userText,
           privateInput:
-              hasAttachments ||
+              scene.story || hasAttachments ||
               fromCard ||
               recalled.isNotEmpty ||
               attemptedWeb ||
@@ -1726,6 +1744,10 @@ class _AssistantState extends State<AssistantPage>
         message['excludeFromReview'] = true;
       }
       if (explaining) message['explanation'] = true;
+      if (scene.story) {
+        message['story'] = true;
+        message['excludeFromReview'] = true;
+      }
       if (startsTopic) message['startsTopic'] = true;
       message['tools'] = run.state.tools;
       if (run.state.activities.isNotEmpty) {
@@ -1806,7 +1828,7 @@ class _AssistantState extends State<AssistantPage>
       }
       if (!running()) return;
       // 用户启用的周期审查也归入本轮，避免停止后继续发请求或保存另一段会话。
-      if (!attemptedWeb &&
+      if (!scene.story && !attemptedWeb &&
           policy.evaluate(MemoryOperation.periodicReview).isAllowed &&
           periodicReviewer!.shouldTrigger(session, policy)) {
         setStage('正在整理记忆');
