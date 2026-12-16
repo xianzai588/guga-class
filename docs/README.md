@@ -10,7 +10,7 @@
 |当前运行代码、协议、权限和存储|[正式架构](ai-architecture.md)、[附件与本地文档](ai-file-tools.md)、[远程 MCP 工具](ai-mcp.md)|
 |唯一实施计划|[AI 4.1 计划](ai-4.1-plan.md)|
 |唯一验收依据|[公开验收规范](ai-acceptance.md)|
-|监督方法和当前任务|[监督说明](ai-4.1-supervision.md)、[M0 工作单](ai-4.1-m0-workorder.md)、[M1 工作单](ai-4.1-m1-workorder.md)、[M2-A 工作单](ai-4.1-m2a-workorder.md)、[M2-B 工作单](ai-4.1-m2b-workorder.md)、[函数与回归对照](ai-4.1-m0-map.md)|
+|监督方法和当前任务|[监督说明](ai-4.1-supervision.md)、[M0 工作单](ai-4.1-m0-workorder.md)、[M1 工作单](ai-4.1-m1-workorder.md)、[M2-A 工作单](ai-4.1-m2a-workorder.md)、[M2-B 工作单](ai-4.1-m2b-workorder.md)、[M3-A 工作单](ai-4.1-m3a-workorder.md)、[函数与回归对照](ai-4.1-m0-map.md)|
 
 [历史归档](archive/)仅用于查阅早期设计和验证记录，包括[图解语言方案](archive/guga-ui-language-plan.md)、[自动记忆设想](archive/ai-memory-auto.md)和[旧运行时验收](archive/ai-agent-acceptance.md)。公开回归样本位于 [test/fixtures](../test/fixtures/)。
 
