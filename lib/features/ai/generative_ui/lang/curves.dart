@@ -17,27 +17,37 @@ extension _Curves on _Runtime {
     }
 
     final x = range('x'), y = range('y');
-    void inside(Object? value, _XY axis) {
-      final n = _coordinate(value, at);
-      if (n < axis.$1 || n > axis.$2) fail(at, '标注越出绘图区');
+    // 只保留当前窗口内的装饰。先验证两个坐标，再裁剪，避免把非有限点当作越界点。
+    bool inside(Object? value, _XY axis) {
+      if (value is! num || !value.isFinite) fail(at, '标注和参考线坐标必须是有限数');
+      return value >= axis.$1 && value <= axis.$2;
     }
 
+    final marks = <List>[];
     for (final m in _list(p['marks'] ?? [], at, 16)) {
       final point = _list(m, at, 3, 2);
-      inside(point[0], x);
-      inside(point[1], y);
-      if (point.length == 3) _label(point[2], at);
+      final inX = inside(point[0], x), inY = inside(point[1], y);
+      if (inX && inY) marks.add(point);
     }
+    if (p.containsKey('marks')) p['marks'] = List.unmodifiable(marks);
     final guides = p['guides'] ?? {};
     if (guides is! Map || guides.keys.any((k) => k != 'x' && k != 'y')) {
       fail(at, 'guides 需要 x 或 y 坐标数组');
     }
-    for (final key in ['x', 'y']) {
-      for (final v in _list(guides[key] ?? [], at, 12)) {
-        inside(v, key == 'x' ? x : y);
-      }
+    if (p.containsKey('guides')) {
+      p['guides'] = Map.unmodifiable({
+        for (final key in guides.keys)
+          key: List.unmodifiable(
+            _list(
+              guides[key] ?? [],
+              at,
+              12,
+            ).where((v) => inside(v, key == 'x' ? x : y)),
+          ),
+      });
     }
     final curves = <Object?>[];
+    var visible = false;
     for (final item in _list(raw, at, 6, 1)) {
       final spec = item is Map ? item : {'fn': item};
       if (spec.keys.any(
@@ -87,13 +97,15 @@ extension _Curves on _Runtime {
           _samplingCurve = false;
         }
       }
-      if (path.paths.isEmpty) fail(at, '曲线在绘图区内无可见线段');
+      // 空序列也保留原位，随滑块出入视区时其他曲线的色序不变。
+      if (path.paths.isNotEmpty) visible = true;
       curves.add({
         'paths': path.paths,
         if (spec['fill'] == true) 'fill': true,
         if (spec['color'] != null) 'color': spec['color'],
       });
     }
+    if (!visible) fail(at, '曲线在绘图区内无可见线段');
     p['curves'] = data(curves, at);
   }
 }

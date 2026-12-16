@@ -40,9 +40,14 @@ const _structures = '''
 <stepper min={0} max={3} bind:value={k}/>
 ''';
 
-GugaRenderProbe _probe(WidgetTester t, [double width = 320]) => GugaRenderProbe(
+GugaRenderProbe _probe(
+  WidgetTester t, [
+  double width = 320,
+  ValueChanged<String>? onPlotWarning,
+]) => GugaRenderProbe(
   view: t.view,
   width: width,
+  onPlotWarning: onPlotWarning,
   theme: ThemeData.light(),
   media: MediaQueryData(size: Size(width, 800)),
 );
@@ -52,8 +57,9 @@ Future<List<GugaFigurePainter>> _paint(
   String source,
   Map<String, Object?> state, {
   bool dark = false,
+  GugaLangDiagnostics? log,
 }) async {
-  final log = GugaLangDiagnostics(checkBounds: true);
+  log ??= GugaLangDiagnostics(checkBounds: true);
   await t.pumpWidget(
     MaterialApp(
       theme: dark ? ThemeData.dark() : ThemeData.light(),
@@ -98,7 +104,318 @@ Future<List<GugaFigurePainter>> _paint(
   return drawings;
 }
 
+const _corner = '''
+{@state p=0}
+{@const yMin=Math.min(0,-p)}
+<slider label="p" min={-3} max={3} step={0.5} bind:value={p}/>
+<plot x={[-5,5]} y={[-4,6]} curves={[x=>Math.abs(x-p)-p]} marks={[[p,-p,"拐点"]]}/>
+''';
+const _peak = '''
+{@state q=0}
+<slider label="q" min={-2} max={2} step={0.5} bind:value={q}/>
+<plot x={[-3,3]} y={[-3,5]} curves={[x=>Math.cos(x)+q]} marks={[[0,1+q,"最高点 / 纵轴交点"]]}/>
+''';
+
+Future<void> _delivery(
+  WidgetTester t,
+  String source, {
+  int samples = 0,
+  String? warning,
+}) async {
+  final run = AgentRun('public')..start();
+  addTearDown(run.finish);
+  final audit = GugaReplyAudit();
+  var requests = 0;
+  final body = '```guga\n$source\n```';
+  final probe = _probe(t, 240, run.activity);
+  final result = await t.runAsync(
+    () => checkGugaReply(
+      body,
+      run: run,
+      audit: audit,
+      renderCheck: probe.check,
+      active: () => true,
+      plain: false,
+      contextLimit: 32000,
+      request: (_) async {
+        requests++;
+        return '';
+      },
+    ),
+  );
+  final report = audit.before.single;
+  stdout.writeln(
+    'R2 L1 ${report.summary}，离屏 ${run.layoutFrames} 帧，修订 $requests 次',
+  );
+  expect(report.failed, isFalse, reason: report.summary);
+  expect(report.limited, isFalse);
+  expect(report.samples, samples);
+  expect(run.layoutFrames, samples + 1);
+  expect(requests, 0);
+  expect(result, body);
+  if (warning != null) {
+    expect(
+      run.state.activities.where((s) => s.contains(warning)),
+      hasLength(1),
+    );
+  }
+}
+
+// _paint 已逐对检查字框和 viewBox。再独立抽查标注是否压线、压点。
+void _clearMarks(GugaFigurePainter d) {
+  for (final l in d.labels) {
+    if (l.text == 'x' || l.text == 'y' || num.tryParse(l.text) != null) {
+      continue;
+    }
+    for (final dot in d.circles) {
+      expect(
+        l.bounds.inflate(dot.radius).contains(dot.center),
+        isFalse,
+        reason: l.text,
+      );
+    }
+    for (final s in d.strokes.where((s) => !s.fill)) {
+      final box = l.bounds.inflate(s.width / 2);
+      for (var i = 1; i < s.points.length; i++) {
+        final a = s.points[i - 1], b = s.points[i];
+        final steps = math.max(1, (b - a).distance.ceil());
+        for (var j = 0; j <= steps; j++) {
+          if (box.contains(Offset.lerp(a, b, j / steps)!)) fail('${l.text} 压线');
+        }
+      }
+    }
+  }
+}
+
 void main() {
+  group('M2B R2', () {
+    for (final (source, key, count, label) in [
+      (_corner, 'p', 6, '拐点'),
+      (_peak, 'q', 4, '最高点 / 纵轴交点'),
+    ]) {
+      testWidgets('「$label」在全部滑块步长保留完整标注且无需修订', (t) async {
+        await _delivery(t, source, samples: 3);
+        for (var i = -count; i <= count; i++) {
+          final state = {key: i / 2};
+          expect(_probe(t).check(source, state), isNull, reason: '$state');
+          final d = (await _paint(t, source, state, dark: i.isOdd)).single;
+          final r = d.plotArea!;
+          final x = key == 'p' ? i / 2 : 0;
+          final y = key == 'p' ? -i / 2 : 1 + i / 2;
+          final dot = d.circles.single.center;
+          expect(
+            dot.dx,
+            closeTo(r.center.dx + x * r.width / (key == 'p' ? 10 : 6), .001),
+          );
+          expect(
+            dot.dy,
+            closeTo(
+              r.center.dy - (y - 1) * r.height / (key == 'p' ? 10 : 8),
+              .001,
+            ),
+          );
+          expect(
+            d.labels.map((l) => l.text),
+            contains(label),
+            reason: '$state',
+          );
+          if (key == 'p' && i == count) {
+            final box = d.labels.singleWhere((l) => l.text == label).bounds;
+            expect(
+              r.contains(box.topLeft) && r.contains(box.bottomRight),
+              isTrue,
+            );
+          }
+          _clearMarks(d);
+        }
+      });
+    }
+
+    testWidgets('四角短标签翻侧内移，留在点旁且不启用引线', (t) async {
+      const source =
+          '<plot curves={[x=>x/4]} marks={[[5,5,"甲"],[-5,5,"乙"],[-5,-5,"丙"],[5,-5,"丁"]]}/>';
+      await _delivery(t, source);
+      final d = (await _paint(t, source, {})).single;
+      final area = d.plotArea!;
+      expect(d.circles, hasLength(4));
+      for (final (i, name) in ['甲', '乙', '丙', '丁'].indexed) {
+        final box = d.labels.singleWhere((l) => l.text == name).bounds;
+        expect(
+          area.contains(box.topLeft) && area.contains(box.bottomRight),
+          isTrue,
+          reason: '$name $box',
+        );
+        expect((box.center - d.circles[i].center).distance, lessThan(35));
+      }
+      expect(d.strokes.every((s) => s.clipped), isTrue);
+      _clearMarks(d);
+    });
+
+    testWidgets('紧贴四边的标签不占刻度或外侧空白', (t) async {
+      const source =
+          '<plot curves={[x=>x/8]} marks={[[4.95,2,"右边"],[-4.95,-2,"左边"],[1,4.95,"上边"],[-1,-4.95,"下边"]]}/>';
+      await _delivery(t, source);
+      final d = (await _paint(t, source, {})).single;
+      for (final name in ['右边', '左边', '上边', '下边']) {
+        final box = d.labels.singleWhere((l) => l.text == name).bounds;
+        expect(
+          d.plotArea!.contains(box.topLeft) &&
+              d.plotArea!.contains(box.bottomRight),
+          isTrue,
+          reason: name,
+        );
+      }
+      _clearMarks(d);
+    });
+
+    testWidgets('边缘与纵轴间仅够排下文字时，居中候选沿边内移', (t) async {
+      const source =
+          '<plot x={[-2.6,7.4]} curves={[x=>0]} marks={[[-2.6,0,"边界处交点"]]}/>';
+      await _delivery(t, source);
+      final d = (await _paint(t, source, {})).single;
+      final area = d.plotArea!;
+      final box = d.labels.singleWhere((l) => l.text == '边界处交点').bounds;
+      expect(area.contains(box.topLeft), isTrue);
+      expect(box.right, lessThan(area.left + .26 * area.width));
+      expect(d.strokes.every((s) => s.clipped), isTrue);
+      _clearMarks(d);
+    });
+
+    testWidgets('双轴交点遇长标签，完整外置并用引线指回该点', (t) async {
+      const text = '经过横轴与纵轴交点的函数曲线';
+      const source = '<plot curves={[x=>x]} marks={[[0,0,"$text"]]}/>';
+      await _delivery(t, source, warning: '引线外置');
+      final d = (await _paint(t, source, {})).single;
+      final box = d.labels.singleWhere((l) => l.text == text).bounds;
+      expect(d.plotArea!.overlaps(box), isFalse);
+      final leader = d.strokes.singleWhere((s) => !s.clipped);
+      expect(
+        (leader.points.first - d.circles.single.center).distance,
+        lessThanOrEqualTo(4),
+      );
+      expect(box.inflate(5).contains(leader.points.last), isTrue);
+      _clearMarks(d);
+    });
+
+    testWidgets('近邻多标注、参考线和填充轨迹同图，保留各点及短标签', (t) async {
+      const source =
+          '<plot curves={[{points:[[-8,-4],[0,0],[8,4]],fill:true}]} guides={{x:[-5,0,5],y:[-5,0,5]}} marks={[[0,0,"A"],[0.12,0.06,"B"],[-0.12,-0.06,"C"]]}/>';
+      await _delivery(t, source);
+      final d = (await _paint(t, source, {})).single;
+      expect(d.circles, hasLength(3));
+      expect(d.labels.map((l) => l.text), containsAll(['A', 'B', 'C']));
+      expect(d.strokes.where((s) => s.fill), hasLength(1));
+      _clearMarks(d);
+    });
+
+    testWidgets('范围外标注和参考线裁掉，不影响断开的轨迹及填充', (t) async {
+      const source =
+          '<plot curves={[{points:[[-7,-2],[0,0],null,[0,3],[7,1]],fill:true},{points:[[9,9],[8,8]]}]} guides={{x:[-6,2,9],y:[-9,2,6]}} marks={[[-6,0,"左"],[0,6,"上"],[8,7,"远"],[1,1,"保留"]]}/>';
+      await _delivery(t, source);
+      final d = (await _paint(t, source, {})).single;
+      expect(d.circles, hasLength(1));
+      expect(d.labels.map((l) => l.text), contains('保留'));
+      expect(d.labels.any((l) => ['左', '上', '远'].contains(l.text)), isFalse);
+      expect(d.strokes.where((s) => s.fill), hasLength(2));
+      expect(d.strokes.where((s) => !s.fill && s.width > 2), hasLength(2));
+      for (final s in d.strokes.where((s) => s.clipped)) {
+        expect(s.points.every(d.plotArea!.inflate(.001).contains), isTrue);
+      }
+      _clearMarks(d);
+    });
+
+    testWidgets('真实滑块带动标注、参考线和填充进出窗口，重入后坐标与颜色恢复', (t) async {
+      const source = '''{@state d=0}
+<slider min={-6} max={6} step={1} bind:value={d}/>
+<plot curves={[{fn:x=>d,fill:true},x=>x/2]} guides={{x:[d],y:[d]}} marks={[[d,d,"交点"]]}/>''';
+      await _delivery(t, source, samples: 3);
+      final log = GugaLangDiagnostics(checkBounds: true);
+      final first = (await _paint(t, source, {}, log: log)).single;
+      final color = first.strokes.lastWhere((s) => s.width > 2).color;
+      for (final value in [6.0, 5.0, -6.0, -5.0, 0.0]) {
+        t.widget<Slider>(find.byType(Slider)).onChanged!(value);
+        await t.pumpAndSettle();
+        final d = t
+            .widgetList<CustomPaint>(find.byType(CustomPaint))
+            .map((w) => w.painter)
+            .whereType<GugaFigurePainter>()
+            .single;
+        final visible = value.abs() <= 5;
+        expect(log.current!.state['d'], value);
+        expect(d.circles.length, visible ? 1 : 0);
+        expect(d.strokes.any((s) => s.width == 1.4), visible);
+        expect(d.strokes.any((s) => s.fill), visible);
+        expect(d.strokes.lastWhere((s) => s.width > 2).color, color);
+        expect(d.labels.any((l) => l.text == '交点'), visible);
+        if (visible) {
+          final area = d.plotArea!;
+          final point = d.circles.single.center;
+          expect(
+            point.dx,
+            closeTo(area.center.dx + value / 10 * area.width, .001),
+          );
+          expect(
+            point.dy,
+            closeTo(area.center.dy - value / 10 * area.height, .001),
+          );
+        }
+        _clearMarks(d);
+        expect(log.renderErrors, isEmpty);
+        expect(t.takeException(), isNull);
+      }
+    });
+    testWidgets('超长文字缩短后保留点和省略号，跨抽样态只记录一次诊断', (t) async {
+      final source =
+          '{@state v=1}<slider min={0} max={2} bind:value={v}/><plot curves={[x=>x]} marks={[[v,v,"${"长函数说明" * 15}"]]}/>';
+      await _delivery(t, source, samples: 3, warning: '缩短');
+      final log = GugaLangDiagnostics(checkBounds: true);
+      final d = (await _paint(t, source, {}, log: log)).single;
+      expect(d.circles, hasLength(1));
+      expect(
+        d.labels.any((l) => l.text.startsWith('长') && l.text.endsWith('…')),
+        isTrue,
+      );
+      expect(log.warnings.any((w) => w.contains('缩短')), isTrue);
+      expect(log.warnings.join(), isNot(contains('长函数说明')));
+      _clearMarks(d);
+    });
+
+    testWidgets('密集轨迹无空位时最后才省略文字，保留全部标注点及诊断', (t) async {
+      final points = [
+        for (var i = 0; i <= 40; i++) ...[
+          [-5 + i / 4, -5],
+          [-5 + i / 4, 5],
+          null,
+        ],
+      ];
+      final marks = [
+        for (var i = 0; i < 16; i++) [i / 2 - 4, 0, '标注点$i'],
+      ];
+      final source =
+          '<plot curves={[{points:${jsonEncode(points)}}]} marks={${jsonEncode(marks)}}/>';
+      await _delivery(t, source, warning: '省略');
+      final log = GugaLangDiagnostics(checkBounds: true);
+      final d = (await _paint(t, source, {}, log: log)).single;
+      expect(d.circles, hasLength(16));
+      final names = d.labels.where((l) => l.text.startsWith('标'));
+      expect(names.length, inInclusiveRange(1, 15));
+      expect(log.warnings.any((w) => w.contains('省略')), isTrue);
+      _clearMarks(d);
+    });
+
+    test('非有限标注点仍是求值错误', () {
+      for (final point in [
+        '[Math.sqrt(-1),0]',
+        '[0,Math.sqrt(-1)]',
+        '[9,Math.sqrt(-1)]',
+      ]) {
+        expect(
+          inspectGuga('<plot curves={[x=>x]} marks={[$point]}/>').failed,
+          isTrue,
+        );
+      }
+    });
+  });
   testWidgets('M2B S1 小数、非对称和大偏移范围的刻度不重叠且读数可区分', (t) async {
     for (final (a, b) in [
       (-3.7, 4.9),

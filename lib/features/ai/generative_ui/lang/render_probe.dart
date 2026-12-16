@@ -15,6 +15,7 @@ class GugaRenderProbe {
     required this.theme,
     required this.media,
     this.term,
+    this.onPlotWarning,
     this.capabilities = AiCapabilityPolicy.allowAll,
   });
 
@@ -23,10 +24,17 @@ class GugaRenderProbe {
   final ThemeData theme;
   final MediaQueryData media;
   final LocalTerm? term;
+  final ValueChanged<String>? onPlotWarning;
+  final _reported = <String>{};
   final AiCapabilityPolicy capabilities;
 
   String? check(String source, [Map<String, Object?> state = const {}]) {
-    final log = GugaLangDiagnostics(checkBounds: true);
+    final log = GugaLangDiagnostics(
+      checkBounds: true,
+      onPlotWarning: (message) {
+        if (_reported.add(message)) onPlotWarning?.call(message);
+      },
+    );
     final owner = PipelineOwner();
     final focus = FocusManager();
     final builder = BuildOwner(focusManager: focus);

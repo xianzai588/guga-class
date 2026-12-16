@@ -2193,6 +2193,7 @@ class _AssistantState extends State<AssistantPage>
       final media = MediaQuery.of(context);
       turn.reply.renderCheck = GugaRenderProbe(
         view: View.of(context),
+        onPlotWarning: turn.run.activity,
         width: math.max(1, (context.size?.width ?? media.size.width) - 36),
         theme: Theme.of(context),
         media: media,

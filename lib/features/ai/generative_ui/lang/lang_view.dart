@@ -32,9 +32,14 @@ part 'lang_layout.dart';
 part 'lang_native.dart';
 
 class GugaLangDiagnostics {
-  GugaLangDiagnostics({this.checkBounds = false});
+  GugaLangDiagnostics({this.checkBounds = false, this.onPlotWarning});
   final bool checkBounds;
+  final ValueChanged<String>? onPlotWarning;
   final Set<String> warnings = {};
+  void plotWarning(String message) {
+    if (warnings.add(message)) onPlotWarning?.call(message);
+  }
+
   final List<String> renderErrors = [];
   final Set<String> failedRoots = {};
   int evaluations = 0;

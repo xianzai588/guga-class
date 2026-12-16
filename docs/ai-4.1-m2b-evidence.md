@@ -405,3 +405,124 @@ flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded
 flutter test --no-pub --reporter expanded
 00:52 +952 ~2: All tests passed!
 ```
+
+## 返工 2
+
+2026-12-17 · 起点 `831f955`。本轮只使用监督方给出的等价场景、公开回归和自建数据。测试日志、临时 Flutter SDK、探针和独立副本位于 `build/m2b-r2/`。未使用私有评测集或在线模型。
+
+### 原因与修复
+
+原实现把浅色网格也当成不能跨越的线条。标签宽于网格间距时，多试几个角度仍然放不下。`_place` 抛出的「标注过密」含有 viewBox 字样，交付检查会将它归入通用越界诊断。此外，求值时会直接拒绝范围外的标注或参考线。
+
+- [curves.dart](../lib/features/ai/generative_ui/lang/curves.dart#L8) 每次求值先验证标注点的两个坐标，再按当前闭区间筛选标注与参考线，越界的不画。一个序列移出视区时保留其色序。所有曲线都无可见线段、范围无效、标注坐标非有限仍会失败。轨迹断点、逐段裁剪和每段独立填充不变。
+- [figure_plot.dart](../lib/features/ai/generative_ui/lang/figure_plot.dart#L158) 先放点，再用实测字框按 3 档间距试 8 个方向，允许翻侧和向内移动。已有文字、点、轴、参考线和曲线参与避让，浅色网格按最终字框断开。无解时在绘图区上方留白放完整文字，引线避开已有字框和其他点。再不行就按字素试 16、10、6、3、1 字前缀加省略号，最后仅保留点。每次排字最多送入 256 个 UTF-16 码元。使用已有留白，图的尺寸、刻度和点的位置不随标签退路变化。
+- [figure_view.dart](../lib/features/ai/generative_ui/lang/figure_view.dart) 保留原有图元核验，几何图仍用原来的严格避让。[lang_view.dart](../lib/features/ai/generative_ui/lang/lang_view.dart) 记录非致命警告，[离屏探测](../lib/features/ai/generative_ui/lang/render_probe.dart) 通过[正式聊天入口](../lib/features/ai/assistant.dart#L2194)按轮对处理方式去重，过程记录不带标注原文。标注拥挤不会触发在线修订。参见[架构说明](ai-architecture.md#m2-b-自动布局与只读工具协作)。
+
+### 测试与原始输出
+
+先在 [guga_figures_test.dart](../test/guga_figures_test.dart#L191) 增加首批 10 项，原实现 7 项失败。第一段「拐点」在当前 Flutter 测试字体下原本即通过，未复现监督方的同一报错。四边、四角和第二段「最高点 / 纵轴交点」能区分修复前后。以下摘自 `red.log`，其中修订为模拟请求计数。
+
+```text
+Shell: R2 L1 解析与首次求值通过，抽样 3 次通过，离屏 4 帧，修订 0 次
+Shell: R2 L1 解析与首次求值通过，抽样 3 次，布局或绘制失败，首帧 · 图元超出 viewBox 或视区尺寸无效，离屏 1 帧，修订 1 次
+00:01 +1 -1: M2B R2 最高点 / 纵轴交点 在全部滑块步长保留完整标注且无需修订 [E]
+00:01 +1 -2: M2B R2 四角短标签翻侧内移，留在点旁且不启用引线 [E]
+Shell: R2 L1 解析与首次求值通过，抽样 0 次，布局或绘制失败，首帧 · 图元超出 viewBox 或视区尺寸无效，离屏 1 帧，修订 1 次
+00:01 +1 -3: M2B R2 紧贴四边的标签不占刻度或外侧空白 [E]
+Shell: R2 L1 解析通过，首次求值失败，第 1 行第 1 列：标注越出绘图区，未抽样，离屏 0 帧，修订 1 次
+Shell: R2 L1 解析通过，首次求值失败，第 1 行第 1 列：图中标签须为有限数或不超过 32 字符的单行文本，未抽样，离屏 0 帧，修订 1 次
+00:01 +3 -7: Some tests failed.
+```
+
+最终 12 项还覆盖实际滑块移出再重入和单独依赖内移的窄间隙。两段原文都经 `checkGugaReply → inspectGuga → GugaRenderProbe.check` 检查首帧和三个事件抽样。另以 0.5 步长检查 p 的 13 个、q 的 9 个取值，逐一核对点坐标、完整文字和字框。p=3 另要求标注仍在绘图区内。常规标签检查 viewBox、文字互斥、压线和压点。引线、缩短、仅留点各有独立断言，短标签本可放下时禁止靠省略通过。以下摘自独立副本 `control.log`。
+
+```text
+flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded --plain-name "M2B R2" test/guga_figures_test.dart
+00:00 +0: M2B R2 「拐点」在全部滑块步长保留完整标注且无需修订
+Shell: R2 L1 解析与首次求值通过，抽样 3 次通过，离屏 4 帧，修订 0 次
+00:01 +1: M2B R2 「最高点 / 纵轴交点」在全部滑块步长保留完整标注且无需修订
+Shell: R2 L1 解析与首次求值通过，抽样 3 次通过，离屏 4 帧，修订 0 次
+00:01 +2: M2B R2 四角短标签翻侧内移，留在点旁且不启用引线
+00:01 +3: M2B R2 紧贴四边的标签不占刻度或外侧空白
+00:01 +4: M2B R2 边缘与纵轴间仅够排下文字时，居中候选沿边内移
+00:01 +5: M2B R2 双轴交点遇长标签，完整外置并用引线指回该点
+00:02 +6: M2B R2 近邻多标注、参考线和填充轨迹同图，保留各点及短标签
+00:02 +7: M2B R2 范围外标注和参考线裁掉，不影响断开的轨迹及填充
+00:02 +8: M2B R2 真实滑块带动标注、参考线和填充进出窗口，重入后坐标与颜色恢复
+00:02 +9: M2B R2 超长文字缩短后保留点和省略号，跨抽样态只记录一次诊断
+00:02 +10: M2B R2 密集轨迹无空位时最后才省略文字，保留全部标注点及诊断
+00:02 +11: M2B R2 非有限标注点仍是求值错误
+00:02 +12: All tests passed!
+```
+
+补充探针 `stress_test.dart` 使用固定种子，组合 220、270、320、410 四种宽度、深浅主题、极小跨度和大偏移坐标、1 至 16 个标注、长文本、空文本和范围内外数据。警告按每图每种去重，同一图可以有多种。该探针单独计数。公开冻结回放仍为 SVG 4/8、高层组件 0/8 的 L1 失败数，不能据此推断未公开抽查通过率。
+
+```text
+Shell: R2 seed=412 n=160 failed=0 warnings={坐标图标注已用引线外置: 112, 坐标图部分标注文字无法放置，已省略文字并保留点: 85, 坐标图空间有限，已缩短标注文字: 73}
+Shell: M2B L1 SVG 4/8, native 0/8
+```
+
+### 检测力
+
+在 `isolated/` 的独立工程里运行相同 12 项。仅修改副本中的 `figure_plot.dart`。分别去掉左侧和下方候选、去掉居中坐标的内移约束、同时去掉两项。每轮从原文件开始并在 `finally` 按字节还原。以下为 `no-both.log` 失败项与 `checksums.log`。SHA-256 整树校验按相对路径与文件摘要汇总。
+
+```text
+00:01 +2 -1: M2B R2 四角短标签翻侧内移，留在点旁且不启用引线 [E]
+00:01 +2 -2: M2B R2 紧贴四边的标签不占刻度或外侧空白 [E]
+00:01 +2 -3: M2B R2 边缘与纵轴间仅够排下文字时，居中候选沿边内移 [E]
+00:01 +3 -4: M2B R2 近邻多标注、参考线和填充轨迹同图，保留各点及短标签 [E]
+workspace before lib+test e52b039e03e6adcd21d682d1893292b4536e853eb11ed130f1e89019aa1a8b9f
+copy before lib+test e52b039e03e6adcd21d682d1893292b4536e853eb11ed130f1e89019aa1a8b9f
+copy figure_plot.dart a57da12fcc223e36f76dd4a3822318edeb19824a0db07396d9007eb6c90816dd
+control exit=0 00:02 +12: All tests passed!
+no-flip figure_plot.dart 47ba996ed92487d2f06c89f54f75014799bc7dda3606e302b6c2c9e93e6ab4e3
+no-flip exit=-1073741816 00:02 +10 -2: Some tests failed.
+no-inset figure_plot.dart 3dd6b8d2d7f5323fea6b2ec0b7a3b53ab363ff43c5315939c73147625706e703
+no-inset exit=-1073741816 00:02 +11 -1: Some tests failed.
+no-both figure_plot.dart f4e9857d2db38d57c01810c1a6aba6d6b8902ece4e9ac1e25c261abce48c5ce3
+no-both exit=-1073741816 00:02 +8 -4: Some tests failed.
+copy restored figure_plot.dart a57da12fcc223e36f76dd4a3822318edeb19824a0db07396d9007eb6c90816dd
+copy after lib+test e52b039e03e6adcd21d682d1893292b4536e853eb11ed130f1e89019aa1a8b9f
+workspace after lib+test e52b039e03e6adcd21d682d1893292b4536e853eb11ed130f1e89019aa1a8b9f
+```
+
+### 前缀与本机耗时
+
+[手册](../lib/features/ai/generative_ui/lang/handbook.dart#L47) 补充范围外不画及标签退路。完整档从 8439 增至 8474 字符，增加 35 字符、105 字节、约 44 Token。去范例档增加 35 字符、约 43 Token，核心档不变。同档跨输入的 `M2B S6 S8` 和实际两轮请求的 `M2A S5 S7` 前缀逐字节测试均通过。
+
+按第 5 节口径，`metrics_test.dart` 单线程预热 5 次后取 30 帧。dense 含 41 条竖直轨迹和 16 个标注，six 含 6 条函数、16 个标注及 16 条参考线。以下依次为修复前的 `before.log` 和修复后的 `after.log`。旧版失败帧在抛错时结束，耗时不能当成完整绘制速度。布局仅增加本机有限次候选与碰撞检查，无新增请求、等待步骤或交互抽样。未验证真机字体、GPU 性能和真实模型成功率。
+
+```text
+Shell: L1 chars=8439 tokens=3492 bytes=11203 SHA256=zG/wOLZGt1wyT8Hq7oUH4hmDNd0dm4AcPUuBPKt2rM8=
+Shell: L1 chars=6353 tokens=2894 bytes=8963 SHA256=nRUkAisyDQSow2OA8wMhTn7jvgvilL32Iu2speFAia8=
+Shell: L1 chars=903 tokens=452 bytes=1355 SHA256=bc3YExByfB471NznkcnYUrO3ofQ+XVJkj2voCvLRMHM=
+Shell: R2 plot n=30 us p50=2710 p95=4171 max=4473 error=null
+Shell: R2 p=3 n=30 us p50=6872 p95=9477 max=9983 error=null
+Shell: R2 q=0 n=30 us p50=4797 p95=7993 max=8071 error=标注过密，无法在 viewBox 内避开线条与文字
+Shell: R2 dense n=30 us p50=6005 p95=8411 max=9746 error=标注过密，无法在 viewBox 内避开线条与文字
+Shell: R2 six n=30 us p50=5543 p95=7038 max=16093 error=标注过密，无法在 viewBox 内避开线条与文字
+
+Shell: L1 chars=8474 tokens=3536 bytes=11308 SHA256=idyziDND+BmQrvPM7mHLp3eR0kJyNO/va5op5AXYdw0=
+Shell: L1 chars=6388 tokens=2937 bytes=9068 SHA256=507bxI5jR5Nxv/WysfhG6hSYwKI7OnNm94dMNnxIP78=
+Shell: L1 chars=903 tokens=452 bytes=1355 SHA256=bc3YExByfB471NznkcnYUrO3ofQ+XVJkj2voCvLRMHM=
+Shell: R2 plot n=30 us p50=3407 p95=3936 max=4154 error=null
+Shell: R2 p=3 n=30 us p50=6708 p95=9141 max=9402 error=null
+Shell: R2 q=0 n=30 us p50=5207 p95=8432 max=9856 error=null
+Shell: R2 dense n=30 us p50=8462 p95=10592 max=10629 error=null
+Shell: R2 six n=30 us p50=10087 p95=14082 max=14526 error=null
+```
+
+### 工程检查
+
+三条命令退出码均为 0，日志分别为 `analyze.log`、`full.log`、`store.log`。两版较返工 1 各增加 12 项通过，跳过数不变。未删除或放松已有断言。
+
+```text
+flutter analyze --no-pub
+No issues found! (ran in 42.6s)
+
+flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded
+01:18 +1064: All tests passed!
+
+flutter test --no-pub --reporter expanded
+00:55 +964 ~2: All tests passed!
+```

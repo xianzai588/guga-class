@@ -10,7 +10,7 @@ Widget _figure(GugaNode node, GugaLangDiagnostics log) => LayoutBuilder(
     try {
       switch (node.type) {
         case 'plot':
-          d.plot(context, node.props);
+          d.plot(context, node.props, log);
         case 'plane':
           d.plane(node.props);
         case 'tiles':

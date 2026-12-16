@@ -26,7 +26,11 @@ List<_Tick> _ticks(double min, double max, int target) {
 }
 
 extension _PlotDrawing on GugaFigurePainter {
-  void plot(BuildContext context, Map<String, Object?> p) {
+  void plot(
+    BuildContext context,
+    Map<String, Object?> p,
+    GugaLangDiagnostics log,
+  ) {
     final [double x0, double x1] = p['x'] as List;
     final [double y0, double y1] = p['y'] as List;
     final ys = _ticks(y0, y1, 5);
@@ -63,7 +67,14 @@ extension _PlotDrawing on GugaFigurePainter {
     final axis = ink.withValues(alpha: .67);
     _label('x', Offset(area.right + right / 2, area.center.dy));
     _label('y', Offset(area.left, _measure('y').height / 2 + 1));
+    final marks = p['marks'] as List? ?? [];
+    final hasLabels = marks.any((m) => m.length == 3);
+    final grid = <(Offset, Offset)>[];
     void rule(Offset a, Offset b, bool zero) {
+      if (!zero && hasLabels) {
+        grid.add((a, b));
+        return;
+      }
       _path(
         [a, b],
         zero ? axis : ink.withValues(alpha: .13),
@@ -130,14 +141,150 @@ extension _PlotDrawing on GugaFigurePainter {
     for (final line in lines) {
       _path(line.points, line.color, width: 2.2, clipped: true);
     }
-    final marks = p['marks'] as List? ?? [];
     for (final m in marks) {
       _dot(point(m), 4, _series(1));
     }
+    if (!hasLabels) return;
+    final firstMark = labels.length;
     for (final m in marks) {
       if (m.length == 3) {
-        _place(_short(m[2]), point(m), direction: -math.pi / 4);
+        _mark(m[2], point(m), log);
       }
     }
+    _gridBehindLabels(grid, firstMark);
+  }
+
+  // 标签贴着点时先试四个象限，再试正上、正下及两侧。贴边的居中候选沿边向内移。
+  bool _nearMark(String text, Offset anchor) {
+    final area = plotArea!.deflate(3);
+    final size = _measure(text);
+    if (size.width > area.width || size.height > area.height) return false;
+    final w = size.width / 2, h = size.height / 2;
+    final midX = anchor.dx.clamp(area.left + w, area.right - w);
+    final midY = anchor.dy.clamp(area.top + h, area.bottom - h);
+    for (final gap in [8.0, 15.0, 23.0]) {
+      final right = anchor.dx + w + gap, left = anchor.dx - w - gap;
+      final up = anchor.dy - h - gap, down = anchor.dy + h + gap;
+      for (final center in [
+        Offset(right, up),
+        Offset(left, up),
+        Offset(right, down),
+        Offset(left, down),
+        Offset(midX, up),
+        Offset(midX, down),
+        Offset(right, midY),
+        Offset(left, midY),
+      ]) {
+        final box = this._box(text, center);
+        if (box.left < area.left ||
+            box.right > area.right ||
+            box.top < area.top ||
+            box.bottom > area.bottom ||
+            !_free(box)) {
+          continue;
+        }
+        labels.add((text: text, bounds: box));
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 利用绘图区上方的留白，不改变数据比例和控件占位。引线不得穿过已有标签或其他点。
+  bool _callout(String text, Offset anchor) {
+    final area = plotArea!;
+    final size = _measure(text);
+    final lo = area.left + _measure('y').width / 2 + 4 + size.width / 2;
+    final hi = viewBox.width - 3 - size.width / 2;
+    if (lo > hi || size.height + 11 > area.top) return false;
+    for (final x in {anchor.dx.clamp(lo, hi), lo, hi}) {
+      final box = this._box(text, Offset(x, 3 + size.height / 2));
+      if (!_free(box)) continue;
+      for (final shift in [18.0, -18.0, 0.0]) {
+        final tip = Offset(
+          (anchor.dx + shift).clamp(box.left, box.right),
+          box.bottom + 3,
+        );
+        if (labels.any((l) => _crosses(l.bounds.inflate(2), anchor, tip)) ||
+            circles.any(
+              (c) =>
+                  c.center != anchor &&
+                  _crosses(
+                    Rect.fromCircle(center: c.center, radius: c.radius + 1),
+                    anchor,
+                    tip,
+                  ),
+            )) {
+          continue;
+        }
+        _path([anchor, tip], _series(1), width: 1.1);
+        labels.add((text: text, bounds: box));
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _mark(Object? value, Offset anchor, GugaLangDiagnostics log) {
+    bool place(String text) {
+      if (text.length > 256 || _measure(text).isEmpty) return false;
+      if (_nearMark(text, anchor)) return true;
+      if (!_callout(text, anchor)) return false;
+      log.plotWarning('坐标图标注已用引线外置');
+      return true;
+    }
+
+    final text = value is String
+        ? value.replaceAll(RegExp(r'[\r\n\u2028\u2029]+'), ' ').trim()
+        : value is num && value.isFinite
+        ? _short(value)
+        : '';
+    if (text.isNotEmpty && place(text)) return;
+    // 按字素截断，不拆开组合字符。限制候选数及送入排字器的文本长度。
+    final prefix = text.characters.take(17);
+    for (final length in [16, 10, 6, 3, 1]) {
+      if (prefix.length > length && place('${prefix.take(length)}…')) {
+        log.plotWarning('坐标图空间有限，已缩短标注文字');
+        return;
+      }
+    }
+    log.plotWarning('坐标图部分标注文字无法放置，已省略文字并保留点');
+  }
+
+  // 弱网格只作背景，按最终字框断开。轴线、参考线、曲线始终参与避让。
+  void _gridBehindLabels(List<(Offset, Offset)> grid, int firstMark) {
+    final lines = <_Stroke>[];
+    final color = ink.withValues(alpha: .13);
+    final boxes = [for (final l in labels.skip(firstMark)) l.bounds.inflate(3)];
+    for (final (a, b) in grid) {
+      final vertical = a.dx == b.dx;
+      final end = vertical ? b.dy : b.dx;
+      var start = vertical ? a.dy : a.dx;
+      Offset at(double v) => vertical ? Offset(a.dx, v) : Offset(v, a.dy);
+      void drawTo(double v) {
+        if (start >= v) return;
+        lines.add((
+          points: [at(start), at(v)],
+          color: color,
+          width: .8,
+          fill: false,
+          clipped: true,
+        ));
+      }
+
+      final gaps = <(double, double)>[];
+      for (final box in boxes) {
+        if (_crosses(box, a, b)) {
+          gaps.add(vertical ? (box.top, box.bottom) : (box.left, box.right));
+        }
+      }
+      gaps.sort((a, b) => a.$1.compareTo(b.$1));
+      for (final gap in gaps) {
+        drawTo(gap.$1);
+        start = math.max(start, gap.$2);
+      }
+      drawTo(end);
+    }
+    strokes.insertAll(0, lines);
   }
 }
