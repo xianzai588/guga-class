@@ -63,7 +63,7 @@ class _ChatFlow {
     expect(ready(), isTrue);
   }
 
-  Future<void> query(int index, String name, Map<String, dynamic> args) async {
+  void requestTool(int index, String name, Map<String, dynamic> args) {
     final response = client.responses[index];
     final call = {
       'index': 0,
@@ -81,6 +81,10 @@ class _ChatFlow {
     };
     response.chunk('data: ${jsonEncode(event)}\n\n');
     unawaited(response.finish());
+  }
+
+  Future<void> query(int index, String name, Map<String, dynamic> args) async {
+    requestTool(index, name, args);
     await until(() => client.requests.length == index + 2);
     final result = client.requests.last.body['messages'].last;
     expect(result['role'], 'tool');
@@ -2155,6 +2159,7 @@ void _chatFlowTests() {
   _replyReviewTests();
   _draftSuggestionTests();
   _singleFlowTests();
+  _availabilityGateTests();
   testWidgets('S2 查询考试与空档，调整重检、取消、重复确认后重开仓库校验真实字段和来源去重', (tester) async {
     final dir = (await tester.runAsync(
       () => Directory.systemTemp.createTemp('plan-flow-'),
@@ -2277,6 +2282,7 @@ Future<_ChatFlow> _diskFlow(
   Directory dir,
   int calls, {
   StudyPlanStore? plans,
+  List<String>? paths,
 }) async {
   final store = WorkspaceStore(File('${dir.path}/workspace.json'));
   final disk = await tester.runAsync(
@@ -2296,7 +2302,254 @@ Future<_ChatFlow> _diskFlow(
     disk: disk,
     workspace: store,
     plans: plans,
+    paths: paths,
   );
+}
+
+void _availabilityGateTests() {
+  const question = '下周有哪些连续两小时的空档？';
+  const prose = '已查到下周可用的时间。';
+  const card = '''
+```guga-card
+{"type":"free_time","data":{"sections":["filters","summary","chart"]}}
+```''';
+
+  Future<_ChatFlow> prepare(
+    WidgetTester tester,
+    int calls, {
+    List<String>? paths,
+  }) async {
+    final dir = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('availability-gate-'),
+    ))!;
+    addTearDown(() => dir.delete(recursive: true));
+    final plans = StudyPlanStore(root: dir);
+    addTearDown(plans.dispose);
+    return _diskFlow(tester, dir, calls, plans: plans, paths: paths);
+  }
+
+  Future<void> query(_ChatFlow flow, {int index = 0}) async {
+    await flow.until(() => flow.client.requests.length == index + 1);
+    await flow.query(index, 'find_free_time', {
+      'from': '2027-05-03',
+      'to': '2027-05-09',
+    });
+    final observation = flow.client.requests.last.body['messages'].last;
+    final days = jsonDecode(observation['content']) as Map;
+    expect(days, hasLength(7));
+    expect(days['2027-05-03'], ['08:00–22:00']);
+  }
+
+  // list(null) 等待写队列并读回所有工作区，防止迟到的回答误存到新课表。
+  Future<ChatSession> stored(_ChatFlow flow) async {
+    await flow.until(() => find.byTooltip('停止').evaluate().isEmpty);
+    List<ChatSession>? sessions;
+    unawaited(flow.disk!.list(null).then((value) => sessions = value));
+    await flow.until(() => sessions != null);
+    expect(sessions, hasLength(1));
+    return sessions!.single;
+  }
+
+  Future<ChatSession> checkNoCard(_ChatFlow flow) async {
+    final saved = await stored(flow);
+    final plans = flow.plans!;
+    for (final term in flow.store.book.tables) {
+      expect(plans.plansFor(term.id, includeArchived: true), isEmpty);
+    }
+    expect(
+      await flow.tester.runAsync(() async => (await plans.file()).exists()),
+      isFalse,
+    );
+    // 联网、证据不足时页面还会二次拦截，必须检查持久化的原文。
+    for (final m in saved.messages.where((m) => m['role'] == 'assistant')) {
+      expect(m['content'], isNot(contains('```guga-card')));
+      expect(m['content'], isNot(contains('free_time')));
+    }
+    expect(find.byType(FreeTimeCard, skipOffstage: false), findsNothing);
+    expect(find.byType(StudyPlanPreview), findsNothing);
+    expect(flow.tester.takeException(), isNull);
+    return saved;
+  }
+
+  for (final switchWorkspace in [false, true]) {
+    final reason = switchWorkspace ? '前台切换工作区' : '本轮超时停止';
+    testWidgets('S2 空档查询后$reason，停止片段与迟到回答均不出卡或写计划', (tester) async {
+      final flow = await prepare(tester, 3);
+      final original = flow.store.book.active.id;
+      // 控制停止点击的时机。在新工作区已经落盘、助手尚未撤掉旧轮次的
+      // 同一通知内触发页面按钮，覆盖旧流片段被取走的最后一个时机。
+      VoidCallback? stop;
+      if (switchWorkspace) {
+        flow.store.addListener(() {
+          if (flow.store.book.active.id != original) stop?.call();
+        });
+      }
+      await flow.start();
+      await flow.send('先确认收到。');
+      await flow.until(() => flow.client.requests.isNotEmpty);
+      await flow.reply(0, '已收到。');
+      final before = await stored(flow);
+      expect(before.messages.last['content'], '已收到。');
+
+      await flow.send(question);
+      await query(flow, index: 1);
+      final answer = flow.client.responses[2];
+      // 让回答横跨任务时限，同时不触发两分钟的网络空闲超时。
+      if (!switchWorkspace) await tester.pump(const Duration(seconds: 90));
+      answer.delta(prose);
+      await flow.flush();
+      expect(tester.widget<Answer>(find.byType(Answer).last).text, prose);
+      // 这块已到达流缓冲区，尚未结束回答。停止时会重新生成可保留的片段。
+      answer.delta('\n\n$card');
+      await tester.pump();
+      if (switchWorkspace) {
+        final button = find.ancestor(
+          of: find.byTooltip('停止'),
+          matching: find.byType(AiPressable),
+        );
+        stop = tester.widget<AiPressable>(button).onTap!;
+        await tester.runAsync(
+          () => flow.store.change((book) {
+            final other = LocalTerm.create('另一学期');
+            book.tables.add(other);
+            book.activeId = other.id;
+          }),
+        );
+        expect(flow.store.book.active.id, isNot(original));
+      } else {
+        await tester.pump(const Duration(seconds: 91));
+      }
+      await flow.until(() => find.text('已停止').evaluate().isNotEmpty);
+      await flow.reply(2, '\n\n迟到的结尾\n\n$card');
+      final after = await checkNoCard(flow);
+      expect(after.id, before.id);
+      expect(after.term, original);
+      expect(after.messages, before.messages);
+      expect(flow.client.requests, hasLength(3));
+      // 停止片段不落盘，检查实际交给 Answer 的正文，不能依赖卡片组件隐藏协议。
+      final partial = tester.widget<Answer>(find.byType(Answer).last);
+      expect(partial.text, isNot(contains('free_time')));
+      expect(partial.text, prose);
+    });
+  }
+
+  testWidgets('S2 空档查询后完成联网检索，保留回答与来源，不出卡或写计划', (tester) async {
+    final flow = await prepare(
+      tester,
+      4,
+      paths: [
+        'chat/completions',
+        'chat/completions',
+        'responses',
+        'chat/completions',
+      ],
+    );
+    await flow.start();
+    await flow.send('查下周的空档和近期的公开展览。');
+    await query(flow);
+    const keywords = '近期 公开展览 展期';
+    flow.requestTool(1, 'web_search', {'query': keywords});
+    await flow.until(
+      () => find.text('允许本次检索').hitTestable().evaluate().isNotEmpty,
+    );
+    await tester.tap(find.text('允许本次检索'));
+    await flow.until(() => flow.client.requests.length == 3);
+    expect(flow.client.requests[2].body['input'], keywords);
+    const url = 'https://catalog.example.org/season';
+    final web = flow.client.responses[2];
+    web.chunk('data: {"type":"response.web_search_call.completed"}\n\n');
+    web.chunk(
+      'data: {"type":"response.output_text.delta","delta":"展览开放。"}\n\n',
+    );
+    web.chunk(
+      'data: {"type":"response.output_text.annotation.added","annotation":{"type":"url_citation","title":"展期说明","url":"$url"}}\n\n',
+    );
+    web.chunk(
+      'data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n',
+    );
+    unawaited(web.finish());
+    await flow.until(() => flow.client.requests.length == 4);
+    const result = '展览正在开放 [1]。';
+    await flow.reply(3, '$result\n\n$card');
+    final saved = (await checkNoCard(flow)).messages.last;
+    expect(saved['agentSearch'], isTrue);
+    expect(saved['insufficientEvidence'], isNot(true));
+    expect(saved['runMetrics']['searchRequests'], 1);
+    expect((saved['webSources'] as List).single['url'], url);
+    expect(saved['content'], result);
+  });
+
+  testWidgets('S2 空档查询遇到待复核通知，未联网也只存本机时段，不出卡或写计划', (tester) async {
+    final flow = await prepare(tester, 2);
+    await flow.start();
+    await flow.send('结合主办方通知，列出下周的空档。');
+    await query(flow);
+    await flow.reply(1, '$prose\n\n$card');
+    final saved = (await checkNoCard(flow)).messages.last;
+    expect(saved['runMetrics']['searchRequests'], 0);
+    expect(saved['insufficientEvidence'], isTrue);
+    expect(saved['content'], contains('未取得能对应本次要求的主办方通知'));
+    expect(saved['content'], contains('2027-05-03　08:00–22:00'));
+  });
+
+  testWidgets('S2 空档查询随恢复的图片发送，保留正文与图片引用，不出卡或写计划', (tester) async {
+    final flow = await prepare(tester, 2);
+    await flow.start();
+    const id = '01234567-0123-4567-89ab-0123456789ab';
+    final session = ChatSession(flow.store.book.active.id)
+      ..title = '中断的图片问题'
+      ..provider = 'https://example.org';
+    session.record('user', '')
+      ..['hasImages'] = true
+      ..['images'] = [
+        {'id': id, 'w': 1, 'h': 1},
+      ];
+    session.record('assistant', '回复中断')['failed'] = true;
+    unawaited(flow.disk!.saveImage(id, tinyPng));
+    unawaited(flow.disk!.save(session));
+    expect((await stored(flow)).id, session.id);
+    await tester.tap(find.byTooltip('对话列表'));
+    await flow.until(() => find.text(session.title).evaluate().isNotEmpty);
+    await flow.tap(session.title);
+    await flow.tap('恢复输入');
+    await flow.until(() => find.text('1/10').evaluate().isNotEmpty);
+    await flow.send(question);
+    await flow.tap('继续');
+    await query(flow);
+    final input = flow.client.requests.first.body['messages'].last['content'];
+    expect(input.last['type'], 'image_url');
+    await flow.reply(1, '$prose\n\n$card');
+    final saved = (await checkNoCard(flow)).messages;
+    expect(saved[saved.length - 2]['hasAttachments'], isTrue);
+    expect(saved[saved.length - 2]['images'].single['id'], id);
+    expect(saved.last['content'], prose);
+  });
+
+  testWidgets('S2 空档查询成功后收回查询权限，保留正文，不出卡或写计划', (tester) async {
+    final flow = await prepare(tester, 2);
+    await tester.runAsync(
+      () => flow.disk!.savePrefs({
+        'memory_enabled': false,
+        'pet': 'off',
+        'disabled_capabilities': ['readMemory'],
+      }),
+    );
+    await flow.start();
+    await flow.send(question);
+    await query(flow);
+    flow.client.responses.last.delta(prose);
+    await flow.flush();
+    final partial = tester.widget<Answer>(find.byType(Answer).last);
+    expect(partial.streaming, isTrue);
+    // 设置页切换权限也会取消整轮。此处仅收窄本轮实际持有的能力集合，
+    // 使查询已成功、发送仍有效，单独检查交付时是否重新核对权限。
+    expect(partial.capabilities.allows(AiCapability.findFreeTime), isTrue);
+    partial.capabilities.disabled.add(AiCapability.findFreeTime);
+    await flow.reply(1, '\n\n$card');
+    final saved = (await checkNoCard(flow)).messages.last;
+    expect(saved['content'], prose);
+    expect(saved['failed'], isNot(true));
+  });
 }
 
 void _singleFlowTests() {

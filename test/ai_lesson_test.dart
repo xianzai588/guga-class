@@ -18,6 +18,8 @@ import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
+import 'package:guga_schedule/features/ai/components/cards.dart'
+    show FreeTimeCard;
 import 'package:guga_schedule/features/ai/completion.dart'
     show testAiConnection;
 import 'package:guga_schedule/features/ai/generative_ui/lesson.dart';
@@ -29,12 +31,15 @@ import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
+import 'package:guga_schedule/features/ai/glass.dart' show AiPressable;
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/files/composer_attachments.dart';
 import 'package:guga_schedule/features/ai/files/photo_drawer.dart';
 import 'package:guga_schedule/features/ai/user_message.dart' show SentImages;
 import 'package:guga_schedule/features/ai/plans/study_plan_store.dart';
 import 'package:guga_schedule/features/ai/plans/study_plan_preview.dart';
+import 'package:guga_schedule/features/ai/security/capabilities.dart'
+    show AiCapability;
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'fake_photo_library.dart';
