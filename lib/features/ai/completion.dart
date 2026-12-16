@@ -221,6 +221,9 @@ class Completion {
   int? usage, inputTokens, outputTokens;
   final calls = <int, Data>{};
   int _toolLength = 0;
+  // 摘要可能遮住仍在增加的推理内容，计时需分别检查各段实际追加的字符。
+  int get _progressLength =>
+      text.length + _toolLength + reasoning.length + summary.length;
   bool finished = false, streamed = false;
   void add(Object? event) {
     if (event is! Data) throw const FormatException('无效的回复');
@@ -255,7 +258,8 @@ class Completion {
         parts.whereType<Map>().map((p) => p['text']).whereType<String>().join(),
       _ => '',
     };
-    final thought = m['reasoning_content'] ?? m['reasoning'];
+    final content = m['reasoning_content'];
+    final thought = content == null || content == '' ? m['reasoning'] : content;
     if (thought is String) reasoning += thought;
     final reported =
         m['reasoning_summary'] ?? (thought is Map ? thought['summary'] : null);
@@ -266,6 +270,7 @@ class Completion {
           .where((p) => p['type'] == 'summary_text')
           .map((p) => p['text'])
           .whereType<String>()
+          .where((text) => text.isNotEmpty)
           .join('\n');
     }
     final tools = m['tool_calls'];
@@ -310,9 +315,9 @@ Future<Completion> readCompletion(
 }) async {
   final result = Completion();
   void receive(Object? data) {
-    final before = result.text.length + result._toolLength;
+    final before = result._progressLength;
     result.add(data);
-    if (result.text.length + result._toolLength > before) progress?.call();
+    if (result._progressLength > before) progress?.call();
     update(result);
     // 最后一片可能同时携带正文与截断标记，先交给展示层，绝不执行其中的工具。
     if (data case {'choices': [{'finish_reason': 'length'}, ...]}) {

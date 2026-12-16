@@ -1,6 +1,6 @@
 # M2A-适配-001 交付证据
 
-2026-12-17 · [正式工作单](ai-4.1-m2a-workorder.md) · 分支 `ai41/m2` · 代码基线 `2253961` · 工作区 HEAD `8a98520`。两者的差异仅为文档。以下记录公开测试、模拟 HTTP 和本机工程检查。真实模型与阶段验收见第 6 节。
+2026-12-17 · [正式工作单](ai-4.1-m2a-workorder.md) · 分支 `ai41/m2` · 代码基线 `2253961` · 首次交付前 HEAD `8a98520`。两者的差异仅为文档。第 2 至 5 节保留首次交付数据。基于 `a361c24` 的推理进度修正与复测见[返工 1](#返工-1)。真实模型与阶段验收见第 6 节。
 
 ## 1. 改动与机制
 
@@ -27,8 +27,8 @@
 |阶段|M2-A|相对 M1 与选值依据|
 |---|---|---|
 |连接|15 秒|沿用客户端上限，单独告知连接超时。|
-|首字|150 秒|比原 120 秒多 30 秒。覆盖响应头到第一段正文或工具增量，不在收到响应头后重启。历史 120.9 / 122.0 秒超时，真机 84.7 秒首字、103.8 秒完成。按 135 秒目标留出 15 秒余量。|
-|流式空闲|45 秒|比原 120 秒少 75 秒。真机首字至完成约 19.1 秒，初值给出两倍以上间隔。只有新正文或工具增量才续期。|
+|首字|150 秒|比原 120 秒多 30 秒。写出请求起等到首个有效输出，收到响应头不重启。正文、工具调用、推理内容或摘要任一有新增字符即进入空闲计时。历史 120.9 / 122.0 秒超时，真机 84.7 秒首字、103.8 秒完成。按 135 秒目标留出 15 秒余量。|
+|流式空闲|45 秒|比原 120 秒少 75 秒。真机首字至完成约 19.1 秒，初值给出两倍以上间隔。每段有效输出重新计时，单独的推理或摘要增量也有效。心跳、注释、空增量和纯角色帧不续时。|
 |整轮|180 秒|硬上限不变，工具、批准、压缩、修订、重试共用，恢复扣已用时间。|
 
 各时限取先到者。主聊和一次修订共用分级策略，修图原本单独等待响应头 45 秒，改成含头的首字 150 秒，单看该环节最多增加 105 秒。非流式请求以完整正文为准。超时取消预算并走原停止路径，停调度、撤回未交付写入、保留可见原因，流解析先检查有效性。主动连接测试仍限 5 秒，网页检索等外部工具沿用各自限制。
@@ -294,7 +294,123 @@ Shell: 手册 7520 字符，估算 3016 token
 ## 6. 限制与未验证项
 
 - 实测边界为本机公开测试、虚拟时钟、模拟回包、Widget 与离屏渲染。未读取测试密钥，未调用真实模型，未访问或创建仓库外私有评测集。真机慢回复、过程面板实发参数、服务端前缀缓存命中、真实耗时费用及同模型同预算下的未公开质量对照均未验证。阶段验收由监督方判定。
-- 接受请求只能证明字段未被显式拒绝。上游是否静默忽略参数、是否在客户端停止后仍处理请求无法从回包确认。历史一次耗时仅用于选择初值。首字太晚、输出间隔过长或前置步骤耗尽预算仍会超时。
+- 接受请求只能证明字段未被显式拒绝。上游是否静默忽略参数、是否在客户端停止后仍处理请求无法从回包确认。历史一次耗时仅用于选择初值。首个有效输出太晚、输出间隔过长或前置步骤耗尽预算仍会超时。
 - 同一手册档位 L1 保持一致，窗口迫使切换档位时前缀内容会改变。连核心协议和必要输入都放不下时明确报错。未设宿主硬上限、尚未观测到 `max_tokens` 支持的普通请求只在本机预留，实际长度由接口决定。
 - 未实现 M2-B 的高层组件、工具协同或 M3 的记忆改造。未改 Git 配置，未提交、未推送。
-- 检测力检查的临时副本均已清除。测试用 SDK 副本的清理请求被自动审批拒绝，返回 `approval request failed`，没有提供进一步原因。约 1.16 GB 的副本留在 Git 忽略的 `build/m2a/sdk`，不进入代码差异。
+- 首次交付时，检测力检查的临时副本均已清除。测试用 SDK 副本的清理请求被自动审批拒绝，返回 `approval request failed`，没有提供进一步原因。SDK 副本由监督方管理，位于 Git 忽略的 `build/m2a/sdk`，不进入代码差异。
+
+## 返工 1
+
+基线 `a361c24`。修改 [completion.dart](../lib/features/ai/completion.dart)、[model_exchange.dart](../lib/features/ai/model_exchange.dart)、[ai_model_flows.dart](../test/ai_model_flows.dart)、[架构说明](ai-architecture.md#四种等待上限) 和本记录。未修改请求、费用或任务预算。
+
+### 进度判断
+
+原先 `readCompletion` 只检查正文和工具片段。现在对比事件解析前后的正文、工具片段、推理内容和推理摘要累计长度。即使页面优先显示摘要，仍会检查推理内容的增长。`reasoning_content` 为空时仍读取 `reasoning`。拼接 `reasoning_summary` 前过滤空摘要项，避免把分隔换行误计为进度。新增字符才触发 `ModelExchange.progress`，首次切换到 45 秒空闲计时，以后重置空闲计时。额外判断只读取字符串长度，没有新增请求或固定等待。
+
+连续推理可以跨过第 150 秒，过程面板的「首次显示正文」仍按正文统计。180 秒整轮截止时间与费用额度不会因推理重启。超时仍进入原停止快照。尚无有效输出时显示「未收到任何输出，模型首字超时」，已有推理或正文后停滞显示「输出中途停滞，模型流式空闲超时」。即使只有心跳、纯角色或空增量持续到达也不会延后截止点。
+
+### 回归用例和原始输出
+
+先只增加测试，用未修改的实现运行下列命令。再修复，保留原断言。新增 6 项，其中正式聊天页面的 1 项仅在完整版运行。另加强 2 项既有页面提示断言。使用模拟 HTTP 和虚拟时钟，未调用真实服务。日志均在 `build/m2a`。
+
+```powershell
+flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded --concurrency=1 test/ai_lesson_test.dart --plain-name "M2A S1"
+```
+
+修复前 `rework1-red.log` 的失败行和结果如下。旧版在 150 秒就误停，因此持续推理的总时限用例未到 180 秒。只有心跳和空帧的正向约束当时已通过。
+
+```text
+Expected: null
+  Actual: AiEndpointException:<模型首字超时（150 秒），已停止后续请求>
+00:00 +0 -1: M2A S1 推理进度 连续推理 160 秒后交付正文 [E]
+Expected: null
+  Actual: AiEndpointException:<模型流式空闲超时（45 秒），已停止后续请求>
+00:00 +0 -2: M2A S1 推理进度 两段正文之间仅有 60 秒推理 [E]
+Expected: null
+  Actual: AiEndpointException:<模型流式空闲超时（45 秒），已停止后续请求>
+00:00 +0 -3: M2A S1 推理进度 两段正文之间仅有 60 秒摘要 [E]
+Expected: contains '任务超时（180 秒）'
+  Actual: '模型首字超时（150 秒），已停止后续请求'
+00:00 +1 -4: M2A S1 推理进度 连续推理受 180 秒任务和费用上限约束，迟到回包不写入 [E]
+Expected: exactly one matching candidate
+  Actual: _TextContainingWidgetFinder:<Found 0 widgets with text containing 流式空闲超时: []>
+00:01 +8 -5: M2A S1 推理进度 仅收到推理后停滞，正式页面显示流式空闲超时 [E]
+Expected: exactly one matching candidate
+  Actual: _TextContainingWidgetFinder:<Found 0 widgets with text containing 未收到任何输出: []>
+00:02 +8 -6: M2A S1 正式停止快照保留首字前卡死原因，迟到回复不能进入下一轮 [E]
+Expected: exactly one matching candidate
+  Actual: _TextContainingWidgetFinder:<Found 0 widgets with text containing 输出中途停滞: []>
+00:02 +8 -7: M2A S1 正式停止快照保留中途断流原因，迟到回复不能进入下一轮 [E]
+00:02 +8 -7: Some tests failed.
+```
+
+修复后的独立对照 `rework1-control.log` 保留测试名和结果行。
+
+```text
+00:00 +0: M2A S1 推理进度 连续推理 160 秒后交付正文
+00:00 +1: M2A S1 推理进度 两段正文之间仅有 60 秒推理
+00:00 +2: M2A S1 推理进度 两段正文之间仅有 60 秒摘要
+00:00 +3: M2A S1 推理进度 只有心跳、空增量和角色帧仍在 150 秒首字超时
+00:00 +4: M2A S1 推理进度 连续推理受 180 秒任务和费用上限约束，迟到回包不写入
+00:00 +5: M2A S1 首字 125 秒，持续输出跨过 150 秒仍完整交付
+00:00 +6: M2A S1 等响应头 125 秒后仅剩 25 秒首字预算
+00:00 +7: M2A S1 S3 重试不重启整轮截止时间
+00:00 +8: M2A S1 连接 超时取消，心跳与迟到片不续命、不写入
+00:00 +9: M2A S1 首字 超时取消，心跳与迟到片不续命、不写入
+00:00 +10: M2A S1 流式空闲 超时取消，心跳与迟到片不续命、不写入
+00:00 +11: M2A S1 任务 超时取消，心跳与迟到片不续命、不写入
+00:00 +12: M2A S1 推理进度 仅收到推理后停滞，正式页面显示流式空闲超时
+00:02 +13: M2A S1 正式停止快照保留首字前卡死原因，迟到回复不能进入下一轮
+00:03 +14: M2A S1 正式停止快照保留中途断流原因，迟到回复不能进入下一轮
+00:03 +15: All tests passed!
+```
+
+### 独立副本检测力
+
+系统临时目录中分别运行旧实现、修复对照和单处破坏三个独立副本。三份使用同一份最终测试，旧实现仅还原 `a361c24` 的两个生产文件。破坏副本只把 `_progressLength` 改成 `text.length + _toolLength`，保留推理解析、超时文案与所有预算。在 `rework1-mutated.log` 中有 5 项再次失败。
+
+```text
+  Actual: AiEndpointException:<未收到任何输出，模型首字超时（150 秒），已停止后续请求>
+00:00 +0 -1: M2A S1 推理进度 连续推理 160 秒后交付正文 [E]
+  Actual: AiEndpointException:<输出中途停滞，模型流式空闲超时（45 秒），已停止后续请求>
+00:00 +0 -2: M2A S1 推理进度 两段正文之间仅有 60 秒推理 [E]
+  Actual: AiEndpointException:<输出中途停滞，模型流式空闲超时（45 秒），已停止后续请求>
+00:00 +0 -3: M2A S1 推理进度 两段正文之间仅有 60 秒摘要 [E]
+  Actual: '未收到任何输出，模型首字超时（150 秒），已停止后续请求'
+00:00 +1 -4: M2A S1 推理进度 连续推理受 180 秒任务和费用上限约束，迟到回包不写入 [E]
+  Actual: _TextContainingWidgetFinder:<Found 0 widgets with text containing 流式空闲超时: []>
+00:02 +8 -5: M2A S1 推理进度 仅收到推理后停滞，正式页面显示流式空闲超时 [E]
+00:03 +10 -5: Some tests failed.
+```
+
+`rework1-checksums.log` 沿用第 3 节的 SHA-256 口径。故障只写入临时副本，恢复后复核并移除临时目录。
+
+```text
+workspace before 311 62401f90d90f0345c395bdb8a7ff01b7c098970ce93ad9ecba5d274aebee1c04
+test SHA-256 38fdc427638ec53d03d2aa7cab1c9bfe95720aebfc066095b2dbaa16f0e55c3d
+old exit=1 00:03 +8 -7: Some tests failed.
+control 311 62401f90d90f0345c395bdb8a7ff01b7c098970ce93ad9ecba5d274aebee1c04
+control exit=0 00:03 +15: All tests passed!
+mutated 311 c3ceede66d13bd11b2c83f0bfe15158b5958b67316696f2361cf380f604aa326
+mutated exit=1 00:03 +10 -5: Some tests failed.
+restored 311 62401f90d90f0345c395bdb8a7ff01b7c098970ce93ad9ecba5d274aebee1c04
+workspace after 311 62401f90d90f0345c395bdb8a7ff01b7c098970ce93ad9ecba5d274aebee1c04
+temporary root removed True
+```
+
+### 工程复测
+
+使用 `build/m2a/sdk` 下的本机同版 Flutter 副本。以下为 `rework1-analyze.log`、`rework1-store.log` 和 `rework1-full.log` 的原始结果行，退出码均为 0。
+
+```text
+flutter analyze --no-pub
+No issues found! (ran in 57.9s)
+
+flutter test --no-pub --reporter expanded
+00:55 +902 ~2: All tests passed!
+
+flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded
+01:17 +1002: All tests passed!
+```
+
+商店版由 897 通过增至 902 通过，跳过仍为 2 项。完整版由 996 通过增至 1002 通过，无跳过。无删除或减少项。

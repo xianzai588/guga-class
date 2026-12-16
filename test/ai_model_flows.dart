@@ -70,6 +70,160 @@ void _modelTests() {
     }
   }
 
+  void emit(_Response response, Data delta) {
+    response.chunk('data: {"choices":[{"delta":${jsonEncode(delta)}}]}\n\n');
+  }
+
+  for (final (name, field, start, seconds) in [
+    ('连续推理 160 秒后交付正文', 'reasoning_content', '', 160),
+    ('两段正文之间仅有 60 秒推理', 'reasoning', '上半段', 60),
+    ('两段正文之间仅有 60 秒摘要', 'reasoning_summary', '上半段', 60),
+  ]) {
+    testWidgets('M2A S1 推理进度 $name', (t) async {
+      final run = AgentRun('reasoning')..start();
+      addTearDown(run.finish);
+      final response = _Response(200);
+      final client = _Client([response]);
+      Object? error;
+      Completion? answer;
+      final done = _sendModel(client, run).then<void>(
+        (v) {
+          answer = v;
+        },
+        onError: (Object e) {
+          error = e;
+        },
+      );
+      await flushModel(t);
+      if (start.isNotEmpty) response.delta(start);
+      // 摘要一旦存在，publicReasoning 会优先展示摘要。后续推理仍是有效进度。
+      if (field == 'reasoning_content') {
+        emit(response, {'reasoning_summary': '摘要'});
+      }
+      for (var elapsed = 0; elapsed < seconds; elapsed += 20) {
+        emit(response, {
+          if (field == 'reasoning' && elapsed > 0) 'reasoning_content': '',
+          field: '思',
+        });
+        await t.pump();
+        await t.pump(const Duration(seconds: 20));
+      }
+      response.delta('结尾');
+      unawaited(response.finish());
+      await flushModel(t);
+      await done;
+      expect(error, isNull);
+      expect(answer?.text, '$start结尾');
+      expect(
+        field == 'reasoning_summary' ? answer?.summary : answer?.reasoning,
+        '思' * (seconds ~/ 20),
+      );
+      expect(run.budget.active, isTrue);
+      expect(client.requests, hasLength(1));
+    });
+  }
+
+  testWidgets('M2A S1 推理进度 只有心跳、空增量和角色帧仍在 150 秒首字超时', (t) async {
+    final run = AgentRun('empty')..start();
+    addTearDown(run.finish);
+    final response = _Response(200);
+    Object? error;
+    final done = _sendModel(_Client([response]), run).then<void>(
+      (_) => fail('无有效输出'),
+      onError: (Object e) {
+        error = e;
+      },
+    );
+    await flushModel(t);
+    for (var i = 0; i < 7; i++) {
+      await t.pump(const Duration(seconds: 20));
+      response.chunk(': ping\n\ndata:\n\n');
+      emit(response, {});
+      emit(response, {'role': 'assistant'});
+      emit(response, {
+        'content': '',
+        'reasoning_content': '',
+        'reasoning': '',
+        'reasoning_summary': '',
+      });
+      emit(response, {
+        'reasoning_summary': [
+          {'type': 'summary_text', 'text': ''},
+          {'type': 'summary_text', 'text': ''},
+        ],
+      });
+      await t.pump();
+    }
+    await t.pump(const Duration(seconds: 9));
+    expect(error, isNull);
+    await t.pump(const Duration(seconds: 2));
+    await flushModel(t);
+    expect(error.toString(), contains('首字超时'));
+    expect(run.budget.active, isFalse);
+    unawaited(response.finish());
+    await t.pump();
+    await done;
+  });
+
+  testWidgets('M2A S1 推理进度 连续推理受 180 秒任务和费用上限约束，迟到回包不写入', (t) async {
+    final run = AgentRun(
+      'deadline',
+      budget: AgentBudget(
+        policy: const TaskLimits(
+          inputPrice: 1,
+          outputPrice: 1,
+          cost: 0.02,
+          output: 2048,
+        ),
+      ),
+    )..start();
+    addTearDown(run.finish);
+    final response = _Response(200);
+    final client = _Client([response]);
+    Object? error;
+    Completion? retained;
+    var updates = 0;
+    final done =
+        _sendModel(
+          client,
+          run,
+          update: (v) {
+            retained = v;
+            updates++;
+          },
+        ).then<void>(
+          (_) => fail('任务超时后不应成功'),
+          onError: (Object e) {
+            error = e;
+          },
+        );
+    await flushModel(t);
+    expect(client.requests.single.body['max_tokens'], 2048);
+    final cost = run.metrics['estimatedMicros'];
+    expect(cost, inInclusiveRange(1, 20000));
+    for (var i = 0; i < 9; i++) {
+      emit(response, {'reasoning_content': '思'});
+      await t.pump();
+      await t.pump(Duration(seconds: i == 8 ? 19 : 20));
+    }
+    final runningAt179 = run.budget.active;
+    final count = updates;
+    await t.pump(const Duration(seconds: 2));
+    await flushModel(t);
+    expect(error.toString(), contains('任务超时（180 秒）'));
+    expect(runningAt179, isTrue);
+    expect(run.budget.active, isFalse);
+    emit(response, {'reasoning': '迟到推理', 'content': '迟到回答'});
+    unawaited(response.finish());
+    await flushModel(t);
+    await done;
+    expect(updates, count);
+    expect(retained?.reasoning, '思' * 9);
+    expect(retained?.text, isEmpty);
+    expect(run.metrics['estimatedMicros'], cost);
+    expect(client.requests, hasLength(1));
+  });
+
   testWidgets('M2A S1 首字 125 秒，持续输出跨过 150 秒仍完整交付', (t) async {
     final run = AgentRun('slow')..start();
     addTearDown(run.finish);
@@ -483,6 +637,31 @@ void _modelTests() {
   });
 
   if (!aiBuiltinEnabled) return;
+  testWidgets('M2A S1 推理进度 仅收到推理后停滞，正式页面显示流式空闲超时', (t) async {
+    final response = _Response(200);
+    final flow = _ChatFlow(t, [response], chat: _Chat());
+    await flow.start();
+    await flow.send('请说明过程');
+    await flow.until(() => flow.client.requests.isNotEmpty);
+    emit(response, {
+      'reasoning_summary': [
+        {'type': 'summary_text', 'text': '正在核对'},
+      ],
+    });
+    await flow.flush();
+    await t.pump(const Duration(seconds: 40));
+    response.chunk(': ping\n\n');
+    emit(response, {'reasoning': '', 'role': 'assistant'});
+    await flow.flush();
+    expect(find.text('重新发送'), findsNothing);
+    await t.pump(const Duration(seconds: 6));
+    await flow.flush();
+    expect(find.textContaining('流式空闲超时'), findsOneWidget);
+    expect(find.textContaining('输出中途停滞'), findsOneWidget);
+    expect(find.textContaining('首字超时'), findsNothing);
+    await flow.reply(0, '迟到正文');
+    expect(find.textContaining('迟到正文', findRichText: true), findsNothing);
+  });
   for (final idle in [false, true]) {
     testWidgets('M2A S1 正式停止快照保留${idle ? "中途断流" : "首字前卡死"}原因，迟到回复不能进入下一轮', (
       t,
@@ -499,6 +678,7 @@ void _modelTests() {
       await t.pump(Duration(seconds: idle ? 46 : 151));
       await flow.flush();
       expect(find.textContaining(idle ? '流式空闲超时' : '首字超时'), findsOneWidget);
+      expect(find.textContaining(idle ? '输出中途停滞' : '未收到任何输出'), findsOneWidget);
       expect(find.text('重新发送'), findsOneWidget);
       if (idle) {
         expect(find.textContaining('收到前半句', findRichText: true), findsWidgets);
