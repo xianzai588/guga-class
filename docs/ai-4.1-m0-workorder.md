@@ -29,10 +29,9 @@
    - 两种做法都不能让旧消息里的空档卡失效。
 4. 修复 `agent_run.dart` 图解统计，让 ```` ```guga ```` 计入 `figures` / `firstFigureMs` / `guga.figure` 事件。
 5. 文档收敛：
-   - 新建 `docs/ai-acceptance.md`，迁移 [ai-agent-acceptance.md](ai-agent-acceptance.md) 中仍有效的条款：预览/落盘、取消与迟到回包、P0 列表、冻结与判定规则。
-   - 重新声明 4.1 的范围（含 MCP、文件、记忆）和预算口径，旧的「9 次请求」等数字要么确认沿用，要么写明新口径，不能两套并存。
-   - 把计划中引用旧文件的两处（计划约 212 行、235 行）改为新文件，旧文件移入 `docs/archive/`。
-   - 同时写入监督约定的六条边界（见本文第 6 节）。
+   - [ai-acceptance.md](ai-acceptance.md) 已由监督方建立，迁入了旧规范仍有效的条款和监督边界；计划中的两处链接也已改指新文件。
+   - 本次需要做的是：把其余仍链接旧 `ai-agent-acceptance.md` 的地方改为新文件，包括根目录 `README.md`、`docs/ai-4-runtime.md`、`docs/ai-agent-runtime.md`；然后把旧文件移入 `docs/archive/`。
+   - 发现新规范与代码实际行为冲突时（例如预算数字），列出来交给监督方裁定，不要自行改动验收条款。
 6. 解耦直接读取 `docs/guga-ui-language-plan.md` 的两个测试（`guga_lang_examples_test.dart`、`guga_lang_view_test.dart`），然后按计划整理 `docs/` 结构。
 
 **本次不做：**
@@ -75,14 +74,9 @@ flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded
 - **商店版与完整版各守各的功能范围**，双版本测试都要跑。
 - **等待与请求不增加。** 普通问答每轮的模型请求数不得高于基线。如果统一链路的系统提示变长（例如把卡片协议加入 v2 提示），报告增加的字符/估算 token 数，并说明是否只在 `decision.schedule` 时才注入。
 
-## 6. 写入 `ai-acceptance.md` 的监督边界（原文要点，措辞可调整）
+## 6. 验收边界
 
-1. 控件检测（`drivesOutput`、有限采样）为阴性，只是诊断信号，不能单独作为删除控件的依据。
-2. 隐私词表只作补充检测；能否外发还要看数据来源、接收方、用途和当前授权。
-3. 「最多一次修订」属于整个用户轮次，所有实际请求都计入同一硬预算。修订不重放工具写入、批准或记忆提交。
-4. 本地结构检查可以做成确定性约束；语义质量不宣称已被本地规则解决。结论限定在已执行的范围内。
-5. 记忆最终提交时，重新核对主体、肯定/否定、时效、授权、版本和遗忘边界。
-6. 分别记录「实现完成」「阶段验收通过」「发布通过」三种状态。
+以 [ai-acceptance.md](ai-acceptance.md) 为准，特别是第 3 节第 3、5 条（业务卡、历史回放）和第 4 节（质量判定边界）。
 
 ## 7. 交付证据包
 

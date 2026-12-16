@@ -12,7 +12,7 @@
 | 了解多轮工具调用、联网权限、来源与过程面板 | [咕嘎 Agent 运行时](ai-agent-runtime.md) |
 | 查聊天附件与本地文档工具的边界和格式 | [附件与文档工具](ai-file-tools.md) |
 | 查远程 MCP 工具配置、审批与安全边界 | [远程 MCP 工具](ai-mcp.md) |
-| 核对正式聊天入口、发布范围与证据 | [Agent Runtime 1.0 公开验收规范](ai-agent-acceptance.md) |
+| 核对正式聊天入口、发布范围与证据 | [AI 4.1 公开验收规范](ai-acceptance.md)（取代 [Runtime 1.0 旧规范](ai-agent-acceptance.md)） |
 | 查生成式 UI V2 设计、已知缺陷与收尾项 | [生成式 UI 2.0 方案](guga-ui-language-plan.md)与[guga v2 已知缺陷](guga-ui-v2-defects.md) |
 | 选择可视化组件，核对颜色与文案 | [可视化回答总标准](ai-visual-standard.md) |
 | 改协议、渲染、交互或失败处理 | [智能回答界面规范](guga-intelligent-ui-specification.md)第 5–8 节。第 9 节列实施状态，第 10 节列验收方法 |
