@@ -2,7 +2,7 @@
 
 本规范是 AI 4.1 唯一有效的验收依据，适用于商店版与完整版的正式聊天入口，供开发和独立验收共同使用。实施路线见 [ai-4.1-plan.md](ai-4.1-plan.md)，监督方法见 [ai-4.1-supervision.md](ai-4.1-supervision.md)。
 
-本文取代 Runtime 1.0 的 [ai-agent-acceptance.md](ai-agent-acceptance.md)。旧文件中仍然有效的条款已迁入本文；旧文件只作历史追溯，M0 收尾时移入 `docs/archive/`。
+本文取代 Runtime 1.0 的旧规范（已归档至 [archive/ai-agent-acceptance.md](archive/ai-agent-acceptance.md)）。旧文件中仍然有效的条款已迁入本文；旧文件只作历史追溯，不再具有验收效力。
 
 当前没有任何 4.1 阶段的验收结论。离线回归、界面截图、模型演示和开发方的自述都不能单独证明通过。
 

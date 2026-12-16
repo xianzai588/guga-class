@@ -29,9 +29,9 @@
    - 两种做法都不能让旧消息里的空档卡失效。
 4. 修复 `agent_run.dart` 图解统计，让 ```` ```guga ```` 计入 `figures` / `firstFigureMs` / `guga.figure` 事件。
 5. 文档收敛：
-   - [ai-acceptance.md](ai-acceptance.md) 已由监督方建立，迁入了旧规范仍有效的条款和监督边界；计划中的两处链接也已改指新文件。
-   - 本次需要做的是：把其余仍链接旧 `ai-agent-acceptance.md` 的地方改为新文件，包括根目录 `README.md`、`docs/ai-4-runtime.md`、`docs/ai-agent-runtime.md`；然后把旧文件移入 `docs/archive/`。
-   - 发现新规范与代码实际行为冲突时（例如预算数字），列出来交给监督方裁定，不要自行改动验收条款。
+   - [ai-acceptance.md](ai-acceptance.md) 已由监督方建立，旧规范已归档，所有链接已改指新文件。这部分不用再做。
+   - 本次要做：完成单轨化后，新建 `docs/ai-architecture.md`，如实描述统一后的正式架构和技术契约，包括业务卡协议的位置、只读回放模块和记忆写入入口。只写代码里实际存在的东西，不写计划中的未来能力。
+   - 发现验收规范与代码实际行为冲突时（例如预算数字），列出来交给监督方裁定，不要自行改动验收条款。
 6. 解耦直接读取 `docs/guga-ui-language-plan.md` 的两个测试（`guga_lang_examples_test.dart`、`guga_lang_view_test.dart`），然后按计划整理 `docs/` 结构。
 
 **本次不做：**
