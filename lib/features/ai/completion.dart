@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../ai_endpoint.dart';
+import 'model_adapter.dart';
 import 'session.dart' show Data;
 
 /// 对话、连接测试、组件修复共用相同的传输和解析方式。
@@ -112,13 +113,16 @@ AiEndpointException completionProblem(int status, Object payload) {
 
 Future<({Duration firstText, bool streamed})> testAiConnection(
   HttpClient client,
-  AiEndpoint endpoint,
-) async {
+  AiEndpoint endpoint, {
+  ModelAdapter? adapter,
+}) async {
+  // 用户主动测试允许复核原配置，让已升级的接口推翻旧拒绝记录。
+  final probeModel = ModelAdapter(endpoint);
   Future<({Duration firstText, bool streamed})> probe() async {
     final clock = Stopwatch()..start();
     final req = await client.postUrl(chatCompletionsUri(endpoint.url));
     writeStreamingRequest(req, endpoint, {
-      ...effortFields(endpoint),
+      ...probeModel.effort,
       'messages': [
         {'role': 'user', 'content': '只回复两个字“收到”'},
       ],
@@ -126,7 +130,8 @@ Future<({Duration firstText, bool streamed})> testAiConnection(
     final response = await req.close();
     if (response.statusCode != 200) {
       final body = await response.transform(utf8.decoder).join();
-      if (rejectsEffort(response.statusCode, body)) {
+      if (probeModel.rejectEffort(response.statusCode, body, retry: false)) {
+        adapter?.rejectEffort(response.statusCode, body, retry: false);
         throw const AiEndpointException('模型不支持当前思考强度，请更换档位');
       }
       throw completionProblem(response.statusCode, body);
@@ -143,7 +148,9 @@ Future<({Duration firstText, bool streamed})> testAiConnection(
 
   try {
     // 建连、等待响应和读完正文共用一次超时，流式分块不会重置计时。
-    return await probe().timeout(const Duration(seconds: 5));
+    final result = await probe().timeout(const Duration(seconds: 5));
+    adapter?.accepted(probeModel.effort);
+    return result;
   } on TimeoutException {
     client.close(force: true);
     throw const AiEndpointException('连接测试超时，请稍后重试');
@@ -213,6 +220,7 @@ class Completion {
   String get publicReasoning => summary.isEmpty ? reasoning : summary;
   int? usage, inputTokens, outputTokens;
   final calls = <int, Data>{};
+  int _toolLength = 0;
   bool finished = false, streamed = false;
   void add(Object? event) {
     if (event is! Data) throw const FormatException('无效的回复');
@@ -276,11 +284,18 @@ class Completion {
           'function': {'name': '', 'arguments': ''},
         },
       );
-      if (c['id'] != null) call['id'] = c['id'];
+      if (c['id'] != null) {
+        if (call['id'] == null && c['id'] is String) {
+          _toolLength += (c['id'] as String).length;
+        }
+        call['id'] = c['id'];
+      }
       for (final k in ['name', 'arguments']) {
         final part = c['function']?[k];
         if (part == null) continue;
-        call['function'][k] += part is String ? part : jsonEncode(part);
+        final fragment = part is String ? part : jsonEncode(part);
+        _toolLength += fragment.length;
+        call['function'][k] += fragment;
       }
     }
   }
@@ -290,10 +305,14 @@ Future<Completion> readCompletion(
   Stream<List<int>> bytes,
   void Function(Completion) update, {
   Duration idleTimeout = const Duration(minutes: 2),
+  void Function()? progress,
+  bool Function()? active,
 }) async {
   final result = Completion();
   void receive(Object? data) {
+    final before = result.text.length + result._toolLength;
     result.add(data);
+    if (result.text.length + result._toolLength > before) progress?.call();
     update(result);
     // 最后一片可能同时携带正文与截断标记，先交给展示层，绝不执行其中的工具。
     if (data case {'choices': [{'finish_reason': 'length'}, ...]}) {
@@ -302,11 +321,10 @@ Future<Completion> readCompletion(
   }
 
   final plain = StringBuffer();
+  final lines = bytes.transform(utf8.decoder).transform(const LineSplitter());
   await for (final line
-      in bytes
-          .transform(utf8.decoder)
-          .transform(const LineSplitter())
-          .timeout(idleTimeout)) {
+      in progress == null ? lines.timeout(idleTimeout) : lines) {
+    if (active?.call() == false) throw const AiEndpointException('已停止');
     if (!line.startsWith('data:')) {
       if (!result.streamed &&
           line.isNotEmpty &&
@@ -326,6 +344,7 @@ Future<Completion> readCompletion(
     receive(jsonDecode(data));
   }
   if (!result.streamed && plain.toString().trim().isNotEmpty) {
+    if (active?.call() == false) throw const AiEndpointException('已停止');
     receive(jsonDecode(plain.toString()));
   }
   if (!result.finished ||

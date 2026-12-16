@@ -2169,7 +2169,9 @@ class _AssistantState extends State<AssistantPage>
           final kept = turn.captureStopped();
           if (kept != null) setState(() => _stopped = kept);
         }
-        notice('任务超过 3 分钟，已停止后续请求');
+        if (_stopped == null) {
+          notice(budget.stopReason ?? budget.timeoutMessage);
+        }
       },
       publish: (view) {
         if (!turn.active()) return;
@@ -2298,9 +2300,6 @@ class _AssistantState extends State<AssistantPage>
     } catch (error) {
       dispatch.fail(error, notice);
     } finally {
-      if (identical(turn, _turn) && stillHere() && budget.stopReason != null) {
-        notice(budget.stopReason!);
-      }
       final accepted = turn.finish(success: ok);
       if (identical(turn, _turn)) {
         final recovery = _recovery;
@@ -3366,6 +3365,8 @@ class _AssistantState extends State<AssistantPage>
           ),
           const SizedBox(height: 6),
         ],
+        if (stopped.reason case final reason?)
+          Text(reason, style: TextStyle(fontSize: 13, color: ios.secondary)),
         Row(
           children: [
             Icon(Icons.stop_circle_outlined, size: 15, color: ios.secondary),

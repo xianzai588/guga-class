@@ -37,14 +37,22 @@ class _ChatFlow {
     ),
   );
 
-  Future<void> start({int? limit}) async {
+  Future<void> start({int? limit, String? model, int? outputCap}) async {
     _size(tester, const Size(393, 940));
-    if (limit == null) {
-      _seed();
+    if (limit == null && outputCap == null) {
+      _seed(model: model);
     } else {
       FlutterSecureStorage.setMockInitialValues({
         'ai.profiles': jsonEncode([
-          {..._profile, 'limit': limit},
+          {
+            ..._profile,
+            if (model != null) 'model': model,
+            if (limit != null) 'limit': limit,
+            if (outputCap != null)
+              'taskLimits': {
+                model ?? _profile['model']: {'output': outputCap},
+              },
+          },
         ]),
       });
     }
@@ -1098,7 +1106,7 @@ void _providerContextTests() {
         ],
       ],
   );
-  testWidgets('服务端明确返回更低上限时只在本轮局部缩窗，真实计数并保留全部原文', (tester) async {
+  testWidgets('M2A S3 服务端明确返回更低上限时只在本轮局部缩窗，真实计数并保留全部原文', (tester) async {
     final rejected = _Response(400)
       ..chunk(
         jsonEncode({
@@ -1133,6 +1141,8 @@ void _providerContextTests() {
     await flow.reply(1, '青山。');
     expect(chat.saved!.messages, hasLength(204));
     expect(chat.saved!.messages.last['runMetrics']['modelRequests'], 2);
+    expect(chat.saved!.messages.last['runMetrics']['contextFallbacks'], 1);
+    expect(chat.saved!.messages.last['activities'].join(), contains('2048'));
     await flow.send('继续沿着原来的路线走。');
     expect(flow.client.requests.last.body['messages'], hasLength(206));
     await flow.reply(2, '我们动身。');

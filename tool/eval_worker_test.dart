@@ -11,6 +11,7 @@ import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_reply.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
+import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/repair.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/render_probe.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/reply_blocks.dart';
@@ -116,6 +117,7 @@ Future<_Answer> _finish(
           reply.active,
           privacy: RepairPrivacy(
             endpoint: endpoint,
+            adapter: reply.run.modelFor(endpoint),
             prompt: prompt,
             workspace: session.term,
             session: session.id,
@@ -168,6 +170,7 @@ Future<_Answer> _replay(File file) async {
 
 Future<_Answer> _ask(
   AiEndpoint endpoint,
+  Map<String, Object> observations,
   List<String> questions,
   File file,
   Duration? modelTimeout,
@@ -204,11 +207,16 @@ Future<_Answer> _ask(
       )..start();
       final reply = AgentReply(
         run: run,
-        active: () => !run.state.ended,
+        active: () => !run.state.ended && run.budget.active,
         publish: (_) {},
       )..configure(question: q, decision: decision);
       try {
-        final operation = runAgent(
+        run.adapter = ModelAdapter(
+          endpoint,
+          saved: observations,
+          activity: run.activity,
+        );
+        final result = await runAgent(
           client,
           endpoint,
           term,
@@ -218,17 +226,12 @@ Future<_Answer> _ask(
           selectedSkill: decision.skill,
           userText: q,
           run: run,
-          budgetOverride: modelTimeout == null ? null : run.budget,
-          modelResponseTimeout: modelTimeout ?? const Duration(minutes: 2),
           onToolRound: reply.nextRound,
           onLookup: reply.verifiedLookup,
           update: reply.update,
           onTool: (_) {},
           previousLookup: history.lookup,
         );
-        final result = modelTimeout == null
-            ? await operation
-            : await operation.timeout(run.budget.remaining);
         final target = i == questions.length - 1
             ? file
             : File('${file.path}.prior-${i + 1}.md');
@@ -248,6 +251,9 @@ Future<_Answer> _ask(
         record['uiLanguage'] = 'v2';
         if (decision.startsTopic) record['startsTopic'] = true;
       } finally {
+        if (run.budget.active && run.adapter != null) {
+          observations.addAll(run.adapter!.snapshot);
+        }
         reply.close();
         run.finish();
       }
@@ -450,6 +456,7 @@ Future<String> _measure(
     repaired,
     audit?.degraded ?? 0,
     (audit?.failed ?? 0) + (audit?.accepted.length ?? 0) - repaired,
+    audit?.attemptedFigures ?? 0,
   ]);
 }
 
@@ -480,6 +487,7 @@ const _columns = [
   'repairedFigures',
   'safeDegraded',
   'deliveryFailed',
+  'attemptedFigures',
 ];
 
 /// 非预期异常可能包含请求头、响应原文或网址，不带入 CSV 和终端日志。
@@ -647,22 +655,33 @@ void _metrics(
     }
   }
   final label = expected.isEmpty ? '未提供 expect_visual' : null;
+  final unknownTargets = rows
+      .where(
+        (r) =>
+            r['repairAttempted'] == 'true' &&
+            (r['attemptedFigures'] ?? '').isEmpty,
+      )
+      .length;
   File('${out.path}/metrics.md').writeAsStringSync('''# 评测指标
 
 已完成 ${rows.length}/${ids.length} 题，失败和未完成题不计入分母。
+
+出图率按题、渲染成功率按图、可见输出按控件计算。每题只统计最后一轮回答的修复情况。
 
 - 首次应出图率：${label ?? rate(yes.where((r) => _int(r, 'figuresBefore') > 0).length, yes.length)}
 - 渲染成功率（修复前）：${rate(sum('successBefore'), sum('figuresBefore'))}
 - 渲染成功率（最终）：${rate(sum('successAfter'), sum('figuresAfter'))}
 - 误出图率：${label ?? rate(no.where((r) => _int(r, 'figuresBefore') > 0).length, no.length)}
 - 控件驱动可见输出：${rate(controls.where((c) => c['drivesOutput'] == true).length, controls.length)}
-- 修复触发次数：${rows.where((r) => r['repairAttempted'] == 'true').length}
-- 修复成功次数：${sum('repairedFigures')}
-- 安全降级次数：${sum('safeDegraded')}
-- 仍然失败次数：${sum('deliveryFailed')}
-- 静态状态警告数：${sum('staticStateWarnings')}
-- 未知属性警告数：${sum('unknownWarnings')}
-- 超过 2 分钟的题数：${ids.map((id) => records[id]).whereType<Map<String, String>>().where((r) => (double.tryParse(r['elapsedSeconds'] ?? '') ?? 0) > 120).length}
+- 修复触发次数：${rows.where((r) => r['repairAttempted'] == 'true').length} 轮
+- 修复成功次数：${rows.where((r) => r['repairSucceeded'] == 'true').length} 轮（至少一张修复并复渲染成功）
+- 送修图数：${sum('attemptedFigures')} 张${unknownTargets > 0 ? '（另有 $unknownTargets 轮旧记录缺少送修图数）' : ''}
+- 修复成功图数：${sum('repairedFigures')} 张
+- 安全降级次数：${sum('safeDegraded')} 项（含无对应图解的引导）
+- 仍然失败次数：${sum('deliveryFailed')} 项
+- 静态状态警告数：${sum('staticStateWarnings')} 条
+- 未知属性警告数：${sum('unknownWarnings')} 条
+- 超过 2 分钟的题数：${ids.map((id) => records[id]).whereType<Map<String, String>>().where((r) => (double.tryParse(r['elapsedSeconds'] ?? '') ?? 0) > 120).length} 题
 
 数值正确率、悬空引用、讲解质量及话题切换需人工评审。${recovered > 0 ? '\n\n其中 $recovered 条旧记录缺少逐图数据，按原始源码和已有截图估算，无法恢复的历史修复和未知属性数据不计入。' : ''}
 ''');
@@ -716,6 +735,8 @@ void main() {
     final modelTimeout = modelSeconds == null
         ? null
         : Duration(seconds: modelSeconds);
+    // 进程内复用同一评测端点的能力反馈，不读写应用设置或其他题目的内容。
+    final observations = <String, Object>{};
     for (final entry in questions.entries) {
       final id = entry.key;
       if (resume && previous.containsKey(id) && _completed(previous[id]!)) {
@@ -732,8 +753,9 @@ void main() {
                       url: env['GUGA_EVAL_BASE_URL']!,
                       key: env['GUGA_EVAL_API_KEY']!,
                       model: env['GUGA_EVAL_MODEL']!,
-                      effort: null,
+                      effort: 'low',
                     ),
+                    observations,
                     entry.value,
                     File('${out.path}/$id.md'),
                     modelTimeout,

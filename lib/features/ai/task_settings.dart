@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../ios.dart';
+import '../../ai_settings.dart';
 import 'agent_budget.dart';
 
 class TaskSettingsPage extends StatefulWidget {
@@ -82,7 +83,7 @@ class _TaskSettingsState extends State<TaskSettingsPage> {
               ),
               const SizedBox(height: 8),
               Text(
-                '仅用于当前接口和模型。用户窗口预算 ${widget.window} Token，按较小的容量预留生成空间。留空或填 0 表示不另设限。',
+                '${AiProfiles.windowSummary(widget.window, widget.initial.window)}。\n仅用于当前接口和模型。留空或填 0 表示不另设限。',
                 style: hint,
               ),
               _field('window', '已核对的接口上下文上限'),

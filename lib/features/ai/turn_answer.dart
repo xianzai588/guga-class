@@ -285,6 +285,7 @@ class TurnAnswer {
           prompt,
           turn.active,
           privacy: RepairPrivacy(
+            adapter: turn.run.modelFor(endpoint),
             endpoint: endpoint,
             prompt: prompt,
             workspace: term.id,
@@ -329,13 +330,15 @@ class TurnAnswer {
           session: _session,
           endpoint: endpoint,
           policy: policy,
-          beforeSend: budget.model,
+          adapter: turn.run.modelFor(endpoint),
+          budget: budget,
           maxOutput: budget.policy.capped ? 4096 : null,
           currentPolicy: () => turn.active() ? currentPolicy() : null,
         ),
       );
       _check();
       reviewed = result.executed;
+      message['activities'] = turn.run.state.activities;
       message['runMetrics'] = turn.run.metrics;
     }
     if (_recalled.isNotEmpty && !policy.incognito) {

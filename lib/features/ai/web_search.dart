@@ -174,9 +174,11 @@ class ResponsesWebSearchProvider implements SearchProvider {
     this.onUsage,
     this.maxOutputTokens,
     this.beforeSend,
+    this.onEffort,
   });
   final HttpClient client;
   final AiEndpoint endpoint;
+  final void Function(String?)? onEffort;
   final void Function()? beforeSend;
   final void Function(String)? onSummary;
   final void Function(int input, int output)? onUsage;
@@ -200,6 +202,7 @@ class ResponsesWebSearchProvider implements SearchProvider {
     onUsage: onUsage,
     maxOutputTokens: maxOutputTokens,
     beforeSend: beforeSend,
+    onEffort: onEffort,
   );
 }
 
@@ -292,6 +295,7 @@ Future<WebSearchResult> searchWeb(
   void Function(int input, int output)? onUsage,
   int? maxOutputTokens,
   void Function()? beforeSend,
+  void Function(String?)? onEffort,
 }) async {
   final input = query.trim();
   if (input.isEmpty || input.length > 1200) {
@@ -320,6 +324,7 @@ Future<WebSearchResult> searchWeb(
     'include': ['web_search_call.action.sources'],
     if (effort != null) 'reasoning': {'effort': effort},
   });
+  onEffort?.call(effort as String?);
   final response = await req.close().timeout(const Duration(seconds: 90));
   if (response.statusCode != 200) {
     // 允许调用方在 finally 关闭客户端。任何错误都不回显服务端内容。

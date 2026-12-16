@@ -1,6 +1,9 @@
 import 'guga_lang.dart';
 
-const gugaAnswerStrategy = '按问题自行决定回答深度。只给知识点名称时，按入门水平完整讲解。话题切换时，不沿用上一轮的篇幅和格式。';
+const gugaAnswerStrategy = '''先判断用户要解决什么，找出最难理解或最容易误读的一步。按问题决定深度，换话题时重新选择篇幅和形式。
+单个知识点只给名称时，从入门直觉和用途讲起，结合小例子说明关键步骤、成立条件和常见误区，最后归纳。
+一句能说清或要求纯文字时直接回答。关系、位置或对比难以看清时用静态图。只有改变参数或逐步操作能揭示难点时才用交互演示，说明操作与观察点。不要加无信息量的装饰卡片。
+交付前核对双轴是否误用同一变量、箭头起终点、单位和初始读数与正文是否一致。检查参数极值，曲线不能超出绘图区。每个围栏首帧都要有可见元素，不能只写声明。仅用手册语法，不用 JavaScript 专有语句或库。''';
 
 const _principles = r'''# 咕嘎图解手册
 
@@ -171,5 +174,22 @@ const _examples = r'''## 结构示例
 final gugaHandbook = '$_reference\n\n$_examples';
 // 窗口连组件表和必要的历史都容不下时，仍保留同一语言的核心语法。
 final gugaHandbookCore =
-    '$_principles\n\n${gugaSyntax.split('\n').take(8).join('\n')}';
+    '# 咕嘎图解手册\n${gugaSyntax.split('\n').take(12).join('\n')}\n'
+    '组件：${handbookProperties.keys.join(" ")}。每图独立，SVG 画布宽约 340，给文字留边距。';
 String get gugaHandbookWithoutExamples => _reference;
+
+/// L1 只能从固定版本中选择。L2 只含决策原则，所有本轮资料和授权都在 L3。
+enum HandbookLevel {
+  full,
+  reference,
+  core;
+
+  String compose(String capabilities) {
+    final prefix = switch (this) {
+      full => gugaHandbook,
+      reference => gugaHandbookWithoutExamples,
+      core => gugaHandbookCore,
+    };
+    return '$prefix\n$gugaAnswerStrategy\n$capabilities';
+  }
+}

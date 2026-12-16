@@ -175,6 +175,9 @@ class AgentRuntime {
     required this.model,
     required this.validate,
     this.offered,
+    this.stepLimit,
+    this.budget,
+    this.toolResult,
     this.run,
   }) : _registry = ToolRegistry(tools);
 
@@ -190,6 +193,9 @@ class AgentRuntime {
   model;
   final void Function(Completion answer, bool hasActions) validate;
   final bool Function(String name)? offered;
+  final int Function()? stepLimit;
+  final AgentBudget? budget;
+  final void Function(bool success)? toolResult;
   final AgentRun? run;
 
   void _checkActive() {
@@ -198,7 +204,7 @@ class AgentRuntime {
 
   Future<Completion> execute(List<Data> messages) async {
     final history = [...messages];
-    final limits = run?.budget ?? AgentBudget();
+    final limits = run?.budget ?? budget ?? AgentBudget();
     final mutations = <String>{};
     var processed = 0, round = 0, failedRounds = 0;
     var fallback = false, hasObservation = false;
@@ -276,6 +282,7 @@ class AgentRuntime {
             run?.toolError(limits.active ? 'failed' : 'cancelled');
             rethrow;
           } finally {
+            if (active()) toolResult?.call(label != null);
             run?.finishTool(label);
           }
         },
@@ -286,6 +293,7 @@ class AgentRuntime {
     const refused = '_guga_invalid';
     lc.AgentAction action(String id, String name, Object? raw) {
       lc.AgentAction reject(String error) {
+        toolResult?.call(false);
         run?.activity('已拦截无效工具请求');
         return lc.AgentAction(
           id: id,
@@ -354,7 +362,7 @@ class AgentRuntime {
       }
       if (calls.length > 6) throw const AiEndpointException('一次查询过多，请缩小范围');
       // 最后一次机会只接受答案。没有后续验证轮次时不再执行副作用。
-      if (round >= maxSteps) return const [];
+      if (round >= (stepLimit?.call() ?? maxSteps)) return const [];
       fallback = query != null;
       final actions = <lc.AgentAction>[];
       final ids = <String>{};

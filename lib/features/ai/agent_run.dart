@@ -5,6 +5,8 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:uuid/uuid.dart';
 
 import 'agent_budget.dart';
+import '../../ai_endpoint.dart';
+import 'model_adapter.dart';
 import 'generative_ui/lang/reply_blocks.dart';
 import 'decision_diagnostics.dart';
 
@@ -159,6 +161,14 @@ class AgentRun {
   AgentRun(this.threadId, {AgentBudget? budget})
     : budget = budget ?? AgentBudget();
   final AgentBudget budget;
+  ModelAdapter? adapter;
+  ModelAdapter modelFor(AiEndpoint endpoint) {
+    if (adapter?.id != ModelAdapter.identity(endpoint)) {
+      adapter = ModelAdapter(endpoint, activity: activity);
+    }
+    return adapter!;
+  }
+
   final String threadId;
   final runId = const Uuid().v4();
   final state = AgentRunState();
@@ -389,6 +399,7 @@ class AgentRun {
   Map<String, int> get metrics => {
     'repairRequests': 0,
     ...budget.counts,
+    ...?adapter?.metrics,
     'repairSucceeded': repaired,
     'safeDegraded': degraded,
     'deliveryFailed': failedDelivery,

@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../../ai_endpoint.dart';
+import '../agent_budget.dart';
+import '../model_adapter.dart';
 import '../security/memory_policy.dart';
 import '../session.dart';
 import 'memory_filter.dart';
@@ -90,6 +92,8 @@ class PeriodicMemoryReviewer {
     required MemoryPolicy policy,
     required MemoryPolicy? Function() currentPolicy,
     void Function()? beforeSend,
+    AgentBudget? budget,
+    ModelAdapter? adapter,
     int? maxOutput,
     DateTime? now,
   }) async {
@@ -201,6 +205,9 @@ class PeriodicMemoryReviewer {
               client,
               endpoint,
               prompt(),
+              budget: budget,
+              adapter: adapter,
+              inputTokens: estimateTokens(prompt()) + 32,
               maxOutput: maxOutput,
               beforeSend: () {
                 if (!sourceCurrent()) throw const AiEndpointException('已停止');

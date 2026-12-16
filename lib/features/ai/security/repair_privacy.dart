@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../../../ai_endpoint.dart';
+import '../model_adapter.dart';
 import '../generative_ui/lang/handbook.dart' show gugaSyntax;
 import '../memory/memory_filter.dart';
 import '../memory/memory_model.dart';
@@ -27,6 +28,7 @@ class RepairDenied implements Exception {
 class RepairPrivacy {
   RepairPrivacy({
     required this.endpoint,
+    this.adapter,
     required this.prompt,
     required this.workspace,
     required this.session,
@@ -39,6 +41,7 @@ class RepairPrivacy {
   });
 
   final AiEndpoint endpoint;
+  final ModelAdapter? adapter;
   final String prompt, workspace, session;
   final MemoryPolicy? Function() current;
   final Set<RepairSource> sources;
@@ -67,7 +70,9 @@ class RepairPrivacy {
     final expected = jsonEncode({
       'model': endpoint.model,
       'stream': true,
-      if (!retry) ...effortFields(endpoint),
+      if (!retry || adapter != null)
+        for (final entry in effortFields(endpoint).entries)
+          if (adapter?.offers(entry.key) ?? true) entry.key: entry.value,
       'max_tokens': maxTokens,
       'messages': [
         {'role': 'user', 'content': prompt},

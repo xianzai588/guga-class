@@ -32,6 +32,12 @@ class ChatTurn {
     reply = AgentReply(run: run, active: active, publish: publish);
     _deadline = Timer(budget.remaining, () {
       if (_closed || !isCurrent()) return;
+      budget.cancel(reason: budget.timeoutMessage);
+    });
+    budget.whenCancelled.then((_) {
+      if (_released || _closed || !isCurrent() || budget.stopReason == null) {
+        return;
+      }
       stop();
       onTimeout();
     });
@@ -42,6 +48,7 @@ class ChatTurn {
   final _Checkpoint _before;
   final bool Function() isCurrent;
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+  void Function(bool)? _recordModel;
   late final AgentReply reply;
   late final Timer _deadline;
   final availability = SessionAvailability();
@@ -68,11 +75,30 @@ class ChatTurn {
     review = NoticeReview(question, schoolToday().year);
     // 商店版不创建检索服务，即使从旧配置读到了启用联网的选项。
     if (!aiBuiltinEnabled) return;
+    final endpoint = profiles.endpoint!;
+    final adapter = run.adapter = profiles.adapterFor(
+      endpoint,
+      activity: run.activity,
+    );
+    adapter.verifyWindow(profiles.taskLimits.window);
+    _recordModel = (completed) {
+      if (adapter.metrics['parameterRecords'] == null) return;
+      if (completed) {
+        adapter.completed(
+          firstMs: adapter.firstContentMs ?? run.metrics['firstTextMs'],
+          turnMs: run.budget.elapsed.inMilliseconds,
+        );
+      }
+      unawaited(profiles.remember(endpoint, adapter));
+    };
     _provider = profiles.searchProvider(
       client,
       allowTavily: allowTavily,
       beforeSearch: run.budget.search,
       onSearchUsage: run.budget.usage,
+      onSearchEffort: (level) => adapter.sent({
+        if (level != null) 'reasoning_effort': level,
+      }, responses: true),
       maxSearchOutputTokens: run.budget.policy.capped ? 4096 : null,
       onSummary: (summary) {
         if (!active()) return;
@@ -185,12 +211,12 @@ class ChatTurn {
         client,
         endpoint,
         '$instructions\n$text',
+        adapter: run.modelFor(endpoint),
+        budget: run.budget,
+        inputTokens: estimateTokens(text) + estimateTokens(instructions) + 32,
         maxOutput: run.budget.policy.capped ? 4096 : null,
         beforeSend: () {
           if (!active()) throw const AiEndpointException('已停止');
-          run.budget.model(
-            input: estimateTokens(text) + estimateTokens(instructions) + 32,
-          );
         },
       ),
     );
@@ -223,6 +249,7 @@ class ChatTurn {
       hasImages: first['hasImages'] == true,
       images: messageImages(first),
       uiLanguage: UiLanguage.v2,
+      reason: run.budget.stopReason,
       localFigures: reply.localFigures,
       partial: research?.attempted == true
           ? ''
@@ -283,6 +310,7 @@ class ChatTurn {
   bool finish({required bool success}) {
     if (_closed) return false;
     final accepted = active();
+    if (accepted) _recordModel?.call(success);
     if (!accepted) _before.restore(target);
     run.finish(failed: !success, stopped: !accepted);
     stop();
@@ -297,6 +325,7 @@ class StoppedTurn {
     required this.sentAt,
     required this.hasImages,
     this.images = const [],
+    this.reason,
     required this.uiLanguage,
     required this.localFigures,
     required this.partial,
@@ -309,6 +338,7 @@ class StoppedTurn {
   final UiLanguage uiLanguage;
   final bool localFigures;
   final String partial;
+  final String? reason;
   String get sessionId => edit.target.id;
   String get text => edit.text;
 }

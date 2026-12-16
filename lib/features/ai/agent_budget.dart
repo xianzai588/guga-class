@@ -82,12 +82,27 @@ class AgentBudget {
   /// 停止只终止本地等待。供应商仍可能处理已经发出的请求。
   Future<T> wait<T>(Future<T> work) => Future.any([
     work,
-    whenCancelled.then<T>((_) => throw const AiEndpointException('已停止')),
+    whenCancelled.then<T>(
+      (_) => throw AiEndpointException(stopReason ?? '已停止'),
+    ),
   ]);
 
+  String get timeoutMessage => '任务超时（${deadline.inSeconds} 秒），已停止后续请求';
+
+  /// 独立调用者也有整轮截止点。整个工具循环共用，重试时不重新开始。
+  Future<T> withinDeadline<T>(Future<T> Function() work) async {
+    check();
+    final timer = Timer(remaining, () => cancel(reason: timeoutMessage));
+    try {
+      return await wait(work());
+    } finally {
+      timer.cancel();
+    }
+  }
+
   void check({bool model = false, bool search = false, bool page = false}) {
-    if (_cancelled) throw const AiEndpointException('已停止');
-    if (expired) throw const AiEndpointException('已达到任务时限');
+    if (_cancelled) throw AiEndpointException(stopReason ?? '已停止');
+    if (expired) throw AiEndpointException(timeoutMessage);
     if (model && _models >= maxModels) {
       throw const AiEndpointException('模型请求次数已达上限');
     }

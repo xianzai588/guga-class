@@ -21,6 +21,7 @@ class GugaReplyAudit {
     for (final (i, r) in before.indexed) accepted[i] ?? r,
   ];
   bool attempted = false;
+  int attemptedFigures = 0;
   int degraded = 0, failed = 0;
 }
 
@@ -277,6 +278,7 @@ Future<Map<int, String>> _revise(
     return replacements;
   } finally {
     audit.attempted = run.budget.repairRequests > sent;
+    if (audit.attempted) audit.attemptedFigures = targets.length;
     if (audit.attempted) run.diagnostics?.repairRequest(prompt);
     local.start();
   }

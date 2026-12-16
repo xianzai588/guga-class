@@ -101,6 +101,9 @@ void main() {
       expect(metrics, contains('$outcome次数：1'));
     }
     expect(metrics, contains('修复触发次数：3'));
+    expect(metrics, contains('修复触发次数：3 轮'));
+    expect(metrics, contains('修复成功次数：1 轮'));
+    expect(metrics, contains('修复成功图数：1 张'));
     expect(metrics, contains('渲染成功率（最终）：33.3%（1/3）'));
     // 旧汇总曾在最终 0 张图可见时仍记修复成功。续跑要同时校正表行和汇总。
     final legacy = Directory('${root.path}/legacy')..createSync();
@@ -126,6 +129,28 @@ void main() {
     final report = File('${legacy.path}/metrics.md').readAsStringSync();
     expect(report, contains('修复成功次数：1'));
     expect(report, contains('仍然失败次数：2'));
+    expect(report, contains('3 轮旧记录缺少送修图数'));
+
+    // M2A S10。一轮有两张图修复成功，轮数与图数不能共用分母。
+    input.writeAsStringSync('id,question\npair,同时修复\n');
+    responses.addAll([
+      '```guga\n<unknown/>\n```\n\n```guga\n<bad/>\n```',
+      '```guga\n<text>甲</text>\n```\n\n```guga\n<text>乙</text>\n```',
+    ]);
+    final pair = '${root.path}/pair';
+    final resultPair = await run(pair);
+    expect(
+      resultPair.exitCode,
+      0,
+      reason: '${resultPair.stdout}\n${resultPair.stderr}',
+    );
+    expect(count, 8);
+    final resultMetrics = File('$pair/metrics.md').readAsStringSync();
+    expect(resultMetrics, contains('修复触发次数：1 轮'));
+    expect(resultMetrics, contains('修复成功次数：1 轮'));
+    expect(resultMetrics, contains('送修图数：2 张'));
+    expect(resultMetrics, contains('修复成功图数：2 张'));
+    stdout.writeln(resultMetrics);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('离线模拟异常不回显密钥，保留评测需要的状态和模型诊断', () async {

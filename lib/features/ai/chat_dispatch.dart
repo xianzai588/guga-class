@@ -170,6 +170,9 @@ class ChatDispatch {
         result['reasoning'] = visibleReply(run.state.reasoning);
       }
       result['tools'] = run.state.tools;
+      if (run.state.activities.isNotEmpty) {
+        result['activities'] = run.state.activities;
+      }
       result['runMetrics'] = run.metrics;
       return true;
     }

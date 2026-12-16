@@ -14,6 +14,7 @@ import 'package:guga_schedule/ai_settings.dart';
 import 'package:guga_schedule/ai_import.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
+import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
@@ -50,6 +51,7 @@ import 'fake_photo_library.dart';
 import 'fixtures/tcp_reassembly.dart';
 
 part 'ai_chat_flows.dart';
+part 'ai_model_flows.dart';
 
 class _Store extends WorkspaceStore {
   _Store() : super(File('unused')) {
@@ -222,6 +224,7 @@ void _size(WidgetTester tester, Size size) {
 }
 
 void main() {
+  _modelTests();
   if (aiBuiltinEnabled) _chatFlowTests();
   test('本轮检索服务按发行版创建，商店版不会因旧配置开启联网', () async {
     final client = _Client([]);
