@@ -29,6 +29,7 @@ import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/ai/web_search.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
+import 'package:timetable/timetable.dart' show Course, CourseSource;
 
 // 只有旧会话样本使用这种简写，计算工具本身只返回原始参数与步骤。
 Data _savedLookup(LookupAnchor anchor) => {
@@ -89,6 +90,7 @@ AgentResearch _research(
 Future<List<Data>> _chat(
   AgentRun run,
   List<Data> answers, {
+  LocalTerm? localTerm,
   AgentResearch? research,
   AiCapabilityPolicy capabilities = AiCapabilityPolicy.allowAll,
   bool teaching = false,
@@ -126,7 +128,7 @@ Future<List<Data>> _chat(
     await req.response.close();
   });
   try {
-    final term = LocalTerm.create('本机数据');
+    final term = localTerm ?? LocalTerm.create('本机数据');
     final url = 'http://127.0.0.1:${server.port}';
     final question = contextApproval != null
         ? '参考我的背景'
@@ -219,6 +221,10 @@ void main() {
     final search = _call('web_search', {'query': secret});
     Future<List<Data>> send(
       List<Data> answers, {
+      LocalTerm? term,
+      Data properties = const {
+        'q': {'type': 'string'},
+      },
       bool attachment = false,
       void Function()? approve,
       bool web = true,
@@ -226,6 +232,7 @@ void main() {
       return _chat(
         run,
         answers,
+        localTerm: term,
         research: web ? _research(run, provider) : null,
         extraTools: [
           for (final name in [read, other, write])
@@ -233,10 +240,8 @@ void main() {
               toolSchema(
                 name,
                 name,
-                {
-                  'q': {'type': 'string'},
-                },
-                optional: {'q'},
+                properties,
+                optional: properties.keys.toSet(),
               ),
               name,
               (args) {
@@ -444,6 +449,111 @@ void main() {
         }),
         isFalse,
       );
+    });
+    group('M2B R1', () {
+      const fields = {
+        'query': {'type': 'string'},
+        'page': {'type': 'integer'},
+        'limit': {'type': 'integer'},
+        'exam_id': {'type': 'boolean'},
+        'filters': {
+          'type': 'array',
+          'items': {
+            'type': 'object',
+            'properties': {
+              'language': {'type': 'string'},
+              'includeArchived': {'type': 'boolean'},
+            },
+          },
+        },
+      };
+      late LocalTerm term;
+      setUp(() {
+        term = LocalTerm.create('公开回归样本')
+          ..courses.add(
+            const Course(
+              courseKey: 'calculus',
+              semesterId: 'spring',
+              source: CourseSource.manual,
+              name: '高等数学',
+              teacher: '李老师',
+              meetings: [],
+            ),
+          )
+          ..exams.add(
+            LocalExam(
+              id: 'exam-id',
+              name: '电路期末',
+              date: '2026-06-01',
+              start: '09:00',
+              end: '11:00',
+            ),
+          );
+      });
+      Future<void> blocked(Data args, {bool web = true}) async {
+        try {
+          await expectLater(
+            send(
+              [
+                batch([_call(read, args)]),
+                end,
+              ],
+              term: term,
+              properties: fields,
+              web: web,
+            ),
+            denied('隐私'),
+          );
+        } finally {
+          expect(sent, isEmpty);
+          expect(provider.queries, isEmpty);
+          expect(run.state.toolNames, isEmpty);
+        }
+      }
+
+      for (final (kind, key) in [
+        ('课程', '高等数学'),
+        ('教师', '李老师'),
+        ('考试', '电路期末'),
+        ('记忆', '隐私偏好'),
+      ]) {
+        test('$kind作为一级键时 MCP 零派发', () => blocked({key: true}));
+        test(
+          '$kind作为列表内嵌套键时 MCP 零派发',
+          () => blocked({
+            'filters': [
+              {
+                'fields': {key: false},
+              },
+            ],
+          }, web: false),
+        );
+      }
+      test('已声明英文键与受保护考试编号归一化后相同仍拒绝', () => blocked({'exam_id': true}));
+      test('键和值拼出受保护课程时 MCP 零派发', () => blocked({'高等': '数 学'}));
+      test('跨键拆分的课程不能被公开值隔开', () => blocked({'高等': '公开', '数学': true}));
+      test('单键超出逐项限长时 MCP 零派发', () => blocked({'a' * 121: true}));
+      test('常见英文键和嵌套公开参数原样派发一次', () async {
+        const args = {
+          'query': '公开资料',
+          'page': 2,
+          'limit': 10,
+          'filters': [
+            {'language': 'zh', 'includeArchived': false},
+          ],
+        };
+        await send(
+          [
+            batch([_call(read, args)]),
+            end,
+          ],
+          term: term,
+          properties: fields,
+        );
+        expect(sent, ['$read ${jsonEncode(args)}']);
+        expect(run.state.toolNames, [read]);
+        expect(provider.queries, isEmpty);
+      });
     });
     test('远程结果不能生成课表提案', () async {
       await expectLater(

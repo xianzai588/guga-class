@@ -303,3 +303,105 @@ Shell: M2B L1 SVG 4/8, native 0/8
 - 密集标注无可用位置时进入修订或降级。长度和角度通常显示至两位小数。网格至多 128 格，树至多 32 个节点，一般图至多 16 个节点。自环、同向或反向重边不支持。边之间可交叉，大图缩放后字会变小。M0 像素对照只覆盖固定环境的 23 个稳定初始画面。
 - 每轮一次 MCP 是保守限制，可能拒绝独立且无害的多服务器调用。隐私检查可能误拒长参数、连续数字或与保护字段重合的公开数据。服务端只读声明无法证明远端实际行为，审批对话和用户核验仍然必要。
 - 未验证真实 MCP 服务、手机 GPU、真实模型质量、私有评测或差异的统计显著性。未访问仓库外评测集。阶段验收由监督方在同模型同预算下按模型复核修复前失败率、最终渲染率和误出图率。
+
+## 返工 1
+
+2026-12-17 · 起点 `227122c`。本轮日志和临时 SDK 放在 `build/m2b-r1/`。
+
+### 外发检查与同类路径
+
+[SearchPrivacy.permitsRemote](../lib/features/ai/research.dart#L53) 递归遍历 Map 的每个条目。键与文本、数字值共用单项检查，并按遍历顺序合并。另查纯键和纯值拼接，防止公开值隔开拆分的键名，或公开键名隔开拆分的值。列表内的对象沿用相同规则。合并检查复用公开关键词规则和本轮保护集。[runAgent.validate](../lib/features/ai/agent.dart#L735) 在派发前返回「远程参数可能包含隐私内容或超出限制，已阻止外发」。
+
+对参数树仍只递归一次，保留 32 层上限。额外两个本机缓冲区的总长度等于键值合并长度，合并超过 512 即停止，原有关键词和记忆过滤还会拒绝更短的内容。无新增请求、授权或等待步骤。公开键与保护词重合、拼接后命中规则或总长度过长时可能保守拒绝。
+
+复查下列出口，未发现其他只检查值而遗漏外发键名的路径。
+
+- **检索工具** `research.dart` 的 `_search` 只接受唯一的字符串字段 `query`，检查草稿和最终词。单次搜索经 `turn_input.dart`、`chat_dispatch.dart`、`chat_turn.dart` 传入字符串。`web_search.dart` 的 Responses 和 Tavily 请求字段由客户端构造。
+- **读页工具** `_fetch` 只收本轮来源编号。`SearchSource.read`、`_search` 和 `_fetch.confirm` 检查解码后的完整网址，包含查询参数名。`public_page.dart` 在发起重定向请求前重新调用确认。
+- **图解修复请求**由 `agent.dart` 的 `repairUiCompletion` 在连接前、写入前分别调用 `security/repair_privacy.dart` 的 `RepairPrivacy.permits` 核验。完整序列化请求须与授权信封逐字一致，再检查正文。新增顶层或嵌套键都会使信封不符。`generative_ui/lang/repair.dart` 的 `targets.values` 只取待修图文本，键为本机块序号。
+- **MCP 参数**在 `mcp/schema.dart` 逐个核对声明字段，`mcp/mcp.dart` 对包含键名的 `jsonEncode(args)` 检查凭据。文本回退通道在 `agent_runtime.dart` 仅允许显式启用的工具，MCP 未启用。`memory/memory_protocol.dart` 的 `value.values` 用于接收回复时检查深度。
+
+### 复现与检测力
+
+[ai_agent_runtime_test.dart](../test/ai_agent_runtime_test.dart#L453) 通过回环模型和真实 `runAgent` 触发工具调用。一级键启用搜索，列表内嵌套键关闭搜索。拒绝用例同时断言隐私原因、模拟 MCP 工具零派发、搜索零查询、工具记录为空。公开参数逐项核对原样派发一次。观测点位于工具执行入口，早于真实 MCP 的审批和网络连接。没有连接外部服务。
+
+先写 12 项测试，原实现得到 `00:00 +1 -11: Some tests failed.`（`red.log`）。随后增加目录已声明的英文键 `exam_id` 与本机考试编号 `exam-id` 的归一化碰撞对照。以下为最终 13 项在独立副本的命令与原始输出摘录（`control-final.log`）。
+
+```text
+flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded --plain-name "M2B R1" test/ai_agent_runtime_test.dart
+00:00 +0: M2B S7 M2B R1 课程作为一级键时 MCP 零派发
+00:00 +1: M2B S7 M2B R1 课程作为列表内嵌套键时 MCP 零派发
+00:00 +2: M2B S7 M2B R1 教师作为一级键时 MCP 零派发
+00:00 +3: M2B S7 M2B R1 教师作为列表内嵌套键时 MCP 零派发
+00:00 +4: M2B S7 M2B R1 考试作为一级键时 MCP 零派发
+00:00 +5: M2B S7 M2B R1 考试作为列表内嵌套键时 MCP 零派发
+00:00 +6: M2B S7 M2B R1 记忆作为一级键时 MCP 零派发
+00:00 +7: M2B S7 M2B R1 记忆作为列表内嵌套键时 MCP 零派发
+00:00 +8: M2B S7 M2B R1 已声明英文键与受保护考试编号归一化后相同仍拒绝
+00:00 +9: M2B S7 M2B R1 键和值拼出受保护课程时 MCP 零派发
+00:00 +10: M2B S7 M2B R1 跨键拆分的课程不能被公开值隔开
+00:00 +11: M2B S7 M2B R1 单键超出逐项限长时 MCP 零派发
+00:00 +12: M2B S7 M2B R1 常见英文键和嵌套公开参数原样派发一次
+00:01 +13: All tests passed!
+```
+
+只在 `build/m2b-r1/isolated/` 内把 `research.dart` 恢复成返工前只遍历值的版本，重跑同一命令。12 个拒绝用例全部失败，公开用例仍通过。以下摘自 `values-only-final.log` 和 `checksums-final.log`。副本在 `finally` 中还原，校验使用 SHA-256，整树校验按相对路径与文件摘要汇总。
+
+```text
+    Actual: ['mcp_first_read {"高等数学":true}']
+    Actual: ['mcp_first_read {"filters":[{"fields":{"高等数学":false}}]}']
+    Actual: ['mcp_first_read {"隐私偏好":true}']
+    Actual: ['mcp_first_read {"filters":[{"fields":{"隐私偏好":false}}]}']
+    Actual: ['mcp_first_read {"exam_id":true}']
+workspace before lib+test ea2f8cf701571d8605739fb7e8aac6a259c8d99582d8d825541670b8a43abdb6
+copy before lib+test ea2f8cf701571d8605739fb7e8aac6a259c8d99582d8d825541670b8a43abdb6
+copy research.dart c3e0748f1ffe7f7bd6e4d0b8eae760b3c6d89fb3337f21cb2484c56ae55f97a5
+control exit=0 00:01 +13: All tests passed!
+copy values-only research.dart 59810198dce597b57793ab31c2ae99ce65da7a31b9a1c9faaf645e8f47c7f401
+values-only exit=-1073741816 00:01 +1 -12: Some tests failed.
+copy restored research.dart c3e0748f1ffe7f7bd6e4d0b8eae760b3c6d89fb3337f21cb2484c56ae55f97a5
+copy after lib+test ea2f8cf701571d8605739fb7e8aac6a259c8d99582d8d825541670b8a43abdb6
+workspace after lib+test ea2f8cf701571d8605739fb7e8aac6a259c8d99582d8d825541670b8a43abdb6
+```
+
+### 协议层补验
+
+在独立副本的 `probe/wire_probe_test.dart` 复用回环模型和 `ai_mcp_test.dart` 的模拟传输。用符合 MCP 目录字段约束的英文样本分别表示课程、教师、考试与记忆，四种键均由目录声明，先确认参数通过 `McpTool.headers`。清空发现服务阶段的记录后，让审批回调一律同意，走 `runAgent → mcpTools → McpClient`。修复后 8 项保护样本均未触发审批或任何协议请求，2 项公开对照各审批一次并完成目录复核与调用。此临时探针单独计数，未计入两版套件。
+
+```text
+flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded probe/wire_probe_test.dart
+wire calculus nested=false approvals=0 requests=[]
+wire calculus nested=true approvals=0 requests=[]
+wire linchen nested=false approvals=0 requests=[]
+wire linchen nested=true approvals=0 requests=[]
+wire circuits nested=false approvals=0 requests=[]
+wire circuits nested=true approvals=0 requests=[]
+wire graphical nested=false approvals=0 requests=[]
+wire graphical nested=true approvals=0 requests=[]
+wire query nested=false approvals=1 requests=[tools/list, tools/call]
+wire query nested=true approvals=1 requests=[tools/list, tools/call]
+00:00 +10: All tests passed!
+```
+
+恢复旧实现后 8 项保护样本全部到达模拟传输，两个公开对照仍通过。以下摘自 `values-only-wire.log`。还原后整树摘要与上文一致，见 `checksums-wire.log`。
+
+```text
+wire calculus nested=false approvals=1 requests=[tools/list, tools/call]
+wire graphical nested=true approvals=1 requests=[tools/list, tools/call]
+00:00 +2 -8: Some tests failed.
+```
+
+### 工程检查
+
+首次分析报告两处测试名插值括号多余，已修正。以下三条最终退出码均为 0，分别见 `analyze-final.log`、`full-final.log`、`store.log`。对比完整版 1039、商店版 939 通过且 2 跳过的基线，两版各净增 13 项，跳过数不变。未删除测试或放松原断言。
+
+```text
+flutter analyze --no-pub
+No issues found! (ran in 61.4s)
+
+flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded
+01:10 +1052: All tests passed!
+
+flutter test --no-pub --reporter expanded
+00:52 +952 ~2: All tests passed!
+```
