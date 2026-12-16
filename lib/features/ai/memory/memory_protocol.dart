@@ -4,6 +4,7 @@ import '../answer.dart' show fences;
 import 'memory_filter.dart'
     show containsForbiddenMemory, containsSensitiveMemory, isLiveMemory;
 import 'memory_model.dart';
+import 'memory_statement.dart';
 
 const _maxProtocolPayloadBytes = 32 * 1024;
 const _maxDraftsPerReply = 16;
@@ -346,12 +347,12 @@ String stripStreamingMemoryProtocol(String text) {
 
 const automaticCandidatePrompt =
     '自然提到本人长期背景、讲解偏好、习惯、目标或进展时，正常回答后另附一个 json 围栏 '
-    '{"memory_candidates":[{"category":"preference","text":"逐字完整摘录本轮用户的第一人称陈述","scope":"workspace"}]}。'
-    'category 选 profile/preference/routine/goal/topic/project。保留条件，排除转述、否定、假设、临时要求、剧情、实时安排和隐私。不确定就省略。'
+    '{"memory_candidates":[{"category":"preference","text":"逐字完整摘录本轮用户的本人陈述、更正或长期讲解要求","scope":"workspace"}]}。'
+    'category 选 profile/preference/routine/goal/topic/project。保留条件和新旧值，排除转述、事实否定、假设、临时要求、剧情、实时安排和隐私。不确定就省略。'
     '不为自动记忆调用工具，不声称已保存。明确要求记忆操作时只用工具提议，须确认。';
 
 final _explicitRequest = RegExp(
-  r'^(?:(?:请|麻烦你)?(?:帮我|你)?(?:记住|记一下|记下|帮我记|以后都|别忘了|更新我的偏好|保存到记忆)(?!吗|了吗|了没|不要|别)|(?:please\s+)?remember\s+(?:that\s+)?)(?=.+)',
+  r'^(?:(?:请|麻烦你)?(?:帮我|你)?(?:记住|记一下|记下|帮我记|以后都记住|别忘了|更新我的偏好|保存到记忆)(?!吗|了吗|了没|不要|别)|(?:please\s+)?remember\s+(?:that\s+)?)(?=.+)',
   caseSensitive: false,
 );
 
@@ -487,15 +488,16 @@ final _selfStatement = RegExp(
 );
 final _reported = RegExp(
   r'(?:听|据|转|曾|提到|转告|表示|认为|告诉|问|写).{0,12}(?:说|道|他|她|人家)|说过|这么说|这样说|'
-  r'[，,](?:但[是]?|可[是]?|而)?(?:他|她|你|别人|同桌|我(?:的|家))|'
+  r'^我(?:的)?(?:同桌|同伴|同事|朋友|室友|同学|搭档|邻居|表[兄弟姐妹]|哥哥|姐姐|弟弟|妹妹|爸|妈)|'
+  r'[，,]\s*(?:但[是]?|可[是]?|而|以后|今后)?(?:他|她|你|别人|同桌|我(?:的|家))|'
   r"\b(?:i (?:heard|hear|think|guess|read|wrote|told|said|was told)|she|he|they|we|you)\b",
   caseSensitive: false,
 );
 final _nonAssertion = RegExp(
   r'[\x60“”‘’「」『』"《》]|(?:^|\s)‘?[\x27]|假如|假设|如果|倘若|要是|譬如|例如|比如|据说|引用|转述|原话|台词|扮演|设定|虚构|扮作|模仿|演一|小说|剧情|角色|故事里|举例说|翻译|代入|'
-  r'本次|这(?:一次|回|题|次|轮)|仅限|暂时|临时|今天|今晚|这几天|刚刚|昨天|昨日|上周|上一题|本轮|此刻|眼下|只用这次|刚才|过去|曾经|原来|以前|当年|一度|或许|也许|可能|并非|未必|'
+  r'我之前|本次|这(?:一?[回题次轮]|一?道题|个问题|个回答|个回复)|仅限|暂时|临时|今天|今晚|这几天|刚刚|昨天|昨日|上周|上一题|本轮|此刻|眼下|只用这次|刚才|过去|曾经|原来|以前|当年|一度|或许|也许|可能|并非|未必|'
   r"\b(?:let['’]s (?:play|act)|in (?:a|the|my) (?:scene|story|script|novel)|the narrator)\b|"
-  r'\b(?:suppose|assuming|provided that|if|imagine|pretend|role[- ]?play|fictional|character|quote|quoted|example sentence|translate|used to|previously|once|formerly|today|tonight|this (?:time|answer|chat|session|turn)|for now|maybe|might|would|could|perhaps|temporarily|yesterday|just (?:this|for)|for (?:one|this) (?:turn|answer|round|task|question)|was|were|said|says)\b',
+  r'\b(?:suppose|assuming|provided that|if|imagine|pretend|role[- ]?play|fictional|character|quote|quoted|example sentence|translate|used to|previously|once|formerly|today|tonight|this (?:time|answer|chat|session|turn|question|problem)|for now|maybe|might|would|could|perhaps|temporarily|yesterday|just (?:this|for)|for (?:one|this) (?:turn|answer|round|task|question)|was|were|said|says)\b',
   caseSensitive: false,
 );
 final _denial = RegExp(
@@ -517,6 +519,13 @@ bool declinesMemoryStorage(String text) =>
       caseSensitive: false,
     ).hasMatch(text);
 
+// 只容忍句末标点与中英文逗号/冒号的排版差异。保留实体、数字、正负号和分句边界。
+String _literal(String text) => text
+    .trim()
+    .replaceFirst(RegExp(r'[。！!.]+$'), '')
+    .replaceAll(RegExp(r'\s*[，,]\s*'), ',')
+    .replaceAll(RegExp(r'\s*[：:]\s*'), ':');
+
 String? personalEvidence(
   String fact,
   String input,
@@ -527,20 +536,41 @@ String? personalEvidence(
       input.length > 8192 ||
       declinesMemoryStorage(input) ||
       containsSensitiveMemory(input) ||
-      _nonAssertion.hasMatch(input) ||
       isLiveMemory(fact) ||
       containsForbiddenMemory(fact)) {
     return null;
   }
   final quote = evidenceQuote(fact, input, spokenAt: at);
-  if (quote == null ||
-      !_selfStatement.hasMatch(quote) ||
-      _reported.hasMatch(quote) ||
-      verbatim && quote != fact.trim().replaceFirst(RegExp(r'[。！!.]+$'), '') ||
-      !_durable.hasMatch(quote) ||
-      _denial.hasMatch(quote) ||
-      _denial.hasMatch(fact) ||
-      isLiveMemory(quote)) {
+  if (quote == null || _reported.hasMatch(quote) || isLiveMemory(quote)) {
+    return null;
+  }
+  final exact = _literal(quote) == _literal(fact);
+  if (verbatim && !exact) return null;
+
+  // 只允许已核实、同时交代新旧值的句子包含过去时。其他句子仍检查整条输入。
+  final change = exact ? statedChange(quote) : null;
+  final checkedInput = change == null || _literal(input) != _literal(quote)
+      ? input
+      : input.trim().replaceFirst(
+          RegExp(r'^我(?:以前|之前|原来|曾经)|^I used to ', caseSensitive: false),
+          '',
+        );
+  if (_nonAssertion.hasMatch(checkedInput)) return null;
+  final statement = exact ? withoutCorrectionIntro(quote) : quote;
+  final personal = _selfStatement.hasMatch(statement);
+  final background = exact && isPersonalBackground(statement);
+  final standing =
+      exact && isStandingReplyRequest(statement, self: personal || background);
+  if (temporaryFirstRequest(statement) ||
+      !standing &&
+          !background &&
+          change == null &&
+          !(personal && _durable.hasMatch(statement))) {
+    return null;
+  }
+  if (standing) {
+    if (_denial.hasMatch(withoutStyleNegation(statement))) return null;
+  } else if (_denial.hasMatch(quote) || _denial.hasMatch(fact)) {
     return null;
   }
   return quote;
@@ -566,7 +596,7 @@ String? evidenceQuote(String candidate, String userText, {DateTime? spokenAt}) {
   ].where((s) => s.isNotEmpty).toList();
   if (sentences.isEmpty) return null;
   for (final part in sentences) {
-    if (part == fact || part == '我$fact') return part;
+    if (_literal(part) == _literal(fact) || part == '我$fact') return part;
   }
 
   final normalized = _factForm(fact, spokenAt);

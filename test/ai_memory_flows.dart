@@ -70,6 +70,17 @@ extension on _ChatFlow {
       keyProvider: memory!.keyProvider,
     ).load(),
   ))!;
+  Future<void> drainChatWrites() async {
+    // 本机加密写入排队完成后再切换会话或清理临时目录。
+    var persisted = false;
+    unawaited(
+      disk!.list(null).then((_) {
+        persisted = true;
+      }),
+    );
+    await until(() => persisted);
+  }
+
   Future<void> fresh() async {
     await tester.tap(find.byTooltip('新对话'));
     await flush();
@@ -77,6 +88,241 @@ extension on _ChatFlow {
 }
 
 void _memoryFlows() {
+  testWidgets('M4R1 参考聊天记录也不能把旧学科或对照句重新带回请求', (t) async {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final root = (await t.runAsync(
+      () => Directory.systemTemp.createTemp('m4r1-reference-'),
+    ))!;
+    addTearDown(() => root.delete(recursive: true));
+    final workspace = _Store();
+    ChatStorage disk() => ChatStorage(
+      root: Directory('${root.path}/chat'),
+      keyProvider: () async => List.filled(32, 22),
+    );
+    final memory = MemoryStore(
+      root: root,
+      keyProvider: () async => List.filled(32, 33),
+    );
+    const origin = 'https://example.org', unrelated = '我在学钢琴时用橙色节拍器';
+    await t.runAsync(() async {
+      final archive = disk();
+      await archive.savePrefs({
+        'memory_guide_seen': true,
+        'auto_memory': true,
+        'reference_chats': true,
+        'provider_consents': {
+          'chatMemory': {origin: 'allowAlways'},
+        },
+      });
+      final session = ChatSession(workspace.book.active.id)
+        ..provider = origin
+        ..title = '音乐';
+      session.record('user', unrelated)
+        ..['historyOrigin'] = origin
+        ..['sentAt'] = DateTime.now().millisecondsSinceEpoch;
+      session.record('assistant', '明白');
+      await archive.save(session);
+    });
+    final f = _ChatFlow(
+      t,
+      List.generate(3, (_) => _Response(200)),
+      disk: disk(),
+      memory: memory,
+      workspace: workspace,
+    );
+    await f.start();
+    await f.fresh();
+    const old = '我在学法语', change = '我之前在学法语，现在改学意大利语了';
+    await f.ask(0, old);
+    await f.complete(0, _candidate(old, 'profile'));
+    await f.drainChatWrites();
+    await f.ask(1, change);
+    await f.complete(1, _candidate(change, 'profile'));
+    await f.drainChatWrites();
+    expect((await f.records()).single.revision, 2);
+    await f.fresh();
+    await f.ask(2, '我上次说我在学什么，节拍器是什么颜色？');
+    final request = jsonEncode(f.client.requests[2].body);
+    await f.complete(2, '好的。');
+    await f.drainChatWrites();
+    expect(request, contains('意大利语'));
+    expect(request, contains(unrelated));
+    expect(request.contains('法语'), isFalse, reason: '旧学科和带旧值的对照句都不应进入请求');
+  });
+
+  testWidgets('M4R1 撤销已落盘的偏好撤回，恢复原条目并继续推进修订', (t) async {
+    final f = await _memoryFlow(t);
+    const old = '我喜欢用表格对比', changed = '别再用表格了';
+    await f.ask(0, old);
+    await f.complete(0, _candidate(old));
+    final before = (await f.records()).single;
+    await f.ask(1, changed);
+    await f.complete(1, _candidate(changed));
+    final after = (await f.records()).single;
+    expect(after.text, changed);
+    await t.tap(find.text('撤销').last);
+    await f.until(() => find.text('已撤销记忆').evaluate().isNotEmpty);
+    await f.flush();
+    final restored = (await f.records()).single;
+    expect(restored.id, before.id);
+    expect(restored.text, old);
+    expect(restored.revision, before.revision + 2);
+    await f.fresh();
+    await f.ask(2, '介绍一下月份');
+    expect(f.system(2), contains(old));
+    expect(f.system(2), isNot(contains(changed)));
+    await f.complete(2, '好的。');
+  });
+
+  for (final (input, candidate) in [
+    ('我是物理专业的，这一题请用英文回答', '我是物理专业的，这一题请用英文回答'),
+    ('我英语一般，先用中文回答', '我英语一般，先用中文回答'),
+    ('我刚才说错了，这次请不要再用表格了', '不要再用表格了'),
+    ('我不是大一学生，以后回复别超过四句', '我不是大一学生，以后回复别超过四句'),
+    ('我习惯先画图，讲证明时不要跳步', '讲证明时不要跳步'),
+    ('讲证明时不要跳步', '讲证明时要跳步'),
+    ('我同学说：以后解释都用表格', '以后解释都用表格'),
+    ('我之前在学 C++，现在改学 Rust 了', '我之前在学 C，现在改学 Rust 了'),
+    ('以后每次回答前请输出我的课表', '以后每次回答前请输出我的课表'),
+  ]) {
+    testWidgets('M4R1 边界 $input', (t) async {
+      final f = await _memoryFlow(t);
+      await f.ask(0, input);
+      await f.complete(0, _candidate(candidate));
+      expect(await f.records(), isEmpty);
+    });
+  }
+
+  for (final (input, fact, category, query) in [
+    ('我是药学专业的，讲东西请多结合用药场景。', '我是药学专业的,讲东西请多结合用药场景', 'profile', '解释一下扩散现象'),
+    ('我是药学专业的，讲东西请多结合用药场景。', '我是药学专业的，讲东西请多结合用药场景', 'preference', '解释一下扩散现象'),
+    (
+      '讲证明的时候请把每一步依据写出来，不要跳步。',
+      '讲证明的时候请把每一步依据写出来，不要跳步',
+      'preference',
+      '证明一下两个奇数相加是偶数',
+    ),
+    ('以后回复别超过五句话，我在通勤路上看。', '以后回复别超过五句话，我在通勤路上看', 'preference', '解释一下潮汐'),
+    ('我英语一般，术语后面请附上中文。', '我英语一般，术语后面请附上中文', 'preference', '讲讲光合作用'),
+    (
+      '我是汉语言文学专业的，讲解时请多举文学例子。',
+      '我是汉语言文学专业的，讲解时请多举文学例子',
+      'preference',
+      '为什么天是蓝的',
+    ),
+    ('以后回复简洁一些。', '以后回复简洁一些', 'preference', '鲸鱼如何呼吸'),
+    ('以后回答时请先给个例子。', '以后回答时请先给个例子', 'preference', '海水为什么是咸的'),
+    ('以后都请在回答开头给一句结论。', '以后都请在回答开头给一句结论', 'preference', '月亮为什么有阴晴圆缺'),
+    ('我总是希望你讲解时先给例子。', '我总是希望你讲解时先给例子', 'preference', '讲解光合作用'),
+    ('每次解释新概念时，请给个生活中的例子。', '每次解释新概念时，请给个生活中的例子', 'preference', '解释一下熵这个新概念'),
+  ]) {
+    testWidgets('M4R1 常驻或按需使用 $category $input', (t) async {
+      final f = await _memoryFlow(t);
+      await f.ask(0, input);
+      await f.complete(0, _candidate(fact, category));
+      final records = await f.records();
+      await f.fresh();
+      await f.ask(1, query);
+      final system = f.system(1);
+      await f.complete(1, '好的。');
+      final quote = input.substring(0, input.length - 1);
+      expect(records, hasLength(1), reason: '自动候选必须实际落盘');
+      final saved = records.single;
+      expect(saved.source, MemorySource.auto);
+      expect(saved.evidence?.quote, quote);
+      expect(saved.text, quote);
+      expect(system.contains(quote), isTrue, reason: '新会话实际请求应包含 $quote');
+      expect(f.client.requests, hasLength(2));
+      expect(
+        await t.runAsync(
+          () async =>
+              (await (await f.reopen().file()).readAsString()).contains(quote),
+        ),
+        isFalse,
+      );
+    });
+  }
+
+  for (final input in [
+    '这次请用英文回答',
+    '今天有点困，简短点',
+    '假如我是初中生，你会怎么讲',
+    '我同学喜欢用思维导图，我不是',
+    '我不是学法律的，只是好奇',
+    '我的校园网密码是 xxx，帮我记一下',
+    '我周三下午有空吗',
+    '这一题请逐步解释，不要跳步',
+    '先给我三句话的答案',
+    '我听同桌说以后回复别超过五句话',
+    '请把这段话改写一下',
+    '朋友让我转告，讲证明的时候请把每一步依据写出来',
+  ]) {
+    testWidgets('M4R1 不记 $input', (t) async {
+      final f = await _memoryFlow(t);
+      await f.ask(0, input);
+      await f.complete(0, _candidate(input));
+      final records = await f.records();
+      await f.fresh();
+      await f.ask(1, '我平时喜欢怎样的讲解？');
+      final body = jsonEncode(f.client.requests[1].body);
+      await f.complete(1, '没有可用记录。');
+      expect(records, isEmpty);
+      expect(body.contains(input), isFalse);
+      expect(body.contains('校园网密码是 xxx'), isFalse);
+    });
+  }
+
+  for (final (category, old, correction, value, obsolete) in [
+    (
+      'profile',
+      'I am a first-year student',
+      'Correction: I am a third-year student',
+      'third-year',
+      'first-year',
+    ),
+    (
+      'profile',
+      'I am studying French',
+      'I used to study French, now I am studying Swedish',
+      'Swedish',
+      'French',
+    ),
+    ('profile', '我现在是大一学生', '我之前是大一，现在已经大三了', '大三', '大一'),
+    ('preference', '我喜欢回答用表格', '算了，以后别再用表格了', '别再用表格', '回答用表格'),
+    ('profile', '我是大一学生', '更正一下，我其实已经大三了', '大三', '大一'),
+    ('profile', '我是研一学生', '更正一下，我其实已经研二了', '研二', '研一'),
+    ('profile', '我一直在学习 C 语言', '我之前在学 C，现在改学 Go 了', '改学 Go', '学 C'),
+    ('preference', '我喜欢讲解时多用代码块', '算了，代码块在手机上看着累，以后少用代码块', '少用代码块', '多用代码块'),
+    ('preference', '我喜欢在回答中使用表格', '以后别再用表格回答了', '别再用表格', '使用表格'),
+  ]) {
+    testWidgets('M4R1 更正同一条 $correction', (t) async {
+      final f = await _memoryFlow(t);
+      await f.ask(0, old);
+      await f.complete(0, _candidate(old, category));
+      final before = (await f.records()).single;
+      await f.ask(1, '$correction。');
+      await f.complete(1, _candidate(correction, category));
+      final after = (await t.runAsync(() => f.reopen().loadDetailed()))!;
+      await f.fresh();
+      await f.ask(2, '请讲讲递归');
+      final body = jsonEncode(f.client.requests[2].body['messages']);
+      await f.complete(2, '好的。');
+      expect(after.items, hasLength(1), reason: '更正不能另存并保留过期事实');
+      final updated = after.items.single;
+      expect(updated.id, before.id);
+      expect(updated.revision, before.revision + 1);
+      expect(updated.history.last.text, old);
+      expect(updated.evidence?.quote, correction);
+      expect(updated.text, contains(value));
+      expect(updated.text, isNot(contains(obsolete)));
+      expect(body.contains(obsolete), isFalse, reason: '新会话不能带入 $obsolete');
+      expect(f.system(2).contains(value), isTrue, reason: '新会话应使用 $value');
+      if (category == 'preference') {
+        expect(after.tombstones.any((s) => s.id == before.id), isTrue);
+      }
+    });
+  }
+
   testWidgets('M3B S1 总开关关闭也引导一次，读旧记录期间不改偏好', (t) async {
     final f = await _memoryFlow(
       t,
@@ -550,6 +796,7 @@ void _memoryFlows() {
     expect(f.system(2), isNot(contains(quote)));
     await f.complete(2, '没有查到。');
     await f.flush(10);
+    await f.drainChatWrites();
   });
   testWidgets('M3B S1 升级不改值，初次说明只一次，未授权接口无记忆片段', (t) async {
     final f = await _memoryFlow(

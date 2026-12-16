@@ -6,6 +6,7 @@ import '../session.dart' show estimateTokens;
 import '../skills.dart';
 import 'memory_filter.dart';
 import 'memory_model.dart';
+import 'memory_statement.dart';
 
 /// 可选语义检索抽象接口。默认使用本地轻量词法/BM25 检索，不强制引入本地 Embedding 模型。
 /// 若用户单独配置并授权了独立 Embedding 接口，可注入本接口并在本地计算小规模余弦相似度。
@@ -93,15 +94,11 @@ String formatMemorySection(List<MemoryItem> memories) {
 const coreMemoryLimit = 512;
 int memoryCost(String section) => utf8.encode(jsonEncode(section)).length;
 
+final _generalExplanation = RegExp(r'(?:讲解|解释|回复|回答|讲东西)(?:的时候|时)');
 final _conditional = RegExp(
   r'只[在有限]|(?:的)?时候|(?:课|专题|课程|科目|学科)的|遇到|针对|每当|如果|(?:做|写|讲|学|读|看|复习).{1,12}时|'
   r'项目|作业|目标|备考|进展|进度|阶段|薄弱|掌握|基础|水平|'
   r'\b(?:when|whenever|during|if|unless|only|while|for my|project|progress|goal|level)\b',
-  caseSensitive: false,
-);
-final _style = RegExp(
-  r'回答|回复|讲解|解释|说明|例子|举例|示例|类比|通俗|简洁|简短|步骤|图解|小结|先.{1,8}再|用.{1,5}语|'
-  r'\b(?:explanations?|explain|answers?|replies|examples?|analogies|plain language|step.by.step|bullet points?)\b',
   caseSensitive: false,
 );
 
@@ -110,16 +107,19 @@ bool _isCore(MemoryItem m) {
       m.expires != null ||
       m.qualifier != null ||
       m.subject != null && m.subject != 'user' ||
-      _conditional.hasMatch(m.text)) {
+      _conditional.hasMatch(m.text.replaceAll(_generalExplanation, ''))) {
     return false;
   }
   if (m.category == MemoryCategory.profile) return true;
-  if (m.category != MemoryCategory.preference || !_style.hasMatch(m.text)) {
+  if (m.category != MemoryCategory.preference || !isReplyStyle(m.text)) {
     return false;
   }
   final slots = extractMemorySlots(m.text);
   return slots.qualifier == null &&
-      (slots.semanticKey == null || slots.semanticKey == 'reply_style');
+      (slots.semanticKey == null ||
+          slots.semanticKey!.startsWith('reply_') ||
+          slots.semanticKey == 'major' &&
+              isStandingReplyRequest(m.text, self: true));
 }
 
 int _coreOrder(MemoryItem a, MemoryItem b) {

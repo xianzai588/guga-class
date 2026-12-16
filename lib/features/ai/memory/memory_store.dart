@@ -683,6 +683,7 @@ class MemoryStore {
     required Map<String, int> revisions,
     required int reviewAfter,
     required Map<String, MemoryItem?> changes,
+    Set<String> superseded = const {},
     required bool Function() canCommit,
     DateTime? now,
   }) => _serialize(() async {
@@ -695,8 +696,10 @@ class MemoryStore {
     }
     final tombstones = [...state.tombstones];
     final clock = now ?? DateTime.now();
+    final forget = changes.containsValue(null) || superseded.isNotEmpty;
     for (final item in state.items) {
-      if (changes.containsKey(item.id) && changes[item.id] == null) {
+      if (changes.containsKey(item.id) &&
+          (changes[item.id] == null || superseded.contains(item.id))) {
         tombstones.add(
           MemoryTombstone(
             id: item.id,
@@ -713,11 +716,11 @@ class MemoryStore {
         ...changes.values.whereType<MemoryItem>(),
       ],
       tombstones,
-      reviewAfter: changes.containsValue(null)
+      reviewAfter: forget
           ? max(state.reviewAfter, clock.millisecondsSinceEpoch)
           : state.reviewAfter,
       now: clock,
-      purgeSnapshot: changes.containsValue(null),
+      purgeSnapshot: forget,
       canCommit: canCommit,
     );
     return true;
@@ -826,6 +829,19 @@ class MemoryStore {
         ),
       );
     } else {
+      // 撤销更正时恢复旧值的可用性，同时禁止后台用被撤销的证据重放。
+      final restored = syncMemoryTextFingerprint(previous.text);
+      final countBeforeRestore = tombstones.length;
+      tombstones.removeWhere((t) => t.id == itemId && t.textHash == restored);
+      if (tombstones.length < countBeforeRestore) {
+        tombstones.add(
+          MemoryTombstone(
+            id: itemId,
+            textHash: syncMemoryTextFingerprint(state.items[idx].text),
+            deletedAt: ts,
+          ),
+        );
+      }
       // 撤销也生成新版本，使旧预览失效。
       state.items[idx] = previous.copyWith(
         revision: expectedRevision + 1,

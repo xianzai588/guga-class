@@ -4,6 +4,7 @@ import 'memory_protocol.dart';
 import 'memory_model.dart';
 import 'memory_recall.dart';
 import 'memory_store.dart';
+import 'memory_statement.dart';
 
 typedef MemoryProposal = ({
   MemoryDraft draft,
@@ -11,6 +12,12 @@ typedef MemoryProposal = ({
   int index,
   DateTime spokenAt,
 });
+typedef _Origin = ({String input, DateTime spokenAt, String? candidate});
+
+// 隐藏候选一律取本机原句，工具已有的等价表述仍须通过原话核对。
+String _currentText(String quote, {String? toolText}) =>
+    statedChange(quote)?.current ?? toolText ?? quote;
+
 typedef MemoryChange = ({MemoryItem item, MemoryItem? previous});
 
 class PendingMemoryConfirmation {
@@ -21,6 +28,7 @@ class PendingMemoryConfirmation {
     this._input,
     this._spokenAt,
     this._changes,
+    this._candidates,
     this.summary,
     DateTime now,
   ) : expires = now.add(const Duration(minutes: 5));
@@ -30,6 +38,7 @@ class PendingMemoryConfirmation {
   final String _input;
   final DateTime _spokenAt;
   final Map<String, MemoryItem?> _changes;
+  final Map<String, String> _candidates;
   final String summary;
   final DateTime expires;
   bool _used = false;
@@ -190,7 +199,11 @@ class MemoryService {
       changes: pending._changes,
       policy: policy,
       operation: MemoryOperation.explicitWrite,
-      source: (_) => (input: pending._input, spokenAt: pending._spokenAt),
+      source: (id) => (
+        input: pending._input,
+        spokenAt: pending._spokenAt,
+        candidate: pending._candidates[id],
+      ),
       current: valid,
       now: now,
     );
@@ -232,14 +245,19 @@ class MemoryService {
           )) {
         continue;
       }
-      final quote = personalEvidence(d.text, p.input, p.spokenAt);
+      final quote = personalEvidence(
+        d.text,
+        p.input,
+        p.spokenAt,
+        verbatim: true,
+      );
       if (quote == null || !withinMemoryRequest(d.scope, p.input)) continue;
       final draft = groundedDraft(
         MemoryDraft(
           category: d.category,
           scope: d.scope,
           workspaceId: d.workspaceId,
-          text: d.text,
+          text: _currentText(quote),
           confidence: d.confidence,
           source: MemorySource.auto,
         ),
@@ -256,9 +274,7 @@ class MemoryService {
         now: now,
         tombstones: snapshot.tombstones,
         reviewAfter: snapshot.reviewAfter,
-        freshStatement:
-            !periodic &&
-            normalizeMemoryText(quote) == normalizeMemoryText(d.text),
+        freshStatement: !periodic,
       );
       final saved = result.saved;
       if (saved == null ||
@@ -280,8 +296,11 @@ class MemoryService {
       current: current,
       now: now,
       correctionTargets: correctionTargets,
-      source: (id) =>
-          (input: origins[id]!.input, spokenAt: origins[id]!.spokenAt),
+      source: (id) => (
+        input: origins[id]!.input,
+        spokenAt: origins[id]!.spokenAt,
+        candidate: origins[id]!.draft.text,
+      ),
     );
   }
 
@@ -297,7 +316,7 @@ class MemoryService {
     required MemoryPolicy policy,
     required MemoryOperation operation,
     Set<String>? correctionTargets,
-    required ({String input, DateTime spokenAt}) Function(String id) source,
+    required _Origin Function(String id) source,
     required bool Function() current,
     DateTime? now,
   }) async {
@@ -345,8 +364,9 @@ class MemoryService {
             item.source == MemorySource.auto && previous?.text != item.text) {
           if (previous != null && !_editable(previous)) return false;
           final stamp = origin.spokenAt.millisecondsSinceEpoch;
+          // 重新核对模型原始提案与用户整句，再独立核对落盘正文，防止裁剪句子绕过证据检查。
           final quote = personalEvidence(
-            item.text,
+            origin.candidate ?? item.text,
             origin.input,
             origin.spokenAt,
             verbatim: automated,
@@ -355,6 +375,11 @@ class MemoryService {
               !usableMemory(item) ||
               quote == null ||
               quote != item.evidence?.quote ||
+              item.text !=
+                  _currentText(
+                    quote,
+                    toolText: automated ? null : origin.candidate,
+                  ) ||
               stamp != item.evidence?.timestamp ||
               stamp <= snapshot.reviewAfter ||
               !withinMemoryRequest(item.scope, origin.input, days: null)) {
@@ -397,6 +422,16 @@ class MemoryService {
       revisions: {for (final m in before.values) m.id: m.revision},
       reviewAfter: snapshot.reviewAfter,
       changes: changes,
+      // 遗忘旧偏好与写入新修订必须在同一事务，避免旧历史和恢复快照重新引入它。
+      superseded: {
+        for (final item in changes.values.whereType<MemoryItem>())
+          if (before.containsKey(item.id) &&
+              before[item.id]!.text != item.text &&
+              (automated || item.source == MemorySource.auto) &&
+              item.category == MemoryCategory.preference &&
+              item.semanticKey?.startsWith('reply_') == true)
+            item.id,
+      },
       canCommit: authorized,
       now: now,
     );
@@ -443,6 +478,7 @@ class MemoryService {
         if (visible(m)) m.id: m,
     };
     final next = {...before};
+    final candidates = <String, String>{};
     final sid = policy.activeSessionId ?? sessionId;
     bool ask = requireConfirmation || deleteAll;
     if (deleteAll) next.clear();
@@ -504,7 +540,7 @@ class MemoryService {
           workspaceId: scope == MemoryScope.workspace
               ? policy.activeWorkspaceId
               : null,
-          text: text,
+          text: auto ? _currentText(quote, toolText: text) : text,
           path: path,
           days: op['days'] as int?,
           evidence: auto
@@ -528,6 +564,7 @@ class MemoryService {
         final saved = result.saved;
         if (saved == null || !visible(saved)) return invalid;
         if (result.previous?.locked == true) ask = true;
+        if (auto) candidates[saved.id] = text;
         next[saved.id] = saved;
         continue;
       }
@@ -613,6 +650,7 @@ class MemoryService {
       userText,
       spokenAt ?? clock,
       changes,
+      candidates,
       summary,
       clock,
     );

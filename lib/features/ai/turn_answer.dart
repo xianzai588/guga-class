@@ -126,8 +126,11 @@ class TurnAnswer {
     _check();
     _deletions = archive?.deletions;
     if (loaded.readOnlyProtected) notice('记忆库处于只读保护态，已暂停记忆写入');
+    final available = loaded.items
+        .where((m) => MemoryService.canShare(m, policy))
+        .toList();
     final result = recallMemoriesHierarchical(
-      loaded.items.where((m) => MemoryService.canShare(m, policy)).toList(),
+      available,
       skill: decision.skill,
       query: question,
       recentContext: history.recent,
@@ -150,6 +153,7 @@ class TurnAnswer {
           query: question,
           reviewAfter: loaded.reviewAfter,
           tombstones: loaded.tombstones,
+          memories: available,
           current: turn.active,
         );
       } on Exception {

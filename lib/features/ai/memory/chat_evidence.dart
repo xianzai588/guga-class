@@ -6,6 +6,7 @@ import 'memory_filter.dart';
 import 'memory_model.dart';
 import 'memory_protocol.dart';
 import 'memory_recall.dart';
+import 'memory_statement.dart';
 
 /// 只保存来源 ID 和时间。标题仅在本次打开的会话中用于标注，片段只进本轮 L3。
 class ChatEvidence {
@@ -45,6 +46,7 @@ class ChatEvidence {
     required String query,
     required int reviewAfter,
     required List<MemoryTombstone> tombstones,
+    Iterable<MemoryItem> memories = const [],
     required bool Function() current,
   }) async {
     if (!policy.referenceChats ||
@@ -56,6 +58,27 @@ class ChatEvidence {
     final origin = policy.providerOrigin;
     final now = DateTime.now().millisecondsSinceEpoch;
     final removed = {for (final t in tombstones) t.textHash};
+    // 只屏蔽本范围已经更正的句子。其他历史（包括同一次聊天中的其他话题）仍可检索。
+    for (final item in memories) {
+      if (!policy.canAccessScope(
+        scope: item.scope.name,
+        itemWorkspaceId: item.workspaceId,
+        itemSessionId: item.sessionId,
+      )) {
+        continue;
+      }
+      for (final old in item.history) {
+        if (old.text != item.text) {
+          removed.add(syncMemoryTextFingerprint(old.text));
+        }
+      }
+      final quote = item.evidence?.quote;
+      if (quote != null &&
+          quote != item.text &&
+          statedChange(quote)?.current == item.text) {
+        removed.add(syncMemoryTextFingerprint(quote));
+      }
+    }
     bool sensitive(String text) =>
         containsSensitiveMemory(text) ||
         _private.hasMatch(text) ||

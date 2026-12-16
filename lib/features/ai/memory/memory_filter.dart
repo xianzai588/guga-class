@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:cryptography/cryptography.dart';
 
 import 'memory_model.dart';
+import 'memory_statement.dart';
 
 /// 本地敏感内容过滤：命中密码、API Key、学号、身份证号、手机号、具体住址直接丢弃。
 final List<RegExp> _forbiddenPatterns = [
@@ -189,11 +190,38 @@ final List<(String, RegExp)> _semanticKeyPatterns = [
     ),
   ),
   ('major', RegExp(r'专业|学院|主修')),
-  ('grade', RegExp(r'大一|大二|大三|大四|研一|研二|研三|年级')),
+  (
+    'grade',
+    RegExp(
+      '$schoolYear|'
+      r'年级|\b(?:first|second|third|fourth|fifth)[- ]year (?:student|undergrad\w*)\b',
+      caseSensitive: false,
+    ),
+  ),
   ('study_period', RegExp(r'(?:早上|上午|下午|晚上|夜间|深夜).{0,4}(?:复习|学习|自习|效率|专注)')),
   ('grad_goal', RegExp(r'考研|保研|留学|出国|秋招|春招|找工作|实习|考公|考编')),
-  ('reply_style', RegExp(r'回答.{0,4}(?:简短|简洁|详细|表格|列表)|用英文|用中文')),
+  ('reply_code', RegExp(r'代码块|\bcode blocks?\b', caseSensitive: false)),
+  ('reply_table', RegExp(r'表格|\btables?\b', caseSensitive: false)),
+  ('reply_list', RegExp(r'列表|项目符号|\bbullet points?\b', caseSensitive: false)),
+  (
+    'reply_length',
+    RegExp(
+      r'(?:回答|回复).{0,8}(?:简短|简洁|详细|句话|字数|行以内)|\b(?:short|brief|detailed) (?:replies|answers?)\b',
+      caseSensitive: false,
+    ),
+  ),
+  ('reply_language', RegExp(r'用(?:英文|中文|英语|汉语)(?:回答|回复|讲解)?')),
+  (
+    'reply_steps',
+    RegExp(r'跳步|省略.{0,8}步骤|\bskip steps\b', caseSensitive: false),
+  ),
 ];
+
+// “讲数学时”和“讲历史时”可以有相反偏好。“讲解时”本身没有学科限定。
+final _replyTopic = RegExp(
+  r'(?:讲解?|解释|分析|介绍|回答)([^，,。]{1,12}?)(?:的?时候|时)|\bwhen(?:ever)? explaining (?:an? )?([^,]{1,28}),',
+  caseSensitive: false,
+);
 
 final List<(String, RegExp)> _qualifierPatterns = [
   ('weekday', RegExp(r'工作日|周一到周五|周一至周五|周中|上课日|平时')),
@@ -212,9 +240,10 @@ final List<(String, RegExp)> _qualifierPatterns = [
   String? explicitQualifier,
 }) {
   String? key = explicitKey?.trim();
-  if (key == null || key.isEmpty) {
+  if (key == null || key.isEmpty || key == 'reply_style') {
     for (final (k, pattern) in _semanticKeyPatterns) {
-      if (pattern.hasMatch(text)) {
+      if (pattern.hasMatch(text) &&
+          (!k.startsWith('reply_') || isReplyStyle(text))) {
         key = k;
         break;
       }
@@ -236,6 +265,13 @@ final List<(String, RegExp)> _qualifierPatterns = [
         qualifier = q;
         break;
       }
+    }
+  }
+  if (qualifier == null && key != null && key.startsWith('reply_')) {
+    final topic = _replyTopic.firstMatch(text);
+    final condition = (topic?[1] ?? topic?[2])?.trim().toLowerCase();
+    if (condition != null && condition != '解' && condition != '东西') {
+      qualifier = 'topic:$condition';
     }
   }
   final subject = (explicitSubject?.trim().isNotEmpty == true)
@@ -274,6 +310,13 @@ bool _shouldReplaceExisting(
   if (!_sameScope(existing, draft)) return false;
   if (existing.category != draft.category) return false;
   if (existingSlots.subject != draftSlots.subject) return false;
+
+  if (existingSlots.semanticKey?.startsWith('reply_') == true ||
+      draftSlots.semanticKey?.startsWith('reply_') == true) {
+    return existingSlots.semanticKey == draftSlots.semanticKey &&
+        existingSlots.qualifier == draftSlots.qualifier &&
+        draft.source.priority >= existing.source.priority;
+  }
 
   // 语言偏好可能并存。仅在同一场景明确纠正，或明确记住的偏好取代自动提取时更新。
   if (existingSlots.semanticKey == 'algorithm_language' ||
@@ -496,6 +539,14 @@ MemoryConsolidationResult consolidateMemory(
                   ? clock.add(const Duration(days: 7)).millisecondsSinceEpoch
                   : null));
 
+  final studying = isAutoLike ? studySubject(cleanText) : null;
+  final previousStudy = studying == null
+      ? null
+      : statedChange(draft.evidence?.quote ?? '')?.previousStudy;
+  final switchStudy =
+      previousStudy != null || studying != null && switchesStudy(cleanText);
+  int? correction;
+
   // 1. 同作用域下查高度相似/重复项
   var bestIndex = -1;
   var bestSim = 0.0;
@@ -519,14 +570,25 @@ MemoryConsolidationResult consolidateMemory(
         existingSlots.qualifier != draftSlots.qualifier) {
       continue;
     }
+    final sameContext =
+        existing.category == draft.category &&
+        existingSlots.qualifier == draftSlots.qualifier;
+    final key = draftSlots.semanticKey;
+    final sameSlot =
+        sameContext && key != null && key == existingSlots.semanticKey;
+    final reply =
+        key?.startsWith('reply_') == true ||
+        existingSlots.semanticKey?.startsWith('reply_') == true;
+    // 只有明确改学才替换。旧学科若被点名，必须严格对齐（例如 C 与 C++）。
+    final oldStudy = studying == null ? null : studySubject(existing.text);
+    final studyTarget =
+        switchStudy &&
+        sameContext &&
+        oldStudy != null &&
+        (previousStudy == null || previousStudy == oldStudy);
     if (isAutoLike && observed != null) {
       final sameFact =
           normalizeMemoryText(existing.text) == normalizeMemoryText(cleanText);
-      final sameSlot =
-          existingSlots.semanticKey != null &&
-          existingSlots.semanticKey == draftSlots.semanticKey &&
-          existingSlots.qualifier == draftSlots.qualifier &&
-          existing.category == draft.category;
       final older =
           observed <= (existing.evidence?.timestamp ?? existing.updated);
       final oldVersion = existing.history.any(
@@ -537,6 +599,7 @@ MemoryConsolidationResult consolidateMemory(
       if (sameFact ||
           older &&
               (sameSlot ||
+                  studyTarget ||
                   oldVersion ||
                   memorySimilarity(existing.text, cleanText) >= 0.72)) {
         return MemoryConsolidationResult(
@@ -546,6 +609,28 @@ MemoryConsolidationResult consolidateMemory(
           rejectReason: '重复或过时的证据，保持当前记录',
         );
       }
+    }
+    // 同一条的更正优先于字面相似度，避免保留较长的旧值或另存冲突项。
+    if (isAutoLike &&
+        (studyTarget ||
+            sameSlot && (reply || key == 'grade' || key == 'major'))) {
+      if (existing.locked ||
+          draft.source.priority < existing.source.priority ||
+          correction != null) {
+        return MemoryConsolidationResult(
+          items: active,
+          previous: existing,
+          rejected: true,
+          blockedByLock: existing.locked,
+          rejectReason: '更正对象不唯一或不可自动覆盖',
+        );
+      }
+      correction = i;
+      continue;
+    }
+    if (isAutoLike &&
+        (reply || switchStudy || oldStudy != null && oldStudy != studying)) {
+      continue;
     }
     if (existingSlots.semanticKey == 'algorithm_language' ||
         draftSlots.semanticKey == 'algorithm_language') {
@@ -567,7 +652,7 @@ MemoryConsolidationResult consolidateMemory(
       bestIndex = i;
     }
   }
-  if (bestIndex >= 0) {
+  if (bestIndex >= 0 && correction == null) {
     final prev = active[bestIndex];
     if (prev.locked && !allowOverwriteLocked) {
       return MemoryConsolidationResult(
@@ -627,12 +712,19 @@ MemoryConsolidationResult consolidateMemory(
       explicitKey: existing.semanticKey,
       explicitQualifier: existing.qualifier,
     );
-    if (_shouldReplaceExisting(
-      existing,
-      normalizedDraft,
-      existingSlots: existingSlots,
-      draftSlots: draftSlots,
-    )) {
+    if (correction != null && correction != i) continue;
+    final oldStudy = studying == null ? null : studySubject(existing.text);
+    if (correction == null &&
+        (switchStudy || oldStudy != null && oldStudy != studying)) {
+      continue;
+    }
+    if (correction == i ||
+        _shouldReplaceExisting(
+          existing,
+          normalizedDraft,
+          existingSlots: existingSlots,
+          draftSlots: draftSlots,
+        )) {
       if (existing.locked && !allowOverwriteLocked) {
         return MemoryConsolidationResult(
           items: active,

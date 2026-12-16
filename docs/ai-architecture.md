@@ -149,11 +149,13 @@
 
 ### 从原话到提交
 
-- 自然对话从本轮正式回复的隐藏 `memory_candidates` 取得候选，经过 `TurnAnswer.finish → MemoryService.candidates`。无需额外请求。只接受输入框里本轮的完整个人陈述，排除重试、编辑、工具、附件、联网和角色扮演。
+- 自然对话从本轮正式回复的隐藏 `memory_candidates` 取得候选，经过 `TurnAnswer.finish → MemoryService.candidates`。无需额外请求。只接受输入框里本轮的完整本人陈述或有持续、重复条件的讲解要求，排除重试、编辑、工具、附件、联网和角色扮演。
 - [显式工具](../lib/features/ai/memory/memory_tools.dart) 走 `applyToolOperations → confirm`。聊天内展示逐项差异，确认一次有效，五分钟到期。改写内容须有本人原话依据，移动、删除依据已确认的操作和原版本。
 - [周期整理](../lib/features/ai/memory/periodic_review.dart) 走 `schedule → runIfDue → MemoryService.candidates`。正式调度只允许纠正本次列给模型的已有、未锁定自动条目。原有直接调用接口保留从未整理原话提取事实的能力，仍走同一提交检查。
 
 三条路径都调用 [MemoryService._commit](../lib/features/ai/memory/memory_service.dart)。提交时按本人陈述、原句对齐、极性、引用、条件、时效、指令与范围复核，拒绝凭据、未授权信息和可见范围内的重复事实。自动路径禁止删除、覆盖手动或锁定条目。[MemoryStore.commitPreview](../lib/features/ai/memory/memory_store.dart) 串行比对修订及 `reviewAfter`，在 AES-GCM 加密文件替换前再次检查授权与来源。删除和撤销推进遗忘边界并清理旧快照。仅用户删除后亲自重新提供的完整新原话可以作为新来源。卡片的撤销调用 `undoChange`，修订不符即提示冲突。
+
+[原话核对](../lib/features/ai/memory/memory_protocol.dart)区分事实否定和长期讲解约束。用户说“讲证明时不要跳步”，偏好只在相关场景下使用。“这次先给出结论”不进入画像。更正时在同一范围、主体、类别和条件下匹配年级、学科或具体回答格式。无法确定改学对象、原条目受保护时放弃更正。明确交代新旧年级或学科时，[本机](../lib/features/ai/memory/memory_statement.dart)从整句提取当前分句作为正文，完整原话保留在加密证据中。参考聊天记录也要排除旧修订与含旧值的对照句。替换已有回答格式偏好时，同一事务写入旧值指纹、推进遗忘边界并刷新恢复快照。撤销恢复原值并继续递增修订号。
 
 周期整理要求始终允许，达到轮次后等待前台空闲 400 毫秒，最多一个在途任务，沿用本轮剩余时间和请求预算。无可整理条目时不请求。新发送、切换会话、工作区或服务商、打开记忆管理、授权变更、退后台和页面退出会取消等待或在途调用。写入前重新检查来源行、授权、库变更及版本，过期结果丢弃。
 
