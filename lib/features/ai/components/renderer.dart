@@ -10,16 +10,13 @@ import 'cards.dart';
 
 /// 附在完整版系统提示中的原生卡片协议，指导模型输出 ```guga-card 代码块。
 const String gugaCardProtocolPrompt =
-    '原生卡片：展示空闲时段、考试倒计时、某日课程、复习计划、任务清单或课时统计时，可在回复中附一个 ```guga-card 代码块，内容为 {"type":"...","data":{...}}。'
-    '本轮成功调用 find_free_time 后，如需空闲筛选，单独输出 ```guga-ui 围栏，写 {"kind":"availability","source":"find_free_time","sections":["summary","chart","filters"],"view":"auto"}。'
-    'sections 决定顺序，summary、chart 可省略，filters 必选。view 可选 auto、hours、timeline、list。可选 min_minutes 和 period（all、morning、afternoon、evening）。不要写时段、颜色、操作或外部地址。'
-    '其他卡片支持的 type：'
-    'exam_countdown（{"title":"","from":"YYYY-MM-DD","to":"YYYY-MM-DD"}）、'
-    'schedule（{"title":"","date":"YYYY-MM-DD"}）、'
-    'study_plan（{"id":"","title":"","items":[{"id":"1","date":"YYYY-MM-DD","start":"14:00","end":"16:00","subject":"","task":""}]}）、'
-    'checklist（{"id":"","title":"","items":[{"id":"1","text":"","note":""}]}）、'
-    'chart（{"title":"","style":"bar"或"donut","from":"YYYY-MM-DD","to":"YYYY-MM-DD"}）。'
-    '时间、倒计时、冲突和课时由本地重新计算，不要伪造数值；变动确认仍用 json 围栏块，网页预览仍用 html 围栏块。';
+    '原生卡片用 ```guga-card 围栏，JSON 为 {"type":"类型","data":{...}}。'
+    '空档筛选（availability）仅限本轮 find_free_time 成功后用 {"type":"free_time","data":{"sections":["summary","chart","filters"],"view":"auto"}}。'
+    '可选 min_minutes、period(all/morning/afternoon/evening)，保留 filters，日期和时段由本机提供，不写操作或地址。'
+    '复习先查考试和空档，优先给 study_plan 供调整，用户确认后才保存。各类型的 data：'
+    'study_plan {"id":"","title":"","items":[{"id":"1","date":"YYYY-MM-DD","start":"14:00","end":"16:00","subject":"","task":""}]}；'
+    'exam_countdown {title,from,to}，schedule {title,date}，checklist {id,title,items:[{id,text,note}]}，chart {title,style:bar或donut,from,to}。'
+    '日期用 YYYY-MM-DD，冲突与课时由本机核算。变更提案另用 json 围栏。';
 
 /// 解析并分发渲染 `guga-card` 代码块；解析失败时调用 [fallback] 退回 Markdown 原样显示。
 class GugaCardRenderer extends StatelessWidget {

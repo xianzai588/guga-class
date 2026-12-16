@@ -5,7 +5,25 @@ import 'protocol.dart';
 import 'lookup.dart';
 import 'tree_layout.dart';
 import 'schema.dart';
-import 'prompt.dart' show gugaUiBasicTypes;
+
+const Set<String> gugaUiBasicTypes = {
+  'card',
+  'column',
+  'row',
+  'grid',
+  'divider',
+  'text',
+  'metric',
+  'progress',
+  'callout',
+  'table',
+  'slider',
+  'segmented',
+  'checkbox',
+  'bar_chart',
+  'button',
+  ...gugaUiTeachingBasicTypes,
+};
 
 const inlineFigureKinds = {
   'steps',

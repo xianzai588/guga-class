@@ -1,6 +1,8 @@
 # 自动记忆方案
 
-状态：**历史设计稿（方案已修订并并入主计划）**。原稿拟议的“四类画像无条件常驻注入”和写入通道已升级为分层记忆体系与双通道统一设计，实施请以 [AI 4.1 统一智能架构与质量重构计划](ai-4.1-plan.md)（M3）为唯一依据，待 M0 迁入 `docs/archive/`。证据、删除边界和加密存储沿用[长期记忆的证据与遗忘](ai-memory-lifecycle.md)，本文不重复。
+> 已归档，不具实施效力。当前依据见[文档索引](../README.md)。
+
+状态：**历史设计稿（方案已修订并并入主计划）**。原稿拟议的“四类画像无条件常驻注入”和写入通道已升级为分层记忆体系与双通道统一设计，实施请以 [AI 4.1 统一智能架构与质量重构计划](../ai-4.1-plan.md)（M3）为唯一依据，待 M0 迁入 `docs/archive/`。证据、删除边界和加密存储沿用[长期记忆的证据与遗忘](ai-memory-lifecycle.md)，本文不重复。
 
 ## 目标
 
@@ -27,17 +29,17 @@ ChatGPT 每轮注入的具体内容未公开，相关描述来自[外部逆向�
 
 | 能力 | 现状 | 位置 |
 |---|---|---|
-| 回答末尾附记忆候选 | 已有，流式时隐藏；默认关闭 | [memory_protocol.dart](../lib/features/ai/memory/memory_protocol.dart) `memoryProtocolPrompt` |
-| 证据核验、去重、纠正、删除边界 | 已有 | [memory_filter.dart](../lib/features/ai/memory/memory_filter.dart)、[memory_store.dart](../lib/features/ai/memory/memory_store.dart) |
+| 回答末尾附记忆候选 | 已有，流式时隐藏；默认关闭 | [memory_protocol.dart](../../lib/features/ai/memory/memory_protocol.dart) `memoryProtocolPrompt` |
+| 证据核验、去重、纠正、删除边界 | 已有 | [memory_filter.dart](../../lib/features/ai/memory/memory_filter.dart)、[memory_store.dart](../../lib/features/ai/memory/memory_store.dart) |
 | 按版本撤销 | 已有 | `MemoryStore.undoChange` |
-| 用户记忆召回 | 未置顶的条目必须与问题有字面重合；固定 `requireRelevanceForUnpinnedUser: true` | [memory_recall.dart](../lib/features/ai/memory/memory_recall.dart)、[turn_answer.dart](../lib/features/ai/turn_answer.dart) `_recall` |
+| 用户记忆召回 | 未置顶的条目必须与问题有字面重合；固定 `requireRelevanceForUnpinnedUser: true` | [memory_recall.dart](../../lib/features/ai/memory/memory_recall.dart)、[turn_answer.dart](../../lib/features/ai/turn_answer.dart) `_recall` |
 | 技能类别过滤 | 部分技能会滤掉个人背景和长期目标 | `memoryCategoriesFor` |
-| 讲解对话 | 不读记忆，也不写记忆 | [turn_decision.dart](../lib/features/ai/turn_decision.dart) 的 `memory` 判断；`_remember` 在 `decision.teaching` 时直接返回 |
-| 带记忆的副作用 | 本轮有召回即视为私有输入，关闭图解修复、讲解修订和连续讲解衔接 | `turn_answer.dart` 的 `privateInput`、[agent_reply.dart](../lib/features/ai/agent_reply.dart) `finalize` |
-| 自动写入提示 | 只有手动写入进入 `saved`；工具路径只回传条数 | `_remember`、[memory_tools.dart](../lib/features/ai/memory/memory_tools.dart) `onMemorySaved` |
-| 工具路径证据不足 | 非显式请求未过证据核验时弹确认 | [memory_service.dart](../lib/features/ai/memory/memory_service.dart) |
-| 默认值与存储 | 自动记忆、周期整理默认关闭；关闭时不写入偏好文件，无法区分“关过”和“没动过” | [assistant.dart](../lib/features/ai/assistant.dart)、[panels.dart](../lib/features/ai/panels.dart) `savePrefs` |
-| 周期整理 | 只看当前会话，本轮结束前等待完成 | [periodic_review.dart](../lib/features/ai/memory/periodic_review.dart)、`turn_answer.dart` `finish` |
+| 讲解对话 | 不读记忆，也不写记忆 | [turn_decision.dart](../../lib/features/ai/turn_decision.dart) 的 `memory` 判断；`_remember` 在 `decision.teaching` 时直接返回 |
+| 带记忆的副作用 | 本轮有召回即视为私有输入，关闭图解修复、讲解修订和连续讲解衔接 | `turn_answer.dart` 的 `privateInput`、[agent_reply.dart](../../lib/features/ai/agent_reply.dart) `finalize` |
+| 自动写入提示 | 只有手动写入进入 `saved`；工具路径只回传条数 | `_remember`、[memory_tools.dart](../../lib/features/ai/memory/memory_tools.dart) `onMemorySaved` |
+| 工具路径证据不足 | 非显式请求未过证据核验时弹确认 | [memory_service.dart](../../lib/features/ai/memory/memory_service.dart) |
+| 默认值与存储 | 自动记忆、周期整理默认关闭；关闭时不写入偏好文件，无法区分“关过”和“没动过” | [assistant.dart](../../lib/features/ai/assistant.dart)、[panels.dart](../../lib/features/ai/panels.dart) `savePrefs` |
+| 周期整理 | 只看当前会话，本轮结束前等待完成 | [periodic_review.dart](../../lib/features/ai/memory/periodic_review.dart)、`turn_answer.dart` `finish` |
 | 参考聊天记录 | 没有 | — |
 
 ## 拟定决定

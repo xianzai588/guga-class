@@ -1,5 +1,4 @@
-import '../workspaces/workspace.dart' show UiLanguage;
-import 'generative_ui/prompt.dart';
+import 'memory/memory_protocol.dart' show explicitMemoryIntent;
 import 'security/capabilities.dart';
 import 'session.dart';
 import 'skills.dart';
@@ -95,18 +94,13 @@ class ConversationScene {
       from == index ? (story ? 'enter' : 'exit') : (story ? 'story' : null);
 }
 
-enum ReplyDepth { adaptive, concise, introduction, followUp, narrative }
-
 /// 每轮重新拆分表达目的与工具范围。调用哪个已授权工具、解释到什么程度、
 /// 是否安排图解留给同一轮模型判断，宿主只收窄可见数据和操作。
 class TurnDecision {
   const TurnDecision._({
-    required this.uiLanguage,
     required this.skill,
     required this.scene,
-    required this.teaching,
     required this.startsTopic,
-    required this.depth,
     required this.schedule,
     required this.memory,
     required this.avoidSchedule,
@@ -116,11 +110,9 @@ class TurnDecision {
     required this.readTools,
   });
 
-  final UiLanguage uiLanguage;
-  bool get v2 => uiLanguage == UiLanguage.v2;
   final AiSkill skill;
   final ConversationScene scene;
-  final bool teaching, startsTopic, schedule, memory;
+  final bool startsTopic, schedule, memory;
   final bool avoidSchedule, avoidMemory, noTools;
   final Set<AiSkill> readScopes;
   final Set<String> readTools;
@@ -128,9 +120,12 @@ class TurnDecision {
       schedule &&
       readTools.contains(name) &&
       readScopes.any((scope) => capabilities.allowsTool(scope, name));
-  final ReplyDepth depth;
-  bool get explanationOnly => teaching && !schedule && !memory;
   bool get story => scene.story;
+
+  // 本机图解可派生课程、考试与空档，不能借控件扩大本轮查询权限。
+  bool get localFigures =>
+      schedule &&
+      readTools.containsAll({'get_schedule', 'get_exams', 'find_free_time'});
 
   /// 只识别当前用户对全部工具的明确限制。拒绝某类工具仍交给对应权限处理。
   static final _noTools = RegExp(
@@ -143,10 +138,6 @@ class TurnDecision {
   );
   static bool declinesTools(String text) => _noTools.hasMatch(text);
 
-  static final _memoryRequest = RegExp(
-    r'记住|记下|长期记忆|我的(?:偏好|习惯|记忆)|记得我|忘掉|以前说过|remember|my (?:preferences|memories)',
-    caseSensitive: false,
-  );
   static final _scheduleRequest = RegExp(
     r'我的(?:安排|课|考试|日程|计划|空档)|查.{0,12}(?:课表|课程|考试|空档)|结合.{0,12}(?:课表|复习计划)|my (?:schedule|classes|exams|timetable)',
     caseSensitive: false,
@@ -184,7 +175,7 @@ class TurnDecision {
     if (denied.isEmpty) return null;
     if (denied.contains('get_schedule')) denied.add('get_statistics');
     if (denied.contains('get_schedule') || denied.contains('get_exams')) {
-      denied.add('find_free_time');
+      denied.addAll(['find_free_time', 'check_conflicts']);
     }
     return wanted..removeAll(denied);
   }
@@ -198,44 +189,16 @@ class TurnDecision {
     required String text,
     required AiSkill skill,
     required ConversationScene scene,
-    required bool followingLesson,
-    UiLanguage uiLanguage = UiLanguage.legacy,
-    bool retry = false,
     bool contextualInput = false,
     Set<AiSkill> disabled = const {},
   }) {
     final story = scene.story;
     final noTools = declinesTools(text);
-    if (uiLanguage == UiLanguage.v2) {
-      // 图解能力独立于工具授权，附件本身不能让本轮获得额外的读取权限。
-      final private = story ||
-          noTools ||
-          contextualInput &&
-              (text.trim().isEmpty ||
-                  skill == AiSkill.free && !_scheduleRequest.hasMatch(text));
-      final allowed = private
-          ? <String>{}
-          : _restrictedQueries(text) ?? AiSkill.free.allowed;
-      final noMemory = private || contextualInput || _declined(text, _personalMemory);
-      return TurnDecision._(
-        uiLanguage: uiLanguage,
-        noTools: noTools,
-        scene: scene,
-        skill: story ? AiSkill.free : skill,
-        teaching: false,
-        startsTopic: false,
-        depth: story ? ReplyDepth.narrative : ReplyDepth.adaptive,
-        schedule: allowed.isNotEmpty,
-        avoidSchedule: allowed.isEmpty,
-        readScopes: allowed.isEmpty ? const {} : const {AiSkill.free},
-        readTools: Set.unmodifiable(allowed),
-        memory: !noMemory,
-        avoidMemory: noMemory,
-      );
-    }
-    final follow = followingLesson && TurnShape.refersBack(text);
-    final local = skill != AiSkill.free || _scheduleRequest.hasMatch(text);
-    final memory = _memoryRequest.hasMatch(text);
+    // 无明确数据范围的个人背景请求先走一次性资料授权，不能直接读全量数据。
+    final askFirst =
+        skill == AiSkill.free &&
+        RegExp(r'(?:结合|参考|依据|根据|按照)\s*我').hasMatch(text) &&
+        !_scheduleRequest.hasMatch(text);
     final scopes = contextualInput ? {skill} : skill.readScopes(text, disabled);
     final restricted = _restrictedQueries(text);
     final reads = {
@@ -245,58 +208,30 @@ class TurnDecision {
     };
     final dataOnly =
         contextualInput &&
-        (text.trim().isEmpty || skill == AiSkill.free && !local);
+        (text.trim().isEmpty ||
+            skill == AiSkill.free && !_scheduleRequest.hasMatch(text));
     final avoidSchedule = noTools || story || dataOnly || reads.isEmpty;
     final avoidMemory =
         noTools || story || contextualInput || _declined(text, _personalMemory);
-    final explanation =
-        !contextualInput &&
-        !story &&
-        (retry ||
-            GugaUiPromptBuilder.explanationOnly(
-              text,
-              followingExplanation: followingLesson,
-            ) ||
-            (GugaUiPromptBuilder.asksForExplanation(text) &&
-                (!local && !memory ||
-                    !TurnShape.title(text) ||
-                    GugaUiPromptBuilder.isTeachingTask(text))) ||
-            (follow &&
-                !local &&
-                !memory &&
-                !RegExp('代码|翻译|润色').hasMatch(text)));
-    final newTopic =
-        explanation &&
-        !local &&
-        !memory &&
-        !follow &&
-        TurnShape.startsTopic(text);
     return TurnDecision._(
-      uiLanguage: uiLanguage,
       noTools: noTools,
       scene: scene,
       skill: story ? AiSkill.free : skill,
-      teaching: explanation,
-      startsTopic: newTopic,
-      depth: story
-          ? ReplyDepth.narrative
-          : TurnShape.concise(text)
-          ? ReplyDepth.concise
-          : !explanation
-          ? ReplyDepth.adaptive
-          : follow
-          ? ReplyDepth.followUp
-          : ReplyDepth.introduction,
+      startsTopic:
+          !story &&
+          !contextualInput &&
+          skill == AiSkill.free &&
+          TurnShape.startsTopic(text),
       avoidSchedule: avoidSchedule,
       avoidMemory: avoidMemory,
-      schedule: !avoidSchedule && (!explanation || local),
+      schedule: !avoidSchedule && !askFirst,
       readScopes: avoidSchedule
           ? const {}
           : Set.unmodifiable(
               scopes.where((s) => s.allowed.any(reads.contains)),
             ),
       readTools: avoidSchedule ? const {} : Set.unmodifiable(reads),
-      memory: !avoidMemory && (!explanation || memory),
+      memory: !avoidMemory && (!askFirst || explicitMemoryIntent(text)),
     );
   }
 

@@ -1,4 +1,6 @@
 import 'dart:convert';
+import 'package:guga_schedule/features/ai/reply_intent.dart';
+
 import 'dart:math';
 import 'package:guga_schedule/features/ai/generative_ui/tree_layout.dart';
 
@@ -7,14 +9,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/answer_format.dart';
 import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart';
-import 'package:guga_schedule/features/ai/generative_ui/inline_reply.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
 import 'package:guga_schedule/features/ai/generative_ui/inline_steps.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lookup.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
-import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
+
 import 'package:guga_schedule/features/ai/generative_ui/protocol.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
-import 'package:guga_schedule/features/ai/generative_ui/repair.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay_validation.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 
@@ -59,9 +61,9 @@ const _quiz = {
   'explain': '比较最高位。',
 };
 
-String _wrap(Map<String, dynamic> v) => GugaUiPromptBuilder.wrap(jsonEncode(v));
-InlineUiReply _setup({bool basic = false, bool allow = true}) =>
-    InlineUiReply(basic: basic, allowFigures: allow, explaining: true);
+String _wrap(Map<String, dynamic> v) => wrapReplay(jsonEncode(v));
+ReplayDecoder _setup({bool basic = false, bool allow = true}) =>
+    ReplayDecoder(basic: basic, allowFigures: allow, explaining: true);
 Widget _app(
   Map<String, dynamic> v,
   GugaUiStateRegistry registry, {
@@ -168,64 +170,11 @@ void main() {
     reg.disposeAll();
   });
 
-  test('同一套图形语义覆盖陌生主题、短追问、不同能力模式和紧凑上下文', () {
-    const requests = [
-      '为什么不是树而是一排的',
-      '重画，连线呢',
-      '解释梯田的灌溉过程',
-      '我有三组不同口径的计量瓶，换个图说明',
-      '讲讲后缀自动机',
-    ];
-    for (final mode in GugaUiMode.values) {
-      for (final compact in [true, false]) {
-        final prompts = {
-          for (final question in requests)
-            GugaUiPromptBuilder.build(
-              question,
-              explaining: true,
-              mode: mode,
-              compact: compact,
-            ),
-        };
-        final prompt = prompts.single;
-        for (final rule in [
-          '图形表达规范',
-          'ASCII',
-          '父子',
-          'compose',
-          'parents',
-          'graph{',
-          'matrix{',
-          'slider{',
-          'steps',
-        ]) {
-          expect(prompt, contains(rule));
-        }
-        expect(prompt, isNot(contains('线段树')));
-        expect(prompt, isNot(contains('[1,4]')));
-        expect(prompt, isNot(contains('week_grid{')));
-        expect(prompt, isNot(contains('button{')));
-        expect(
-          prompt.contains('geometry{'),
-          !GugaUiPromptBuilder.usesBasic(mode, compact: compact),
-        );
-      }
-    }
-    for (final q in ['为什么不是树而是一排的', '重画', '画出来', '那张图', '这一步呢']) {
-      expect(
-        GugaUiPromptBuilder.explanationOnly(q, followingExplanation: true),
-        isTrue,
-        reason: q,
-      );
-    }
+  test('纯文字、源码和字符画偏好只按当前请求生效', () {
     for (final q in ['用 ASCII 画一棵树', '只要文字', '给我字符画', '输出 Mermaid 源码']) {
-      expect(GugaUiPromptBuilder.declined(q), isTrue, reason: q);
-      expect(
-        GugaUiPromptBuilder.build(q, explaining: true),
-        isNot(contains('compose')),
-      );
+      expect(ReplyIntent.declined(q), isTrue, reason: q);
     }
-    expect(GugaUiPromptBuilder.declined('不要用字符画，画成真正的图'), isFalse);
+    expect(ReplyIntent.declined('不要用字符画，画成真正的图'), isFalse);
   });
 
   test('重画时恢复可核对的层级。流和回放一致，不修改普通代码或缺失数据', () {
@@ -656,18 +605,7 @@ void main() {
           isNot(contains(uiFallback)),
           reason: raw['kind'].toString(),
         );
-        var attempts = 0;
-        final normalized = await normalizeUiAnswer(
-          rendered,
-          userIntent: '逐步演示',
-          stableBlocks: reply.compiledBlocks,
-          repair: (prompt) async {
-            attempts++;
-            return '';
-          },
-        );
-        expect(normalized, rendered);
-        expect(attempts, 0);
+        expect(reply.present(rendered, streaming: false), rendered);
       }
     }
   });

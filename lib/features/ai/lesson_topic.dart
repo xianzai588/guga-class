@@ -50,7 +50,6 @@ final class LessonTopic {
   ) {
     final rows = session.messages;
     if (!decision.startsTopic ||
-        !decision.explanationOnly ||
         session.lastLessonRunId == null ||
         rows.length - session.boundary < 2) {
       return null;

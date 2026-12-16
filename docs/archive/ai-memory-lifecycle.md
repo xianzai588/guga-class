@@ -1,5 +1,7 @@
 # 长期记忆的证据与遗忘
 
+> 已归档，不具实施效力。当前依据见[文档索引](../README.md)。
+
 ## 设计选择
 
 [Mem0 的接口说明](https://docs.mem0.ai/llms.txt)和[记忆服务实现](https://github.com/mem0ai/mem0/blob/main/mem0/memory/main.py)分别处理指定记录的更新、删除和指定范围的清除。[Hindsight 的接口](https://api.hindsight.vectorize.io/docs)与[存储引擎](https://github.com/vectorize-io/hindsight/blob/main/hindsight-api-slim/hindsight_api/engine/memory_engine.py)将归纳结果与来源关联，允许追溯证据。两者的仓库根许可分别为 [Apache-2.0](https://github.com/mem0ai/mem0/blob/main/LICENSE) 和 [MIT](https://github.com/vectorize-io/hindsight/blob/main/LICENSE)。本项目借鉴记录身份、引用来源和更新顺序设计，继续使用本机 AES-GCM 存储，未接入这两个服务或增加外部检索依赖。

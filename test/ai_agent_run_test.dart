@@ -3,9 +3,40 @@ import 'dart:convert';
 import 'package:ag_ui/ag_ui.dart' as ag;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
-import 'package:guga_schedule/features/ai/generative_ui/inline_reply.dart';
 
 void main() {
+  test('S6 累计流跨分片闭合两张 guga 图只各记一次，代码示例和业务卡不计', () async {
+    final run = AgentRun('metrics')..start();
+    final events = run.events.toList();
+    const first = '```guga\n<box>甲</box>\n```';
+    const second = '```guga\r\n<text>乙</text>\r\n```';
+    const body =
+        '正文\n````text\n$first\n````\n$first\n```guga-card\n{}\n```\n$second\n结尾';
+    for (var i = 1; i <= body.length; i++) {
+      run.present(body.substring(0, i));
+    }
+    run.present(body);
+    run.finish();
+    expect(run.state.body, body);
+    expect(run.metrics['figures'], 2);
+    expect(run.metrics['firstFigureMs'], isNonNegative);
+    final replay = AgentRunState();
+    final all = await events;
+    for (final event in all) {
+      replay.apply(
+        ag.BaseEvent.fromJson(jsonDecode(jsonEncode(event.toJson()))),
+      );
+    }
+    expect(replay.body, body);
+    expect(replay.figures, 2);
+    expect(
+      all
+          .whereType<ag.CustomEvent>()
+          .where((e) => e.name == 'guga.figure')
+          .map((e) => e.value),
+      [first, second],
+    );
+  });
   test('AG-UI 事件经过 SDK 编解码后可独立还原正文、图解顺序、来源与工具记录', () async {
     final run = AgentRun('local');
     final events = run.events.toList();
@@ -14,17 +45,10 @@ void main() {
     run.beginTool('get_schedule');
     run.finishTool('查看课表');
     run.stage('正在回复');
-    final inline = InlineUiReply(
-      basic: false,
-      allowFigures: true,
-      explaining: true,
-    );
-    const raw =
-        '先看数据。\n\n```guga-ui\n{"kind":"bars","title":"借阅","labels":["甲","乙"],"items":[8,11]}\n```\n\n甲比乙少三本。';
+    const raw = '先看数据。\n\n```guga\n<text>借阅</text>\n```\n\n甲比乙少三本。';
     for (var i = 1; i <= raw.length; i++) {
-      run.present(inline.present(raw.substring(0, i), streaming: true));
+      run.present(raw.substring(0, i));
     }
-    run.present(inline.present(raw, streaming: false));
     run.source({'url': 'https://example.org/article', 'title': '示例'});
     run.finish();
     run.finish(failed: true);
@@ -43,7 +67,7 @@ void main() {
         .whereType<ag.TextMessageContentEvent>()
         .map((e) => e.delta)
         .join();
-    expect(deltas, isNot(contains('guga-ui')));
+    expect(deltas, isNot(contains('```guga')));
     expect(deltas, contains('先看数据'));
     expect(deltas, contains('少三本'));
     final replay = AgentRunState();
@@ -52,7 +76,7 @@ void main() {
         ag.BaseEvent.fromJson(jsonDecode(jsonEncode(event.toJson()))),
       );
     }
-    expect(replay.body, inline.present(raw, streaming: false));
+    expect(replay.body, raw);
     expect(replay.body, run.view.body);
     expect(replay.ended, isTrue);
     expect(replay.tools, ['查看课表']);

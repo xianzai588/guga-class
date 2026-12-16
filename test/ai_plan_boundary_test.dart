@@ -24,6 +24,47 @@ int _minute(String s) =>
     int.parse(s.split(':').first) * 60 + int.parse(s.split(':').last);
 
 void main() {
+  for (final change in ['会话', '课表修订', '工作区']) {
+    test('S2 计划在排队保存期间改变$change，不能落盘或重放批准', () async {
+      final dir = await Directory.systemTemp.createTemp('m0-queue-');
+      addTearDown(() => dir.delete(recursive: true));
+      final workspace = WorkspaceStore(File('${dir.path}/book.json'));
+      await workspace.load();
+      addTearDown(workspace.dispose);
+      final store = StudyPlanStore(root: dir);
+      addTearDown(store.dispose);
+      final draft = scheduleStudyDraft(
+        const StudyPlanDraft('计划', 2, [
+          (subject: '专题', title: '练习', minutes: 40),
+        ]),
+        workspace.book.active,
+        origin: 'queue',
+      );
+      var session = 'first';
+      final approval = PlanConfirmation(
+        workspace: workspace,
+        initial: draft,
+        allowSave: true,
+        current: () => session == 'first',
+      );
+      final saving = approval.confirm(draft, store);
+      switch (change) {
+        case '会话':
+          session = 'next';
+        case '课表修订':
+          workspace.revision++;
+        case '工作区':
+          final other = LocalTerm.create('新课表');
+          workspace.book.tables.add(other);
+          workspace.book.activeId = other.id;
+      }
+      await expectLater(saving, throwsStateError);
+      expect(store.plansFor(draft.workspaceId), isEmpty);
+      expect(await (await store.file()).exists(), isFalse);
+      await expectLater(approval.confirm(draft, store), throwsStateError);
+    });
+  }
+
   test('任意重叠的占用与任务时长，用逐分钟的独立占用表复核排入的所有时段', () {
     final rng = Random(58420);
     var scheduled = 0, unscheduled = 0;

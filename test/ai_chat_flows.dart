@@ -6,24 +6,28 @@ class _ChatFlow {
     this.tester,
     List<_Response> responses, {
     this.chat,
+    this.disk,
+    WorkspaceStore? workspace,
     this.plans,
     this.photos,
     List<String>? paths,
-  }) : client = _Client(responses, paths: paths);
+  }) : store = workspace ?? _Store(),
+       client = _Client(responses, paths: paths);
 
   final WidgetTester tester;
   final _Client client;
   final _Chat? chat;
   final StudyPlanStore? plans;
   final FakePhotoLibrary? photos;
-  final store = _Store();
+  final WorkspaceStore store;
+  final ChatStorage? disk;
 
   Future<void> mount({bool active = true}) => tester.pumpWidget(
     _app(
       AssistantPage(
         store,
         active: active,
-        storage: chat,
+        storage: disk ?? chat,
         studyPlanStore: plans,
         photoLibrary: photos,
       ),
@@ -47,6 +51,66 @@ class _ChatFlow {
     addTearDown(store.dispose);
     await mount();
     await tester.pumpAndSettle();
+  }
+
+  Future<void> until(bool Function() ready) async {
+    for (var i = 0; i < 160 && !ready(); i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await flush(1);
+    }
+    expect(ready(), isTrue);
+  }
+
+  Future<void> query(int index, String name, Map<String, dynamic> args) async {
+    final response = client.responses[index];
+    final call = {
+      'index': 0,
+      'id': 'read-$index',
+      'function': {'name': name, 'arguments': jsonEncode(args)},
+    };
+    final event = {
+      'choices': [
+        {
+          'delta': {
+            'tool_calls': [call],
+          },
+        },
+      ],
+    };
+    response.chunk('data: ${jsonEncode(event)}\n\n');
+    unawaited(response.finish());
+    await until(() => client.requests.length == index + 2);
+    final result = client.requests.last.body['messages'].last;
+    expect(result['role'], 'tool');
+    expect(result['content'], isNot(contains('"error"')));
+  }
+
+  Future<void> replay(String question, String body) async {
+    final answer = ReplayDecoder(
+      question: question,
+    ).present(body, streaming: false);
+    final session = ChatSession(store.book.active.id)
+      ..title = '打开存档'
+      ..provider = 'https://example.org'
+      ..messages = [
+        {'role': 'user', 'content': question},
+        {
+          'role': 'assistant',
+          'content': answer,
+          'uiLanguage': 'legacy',
+          'explanation': true,
+        },
+      ];
+    chat!
+      ..initial = session
+      ..saved = session;
+    await start();
+    await tester.tap(find.byTooltip('对话列表'));
+    await tester.pumpAndSettle();
+    await tap('打开存档');
+    expect(client.requests, isEmpty);
   }
 
   Future<void> flush([int frames = 4]) async {
@@ -276,7 +340,7 @@ void _contextRequestTests() {
       final next = flow.client.requests.last.body;
       final result = next['messages'].last;
       expect(result['tool_call_id'], 'context');
-      expect(next['messages'].first['content'], contains('正在辅导学生'));
+      expect(next['messages'].first['content'], contains(gugaAnswerStrategy));
       expect(
         jsonDecode(result['content']),
         choice == '继续' ? isNot(contains('error')) : contains('error'),
@@ -287,49 +351,21 @@ void _contextRequestTests() {
         chat.saved!.messages.last['tools'],
         choice == '继续' ? hasLength(1) : isEmpty,
       );
-      expect(chat.saved!.messages.last['explanation'], isTrue);
+      expect(chat.saved!.messages.last['uiLanguage'], 'v2');
     });
   }
 }
 
 void _conversationScopeTests() {
-  testWidgets('正式入口修订失败的调参讲解只携带独立问题，修订不再递归', (tester) async {
-    const question = '讲解电压与电流的关系，让我拖动滑块观察。';
-    final flow = _ChatFlow(tester, [
-      _Response(200),
-      _Response(200),
-    ], chat: _Chat());
+  testWidgets('正式入口不能为旧协议或简短回答额外发起语义修订', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
     await flow.start();
-    await flow.send(question);
-    await flow.reply(0, '''
-因为电阻固定，所以电压与电流成正比。拖动滑块可以观察电流如何变化。
-
-```guga-ui
-{"kind":"compose","children":[]}
-```
-
-旧算例中的电压是六伏。''');
-    await flow.flush();
-    expect(flow.client.requests, hasLength(2));
-    final req = flow.client.requests.last.body;
-    expect(req.containsKey('tools'), isFalse);
-    expect(req['messages'], hasLength(1));
-    expect(jsonEncode(req['messages']), contains(question));
-    expect(jsonEncode(req['messages']), isNot(contains('旧算例')));
-    await flow.reply(1, '''
-电阻恒定时，电流与电压成正比。把电阻固定在五欧姆。
-
-```guga-ui
-{"kind":"compose","sliders":{"u":{"label":"电压","min":0,"max":10,"step":1,"initial":5}},"metrics":{"电流":{"op":"div","args":[{"ref":"u"},5]}}}
-```
-
-因为电阻不变，所以电压翻倍时电流也翻倍。''');
-    await tester.pumpAndSettle();
-    expect(find.byType(Slider), findsOneWidget);
-    expect(flow.client.requests, hasLength(2));
-    expect(find.textContaining('旧算例', findRichText: true), findsNothing);
+    await flow.send('如何调节两个参数？');
+    await flow.reply(0, '保留正文。\n```guga-ui\n{"kind":"compose"}\n```');
+    expect(chat.saved!.messages.last['content'], '保留正文。');
+    expect(flow.client.requests, hasLength(1));
   });
-
   testWidgets('工具协议混入正文时正式聊天应显示失败，不保存为成功答复', (tester) async {
     final chat = _Chat();
     final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
@@ -353,9 +389,7 @@ void _conversationScopeTests() {
       _Response(200),
       _Response(200),
     ], chat: _Chat());
-    await flow.start();
-    await flow.send('演示仪器两次读数的差与平均值，让我调节第二次读数。');
-    await flow.reply(0, '''
+    await flow.replay('演示仪器两次读数的差与平均值，让我调节第二次读数。', '''
 拖动参数后比较变化。
 
 ```guga-ui
@@ -378,7 +412,7 @@ void _conversationScopeTests() {
     expect(last, isNot(contains('仅作参考')));
     expect(last, contains('"读数 两次平均":18.5'));
     expect(last, contains('"读数 两次之差":23'));
-    await flow.reply(1, '第二次是三十，两次相差二十三。');
+    await flow.reply(0, '第二次是三十，两次相差二十三。');
   });
 
   testWidgets('新题后句指代本句变量时隔离旧图，明确追问当前控件则保留新参数', (tester) async {
@@ -392,11 +426,12 @@ void _conversationScopeTests() {
     await flow.reply(0, '''
 请观察混合后的变化。
 
-```guga-ui
-{"kind":"compose","state":{"s":{"type":"number","initial":11,"min":5,"max":29,"step":1}},"children":[{"type":"slider","label":"溶质质量","bind":"s"},{"type":"metric","label":"原始称量","value":{"ref":"s"}}]}
+```guga
+{@state s=11}<slider label="溶质质量" min={5} max={29} step={1} bind:value={s}/><text>原始称量 {s}</text>
 ```
 
 溶质增加时浓度上升。''');
+    await flow.waitForFigure();
     await flow.send(
       'Explain how display scale changes line height. Let me adjust that scale.',
     );
@@ -406,11 +441,12 @@ void _conversationScopeTests() {
     await flow.reply(1, '''
 改变比例可以观察行高。
 
-```guga-ui
-{"kind":"compose","state":{"scale":{"type":"number","initial":2,"min":1,"max":4,"step":1}},"children":[{"type":"slider","label":"显示比例","bind":"scale"},{"type":"metric","label":"行高","value":{"op":"mul","args":[12,{"ref":"scale"}]}}]}
+```guga
+{@state scale=2}<slider label="显示比例" min={1} max={4} step={1} bind:value={scale}/><text>行高 {12*scale}</text>
 ```
 
 放大后文字之间的间距也会增加。''');
+    await flow.waitForFigure();
     await tester.pumpAndSettle();
     final slider = find.byType(Slider).last;
     await tester.ensureVisible(slider);
@@ -418,15 +454,13 @@ void _conversationScopeTests() {
     final rect = tester.getRect(slider);
     await tester.tapAt(Offset(rect.right - 5, rect.center.dy));
     await tester.pumpAndSettle();
+    expect(find.text('行高 48'), findsOneWidget);
     await flow.send('What is the current slider value? Explain the effect.');
     final last = flow.client.requests.last.body['messages'] as List;
     expect(jsonEncode(last), contains('显示比例'));
     expect(jsonEncode(last), contains('行高'));
     expect(jsonEncode(last), isNot(contains('原始称量')));
-    expect(
-      (last[last.length - 2]['content'] as String),
-      contains('"读数 行高":48'),
-    );
+    expect((last[last.length - 2]['content'] as String), contains('"scale":4'));
     await flow.reply(2, '比例变成四倍。');
   });
 
@@ -437,9 +471,7 @@ void _conversationScopeTests() {
       List.generate(2, (_) => _Response(200)),
       chat: chat,
     );
-    await flow.start();
-    await flow.send('以 [8, 6, 10, 14] 讲解测点的平均值变化，下标从 1 开始');
-    await flow.reply(0, '''
+    await flow.replay('以 [8, 6, 10, 14] 讲解测点的平均值变化，下标从 1 开始', '''
 每隔一个采样点，重新取相邻的两项。
 
 ```guga-ui
@@ -461,14 +493,14 @@ void _conversationScopeTests() {
       find.bySemanticsLabel(RegExp('L 在 2，R 在 3，区间 2 到 3')),
       findsOneWidget,
     );
-    expect(flow.client.requests, hasLength(1));
+    expect(flow.client.requests, hasLength(0));
     await flow.send('这一步为什么变了？只用文字');
     final messages = flow.client.requests.last.body['messages'] as List;
     final history = messages[2]['content'];
     expect(history, contains('"当前区间":[2,3]'));
     expect(history, contains('"读数 样本均值":8'));
     expect(history, isNot(contains('guga-ui')));
-    await flow.reply(1, '这里用较大的读数替换了原来的读数。');
+    await flow.reply(0, '这里用较大的读数替换了原来的读数。');
     expect(tester.takeException(), isNull);
   });
 
@@ -479,20 +511,21 @@ void _conversationScopeTests() {
       List.generate(3, (_) => _Response(200)),
       chat: chat,
     );
-    await flow.start();
-    await flow.send('讲解水循环的变化过程');
-    final first = flow.client.responses.first;
-    first.delta(
-      '先观察水的去向。\n\n   ```SvG\n<svg viewBox="0 0 360 120"><text x="18"',
-    );
-    await flow.flush();
-    expect(chat.saved, isNull);
-    expect(find.textContaining('<svg', findRichText: true), findsNothing);
-    first.delta(' y="55">水体和云层</text></svg>\n   ```\n\n');
-    await flow.flush();
-    expect(find.byKey(const ValueKey('guga-svg-canvas')), findsOneWidget);
     const ending = '温度变化会影响相变的方向，水仍然在系统内循环。';
-    await flow.reply(0, '过程：蒸发 → 凝结 → 降水。\n\n$ending');
+    await flow.replay('讲解水循环的变化过程', '''
+先观察水的去向。
+
+```svg
+<svg viewBox="0 0 360 120"><text x="18" y="55">水体和云层</text></svg>
+```
+
+```guga-ui
+{"kind":"steps","title":"循环","items":[1,2,3],"frames":[{"range":[0,1],"note":"水受热蒸发"},{"range":[1,2],"note":"凝结后降水"}]}
+```
+
+$ending''');
+    expect(find.textContaining('<svg', findRichText: true), findsNothing);
+    expect(find.byKey(const ValueKey('guga-svg-canvas')), findsOneWidget);
     await tester.pumpAndSettle();
     final saved = chat.saved!.messages.last['content'] as String;
     expect(saved, contains('"type":"stepper"'));
@@ -503,7 +536,7 @@ void _conversationScopeTests() {
     await tester.pumpAndSettle();
     await tester.tap(next);
     await tester.pumpAndSettle();
-    expect(flow.client.requests, hasLength(1));
+    expect(flow.client.requests, hasLength(0));
     await flow.send('这一步的变化有什么原因？');
     final rows = flow.client.requests.last.body['messages'] as List;
     final history = jsonEncode(rows.sublist(1));
@@ -511,11 +544,11 @@ void _conversationScopeTests() {
     expect(history, contains('降水'));
     expect(history, isNot(contains('<svg')));
     expect(history, isNot(contains('viewBox')));
-    await flow.reply(1, '因为水滴逐渐增大，最终能够落下。');
+    await flow.reply(0, '因为水滴逐渐增大，最终能够落下。');
     await flow.send('凸包');
     final other = flow.client.requests.last.body['messages'] as List;
     expect(jsonEncode(other), isNot(contains('水体和云层')));
-    await flow.reply(2, '凸包是包含给定点集的最小凸集。');
+    await flow.reply(1, '凸包是包含给定点集的最小凸集。');
     expect(tester.takeException(), isNull);
   });
 
@@ -526,11 +559,7 @@ void _conversationScopeTests() {
       List.generate(3, (_) => _Response(200)),
       chat: chat,
     );
-    await flow.start();
-    await flow.send('讲解相位角的变化过程');
-    final first = flow.client.requests.first.body['messages'] as List;
-    expect(first.first['content'], contains('vector{'));
-    await flow.reply(0, '''
+    await flow.replay('讲解相位角的变化过程', '''
 相位角可以用相对于参考线的顺时针转角示意。
 
 ```guga-ui
@@ -548,7 +577,7 @@ void _conversationScopeTests() {
       await tester.tap(target);
       await tester.pumpAndSettle();
     }
-    expect(flow.client.requests, hasLength(1));
+    expect(flow.client.requests, hasLength(0));
     await flow.send('这一步为什么会这样？只用文字');
     final messages = flow.client.requests.last.body['messages'] as List;
     final summary = messages[2]['content'];
@@ -556,12 +585,12 @@ void _conversationScopeTests() {
     expect(summary, isNot(contains('与参考线重合')));
     expect(summary, isNot(contains('"points"')));
     expect(summary, isNot(contains('guga-ui')));
-    await flow.reply(1, '转过一个等分角后，指针仍位于参考线的右下方。');
+    await flow.reply(0, '转过一个等分角后，指针仍位于参考线的右下方。');
     await flow.send('声学阻抗');
     final next = flow.client.requests.last.body['messages'] as List;
     expect(jsonEncode(next), isNot(contains('偏转 45°')));
     expect(jsonEncode(next), isNot(contains('方向变化示意')));
-    await flow.reply(2, '声学阻抗用来描述声压和体积速度的关系。');
+    await flow.reply(1, '声学阻抗用来描述声压和体积速度的关系。');
     expect(chat.saved!.messages[1]['content'], contains('"initial":0'));
     expect(tester.takeException(), isNull);
   });
@@ -573,10 +602,8 @@ void _conversationScopeTests() {
       List.generate(4, (_) => _Response(200)),
       chat: chat,
     );
-    await flow.start();
-    await flow.send('讲解二分查找');
-    await flow.reply(
-      0,
+    await flow.replay(
+      '讲解二分查找',
       '看中间位置。\n\n```guga-ui\n{"kind":"lookup","title":"区间","method":"binary","items":[-8,2,4,10,14],"target":10,"indexFrom":1}\n```',
     );
     final target = find.byKey(const ValueKey('lookup-target-target'));
@@ -589,63 +616,42 @@ void _conversationScopeTests() {
     await tester.pumpAndSettle();
     await flow.send('这一步为什么要移动边界？只用文字');
     expect(jsonEncode(flow.client.requests.last.body), contains('当前目标'));
-    await flow.reply(1, '候选区间随比较结果缩小。');
+    await flow.reply(0, '候选区间随比较结果缩小。');
     await flow.send('那这一步之后，刚才的目标在数组中吗？');
     final request = flow.client.requests.last.body['messages'] as List;
     expect(request[2]['content'], contains('"当前目标":12'));
     expect(request[2]['content'], contains('"起始下标":1'));
     expect(request[2]['content'], isNot(contains('guga-ui')));
-    await flow.reply(2, '目标 12 不在数组中。');
+    await flow.reply(1, '目标 12 不在数组中。');
     await flow.send('向量的内积');
     expect(flow.client.requests.last.body['messages'], hasLength(2));
-    await flow.reply(3, '它把两个向量映射为一个数。');
+    await flow.reply(2, '它把两个向量映射为一个数。');
     expect(chat.saved!.messages[1]['content'], contains('"initial":10'));
-    expect(flow.client.requests, hasLength(4));
+    expect(flow.client.requests, hasLength(3));
     expect(tester.takeException(), isNull);
   });
 }
 
 void _replyReviewTests() {
-  testWidgets('正式入口识别无实质内容的反问，修订不含历史、首轮原文或工具权限', (tester) async {
+  testWidgets('简短反问只发一次，后续追问不携带修订消息', (tester) async {
     final chat = _Chat();
-    final flow = _ChatFlow(
-      tester,
-      List.generate(4, (_) => _Response(200)),
-      chat: chat,
-    );
+    final flow = _ChatFlow(tester, [
+      _Response(200),
+      _Response(200),
+    ], chat: chat);
     await flow.start();
-    await flow.send('今天的日程');
-    await flow.reply(0, '之前的业务摘要不得外传');
-    await flow.send('请讲讲相位滞后');
-    const first = '你想从哪一个角度了解相位滞后？';
-    await flow.reply(1, first);
-    expect(flow.client.requests, hasLength(3));
-    final body = flow.client.requests.last.body;
-    expect(body['messages'], hasLength(1));
-    expect(body['tools'], isNull);
-    final query = jsonEncode(body['messages']);
-    expect(query, contains('相位滞后'));
-    expect(query, isNot(contains(first)));
-    expect(query, isNot(contains('业务摘要')));
-    const revised =
-        '相位滞后是响应在周期中比参考信号更晚到达对应位置。因为响应需要时间，所以会有先后。例如推动秋千后，秋千会在稍后才到最高处。';
-    await flow.reply(2, revised);
-    expect(flow.client.requests, hasLength(3));
-    final saved = chat.saved!.messages.last;
-    expect(saved['content'], revised);
-    expect(saved['explanation'], isTrue);
-    expect(saved['startsTopic'], isTrue);
-    expect(saved['runMetrics']['modelRequests'], 2);
-    await flow.send('继续解释刚才的例子');
-    final follow = jsonEncode(flow.client.requests.last.body['messages']);
-    expect(follow, contains(revised));
-    expect(follow, isNot(contains(first)));
-    expect(follow, isNot(contains('业务摘要')));
-    await flow.reply(3, '注意比较同一个周期内的位置。');
-    expect(flow.client.requests, hasLength(4));
+    await flow.send('希望了解这个概念');
+    await flow.reply(0, '你更想了解哪一方面？');
+    expect(flow.client.requests, hasLength(1));
+    await flow.send('刚才那个，给个例子');
+    expect(
+      jsonEncode(flow.client.requests.last.body['messages']),
+      contains('你更想了解哪一方面'),
+    );
+    await flow.reply(1, '来看一个例子。');
+    expect(flow.client.requests, hasLength(2));
   });
-
-  testWidgets('从实际回答识别出讲解后，下一轮保留同一段教学内容', (tester) async {
+  testWidgets('回答后，下一轮保留同一段教学内容', (tester) async {
     final chat = _Chat();
     final flow = _ChatFlow(
       tester,
@@ -656,7 +662,6 @@ void _replyReviewTests() {
     await flow.send('这事儿怎么想才对');
     const answer = '因为过程存在损耗，所以每次变化都会少一点。例如摆动的幅度会逐渐缩小。';
     await flow.reply(0, answer);
-    expect(chat.saved!.messages.last['explanation'], true);
     await flow.send('那这一步换个说法');
     expect(
       jsonEncode(flow.client.requests.last.body['messages']),
@@ -679,8 +684,6 @@ void _draftSuggestionTests() {
             _Response(200),
             _Response(200),
           ], chat: chat);
-      await flow.start();
-      await flow.send('讲讲驻波的形成');
       final rows = [
         {
           'kind': 'start',
@@ -715,7 +718,7 @@ void _draftSuggestionTests() {
               'items': [question, other],
             });
       const prose = '当两列波沿相反方向传播并叠加时，可以出现不移动的波节。';
-      await flow.reply(0, '$prose\n\n```guga-ui\n$block\n```');
+      await flow.replay('讲讲驻波的形成', '$prose\n\n```guga-ui\n$block\n```');
       final content = chat.saved!.messages.last['content'] as String;
       expect(content, contains('draft_prompt'));
       expect(content, isNot(contains('send_prompt')));
@@ -725,25 +728,25 @@ void _draftSuggestionTests() {
       expect(input(), isEmpty);
       await flow.tap(question);
       expect(input(), question);
-      expect(flow.client.requests, hasLength(1));
+      expect(flow.client.requests, hasLength(0));
       expect(chat.saved!.messages, hasLength(2));
       await tester.enterText(field, '已经写下的草稿');
       await tester.pump();
       await flow.tap(other);
       expect(input(), '已经写下的草稿');
-      expect(flow.client.requests, hasLength(1));
+      expect(flow.client.requests, hasLength(0));
       await tester.enterText(field, '');
       await tester.pump();
       await flow.tap(other);
       expect(input(), other);
-      expect(flow.client.requests, hasLength(1));
+      expect(flow.client.requests, hasLength(0));
       await tester.tap(find.byTooltip('发送'));
       await flow.flush();
-      expect(flow.client.requests, hasLength(2));
+      expect(flow.client.requests, hasLength(1));
       final messages = flow.client.requests.last.body['messages'] as List;
       expect(messages.last['content'], other);
       expect(jsonEncode(messages), contains(prose));
-      await flow.reply(1, '继续看振幅和相位关系。');
+      await flow.reply(0, '继续看振幅和相位关系。');
       expect(chat.saved!.messages, hasLength(4));
     });
   }
@@ -1010,9 +1013,9 @@ void _turnPolicyTests() {
       final body = flow.client.requests[index].body;
       final messages = body['messages'] as List;
       expect(messages, hasLength(2));
-      expect(messages.first['content'], contains('正在辅导学生'));
+      expect(messages.first['content'], contains(gugaAnswerStrategy));
       expect(messages.last['content'], title);
-      expect(jsonEncode(body['tools']), isNot(contains('get_schedule')));
+      expect(jsonEncode(body['tools']), contains('get_schedule'));
       await flow.reply(index, '解释概念 $index。');
     }
     await flow.send('上一步能用更直观的方式说吗');
@@ -1023,8 +1026,8 @@ void _turnPolicyTests() {
     await flow.send('只用文字解释驻波的成因');
     final text = flow.client.requests[5].body;
     expect(text['messages'], hasLength(2));
-    expect(text['messages'].first['content'], contains('不要生成图解'));
-    expect(jsonEncode(text['tools']), isNot(contains('get_schedule')));
+    expect(text['messages'].first['content'], contains('请不要画图'));
+    expect(jsonEncode(text['tools']), contains('get_schedule'));
     await flow.reply(5, '文字解释。');
     expect(chat.saved!.messages, hasLength(12));
     expect(flow.client.requests, hasLength(6));
@@ -1035,9 +1038,9 @@ void _turnPolicyTests() {
     final first = _Response(200);
     final flow = _ChatFlow(tester, [first, _Response(200)], chat: chat);
     await flow.start();
-    await flow.send('向初学者解释相位差，然后看我的空档，推荐今天适合做练习的时段。');
+    await flow.send('向初学者解释相位差，然后看我的空档，推荐今天适合做练习的时段。不要用记忆。');
     final request = flow.client.requests.single.body;
-    expect(request['messages'].first['content'], contains('正在辅导学生'));
+    expect(request['messages'].first['content'], contains(gugaAnswerStrategy));
     final tools = jsonEncode(request['tools']);
     expect(tools, contains('find_free_time'));
     expect(tools, isNot(contains('get_schedule')));
@@ -1063,10 +1066,10 @@ void _turnPolicyTests() {
     await flow.flush(8);
     expect(flow.client.requests, hasLength(2));
     final next = flow.client.requests.last.body['messages'];
-    expect(next.first['content'], contains('正在辅导学生'));
+    expect(next.first['content'], contains(gugaAnswerStrategy));
     expect(next.last['role'], 'tool');
     await flow.reply(1, '将同一周期的两个位置相比较。');
-    expect(chat.saved!.messages.last['explanation'], isTrue);
+    expect(chat.saved!.messages.last['uiLanguage'], 'v2');
     expect(chat.saved!.messages.last['tools'], hasLength(1));
   });
 }
@@ -2011,12 +2014,15 @@ void _chatFlowTests() {
     expect(tester.testTextInput.isVisible, isFalse);
   });
 
-  testWidgets('相册抽屉选两张、长按调换顺序后发送：请求带两张图，气泡显示缩略图且正文没有文件名', (
-    tester,
-  ) async {
+  testWidgets('相册抽屉选两张、长按调换顺序后发送：请求带两张图，气泡显示缩略图且正文没有文件名', (tester) async {
     final chat = _Chat();
     final photos = FakePhotoLibrary();
-    final flow = _ChatFlow(tester, [_Response(200)], chat: chat, photos: photos);
+    final flow = _ChatFlow(
+      tester,
+      [_Response(200)],
+      chat: chat,
+      photos: photos,
+    );
     await flow.start();
     await tester.tap(find.byTooltip('添加附件').first);
     await tester.pumpAndSettle();
@@ -2029,9 +2035,10 @@ void _chatFlowTests() {
     await tester.pumpAndSettle();
     await flow.flush();
     List<String?> order() => [
-      for (final i in tester
-          .widget<ComposerAttachments>(find.byType(ComposerAttachments))
-          .items)
+      for (final i
+          in tester
+              .widget<ComposerAttachments>(find.byType(ComposerAttachments))
+              .items)
         i.photo?.id,
     ];
     expect(order(), ['p0', 'p1']);
@@ -2056,7 +2063,8 @@ void _chatFlowTests() {
     await flow.tap('继续');
     expect(find.byType(PhotoDrawer), findsNothing);
     expect(find.byType(ComposerAttachments), findsNothing);
-    final content = flow.client.requests.single.body['messages'].last['content'];
+    final content =
+        flow.client.requests.single.body['messages'].last['content'];
     expect(content, isA<List>());
     expect(
       (content as List).where((p) => p['type'] == 'image_url'),
@@ -2076,7 +2084,12 @@ void _chatFlowTests() {
   testWidgets('图片还在处理时不能发送，读取失败可点缩略图重试', (tester) async {
     final chat = _Chat();
     final photos = FakePhotoLibrary(failing: {'p0'});
-    final flow = _ChatFlow(tester, [_Response(200)], chat: chat, photos: photos);
+    final flow = _ChatFlow(
+      tester,
+      [_Response(200)],
+      chat: chat,
+      photos: photos,
+    );
     await flow.start();
     await tester.tap(find.byTooltip('添加附件').first);
     await tester.pumpAndSettle();
@@ -2141,31 +2154,74 @@ void _chatFlowTests() {
   if (aiBuiltinEnabled) _combinedReadTests();
   _replyReviewTests();
   _draftSuggestionTests();
-  testWidgets('完整规划器经统一分行预览、调整和确认，重开仓库校验真实字段和来源去重', (tester) async {
+  _singleFlowTests();
+  testWidgets('S2 查询考试与空档，调整重检、取消、重复确认后重开仓库校验真实字段和来源去重', (tester) async {
     final dir = (await tester.runAsync(
       () => Directory.systemTemp.createTemp('plan-flow-'),
     ))!;
     addTearDown(() => dir.delete(recursive: true));
     final plans = StudyPlanStore(root: dir);
     addTearDown(plans.dispose);
-    final chat = _Chat();
-    final flow = _ChatFlow(tester, [_Response(200)], chat: chat, plans: plans);
+    final flow = await _diskFlow(tester, dir, 3, plans: plans);
     await flow.start();
     final workspaceId = flow.store.book.active.id;
-    await flow.send('给我可调节的学习规划器');
-    await flow.reply(0, _planner);
-    expect(flow.client.requests, hasLength(1));
-    parseGugaUiJsonl(
-      _planner.split('```guga-ui').last.split('```').first.trim(),
+    await flow.send('查询考试与空档，给我复习计划');
+    await flow.until(() => flow.client.requests.isNotEmpty);
+    expect(
+      flow.client.requests.single.body['messages'].first['content'],
+      contains('study_plan'),
     );
-    expect(chat.saved?.messages.last['content'], contains('检查并安排'));
-    expect(find.text('检查并安排'), findsOneWidget);
-    await flow.tap('检查并安排');
-    expect(find.text('预览与调整'), findsOneWidget);
+    await flow.query(0, 'get_exams', {});
+    await flow.query(1, 'find_free_time', {
+      'from': '2027-05-03',
+      'to': '2027-05-03',
+    });
+    await flow.reply(2, '''下面是可以调整的规划。
+```guga-card
+{"type":"study_plan","data":{"id":"week","title":"周练习","items":[{"id":"1","date":"2027-05-03","start":"09:00","end":"09:35","subject":"语言","task":"听力"},{"id":"2","date":"2027-05-03","start":"09:55","end":"10:45","subject":"实验","task":"记录"}]}}
+```''');
+    await flow.until(() => find.byTooltip('停止').evaluate().isEmpty);
+    List<Data>? messages;
+    unawaited(
+      flow.disk!
+          .list(workspaceId)
+          .then((sessions) => messages = sessions.single.messages),
+    );
+    await flow.until(() => messages != null);
+    expect(messages!.last['content'], contains('周练习'));
+    expect(flow.client.requests, hasLength(3));
+    await flow.tap('预览与调整');
     expect(find.text('时长'), findsNWidgets(2));
+    bool canSave() => tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, '确认保存计划'))
+        .enabled;
+    expect(canSave(), isTrue);
+    for (var i = 0; i < 2; i++) {
+      await tester.tap(find.byTooltip('推后 15 分钟').first);
+      await flow.flush();
+    }
+    expect(canSave(), isFalse);
+    expect(find.textContaining('处冲突'), findsOneWidget);
+    await tester.tap(find.byTooltip('提前 15 分钟').first);
+    await flow.flush();
+    expect(canSave(), isTrue);
+    await tester.tap(find.byTooltip('关闭预览'));
+    await flow.flush();
     expect(plans.plansFor(workspaceId), isEmpty);
+    expect(
+      await tester.runAsync(() async => (await plans.file()).exists()),
+      isFalse,
+    );
+    await flow.tap('预览与调整');
     final originalStart = tester
-        .widget<Text>(find.textContaining(RegExp(r'^\d\d:\d\d–')).first)
+        .widget<Text>(
+          find
+              .descendant(
+                of: find.byType(StudyPlanPreview),
+                matching: find.textContaining(RegExp(r'^\d\d:\d\d–')),
+              )
+              .first,
+        )
         .data!
         .split('–')
         .first;
@@ -2173,7 +2229,12 @@ void _chatFlowTests() {
         int.parse(value.substring(0, 2)) * 60 + int.parse(value.substring(3));
     await tester.tap(find.byTooltip('推后 15 分钟').first);
     await flow.flush();
-    await flow.tap('确认保存计划');
+    final confirm = tester
+        .widget<FilledButton>(find.widgetWithText(FilledButton, '确认保存计划'))
+        .onPressed!;
+    confirm();
+    confirm();
+    await flow.flush();
     for (var i = 0; i < 40 && plans.plansFor(workspaceId).isEmpty; i++) {
       // 写入包含文件系统 flush，推进虚拟动画时钟不会等待操作系统完成写盘。
       await tester.runAsync(
@@ -2183,17 +2244,21 @@ void _chatFlowTests() {
     }
     expect(plans.plansFor(workspaceId), hasLength(1));
     final saved = plans.plansFor(workspaceId).single;
-    expect(saved.origin, contains(chat.saved!.messages.last['runId']));
+    await flow.until(() => find.text('已保存').evaluate().isNotEmpty);
+    expect(saved.origin, contains(messages!.last['runId']));
     expect(saved.tasks.map((t) => t.plannedMinutes), [35, 50]);
     expect(saved.tasks.every((t) => t.hasValidSlot), isTrue);
     expect(minute(saved.tasks.first.start!), minute(originalStart) + 15);
     final before = await tester.runAsync(
       () async => (await plans.file()).readAsBytes(),
     );
-    await flow.tap('检查并安排');
-    if (find.text('确认保存计划').evaluate().isNotEmpty) {
-      await flow.tap('确认保存计划');
-    }
+    expect(
+      tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '已保存'))
+          .enabled,
+      isFalse,
+    );
+    confirm();
     await flow.flush(15);
     await tester.runAsync(() async {
       final restarted = StudyPlanStore(root: dir);
@@ -2204,5 +2269,251 @@ void _chatFlowTests() {
     });
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
+  });
+}
+
+Future<_ChatFlow> _diskFlow(
+  WidgetTester tester,
+  Directory dir,
+  int calls, {
+  StudyPlanStore? plans,
+}) async {
+  final store = WorkspaceStore(File('${dir.path}/workspace.json'));
+  final disk = await tester.runAsync(
+    () async => ChatStorage(root: Directory('${dir.path}/sessions')),
+  );
+  await tester.runAsync(() async {
+    await store.load();
+    await disk!.savePrefs({'memory_enabled': false, 'pet': 'off'});
+    await store.change((book) {
+      book.uiLanguage = UiLanguage.legacy;
+      book.active.start = DateTime(2027, 5, 3);
+    });
+  });
+  return _ChatFlow(
+    tester,
+    List.generate(calls, (_) => _Response(200)),
+    disk: disk,
+    workspace: store,
+    plans: plans,
+  );
+}
+
+void _singleFlowTests() {
+  testWidgets('S2 空档查询后按时段筛选，真实会话保存本机范围和时长限制', (tester) async {
+    final dir = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('free-time-flow-'),
+    ))!;
+    addTearDown(() => dir.delete(recursive: true));
+    final plans = StudyPlanStore(root: dir);
+    addTearDown(plans.dispose);
+    final flow = await _diskFlow(tester, dir, 2, plans: plans);
+    await flow.start();
+    final workspaceId = flow.store.book.active.id;
+    await flow.send('下周至少连续两小时的空档有哪些？');
+    await flow.until(() => flow.client.requests.isNotEmpty);
+    await flow.query(0, 'find_free_time', {
+      'from': '2027-05-03',
+      'to': '2027-05-09',
+    });
+    await flow.reply(1, '''下面可以按时段筛选。
+```guga-card
+{"type":"free_time","data":{"sections":["filters","summary","chart"],"min_minutes":15}}
+```''');
+    await flow.until(() => find.byTooltip('停止').evaluate().isEmpty);
+    expect(find.text('98 小时'), findsOneWidget);
+    expect(find.text('2 小时'), findsOneWidget);
+    await flow.tap('下午');
+    expect(find.text('42 小时'), findsOneWidget);
+    List<Data>? messages;
+    unawaited(
+      flow.disk!
+          .list(workspaceId)
+          .then((sessions) => messages = sessions.single.messages),
+    );
+    await flow.until(() => messages != null);
+    expect(messages!.last['content'], contains('2027-05-03'));
+    expect(messages!.last['content'], contains('2027-05-09'));
+    expect(messages!.last['content'], contains('"min_minutes":120'));
+    expect(flow.client.requests, hasLength(2));
+    expect(plans.plansFor(workspaceId), isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('S5 旧工作簿备份往返保留字段，正式请求只用统一手册与业务协议', (tester) async {
+    final book = Workbook.initial()
+      ..theme = 'dark'
+      ..developer = true
+      ..startupAnimation = false
+      ..dockEntry = 'import'
+      ..uiLanguage = UiLanguage.legacy
+      ..tables.add(LocalTerm.create('备用'));
+    book.activeId = book.tables.last.id;
+    final saved = jsonEncode(book.toJson());
+    final restored = Workbook.read(jsonDecode(saved));
+    expect(restored.uiLanguage, UiLanguage.legacy);
+    expect(restored.toJson(), jsonDecode(saved));
+    final chat = _Chat();
+    final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
+    flow.store.book = restored;
+    await flow.start();
+    await flow.send('帮我做复习计划');
+    final system =
+        flow.client.requests.single.body['messages'].first['content'];
+    expect(system, startsWith(gugaHandbook));
+    expect(system, contains('```guga-card'));
+    expect(system, isNot(contains('guga-ui')));
+    await flow.reply(0, '请补充日期。');
+    expect(chat.saved!.messages.last['uiLanguage'], 'v2');
+    expect(restored.toJson(), jsonDecode(saved));
+  });
+
+  const proposal = '''请确认以下两项变更。
+```json
+{"courses":[{"name":"语言实践","date":"2027-05-03","start_section":1,"end_section":2}],"exams":[{"name":"期中测验","date":"2027-05-04","start":"09:00"}]}
+```''';
+  for (final action in ['应用撤销', '切换会话', '修改课表', '切换工作区']) {
+    testWidgets('S2 课表与考试提案预览后$action，旧批准不可复用', (tester) async {
+      final dir = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('m0-proposals-'),
+      ))!;
+      addTearDown(() => dir.delete(recursive: true));
+      final flow = await _diskFlow(tester, dir, 1);
+      await flow.start();
+      await flow.send('识别课表和考试通知，新增语言实践课程和期中测验');
+      await flow.until(() => flow.client.requests.isNotEmpty);
+      await flow.reply(0, proposal);
+      await flow.until(() => find.text('应用 2 项').evaluate().isNotEmpty);
+      await tester.pumpAndSettle();
+      final store = flow.store;
+      final approve = tester
+          .widget<FilledButton>(find.widgetWithText(FilledButton, '应用 2 项'))
+          .onPressed!;
+      final firstId = store.book.activeId;
+      expect(store.book.active.exams, isEmpty);
+      expect(store.book.active.blocks, isEmpty);
+      switch (action) {
+        case '应用撤销':
+          await flow.tap('应用 2 项');
+          await flow.until(() => store.book.active.exams.isNotEmpty);
+          expect(store.book.active.exams.single.name, '期中测验');
+          expect(store.book.active.blocks.single.name, '语言实践');
+          await flow.until(
+            () =>
+                find.text('撤销').evaluate().isNotEmpty &&
+                tester
+                    .widget<TextButton>(find.widgetWithText(TextButton, '撤销'))
+                    .enabled,
+          );
+          await flow.tap('撤销');
+          await flow.until(() => store.book.active.exams.isEmpty);
+        case '切换会话':
+          await tester.tap(find.byTooltip('新对话'));
+          await flow.flush();
+          expect(find.text('应用 2 项'), findsNothing);
+        case '修改课表':
+          await tester.runAsync(
+            () => store.change(
+              (book) => book.active.start = DateTime(2027, 5, 10),
+            ),
+          );
+        case '切换工作区':
+          await tester.runAsync(
+            () => store.change((book) {
+              final other = LocalTerm.create('第二课表');
+              book.tables.add(other);
+              book.activeId = other.id;
+            }),
+          );
+          expect(store.book.activeId, isNot(firstId));
+      }
+      var drained = false;
+      unawaited(
+        flow.disk!.list(firstId).then((_) {
+          drained = true;
+        }),
+      );
+      await flow.until(() => drained);
+      await flow.flush();
+      final revision = store.revision;
+      approve();
+      await flow.flush();
+      await tester.runAsync(() async {
+        final restarted = WorkspaceStore(store.file);
+        await restarted.load();
+        expect(
+          restarted.book.tables.every(
+            (term) => term.blocks.isEmpty && term.exams.isEmpty,
+          ),
+          isTrue,
+        );
+        restarted.dispose();
+      });
+      expect(store.revision, revision);
+      expect(tester.takeException(), isNull);
+      expect(flow.client.requests, hasLength(1));
+    });
+  }
+  testWidgets('S3 加密旧会话滚动、步进、空档筛选与矢量回放不请求、不写入、不重放批准', (tester) async {
+    final dir = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('m0-replay-'),
+    ))!;
+    addTearDown(() => dir.delete(recursive: true));
+    final plans = StudyPlanStore(root: dir);
+    addTearDown(plans.dispose);
+    final flow = await _diskFlow(tester, dir, 1, plans: plans);
+    final session = ChatSession(flow.store.book.activeId)
+      ..title = '历史回放检查'
+      ..provider = 'https://example.org';
+    session.record('user', '以前的问题');
+    session.record('assistant', '''$proposal
+$_planner
+```svg
+<svg viewBox="0 0 360 120"><text x="18" y="55">水体和云层</text></svg>
+```
+
+```guga-ui
+{"kind":"availability","from":"2027-05-03","to":"2027-05-09","min_minutes":120}
+```''')
+      ..['uiLanguage'] = 'legacy'
+      ..['status'] = '待确认';
+    Map<String, String> snapshot() => {
+      for (final f in dir.listSync(recursive: true).whereType<File>())
+        f.path: base64Encode(f.readAsBytesSync()),
+    };
+    final before = await tester.runAsync(() async {
+      await flow.disk!.save(session);
+      return snapshot();
+    });
+    await flow.start();
+    await tester.tap(find.byTooltip('对话列表'));
+    await flow.until(() => find.text('历史回放检查').evaluate().isNotEmpty);
+    await flow.tap('历史回放检查');
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('guga-svg-canvas')), findsOneWidget);
+    expect(find.byType(GugaUiRenderer), findsOneWidget);
+    expect(find.text('应用 2 项'), findsNothing);
+    expect(flow.client.requests, isEmpty);
+    final slider = find.descendant(
+      of: find.byType(GugaUiRenderer),
+      matching: find.byType(Slider),
+    );
+    await tester.ensureVisible(slider);
+    await tester.pumpAndSettle();
+    final box = tester.getRect(slider);
+    await tester.tapAt(Offset(box.right - 4, box.center.dy));
+    await flow.flush();
+    expect(tester.widget<Slider>(slider).value, 90);
+    final legacySave = find.text('检查并安排');
+    if (legacySave.evaluate().isNotEmpty) await flow.tap('检查并安排');
+    expect(find.text('确认保存计划'), findsNothing);
+    await flow.tap('下午');
+    expect(find.text('42 小时'), findsOneWidget);
+    expect(flow.store.book.active.exams, isEmpty);
+    expect(plans.plansFor(session.term), isEmpty);
+    expect(flow.client.requests, isEmpty);
+    expect(await tester.runAsync(() async => snapshot()), before);
+    expect(tester.takeException(), isNull);
   });
 }

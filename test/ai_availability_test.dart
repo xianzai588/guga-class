@@ -8,8 +8,10 @@ import 'package:guga_schedule/features/ai/components/availability_binding.dart';
 import 'package:guga_schedule/features/ai/components/card_state.dart';
 import 'package:guga_schedule/features/ai/components/cards.dart';
 import 'package:guga_schedule/features/ai/components/renderer.dart';
-import 'package:guga_schedule/features/ai/generative_ui/inline_reply.dart';
-import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
+import 'package:guga_schedule/features/ai/reply_protocol.dart';
+import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_shape.dart';
+import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/ai/notice_review.dart';
 import 'package:guga_schedule/features/ai/tools.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
@@ -58,15 +60,17 @@ Widget _card(
 );
 
 void main() {
-  test('新旧协议只接受本轮真实范围和有限组合，纯文本、未查询及权限关闭均不出卡', () {
+  test('空档协议只接受本轮真实范围和有限组合，纯文本、未查询及权限关闭均不出卡', () {
     final session = SessionAvailability();
     var permitted = true;
-    InlineUiReply answer(String request, {bool automatic = true}) =>
-        InlineUiReply(
-          basic: false,
-          allowFigures: !GugaUiPromptBuilder.declined(request),
-          explaining: false,
-          question: request,
+    ReplyProtocol answer(String request, {bool automatic = true}) =>
+        ReplyProtocol(
+          request,
+          decision: TurnDecision.resolve(
+            text: request,
+            skill: AiSkill.freeTime,
+            scene: const ConversationScene(),
+          ),
           availability: AvailabilityBinding(
             session,
             request,
@@ -75,7 +79,7 @@ void main() {
           ),
         );
     const suggested =
-        '正文\n```guga-ui\n{"kind":"availability","source":"find_free_time","period":"morning","min_minutes":60,"view":"timeline","sections":["chart","send","filters"],"slots":["虚假"],"url":"外部","save":true}\n```';
+        '正文\n```guga-card\n{"type":"free_time","data":{"period":"morning","min_minutes":60,"view":"timeline","sections":["chart","send","filters"],"slots":["虚假"],"url":"外部","save":true}}\n```';
     const old =
         '正文\n```guga-card\n{"type":"free_time","data":{"from":"2099-01-01","to":"2099-01-31","title":"假标题","id":"假ID"}}\n```';
     final reply = answer('下午找一个半小时的空档');
@@ -198,10 +202,9 @@ void main() {
   });
 
   test('独立题名和指代追问分开处理，简答、纯代码不强求长推导', () {
-    expect(GugaUiPromptBuilder.startsTopic('斐波那契'), isTrue);
-    expect(GugaUiPromptBuilder.lessonGuidance('动态规划，简单点'), isEmpty);
+    expect(TurnShape.startsTopic('斐波那契'), isTrue);
     for (final task in ['快速排序', '讲解傅里叶变换', '什么是协程？', '动态规划？']) {
-      expect(GugaUiPromptBuilder.startsTopic(task), isTrue, reason: task);
+      expect(TurnShape.startsTopic(task), isTrue, reason: task);
     }
     for (final task in [
       '讲解一下',
@@ -211,11 +214,8 @@ void main() {
       '讲讲第二种方法',
       '怎么来的？',
     ]) {
-      expect(GugaUiPromptBuilder.startsTopic(task), isFalse, reason: task);
+      expect(TurnShape.startsTopic(task), isFalse, reason: task);
     }
-    expect(GugaUiPromptBuilder.lessonGuidance('一句话解释递归'), isEmpty);
-    expect(GugaUiPromptBuilder.lessonGuidance('只要代码，演示归并排序'), isEmpty);
-    expect(GugaUiPromptBuilder.lessonGuidance('背包问题'), contains('逐步推演'));
   });
 
   testWidgets('重叠考试切开空档，调整门槛恢复短时段，跨会话隔离，实时刷新课表', (tester) async {

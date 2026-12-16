@@ -3,12 +3,11 @@ import 'dart:typed_data';
 
 import '../../ai_endpoint.dart';
 import '../../ai_settings.dart';
-import '../workspaces/workspace.dart' show UiLanguage;
 import 'agent_runtime.dart' show AgentTool;
 import 'files/document.dart';
 import 'files/file_tools.dart';
 import 'generative_ui/lesson.dart';
-import 'generative_ui/prompt.dart';
+import 'generative_ui/decision_marker.dart';
 import 'memory/memory_protocol.dart';
 import 'research.dart' show publicKeywords;
 import 'session.dart';
@@ -57,7 +56,7 @@ class MessageEdit {
     ChatSession target,
     Data source, {
     String? text,
-    bool legacySearch = false,
+    bool storedSearch = false,
   }) {
     final attached =
         source['hasAttachments'] == true ||
@@ -66,7 +65,7 @@ class MessageEdit {
     return MessageEdit._(
       target,
       text ?? source['content'] as String,
-      !attached && (source['singleSearch'] == true || legacySearch),
+      !attached && (source['singleSearch'] == true || storedSearch),
       attached,
     );
   }
@@ -151,7 +150,10 @@ class TurnInput {
       !declinesWeb(question) &&
       explicitlyRequestsWeb(question) &&
       AiSkill.route(question) == AiSkill.free &&
-      !GugaUiPromptBuilder.asksForExplanation(question) &&
+      publicKeywords(question.trim(), limit: 1200) &&
+      !RegExp(
+        r'[，,；;。！？!?]|(?:并|再|然后|同时)(?:请|帮我)?(?:解释|分析|总结|对比|整理|说明|规划)',
+      ).hasMatch(question) &&
       !ConversationScene.resolve(session, question).story;
 
   static TurnInput? prepare({
@@ -161,7 +163,6 @@ class TurnInput {
     required List<ChatAttachment> files,
     required Set<AiSkill> disabled,
     required void Function(String message) notice,
-    UiLanguage uiLanguage = UiLanguage.legacy,
     bool compress = false,
     bool fromCard = false,
     Data? retry,
@@ -192,6 +193,8 @@ class TurnInput {
         (compress ||
             TurnDecision.declinesTools(edit?.text ?? input) ||
             TurnDecision.declinesTools(webQuery) ||
+            declinesWeb(edit?.text ?? input) ||
+            ConversationScene.resolve(target, edit?.text ?? input).story ||
             !publicKeywords(webQuery, limit: 1200) ||
             containsCredential(profiles, webQuery) ||
             retry != null ||
@@ -234,9 +237,7 @@ class TurnInput {
     final scene = webQuery != null
         ? const ConversationScene()
         : ConversationScene.resolve(target, compress ? '' : question, end: end);
-    final previous = end > target.boundary ? rows[end - 1] : null;
     final decision = TurnDecision.resolve(
-      uiLanguage: uiLanguage,
       text: question,
       disabled: disabled,
       skill: attachedEdit
@@ -247,12 +248,7 @@ class TurnInput {
               disabled: disabled,
             ),
       scene: scene,
-      retry: retry != null,
       contextualInput: contextual,
-      followingLesson:
-          previous != null &&
-          ChatSession.inConversation(previous) &&
-          isExplanation(previous),
     );
     return TurnInput._(
       session: target,

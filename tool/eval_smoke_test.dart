@@ -402,7 +402,7 @@ void main() {
     }
   }, timeout: const Timeout(Duration(minutes: 2)));
 
-  test('两条本地输入跑通命令行、多轮、双协议、错误卡与 PNG', () async {
+  test('两条本地输入跑通命令行、多轮、错误卡与 PNG，拒绝旧生成入口', () async {
     final root = Directory('build/lang-smoke')..createSync(recursive: true);
     final csv = File('${root.path}/input.csv')
       ..writeAsStringSync(
@@ -466,7 +466,7 @@ void main() {
     ]) {
       expect(missing.stderr, contains(variable));
     }
-    for (final mode in ['v2', 'legacy']) {
+    for (final mode in ['legacy', 'v2']) {
       requests.clear();
       final out = Directory(
         '${root.path}/$mode-${DateTime.now().microsecondsSinceEpoch}',
@@ -483,56 +483,53 @@ void main() {
         stdoutEncoding: utf8,
         stderrEncoding: utf8,
       );
-      expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
-      expect(requests, hasLength(mode == 'v2' ? 5 : 4));
-      if (mode == 'v2') {
-        expect(
-          requests.last['messages'].single['content'],
-          contains('<unknown/>'),
-        );
-        expect(requests.last.containsKey('tools'), isFalse);
-        expect(
-          File('${out.path}/two.md.final.md').readAsStringSync(),
-          invalid.replaceFirst('<unknown/>', '<card>修复完成</card>'),
-        );
+      if (mode == 'legacy') {
+        expect(result.exitCode, 64);
+        expect(requests, isEmpty);
+        expect(out.existsSync(), isFalse);
+        continue;
       }
+      expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
+      expect(requests, hasLength(5));
+      expect(
+        requests.last['messages'].single['content'],
+        contains('<unknown/>'),
+      );
+      expect(requests.last.containsKey('tools'), isFalse);
+      expect(
+        File('${out.path}/two.md.final.md').readAsStringSync(),
+        invalid.replaceFirst('<unknown/>', '<card>修复完成</card>'),
+      );
       expect(requests[2]['messages'].length, 6);
       expect(
         requests[2]['messages'][0]['content'].toString().startsWith('# 咕嘎图解手册'),
-        mode == 'v2',
+        isTrue,
       );
       expect(File('${out.path}/one.md').readAsStringSync(), ok);
       expect(File('${out.path}/two.md').readAsStringSync(), invalid);
       final summary = File('${out.path}/summary.csv').readAsStringSync();
-      expect(
-        summary,
-        contains('"one","true","false","${mode == 'v2' ? 1 : 0}","1","2"'),
-      );
-      if (mode == 'v2') {
-        expect(summary, contains('"false","false","1","1","6","静态状态 @state t'));
-        expect(File('${out.path}/one-2.png').lengthSync(), greaterThan(1000));
-      }
+      expect(summary, contains('"one","true","false","1","1","2"'));
+      expect(summary, contains('"false","false","1","1","6","静态状态 @state t'));
+      expect(File('${out.path}/one-2.png').lengthSync(), greaterThan(1000));
       expect('""drivesOutput"":true'.allMatches(summary), hasLength(2));
-      expect(summary, contains('"two","${mode == 'v2'}","true","1","3","0"'));
-      if (mode == 'v2') {
-        expect(summary, contains('"false","true","true","true","0","0"'));
-        final metrics = File('${out.path}/metrics.md').readAsStringSync();
-        expect(metrics, contains('修复触发次数：1'));
-        expect(metrics, contains('修复成功次数：1'));
-        expect(metrics, contains('渲染成功率（修复前）：60.0%（3/5）'));
-        expect(metrics, contains('渲染成功率（最终）：80.0%（4/5）'));
-        expect(metrics, contains('首次应出图率：未提供 expect_visual'));
+      expect(summary, contains('"two","true","true","1","3","0"'));
+      expect(summary, contains('"false","true","true","true","0","0"'));
+      final metrics = File('${out.path}/metrics.md').readAsStringSync();
+      expect(metrics, contains('修复触发次数：1'));
+      expect(metrics, contains('修复成功次数：1'));
+      expect(metrics, contains('渲染成功率（修复前）：60.0%（3/5）'));
+      expect(metrics, contains('渲染成功率（最终）：80.0%（4/5）'));
+      expect(metrics, contains('首次应出图率：未提供 expect_visual'));
 
-        for (final i in [1, 2, 3]) {
-          final target = '${out.path}/two-$i';
-          final before = File('$target-before.png').readAsBytesSync();
-          final after = File('$target-after.png').readAsBytesSync();
-          expect(after, File('$target.png').readAsBytesSync());
-          if (i == 1) {
-            expect(after, isNot(before));
-          } else {
-            expect(after, before);
-          }
+      for (final i in [1, 2, 3]) {
+        final target = '${out.path}/two-$i';
+        final before = File('$target-before.png').readAsBytesSync();
+        final after = File('$target-after.png').readAsBytesSync();
+        expect(after, File('$target.png').readAsBytesSync());
+        if (i == 1) {
+          expect(after, isNot(before));
+        } else {
+          expect(after, before);
         }
       }
       for (final name in ['one-1', 'two-1', 'two-2', 'two-3']) {

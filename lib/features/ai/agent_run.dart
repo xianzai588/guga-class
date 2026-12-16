@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:uuid/uuid.dart';
 
 import 'agent_budget.dart';
+import 'generative_ui/lang/reply_blocks.dart';
 import 'decision_diagnostics.dart';
 
 /// 由 AG-UI 事件归并的界面快照。只显示服务商公开返回的说明与本机执行记录。
@@ -44,6 +45,7 @@ class AgentRunState {
   String? _openReasoning;
   final _sources = <Map<String, dynamic>>[];
   int _figures = 0;
+  String _preview = '';
   bool _ended = false;
   String? _openText;
   String? _pendingTool;
@@ -52,7 +54,7 @@ class AgentRunState {
 
   bool get ended => _ended;
   String get stage => _stage;
-  String get body => _body.toString();
+  String get body => _preview.isEmpty ? _body.toString() : '$_body$_preview';
   int get figures => _figures;
   List<String> get tools => List.unmodifiable(_tools);
   List<String> get toolNames => List.unmodifiable(_toolNames);
@@ -107,7 +109,13 @@ class AgentRunState {
       case ag.CustomEvent(name: 'guga.reset'):
         _openText = null;
         _body.clear();
+        _preview = '';
         _figures = 0;
+      case ag.CustomEvent(
+        name: 'guga.figure_preview',
+        value: final String preview,
+      ):
+        _preview = preview;
       case ag.CustomEvent(name: 'guga.figure', value: final String block):
         _figures++;
         _body.write(block);
@@ -144,11 +152,6 @@ class AgentRunState {
         activities: activities,
       );
 }
-
-final _figure = RegExp(
-  r'^```guga-ui[ \t]*\r?\n[\s\S]*?^```[ \t]*\r?$',
-  multiLine: true,
-);
 
 /// 使用 AG-UI 的事件类型组织本机运行。既有模型适配器仍负责供应商协议，
 /// 手机不上报事件、不新增中转服务器。每轮单独创建并结束。
@@ -284,29 +287,61 @@ class AgentRun {
     _emit(ag.TextMessageContentEvent(messageId: _textId!, delta: delta));
   }
 
-  /// 调用方只提供已清理协议标记且已校验图解的累计可见内容。
+  /// 调用方提供清理协议标记后的累计正文，包含可能还在流式拼接的图解。
   /// 图解有独立的事件，Markdown 不会提前收到未闭合的组件片段。
   void present(String next) {
     if (state.ended) return;
     final current = state.body;
     if (current == next) return;
-    var offset = current.length;
-    if (!next.startsWith(current)) {
+    // 未闭合的图解单独保存预览。闭合时从块头发出一次完整事件，
+    // 无需重置前面的图或把已显示过的源码再拼进正文。
+    var offset = state._body.length;
+    if (!next.startsWith(state._body.toString())) {
       _endText();
       _emit(const ag.CustomEvent(name: 'guga.reset', value: null));
       offset = 0;
+    } else if (state._preview.isNotEmpty) {
+      _emit(const ag.CustomEvent(name: 'guga.figure_preview', value: ''));
     }
-    if (next.indexOf('```guga-ui', offset) >= 0) {
-      for (final block in _figure.allMatches(next, offset)) {
+    if (next.contains('```') || next.contains('~~~')) {
+      for (final block in replyBlocks(next, streaming: true)) {
+        if (block.end <= offset || block.raw || block.language != 'guga') {
+          continue;
+        }
+        if (block.start < offset) {
+          // 分片可能在围栏名中间，前缀此前按普通文本呈现。
+          _endText();
+          _emit(const ag.CustomEvent(name: 'guga.reset', value: null));
+          present(next);
+          return;
+        }
         _text(next.substring(offset, block.start));
         _endText();
+        final wire = next.substring(block.start, block.end);
+        if (block.incomplete) {
+          _emit(ag.CustomEvent(name: 'guga.figure_preview', value: wire));
+          return;
+        }
         _firstFigureMs ??= _elapsed.elapsedMilliseconds;
         final id = '$runId-f${_sequence++}';
         _emit(ag.CustomEvent(name: 'guga.figure_start', value: id));
-        _emit(ag.CustomEvent(name: 'guga.figure', value: block[0]!));
+        _emit(ag.CustomEvent(name: 'guga.figure', value: wire));
         _emit(ag.CustomEvent(name: 'guga.figure_end', value: id));
-        artifact('guga-ui');
+        artifact('guga');
         offset = block.end;
+      }
+    }
+    // 保留可能成为图解的行首，避免下一片到达后回卷已完成图块。
+    final head = next.lastIndexOf('\n') + 1;
+    if (head >= offset && head < next.length) {
+      final tail = next.substring(head);
+      if (RegExp(
+        r'^ {0,3}(?:`{1,2}|~{1,2}|(?:`{3,}|~{3,})(?:g(?:u(?:g(?:a)?)?)?)?)\s*$',
+        caseSensitive: false,
+      ).hasMatch(tail)) {
+        _text(next.substring(offset, head));
+        _emit(ag.CustomEvent(name: 'guga.figure_preview', value: tail));
+        return;
       }
     }
     _text(next.substring(offset));

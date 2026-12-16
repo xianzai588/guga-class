@@ -169,4 +169,7 @@ const _examples = r'''## 结构示例
 
 /// 不含日期、用户数据、技能或本轮意图，始终置于系统消息开头。
 final gugaHandbook = '$_reference\n\n$_examples';
+// 窗口连组件表和必要的历史都容不下时，仍保留同一语言的核心语法。
+final gugaHandbookCore =
+    '$_principles\n\n${gugaSyntax.split('\n').take(8).join('\n')}';
 String get gugaHandbookWithoutExamples => _reference;

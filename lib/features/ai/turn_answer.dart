@@ -4,9 +4,8 @@ import '../workspaces/workspace.dart';
 import 'agent.dart';
 import 'agent_runtime.dart';
 import 'chat_turn.dart';
-import 'components/renderer.dart' show gugaCardProtocolPrompt;
 import 'context_request.dart';
-import 'generative_ui/prompt.dart';
+import 'generative_ui/decision_marker.dart';
 import 'generative_ui/lang/repair.dart';
 import 'lesson_topic.dart';
 import 'memory/memory_model.dart';
@@ -22,28 +21,6 @@ import 'turn_history.dart';
 import 'turn_input.dart';
 import 'web_search.dart';
 
-/// 正式请求、兼容快照与离线渲染工具共用同一组协议选择。
-({String cards, String figures, int? maxTokens}) replyProtocols(
-  TurnDecision decision,
-  String question, {
-  required int budget,
-  GugaUiMode mode = GugaUiMode.auto,
-}) {
-  if (decision.v2) return (cards: '', figures: '', maxTokens: null);
-  return (
-    cards: gugaCardProtocolPrompt,
-    figures: GugaUiPromptBuilder.build(
-      question,
-      explaining: decision.teaching,
-      compact: budget < 8000,
-      mode: mode,
-    ),
-    maxTokens: !decision.teaching && GugaUiPromptBuilder.interactive(question)
-        ? 4096
-        : null,
-  );
-}
-
 /// 一次正式回答。只消费本轮授权、历史副本和工具结果，页面只负责交互和展示。
 /// 所有后续步骤均使用同一预算、会话与取消信号，不从界面重新取得会话。
 class TurnAnswer {
@@ -57,6 +34,7 @@ class TurnAnswer {
     required this.history,
     this.previousTopic,
     this.continuedLessonRunId,
+    this.retry = false,
     required this.question,
     required this.contextualInput,
     required this.spokenAt,
@@ -75,6 +53,7 @@ class TurnAnswer {
   final TurnHistory history;
   final LessonTopic? previousTopic;
   final String? continuedLessonRunId;
+  final bool retry;
   final String question;
   final bool contextualInput;
   final DateTime spokenAt;
@@ -86,7 +65,6 @@ class TurnAnswer {
       turn.run.state.toolNames.any((name) => name.startsWith('mcp_'));
   final proposed = <PendingMemoryConfirmation>[];
   final cache = <String, MemoryItem>{};
-  final saved = <({MemoryItem item, MemoryItem? previous, bool updated})>[];
   int? usage;
   bool reviewed = false;
   int _savedCount = 0;
@@ -137,12 +115,6 @@ class TurnAnswer {
 
   Future<Completion> _complete() {
     final reply = turn.reply;
-    final protocols = replyProtocols(
-      decision,
-      question,
-      budget: settings.effectiveWindow,
-      mode: settings.uiMode,
-    );
     return turn.run.budget.wait(
       runAgent(
         turn.client,
@@ -166,18 +138,10 @@ class TurnAnswer {
         approveContext: approveContext,
         capabilities: policy.capabilities,
         memorySection: _recalled.isEmpty ? '' : formatMemorySection(_recalled),
-        memoryProtocol: !decision.v2 && _allowed(MemoryOperation.explicitWrite)
-            ? memoryProtocolPrompt(
-                autoMemory: _allowed(MemoryOperation.autoWrite),
-                nativeMemoryTools: true,
-              )
-            : '',
-        cardProtocol: protocols.cards,
         decision: decision,
         run: turn.run,
         research: turn.research,
         onStage: reply.stage,
-        generativeUiProtocol: protocols.figures,
         memoryService: service,
         userText: question,
         spokenAt: spokenAt,
@@ -186,7 +150,6 @@ class TurnAnswer {
         sessionId: _session.id,
         onPendingMemoryConfirmation: proposed.add,
         onMemorySaved: (n) => _savedCount += n,
-        maxTokens: protocols.maxTokens,
         onTool: (_) {},
         onToolRound: reply.nextRound,
         onLookup: reply.verifiedLookup,
@@ -234,7 +197,8 @@ class TurnAnswer {
     final message = <String, dynamic>{
       'role': 'assistant',
       'content': content,
-      'uiLanguage': decision.uiLanguage.name,
+      if (!decision.localFigures) 'localFigures': false,
+      'uiLanguage': 'v2',
       'runId': run.runId,
       if (_insufficient) 'insufficientEvidence': true,
       if (_attempted || _remote || hasAttachments) 'excludeFromReview': true,
@@ -250,13 +214,10 @@ class TurnAnswer {
           ],
       } else if (_attempted)
         'webQuery': true,
-      if (decision.teaching ||
-          (turn.reply.deliveredLesson &&
-              !decision.story &&
-              !contextualInput &&
-              !_attempted &&
-              state.toolNames.isEmpty &&
-              decision.skill == AiSkill.free))
+      if (decision.startsTopic ||
+          continuedLessonRunId != null ||
+          state.figures > 0 ||
+          retry)
         'explanation': true,
       if (decision.story) ...{'story': true, 'excludeFromReview': true},
       if (decision.startsTopic) 'startsTopic': true,
@@ -281,72 +242,6 @@ class TurnAnswer {
     };
     _session.messages.add(message);
     return message;
-  }
-
-  Future<void> _remember(String text, void Function(String) notice) async {
-    if (decision.teaching ||
-        _attempted ||
-        policy.incognito ||
-        !decision.memory) {
-      return;
-    }
-    final explicit = _allowed(MemoryOperation.explicitWrite);
-    final auto = _allowed(MemoryOperation.autoWrite);
-    if (!explicit && !auto) return;
-    final drafts = authorizedMemoryPayloads(
-      text,
-      userText: question,
-      allowAuto: auto,
-      workspaceId: term.id,
-      spokenAt: spokenAt,
-    );
-    Future<void> write(MemoryDraft draft, {required bool manual}) async {
-      _check();
-      final result = await service.store.upsertWithOptions(
-        draft,
-        sessionId: _session.id,
-        canCommit: turn.active,
-      );
-      _check();
-      final item = result.saved;
-      if (item == null) return;
-      cache[item.id] = item;
-      _savedCount++;
-      if (manual) {
-        saved.add((
-          item: item,
-          previous: result.previous,
-          updated: result.updatedExisting,
-        ));
-      }
-    }
-
-    try {
-      if (explicit) {
-        for (final d in drafts.manual) {
-          await write(d, manual: true);
-        }
-      }
-      if (auto) {
-        for (final d in drafts.auto) {
-          await write(
-            groundedDraft(
-              d,
-              _session.id,
-              quote: evidenceQuote(d.text, question, spokenAt: spokenAt),
-              now: spokenAt,
-            ),
-            manual: false,
-          );
-        }
-      }
-    } on Exception {
-      _check();
-      notice('记忆未能完整保存，已保留回答');
-    } on StateError {
-      _check();
-      notice('记忆库不可写，已保留回答');
-    }
   }
 
   Future<Data> finish({
@@ -382,9 +277,7 @@ class TurnAnswer {
       turn.reply.finalize(
         answer,
         question: question,
-        standalone: decision.startsTopic,
         privateInput: privateInput,
-        mode: settings.uiMode,
         budget: settings.effectiveWindow,
         repair: (prompt) => repairUiCompletion(
           turn.client,
@@ -392,16 +285,11 @@ class TurnAnswer {
           prompt,
           turn.active,
           budget: budget,
-          singleRequest: decision.v2,
-          maxTokens: decision.v2
-              ? repairOutputLimit(prompt, settings.effectiveWindow)
-              : 4096,
+          singleRequest: true,
+          maxTokens: repairOutputLimit(prompt, settings.effectiveWindow),
         ),
       ),
     );
-    _check();
-    // v2 只接受走过工具权限和确认队列的写入，不让兼容 JSON 直接落库。
-    if (hadMemory && !decision.v2) await _remember(modelText, notice);
     _check();
     final message = _record(
       content.trim().isNotEmpty
@@ -442,11 +330,10 @@ class TurnAnswer {
       }
     }
     _check();
-    if (decision.explanationOnly &&
+    if (decision.skill == AiSkill.free &&
         !privateInput &&
         !_insufficient &&
-        turn.run.state.toolNames.isEmpty &&
-        turn.reply.deliveredLesson) {
+        turn.run.state.toolNames.isEmpty) {
       _session.lastLessonRunId = decision.startsTopic
           ? turn.run.runId
           : continuedLessonRunId;

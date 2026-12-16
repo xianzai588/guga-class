@@ -24,7 +24,6 @@ void main() {
           text: current,
           skill: AiSkill.fromMessage(current),
           scene: const ConversationScene(),
-          followingLesson: true,
         ),
         current,
       );

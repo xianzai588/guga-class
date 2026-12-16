@@ -2,17 +2,13 @@ import 'package:flutter/cupertino.dart' show CupertinoSlidingSegmentedControl;
 import 'package:flutter/material.dart';
 
 import '../../../ios.dart';
-import '../../workspaces/workspace.dart' show UiLanguage;
 import 'lang/lang_view.dart';
 import 'lesson.dart';
 import 'registry.dart';
 import 'renderer.dart';
 
 /// 仅用户主动打开的本机示例。独立于聊天记录，关闭即释放状态。
-Future<void> showLessonPreview(
-  BuildContext context, {
-  UiLanguage uiLanguage = UiLanguage.legacy,
-}) {
+Future<void> showLessonPreview(BuildContext context) {
   var selected = LearningExample.stairs;
   const examples = {
     LearningExample.stairs: '动态规划',
@@ -86,13 +82,7 @@ Future<void> showLessonPreview(
                   Flexible(
                     child: SingleChildScrollView(
                       key: ValueKey(selected),
-                      child: uiLanguage == UiLanguage.v2
-                          ? GugaLangView(_previewSources[selected]!)
-                          : GugaUiRenderer(
-                              raw: selected.document,
-                              scopeKey: 'preview-${selected.name}',
-                              fallback: (_) => const Text('示例暂时无法显示'),
-                            ),
+                      child: GugaLangView(_previewSources[selected]!),
                     ),
                   ),
                   const SizedBox(height: 12),

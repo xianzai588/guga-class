@@ -1,11 +1,13 @@
 # Guga Intelligent UI Specification
 
-咕嘎智能回答界面规范 · 1.0 · 2026-12-14  
+> 已归档，不具实施效力。当前依据见[文档索引](../README.md)。
+
+咕嘎智能回答界面规范 · 1.0 · 2026-12-14
 适用范围为 AI 对话正文、嵌入式 `guga-ui`、本机数据视图及其动作交接。协议仍为 JSONL v1。本文不改变应用其他页面的主题。
 
 **设计目标**　用户读第一句话就能得到答案，看图能核对依据，动手操作能理解变化，执行操作前能判断影响。去掉颜色、动画或整张卡片后，仍能读懂核心结论。
 
-本文的“必须”用于验收，“建议”允许按任务调整。“现状”以工作区代码为准，“目标”供后续实现。P0 已落地：[总标准](ai-visual-standard.md)、[机器提示词](../lib/features/ai/generative_ui/standard.dart)、示例与渲染均已切换到本文的中性容器和数据配色，剩余差距见第 9 节。本文提取了 v2 稿（`output/design/guga-ui-components-v2.html`）的关键参数，阅读和验收无需依赖该 HTML。
+本文的“必须”用于验收，“建议”允许按任务调整。“现状”以工作区代码为准，“目标”供后续实现。P0 已落地：[总标准](ai-visual-standard.md)、[机器提示词](https://github.com/zhouwu97/guga-class/blob/0482b7e4c123f2966a58692b141767126614ec02/lib/features/ai/generative_ui/standard.dart)、示例与渲染均已切换到本文的中性容器和数据配色，剩余差距见第 9 节。本文提取了 v2 稿（`output/design/guga-ui-components-v2.html`）的关键参数，阅读和验收无需依赖该 HTML。
 
 ### 2026-12-15　空档交互的实现约定
 
@@ -55,7 +57,7 @@
 
 每张卡只回答一个问题。默认一条回答配一张主卡。多个独立问题可分段，每段先写结论。正文不复述整张卡。演示题不要提前泄露用户要求自行推导的答案。没有卡片时保留必要的步骤、公式或可核对数据。
 
-**能力选择**　由客户端选择 auto/basic/full。以 [prompt.dart](../lib/features/ai/generative_ui/prompt.dart) 的实际下发集合为准。基础模式可用 cells、stepper、math、code、function_plot 等。缺 geometry 时用公式与文字，缺折线或环图时用表格，缺本机视图时只引用已读取的事实。禁止借其他组件模拟未经授权的数据访问。
+**能力选择**　由客户端选择 auto/basic/full。以 [prompt.dart](https://github.com/zhouwu97/guga-class/blob/0482b7e4c123f2966a58692b141767126614ec02/lib/features/ai/generative_ui/prompt.dart) 的实际下发集合为准。基础模式可用 cells、stepper、math、code、function_plot 等。缺 geometry 时用公式与文字，缺折线或环图时用表格，缺本机视图时只引用已读取的事实。禁止借其他组件模拟未经授权的数据访问。
 
 **自动选择与可见性**　内置助手根据本轮问题和客户端能力下发生成规则。模型在讲解中直接给出图解，客户端仍识别旧版的末行候选标记。对查找演示，已有明确数组、方法、目标和下标约定时可在本机验算并补图。数据歧义、正文结论冲突或用户只要文字和代码时放弃补图。静态概念补图只接受能在原文定位的标签。附件、网页、记忆载荷和卡片请求不进行额外模型修复。补图、修复和讲解升级每轮合计最多一次额外请求。生成规则会发给配置的模型服务。详见[咕嘎 Agent 运行时](ai-agent-runtime.md)。
 
@@ -112,7 +114,7 @@
 
 ## 5　组件契约
 
-组件名称和字段以 [schema.dart](../lib/features/ai/generative_ui/schema.dart) 为准。下表按用户看到的行为验收。组件不得接受任意脚本、样式串或模型自定义色值。
+组件名称和字段以 [schema.dart](../../lib/features/ai/generative_ui/schema.dart) 为准。下表按用户看到的行为验收。组件不得接受任意脚本、样式串或模型自定义色值。
 
 | 组件 | 必须满足 |
 |---|---|
@@ -134,7 +136,7 @@
 | `timeline week_grid` | 由本机提供日期和记录。考试显示科目、起止时间和地点，缺失时显示“地点未录入”。仅标红实际重叠区间与对方科目，首尾相接不计冲突。周视图标明周范围、节次、原安排和拟变更 |
 | `button` | 名称说明后果，如“预览复习计划”“保存计划”。动作不可用时说明原因，执行期间防重复触发 |
 
-[内置示例](../lib/features/ai/generative_ui/prompt.dart)中，`gugaUiExampleMatrix` 用 2 行 3 列的网格演示路径计数，`gugaUiExampleGraph` 用三节点有向树演示广度优先遍历。超出组件上限时，用表格、邻接表或文字分段说明。新增组件时同步维护字段、限制、替代方案和测试。
+[内置示例](https://github.com/zhouwu97/guga-class/blob/0482b7e4c123f2966a58692b141767126614ec02/lib/features/ai/generative_ui/prompt.dart)中，`gugaUiExampleMatrix` 用 2 行 3 列的网格演示路径计数，`gugaUiExampleGraph` 用三节点有向树演示广度优先遍历。超出组件上限时，用表格、邻接表或文字分段说明。新增组件时同步维护字段、限制、替代方案和测试。
 
 ### 矢量图形
 
@@ -195,7 +197,7 @@
 {"kind":"end"}
 ```
 
-资源上限以 [protocol.dart](../lib/features/ai/generative_ui/protocol.dart) 为准。当前为 256 KiB、130 条记录、128 个节点、深度 24、状态与派生量合计 64、求值预算 4096 步，表格最多 64 行 8 列。超限时缩小范围或分段，禁止无提示截断后仍声称完整。
+资源上限以 [protocol.dart](../../lib/features/ai/generative_ui/protocol.dart) 为准。当前为 256 KiB、130 条记录、128 个节点、深度 24、状态与派生量合计 64、求值预算 4096 步，表格最多 64 行 8 列。超限时缩小范围或分段，禁止无提示截断后仍声称完整。
 
 | 数据或动作 | 允许的行为 | 禁止的行为 |
 |---|---|---|
@@ -235,7 +237,7 @@
 | P1 教学入口与追问 | 支持手动体验和对话生成 | 完整版可在新对话本机体验三个示例。正常提问和追问由模型根据问题、用户数据和当前图解状态生成讲解。图解经校验后显示。详见[实测与限制](ai-interactive-replies.md) |
 | P2 矩阵与图 | 首版已实现 | 已接入协议、运行时、渲染和提示。网格计数和广度优先遍历有浅深色窄屏交互测试。密集图与长标签提供文字关系清单。已测到 2 倍字号，模拟器抽查了网格结果及 A、B、C 的访问次序。仍需核对复杂图遮挡及跨模型出卡表现 |
 
-逐项条件见 [P1 验收清单](guga-ui-p1-acceptance.md)，测试名称、设备证据与待复核项见 [P1 验收结果](guga-ui-p1-results.md)。模拟器交互、新旧解析器和历史回答对比见[补充复核](ai-ui-memory-replay.md)。其他回归范围和历史报告见[文档索引](README.md)。
+逐项条件见 [P1 验收清单](guga-ui-p1-acceptance.md)，测试名称、设备证据与待复核项见 [P1 验收结果](guga-ui-p1-results.md)。模拟器交互、新旧解析器和历史回答对比见[补充复核](ai-ui-memory-replay.md)。其他回归范围和历史报告见[文档索引](../README.md)。
 
 ## 10　验收与版本维护
 

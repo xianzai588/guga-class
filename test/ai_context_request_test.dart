@@ -54,7 +54,6 @@ void main() {
       text: text,
       skill: AiSkill.free,
       scene: ConversationScene(story: story),
-      followingLesson: false,
     );
     return ContextRequestTool(
       decision: decision,

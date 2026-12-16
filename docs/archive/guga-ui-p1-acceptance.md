@@ -1,15 +1,17 @@
 # 咕嘎智能回答界面 P1 验收计划
 
+> 已归档，不具实施效力。当前依据见[文档索引](../README.md)。
+
 依据：[咕嘎智能回答界面规范](guga-intelligent-ui-specification.md) 第 4、5、6、9、10 节。v2 视觉稿：`output/design/guga-ui-components-v2.html`。
 范围：第 9 节中 P1 的三行（补齐数据角色、校准联动与质量、本机与图形）。P2 不在本次范围。
 日期：2026-12-14
 
-> 当前进度见[规范第 9 节](guga-intelligent-ui-specification.md)和[文档索引](README.md)。下表保留验收条件，自动化通过与设备验收分别记录。矩阵和图另列在 P2。
+> 当前进度见[规范第 9 节](guga-intelligent-ui-specification.md)和[文档索引](../README.md)。下表保留验收条件，自动化通过与设备验收分别记录。矩阵和图另列在 P2。
 
 ## 一、通过标准（全部满足才算 P1 完成）
 
 1. 第二节每项的“必须”全部通过，并附第四节要求的证据。
-2. `dart analyze lib test` 无问题，`flutter test` 全部通过，测试数只增不减（计划制定时为 218 项，最新数量见[验证记录](README.md)）。
+2. `dart analyze lib test` 无问题，`flutter test` 全部通过，测试数只增不减（计划制定时为 218 项，最新数量见[验证记录](../README.md)）。
 3. 旧消息兼容：含 `icon`、`tag`、静态 `highlight` 的历史卡片仍能解析和渲染，且不会因此触发模型重试。
 4. 已有六个示例（爬楼梯、不相邻选数、二分查找、二次函数、勾股定理、考试与课表）都满足三条：严格解析、通过运行时校验、讲解质量零问题。
 5. 规范第 9 节的状态表同步更新，写清“已完成 / 剩余”，不夸大。
@@ -97,7 +99,7 @@ flutter test --no-pub test/ai_generative_ui_test.dart test/ai_teaching_component
 
 ### 自动化复核入口
 
-2026-12-14，第四节的三文件命令通过 107 项，失败 0 项。全量结果按版本列在[文档索引](README.md)。[分项用例](../test/ai_teaching_p1.dart)由[教学组件测试](../test/ai_teaching_components_test.dart)载入，无需单独运行。
+2026-12-14，第四节的三文件命令通过 107 项，失败 0 项。全量结果按版本列在[文档索引](../README.md)。[分项用例](../../test/ai_teaching_p1.dart)由[教学组件测试](../../test/ai_teaching_components_test.dart)载入，无需单独运行。
 
 | 编号 | 如何查找证据 |
 |---|---|

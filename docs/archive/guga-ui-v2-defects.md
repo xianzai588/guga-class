@@ -1,5 +1,7 @@
 # guga v2 图解：已知缺陷（2026-12-16）
 
+> 已归档，不具实施效力。当前依据见[文档索引](../README.md)。
+
 来源：
 - deepseek-chat、deepseek-flash 的 10 题真实模型评测；
 - deepseek-flash 的 40 题评测，因余额不足停在第 12 题；

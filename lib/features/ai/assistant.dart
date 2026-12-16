@@ -39,13 +39,12 @@ import 'components/availability_binding.dart' show availabilityRequest;
 import 'components/card_state.dart';
 import 'components/cards.dart';
 import 'components/renderer.dart';
-import 'generative_ui/actions.dart';
-import 'generative_ui/inline_reply.dart';
+import 'generative_ui/replay.dart';
+import 'generative_ui/replay_decoder.dart';
 import 'generative_ui/lesson.dart';
 import 'generative_ui/lesson_view.dart';
 import 'generative_ui/lang/render_probe.dart';
-import 'generative_ui/prompt.dart';
-import 'generative_ui/renderer.dart';
+import 'reply_intent.dart';
 import 'generative_ui/state.dart';
 import 'mascot.dart';
 import 'memory/memory_card.dart';
@@ -254,6 +253,8 @@ class _AssistantState extends State<AssistantPage>
       : null;
   CardStateStore? _cardState;
   CardStateStore? _incognitoCardState;
+  CardStateStore? _replayCards;
+  CardStateStore get replayCards => _replayCards ??= CardStateStore.ephemeral();
   CardStateStore? get cardState {
     if (!aiBuiltinEnabled) return null;
     if (incognito) {
@@ -735,6 +736,7 @@ class _AssistantState extends State<AssistantPage>
     _activeBudget = null;
     _turn?.stop();
     _turn = null;
+    _replayCards?.dispose();
     if (widget.cardStateStore == null) _cardState?.dispose();
     _incognitoCardState?.clearEphemeral();
     _incognitoCardState?.dispose();
@@ -1077,7 +1079,6 @@ class _AssistantState extends State<AssistantPage>
   void parse(Data m, int revision) {
     if (m['externalTool'] == true ||
         m['webSources'] != null ||
-        m['explanation'] == true ||
         m['story'] == true) {
       return;
     }
@@ -1100,8 +1101,13 @@ class _AssistantState extends State<AssistantPage>
   }
 
   Future<void> apply(Data m) async {
-    final items = checked[m]!;
-    if (busy ||
+    final items = checked[m];
+    if (!mounted ||
+        !widget.active ||
+        busy ||
+        incognito ||
+        !pending.containsKey(m) ||
+        items == null ||
         items.isEmpty ||
         stamps[m] != store.revision ||
         term.id != termId) {
@@ -1758,7 +1764,7 @@ class _AssistantState extends State<AssistantPage>
       source,
       text: text,
       // 旧版单次搜索没有独立标记。
-      legacySearch:
+      storedSearch:
           source['webQuery'] == true &&
           reply?['agentSearch'] != true &&
           reply?['webQuery'] != true &&
@@ -1980,7 +1986,7 @@ class _AssistantState extends State<AssistantPage>
           edit?.attached != true &&
           (edit != null || files.isEmpty) &&
           (search ||
-              store.book.uiLanguage == UiLanguage.legacy &&
+              !TurnInput.containsCredential(profiles, question) &&
                   TurnInput.directSearch(
                     edit?.target ?? session,
                     question,
@@ -2003,7 +2009,6 @@ class _AssistantState extends State<AssistantPage>
       }
       if (search && webQuery == null) return false;
       final prepared = TurnInput.prepare(
-        uiLanguage: store.book.uiLanguage,
         session: session,
         input: original,
         files: attachments,
@@ -2182,14 +2187,14 @@ class _AssistantState extends State<AssistantPage>
         }
       },
     );
-    if (decision.v2) {
+    if (webQuery == null) {
       final media = MediaQuery.of(context);
       turn.reply.renderCheck = GugaRenderProbe(
         view: View.of(context),
         width: math.max(1, (context.size?.width ?? media.size.width) - 36),
         theme: Theme.of(context),
         media: media,
-        term: term,
+        term: decision.localFigures ? term : null,
         capabilities: capabilityPolicy,
       ).check;
     }
@@ -2281,16 +2286,6 @@ class _AssistantState extends State<AssistantPage>
           if (message['reasoning'] != null) _foldedSummaries.add(message);
         }
         _memoryById.addAll(answer.cache);
-        if (answer.saved.isNotEmpty) {
-          savedMemories[message] = [
-            for (final saved in answer.saved)
-              SavedMemoryNotice(
-                item: saved.item,
-                previous: saved.previous,
-                updatedExisting: saved.updated,
-              ),
-          ];
-        }
         for (final action in answer.proposed) {
           _queueConfirmation(message, action);
         }
@@ -3111,11 +3106,15 @@ class _AssistantState extends State<AssistantPage>
                       disabledBackgroundColor: ios.fill,
                       shape: const StadiumBorder(),
                     ),
-                    onPressed: busy || stale || selection.isEmpty
+                    onPressed: busy || incognito || stale || selection.isEmpty
                         ? null
                         : () => apply(m),
                     child: Text(
-                      stale ? '课表已变化，请重新生成' : '应用 ${selection.length} 项',
+                      incognito
+                          ? '临时对话仅供预览'
+                          : stale
+                          ? '课表已变化，请重新生成'
+                          : '应用 ${selection.length} 项',
                     ),
                   ),
                 ),
@@ -3289,39 +3288,36 @@ class _AssistantState extends State<AssistantPage>
   }
 
   // 仅旧版本写入过 lesson 元数据。新回复统一经 Answer 在原围栏处渲染。
-  Widget legacyLessonCard(LearningExample lesson, int index) => Padding(
+  Widget _storedLessonCard(LearningExample lesson, int index) => Padding(
     key: ValueKey('lesson-$index-${lesson.name}'),
     padding: const EdgeInsets.only(bottom: 12),
-    child: GugaUiRenderer(
-      raw: lesson.document,
-      registry: lesson == LearningExample.paths ? pathLessonRegistry : null,
-      scopeKey: GugaUiStateRegistry.scopeKey(
+    child: replayLesson(
+      lesson,
+      GugaUiStateRegistry.scopeKey(
         workspaceId: termId,
         sessionId: session.id,
         messageId: 'm$index',
         cardId: 'lesson-${lesson.name}',
       ),
-      stateRegistry: activeUiRegistry,
-      fallback: (_) => const Text('示例暂时无法显示'),
+      activeUiRegistry,
     ),
   );
 
   String _displayReply(int index, Data message, String text) {
     final body = visibleReply(withoutPayload(text));
-    if (index == 0 || !isExplanation(message) || !body.contains('```')) {
+    if (!isReadOnlyReplay(message) ||
+        index == 0 ||
+        !isExplanation(message) ||
+        !body.contains('```')) {
       return body;
     }
     final previous = session.messages[index - 1];
     if (previous['role'] != 'user' ||
         previous['content'] is! String ||
-        GugaUiPromptBuilder.declined(previous['content'] as String)) {
+        ReplyIntent.declined(previous['content'] as String)) {
       return body;
     }
-    return InlineUiReply(
-      basic: false,
-      allowFigures: true,
-      explaining: true,
-    ).replayDrawings(body);
+    return ReplayDecoder().replayDrawings(body);
   }
 
   Widget _stoppedEntry(StoppedTurn stopped) {
@@ -3347,7 +3343,7 @@ class _AssistantState extends State<AssistantPage>
           Answer(
             partial,
             uiLanguage: stopped.uiLanguage,
-            term: term,
+            term: stopped.localFigures ? term : null,
             capabilities: capabilityPolicy,
           ),
           const SizedBox(height: 6),
@@ -3389,9 +3385,8 @@ class _AssistantState extends State<AssistantPage>
   // 围栏先闭合时即可交互。流式内容和最终气泡共用本轮的控件读数。
   ({GugaUiStateRegistry registry, String scope})? _figureControls(
     String? messageId,
-    UiLanguage? language,
   ) {
-    if (!aiBuiltinEnabled || messageId == null || language == UiLanguage.legacy) {
+    if (!aiBuiltinEnabled || messageId == null) {
       return null;
     }
     return (
@@ -3443,7 +3438,7 @@ class _AssistantState extends State<AssistantPage>
           process(m),
           if (aiBuiltinEnabled)
             if (LearningExample.stored(m['lesson']) case final lesson?)
-              legacyLessonCard(lesson, i),
+              _storedLessonCard(lesson, i),
           if (aiBuiltinEnabled && !researched && m['webSources'] is List)
             SearchReply(text, m['webSources'] as List)
           else
@@ -3452,11 +3447,11 @@ class _AssistantState extends State<AssistantPage>
                   ? _displayReply(i, m, text)
                   : withoutPayload(text),
               uiLanguage: language,
-              figureControls: _figureControls(
-                m['runId'] as String? ?? 'm$i',
-                language,
-              ),
-              term: term,
+              firstFigureKey: i == session.messages.length - 1 && _turn == null
+                  ? _finishedFigure
+                  : null,
+              figureControls: _figureControls(m['runId'] as String? ?? 'm$i'),
+              term: m['localFigures'] == false ? null : term,
               capabilities: capabilityPolicy,
               verifiedLinks: researched
                   ? _verifiedLinks(m['webSources'])
@@ -3465,33 +3460,24 @@ class _AssistantState extends State<AssistantPage>
                   ? (body, fallback) =>
                         _nativeCard(body, fallback, message: m, index: i)
                   : null,
-              uiBuilder: aiBuiltinEnabled
+              uiBuilder: aiBuiltinEnabled && isReadOnlyReplay(m)
                   ? (body, blockIndex, blockStreaming, fallback) =>
-                        GugaUiRenderer(
-                          key:
-                              blockIndex == 0 &&
-                                  i == session.messages.length - 1 &&
-                                  _turn == null
-                              ? _finishedFigure
-                              : null,
-                          raw: body,
-                          scopeKey: GugaUiStateRegistry.scopeKey(
+                        replayFigure(
+                          body: body,
+                          scope: GugaUiStateRegistry.scopeKey(
                             workspaceId: termId,
                             sessionId: session.id,
                             messageId: 'm$i',
                             cardId: 'ui$blockIndex',
                           ),
-                          stateRegistry: activeUiRegistry,
-                          actionCallbacks: _uiActionCallbacks(
-                            m,
-                            i,
-                            blockIndex,
-                            researched: researched,
-                          ),
+                          registry: activeUiRegistry,
+                          cards: replayCards,
+                          draft: researched
+                              ? null
+                              : (value) => _draftFromReplay(m, i, value),
                           fallback: fallback,
                           term: term,
                           capabilities: capabilityPolicy,
-                          streaming: blockStreaming,
                         )
                   : null,
             ),
@@ -3592,7 +3578,10 @@ class _AssistantState extends State<AssistantPage>
                 onPressed: () => Clipboard.setData(
                   ClipboardData(
                     text: aiBuiltinEnabled
-                        ? copyableReply(visibleReply(text), uiLanguage: language)
+                        ? copyableReply(
+                            visibleReply(text),
+                            uiLanguage: language,
+                          )
                         : text,
                   ),
                 ),
@@ -3677,19 +3666,24 @@ class _AssistantState extends State<AssistantPage>
       if (free &&
           (!canRead ||
               researched ||
-              ((streaming || message['runId'] != null) && !queried) ||
+              ((streaming || !isReadOnlyReplay(message)) && !queried) ||
               message?['failed'] == true ||
               message?['insufficientEvidence'] == true)) {
         return const Text('本轮无法展示本机空档。');
       }
-      final actions = message == null || !_messageCanAct(message, index)
+      final actions =
+          message == null ||
+              isReadOnlyReplay(message) ||
+              !_messageCanAct(message, index)
           ? const GugaCardActions()
           : _cardActions(message, index);
       return GugaCardRenderer(
         raw: body,
         term: term,
         capabilities: capabilityPolicy,
-        state: cardState!,
+        state: message != null && isReadOnlyReplay(message)
+            ? replayCards
+            : cardState!,
         workspaceId: termId,
         sessionId: session.id,
         messageId: 'm$index',
@@ -3716,7 +3710,7 @@ class _AssistantState extends State<AssistantPage>
     valueListenable: live,
     builder: (_, progress, _) {
       final researched = progress.sources.isNotEmpty;
-      final language = _turn?.reply.uiLanguage ?? store.book.uiLanguage;
+      const language = UiLanguage.v2;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -3730,6 +3724,7 @@ class _AssistantState extends State<AssistantPage>
             Answer(
               progress.body,
               streaming: true,
+              firstFigureKey: _streamFigure,
               onRenderError: _turn?.reply.recordRenderError,
               cardBuilder: aiBuiltinEnabled
                   ? (body, fallback) => _nativeCard(
@@ -3739,30 +3734,11 @@ class _AssistantState extends State<AssistantPage>
                     )
                   : null,
               uiLanguage: language,
-              figureControls: _figureControls(_turn?.run.runId, language),
-              term: term,
+              figureControls: _figureControls(_turn?.run.runId),
+              term: _turn?.reply.localFigures == true ? term : null,
               capabilities: capabilityPolicy,
               verifiedLinks: researched
                   ? _verifiedLinks(progress.sources)
-                  : null,
-              uiBuilder: aiBuiltinEnabled
-                  ? (rawUi, blockIndex, blockStreaming, fallback) =>
-                        GugaUiRenderer(
-                          key: blockIndex == 0 ? _streamFigure : null,
-                          raw: rawUi,
-                          scopeKey: GugaUiStateRegistry.scopeKey(
-                            workspaceId: termId,
-                            sessionId: session.id,
-                            messageId: 'm${session.messages.length}',
-                            cardId: 'ui$blockIndex',
-                          ),
-                          stateRegistry: activeUiRegistry,
-                          actionCallbacks: const GugaActionCallbacks(),
-                          fallback: fallback,
-                          term: term,
-                          capabilities: capabilityPolicy,
-                          streaming: true,
-                        )
                   : null,
             ),
         ],
@@ -3858,11 +3834,7 @@ class _AssistantState extends State<AssistantPage>
     final ios = IosColors.of(context);
     final next = nextClass();
     final exam = next == null ? examLine() : null;
-    final preview = (
-      AiIcons.book,
-      '体验互动图解',
-      () => showLessonPreview(context, uiLanguage: store.book.uiLanguage),
-    );
+    final preview = (AiIcons.book, '体验互动图解', () => showLessonPreview(context));
     final suggestions = external
         ? [
             (AiIcons.edit, '复制课表提示词', copyPrompt),

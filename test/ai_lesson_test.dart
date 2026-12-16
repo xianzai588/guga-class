@@ -25,7 +25,8 @@ import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lesson_view.dart';
 import 'package:guga_schedule/ios.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
-import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/session.dart';
@@ -33,6 +34,7 @@ import 'package:guga_schedule/features/ai/files/composer_attachments.dart';
 import 'package:guga_schedule/features/ai/files/photo_drawer.dart';
 import 'package:guga_schedule/features/ai/user_message.dart' show SentImages;
 import 'package:guga_schedule/features/ai/plans/study_plan_store.dart';
+import 'package:guga_schedule/features/ai/plans/study_plan_preview.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'fake_photo_library.dart';
@@ -48,8 +50,11 @@ class _Store extends WorkspaceStore {
 
 class _Chat extends ChatStorage {
   ChatSession? saved;
+  ChatSession? initial;
   @override
-  Future<List<ChatSession>> list(String? term) async => [];
+  Future<List<ChatSession>> list(String? term) async => [
+    if (initial != null) initial!,
+  ];
   @override
   Future<void> save(ChatSession s, {bool delete = false}) async {
     saved = ChatSession.read(jsonDecode(jsonEncode(s.toJson())));
@@ -241,34 +246,34 @@ void main() {
     }
     expect(client.requests, isEmpty);
   });
-  test('提问只改变能力说明和工具权限，既不选题也不注入本地演示数据', () {
+  test('提问只改变能力说明和工具权限，既不选题也不注入本地演示数据', () async {
+    _seed();
+    final endpoint = (await AiProfiles.load()).endpoint!;
     for (final topic in ['动态规划', '二分查找', '介绍一下相邻差分', '讲讲新概念']) {
-      final instructions = GugaUiPromptBuilder.build(topic, explaining: true);
-      expect(instructions, contains('steps'));
-      expect(instructions, contains('正文'));
+      final response = _Response(200)..delta('简答。');
+      unawaited(response.finish());
+      final client = _Client([response]);
+      await runAgent(
+        client,
+        endpoint,
+        LocalTerm.create('日程'),
+        [
+          {'role': 'user', 'content': topic},
+        ],
+        budget: 32000,
+        onTool: (_) => fail('unexpected tool'),
+        update: (_) {},
+      );
+      final instructions =
+          client.requests.single.body['messages'].first['content'];
+      expect(instructions, startsWith(gugaHandbook));
+      expect(instructions, contains('```guga'));
+      expect(instructions, isNot(contains('guga-ui')));
       for (final example in LearningExample.values) {
         expect(instructions, isNot(contains(example.document)));
       }
       expect(instructions, isNot(contains('"kind":"start"')));
       expect(instructions, isNot(contains('爬楼梯')));
-    }
-    for (final request in ['不太懂', '换个例子', '改成 27']) {
-      expect(
-        GugaUiPromptBuilder.explanationOnly(
-          request,
-          followingExplanation: true,
-        ),
-        isTrue,
-      );
-    }
-    for (final request in ['看看我的课表', '记住我的偏好', '查询考试时间', '只用文字讲解']) {
-      expect(
-        GugaUiPromptBuilder.explanationOnly(
-          request,
-          followingExplanation: true,
-        ),
-        isFalse,
-      );
     }
   });
 
@@ -540,7 +545,7 @@ void main() {
     ]);
   });
 
-  test('教学请求无业务工具，不带样例，首字先于 DONE，兼容被拒的思考档', () async {
+  test('明示禁用工具不带业务协议，首字先于 DONE，兼容被拒的思考档', () async {
     _seed();
     final denied = _Response(422)
       ..chunk('unsupported parameter reasoning_effort');
@@ -554,20 +559,13 @@ void main() {
       (await AiProfiles.load()).endpoint!,
       LocalTerm.create('不可泄露'),
       [
-        {'role': 'user', 'content': '你知道动态规划吗'},
+        {'role': 'user', 'content': '不要用工具，你知道动态规划吗'},
       ],
-      budget: 2048,
-      explanationOnly: true,
+      budget: 12000,
       update: (v) {
         chunks.add(v.text);
         if (!first.isCompleted) first.complete();
       },
-      cardProtocol: '不发送业务卡',
-      generativeUiProtocol: GugaUiPromptBuilder.build(
-        '你知道动态规划吗',
-        explaining: true,
-      ),
-      memoryProtocol: '不发送写入协议',
       memorySection: '用户喜欢例子',
       onTool: (_) => fail('unexpected tool'),
       onStage: stages.add,
@@ -590,13 +588,12 @@ void main() {
     expect(req.headers.values['accept'], contains('text/event-stream'));
     expect(req.headers.values['accept-encoding'], 'identity');
     final system = req.body['messages'][0]['content'] as String;
-    expect(system, contains('用户喜欢例子'));
-    expect(system, isNot(contains('不发送')));
+    expect(system, isNot(contains('用户喜欢例子')));
+    expect(system, isNot(contains('```guga-card')));
     expect(system, isNot(contains('不可泄露')));
     expect(system, isNot(contains('"kind"')));
-    expect(system, contains('steps'));
-    expect(system, isNot(contains('爬到第')));
-    expect(system.length, lessThan(2300));
+    expect(system, startsWith('# 咕嘎图解手册'));
+    expect(system.length, lessThan(9000));
   });
   test('连接测试不信任 200 中的错误、畸形选择项或工具参数，也不回显服务端原文', () async {
     _seed();
@@ -790,20 +787,19 @@ void main() {
     await tester.ensureVisible(demo);
     await tester.tap(demo);
     await tester.pumpAndSettle();
-    expect(find.text('爬到第 5 级，有几种走法？'), findsOneWidget);
-    await tester.ensureVisible(find.text('下一步'));
-    await tester.tap(find.text('下一步'));
+    expect(find.textContaining('5 + 3 = 8'), findsOneWidget);
+    tester.widget<Slider>(find.byType(Slider)).onChanged!(6);
     await tester.pumpAndSettle();
-    expect(find.textContaining('共 5 种'), findsOneWidget);
+    expect(find.textContaining('8 + 5 = 13'), findsOneWidget);
     for (final tab in {
-      '二分查找': LearningExample.binary,
-      '二次函数': LearningExample.quadratic,
+      '二分查找': '<lookup method="binary"',
+      '二次函数': '抛物线 y = x²',
     }.entries) {
       await tester.tap(find.text(tab.key));
       await tester.pumpAndSettle();
       expect(
-        tester.widget<GugaUiRenderer>(find.byType(GugaUiRenderer)).raw,
-        tab.value.document,
+        tester.widget<GugaLangView>(find.byType(GugaLangView)).source,
+        contains(tab.value),
       );
       expect(tester.takeException(), isNull);
     }
@@ -841,8 +837,8 @@ void main() {
     expect(color(), isNot(light));
     expect(color(), IosColors.of(tester.element(surface)).page);
     expect(
-      tester.widget<GugaUiRenderer>(find.byType(GugaUiRenderer)).raw,
-      LearningExample.binary.document,
+      tester.widget<GugaLangView>(find.byType(GugaLangView)).source,
+      contains('<lookup method="binary"'),
     );
     await tester.pumpWidget(preview(Brightness.light));
     await tester.pumpAndSettle();
@@ -1002,7 +998,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('上下文窗口'), findsOneWidget);
     expect(find.text('回答中的图解'), findsNothing);
-    expect(AiProfiles([{'ui_mode': 'basic'}]).uiMode, GugaUiMode.full);
+    expect(find.text('图解语言'), findsNothing);
     expect(
       find.byWidgetPredicate(
         (w) => w is TextField && w.controller?.text == '258K',
@@ -1030,7 +1026,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('同一会话从日程切换到独立知识题，首轮给出推演要求，追问保留该题', (tester) async {
+  testWidgets('同一会话从日程切换到独立知识题，首轮使用同一手册，追问保留该题', (tester) async {
     if (!aiBuiltinEnabled) return;
     _size(tester, const Size(393, 920));
     _seed();
@@ -1061,14 +1057,14 @@ void main() {
     await turn(0, '下周的空闲时间', '请补充空闲时间要求。');
     final lesson = await turn(1, '动态规划', '重叠子问题的结果可以复用。');
     expect(lesson.last['content'], '动态规划');
-    expect(lesson.first['content'], contains('正在辅导学生'));
-    expect(jsonEncode(lesson), isNot(contains('空闲时间')));
-    expect(lesson.first['content'], contains('逐步推演'));
-    expect(lesson.first['content'], contains('kind="steps"'));
+    expect(lesson.first['content'], startsWith(gugaHandbook));
+    expect(jsonEncode(lesson.skip(1).toList()), isNot(contains('空闲时间')));
+    expect(lesson.first['content'], contains(gugaAnswerStrategy));
+    expect(lesson.first['content'], isNot(contains('guga-ui')));
     expect(chat.saved!.messages[3]['explanation'], isTrue);
     final follow = await turn(2, '这一步为什么能复用？', '因为状态只由子问题决定。');
     expect(jsonEncode(follow), contains('重叠子问题'));
-    expect(jsonEncode(follow), isNot(contains('空闲时间')));
+    expect(jsonEncode(follow.skip(1).toList()), isNot(contains('空闲时间')));
     expect(chat.saved!.messages, hasLength(6));
     expect(chat.saved!.messages.first['content'], '下周的空闲时间');
     expect(client.requests, hasLength(3));
@@ -1081,6 +1077,8 @@ void main() {
     _seed();
     const target = '讲解离散系统的状态演变';
     const text = '递推式 q(i)=q(i-1)+q(i-2)，取 q(1)=4，q(2)=7，q(3)=11，q(4)=18。';
+    const figure =
+        '\n```guga\n{@state k=1}<text>第 {k} 项</text><button onClick={()=>k=k+1}>下一步</button>\n```';
     final previous = HttpOverrides.current;
     addTearDown(() => HttpOverrides.global = previous);
     String? first;
@@ -1103,12 +1101,13 @@ void main() {
         await tester.tap(find.byTooltip('发送'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 350));
-        replies[i].delta(q == target ? text : '之前的短回答。');
+        replies[i].delta(q == target ? text + figure : '之前的短回答。');
         unawaited(replies[i].finish());
         for (int j = 0; j < 3; j++) {
           await tester.pump(const Duration(milliseconds: 300));
           await tester.runAsync(() => Future<void>.delayed(Duration.zero));
         }
+        if (q == target) await _awaitDelivery(tester);
         await tester.pumpAndSettle();
       }
       expect(client.requests, hasLength(turns.length));
@@ -1119,10 +1118,10 @@ void main() {
       final instructions = sent['messages'][0]['content'] as String;
       first ??= instructions;
       expect(instructions, first);
-      expect(instructions, contains(GugaUiPromptBuilder.answerPolicy));
+      expect(instructions, startsWith(gugaHandbook));
       final delivered = storage.saved!.messages.last['content'] as String;
       expect(delivered, startsWith(text));
-      expect(delivered, contains('"type":"stepper"'));
+      expect(delivered, contains(figure));
       expect(find.text('下一步'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
@@ -1133,36 +1132,10 @@ void main() {
   testWidgets('追问沿用图上临时目标与当前比较，请求只携带有效数据和通用绘图规范', (tester) async {
     if (!aiBuiltinEnabled) return;
     _size(tester, const Size(393, 920));
-    _seed();
-    final first = _Response(200), next = _Response(200);
-    final client = _Client([first, next]);
-    final previous = HttpOverrides.current;
-    HttpOverrides.global = _Overrides(client);
-    addTearDown(() => HttpOverrides.global = previous);
     final chat = _Chat();
-    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
-    await tester.pumpAndSettle();
-    Future<void> ask(String q) async {
-      await tester.enterText(find.byType(TextField), q);
-      await tester.pump();
-      await tester.tap(find.byTooltip('发送'));
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 360));
-    }
-
-    Future<void> respond(_Response res, String text) async {
-      res.delta(text);
-      unawaited(res.finish());
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 400));
-      await tester.pump(const Duration(seconds: 3));
-      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-      await tester.pumpAndSettle();
-    }
-
-    await ask('讲解二分查找');
-    await respond(
-      first,
+    final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
+    await flow.replay(
+      '讲解二分查找',
       '先选中间项。\n\n```guga-ui\n{"kind":"lookup","title":"缩小范围","method":"binary","items":[2,5,11,18,29,40,54,72],"target":54}\n```\n\n继续比较。',
     );
     final target = find.byKey(const ValueKey('lookup-target-target'));
@@ -1177,15 +1150,15 @@ void main() {
     await tester.tap(find.text('下一步'));
     await tester.pumpAndSettle();
     expect(find.textContaining('40 大于 31'), findsOneWidget);
-    await ask('这一步为什么往这边走？');
-    final messages = client.requests.last.body['messages'] as List;
-    expect(messages.first['content'], contains('图形表达规范'));
+    await flow.send('这一步为什么往这边走？');
+    final messages = flow.client.requests.single.body['messages'] as List;
+    expect(messages.first['content'], startsWith(gugaHandbook));
     final context = messages[messages.length - 2]['content'] as String;
     expect(context, contains('"当前目标":31'));
     expect(context, contains('"当前步骤":2'));
     expect(context, contains('40 大于 31'));
     expect(context, isNot(contains('guga-ui')));
-    await respond(next, '现在的目标比 40 小，检查左半边。');
+    await flow.reply(0, '现在的目标比 40 小，检查左半边。');
     expect(chat.saved!.messages[1]['content'], contains('"initial":54'));
     expect(tester.takeException(), isNull);
   });
@@ -1347,29 +1320,31 @@ void main() {
 
     await ask('你知道动态规划吗');
     expect(client.requests, hasLength(1));
-    expect(find.byType(GugaUiRenderer), findsNothing);
+    expect(find.byType(GugaLangView), findsNothing);
     first.delta('先记住已经算过的答案。');
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('先记住', findRichText: true), findsWidgets);
-    first.delta('\n\n```guga-ui\n{"kind":"steps","title":"累计图书",');
+    first.delta('\n\n```guga\n{@state k=1}');
     await tester.pump(const Duration(milliseconds: 300));
-    expect(find.byType(GugaUiRenderer), findsNothing);
-    expect(find.textContaining('"kind"', findRichText: true), findsNothing);
+    expect(find.text('累计图书'), findsNothing);
+    expect(find.textContaining('{@state', findRichText: true), findsNothing);
     first.delta(
-      '"frames":[{"items":[17,"?"],"focus":0,"note":"已读十七本。"},{"items":[17,24],"sources":[0],"focus":1,"note":"又读七本，一共二十四本。"}]}\n```\n',
+      '<card title="累计图书"><text>{k==1?"已读十七本。":"又读七本，一共二十四本。"}</text><stepper min={1} max={2} bind:value={k}/></card>\n```\n',
     );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byTooltip('停止'), findsOneWidget);
     expect(find.text('累计图书'), findsOneWidget);
-    await tester.ensureVisible(find.text('下一步'));
-    await tester.tap(find.text('下一步'));
+    final advance = find.byKey(const ValueKey('guga-step-next-k'));
+    await tester.ensureVisible(advance);
+    await tester.tap(advance);
     await tester.pump(const Duration(milliseconds: 230));
     first.delta('\n这里用到了上一步的结果。');
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.textContaining('一共二十四本'), findsOneWidget);
     unawaited(first.finish());
+    await _awaitDelivery(tester);
     await finishFrame();
     expect(find.textContaining('一共二十四本'), findsOneWidget);
     expect(chat.saved!.messages.last['explanation'], true);
@@ -1553,7 +1528,7 @@ void main() {
     expect(client.requests, hasLength(2));
     expect(client.requests.last.body['messages'].last['role'], 'tool');
     last.delta(
-      '一周每天都有空档。\n\n```guga-ui\n{"kind":"availability","source":"find_free_time","sections":["filters","summary","chart"],"min_minutes":15}',
+      '一周每天都有空档。\n\n```guga-card\n{"type":"free_time","data":{"sections":["filters","summary","chart"],"min_minutes":15}}',
     );
     await flush();
     expect(find.text('98 小时'), findsNothing);
@@ -1972,7 +1947,7 @@ void main() {
     await tester.pump();
     expect(find.textContaining('按日期安排'), findsOneWidget);
     last.delta(
-      '\n\n```guga-ui\n{"kind":"bars","title":"两轮课时","labels":["甲","乙"],"items":[3,4]}\n```',
+      '\n\n```guga\n<card title="两轮课时"><text>甲 3，乙 4</text></card>\n```',
     );
     last.delta(
       '\n\n```guga-card\n{"type":"study_plan","data":{"title":"周末备赛","items":[{"id":"1","date":"2026-12-20","start":"15:00","end":"16:00","subject":"算法","task":"模拟赛"}]}}\n```',
@@ -1980,6 +1955,7 @@ void main() {
     unawaited(last.finish());
     await frame();
     await frame();
+    await _awaitDelivery(tester);
     await tester.pumpAndSettle();
     expect(find.text('竞赛官网'), findsOneWidget);
     expect(find.text('两轮课时'), findsOneWidget);
@@ -2398,4 +2374,15 @@ class _ListChat extends _Chat {
   final List<ChatSession> sessions;
   @override
   Future<List<ChatSession>> list(String? term) async => [...sessions];
+}
+
+Future<void> _awaitDelivery(WidgetTester tester) async {
+  await tester.pump(const Duration(milliseconds: 300));
+  for (var i = 0; i < 120 && find.byTooltip('停止').evaluate().isNotEmpty; i++) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 15)),
+    );
+    await tester.pump(const Duration(milliseconds: 150));
+  }
+  expect(find.byTooltip('停止'), findsNothing);
 }

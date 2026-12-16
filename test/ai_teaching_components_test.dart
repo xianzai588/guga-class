@@ -10,11 +10,11 @@ import 'package:guga_schedule/features/ai/generative_ui/local_views.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/generative_ui/plots.dart';
 import 'package:guga_schedule/features/ai/generative_ui/examples.dart';
-import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
 import 'package:guga_schedule/features/ai/generative_ui/protocol.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
-import 'package:guga_schedule/features/ai/generative_ui/repair.dart';
-import 'package:guga_schedule/features/ai/generative_ui/standard.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay_validation.dart';
+import 'fixtures/replay_standard.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/generative_ui/teaching.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
@@ -120,45 +120,10 @@ void main() {
       });
     }
 
-    test('总标准注入完整与基础两种模式的提示词', () {
-      final full = GugaUiPromptBuilder.build(
-        '讲讲二分查找的原理',
-        mode: GugaUiMode.full,
-      );
-      final basic = GugaUiPromptBuilder.build(
-        '讲讲二分查找的原理',
-        mode: GugaUiMode.basic,
-      );
-      expect(full, contains(gugaVisualStandard));
-      expect(basic, contains(gugaBasicVisualStandard));
-      expect(full, isNot(contains('二分查找：找 13')));
-      expect(full, contains('lookup'));
-      expect(GugaUiPromptBuilder.build('你好'), isNot(contains('可视化总标准')));
-    });
-
-    test('提示词描述通用组件契约，不再按题名注入内置题目', () {
-      for (final topic in ['讲讲二维动态规划的递推','画图演示 BFS','讲讲爬楼梯的动态规划','讲讲选数不相邻']) {
-        final instructions=GugaUiPromptBuilder.build(topic,explaining:true);
-        expect(instructions,isNot(contains('"kind":"start"')));
-        expect(instructions,contains('steps'));
-      }
-      expect(GugaUiPromptBuilder.requiresStepper('按时间排序列出课表'), isFalse);
-      expect(GugaUiPromptBuilder.requiresStepper('讲解快速排序'), isTrue);
-      expect(GugaUiPromptBuilder.interactive('画一张考试时间线'), isTrue);
-      expect(GugaUiPromptBuilder.interactive('画图解释二分查找算法'), isTrue);
-      expect(GugaUiPromptBuilder.interactive('改一下高数考试日期'), isFalse);
-      for (final t in ['cells', 'stepper', 'math', 'code']) {
-        expect(gugaUiBasicTypes, contains(t));
-      }
-      expect(GugaUiPromptBuilder.basicRules, contains('srcA'));
-      expect(GugaUiPromptBuilder.rules, contains('timeline'));
-    });
-
-    test('matrix 与 graph 在提示和注册表中均声明为支持能力', () {
+    test('matrix 与 graph 在 Schema 和注册表中均声明为支持能力', () {
       for (final type in ['matrix', 'graph']) {
         expect(gugaSchemas.containsKey(type), isTrue);
         expect(defaultGugaComponentRegistry.supports(type), isTrue);
-        expect(GugaUiPromptBuilder.rules, contains('$type{'));
       }
     });
   });
@@ -279,8 +244,8 @@ void main() {
       await tester.pumpWidget(
         _host(GugaUiDocumentView(controller: ctrl), width: 320),
       );
-      expect(find.text('起始节点'),findsOneWidget);
-      expect(find.byKey(const ValueKey('graph-links')),findsOneWidget);
+      expect(find.text('起始节点'), findsOneWidget);
+      expect(find.byKey(const ValueKey('graph-links')), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('graph-connections')));
       await tester.pumpAndSettle();
       expect(find.textContaining('起始节点 指向 B'), findsOneWidget);
@@ -974,89 +939,7 @@ void main() {
       expect(issues, contains(GugaTeachingIssue.noStepper));
       expect(gugaTeachingNeedsUpgrade(issues), isTrue);
     });
-
-    test('升级结果更好时采用，且只请求一次', () async {
-      final prompts = <String>[];
-      final out = await normalizeUiAnswer(
-        '先看图：\n${GugaUiPromptBuilder.wrap(weak)}',
-        userIntent: '讲讲爬楼梯动态规划',
-        repair: (p) async {
-          prompts.add(p);
-          return GugaUiPromptBuilder.wrap(gugaUiExampleStairs);
-        },
-      );
-      expect(prompts.length, 1);
-      expect(prompts.single, contains('缺少图示'));
-      expect(out, contains('"type":"diagram"'));
-      expect(out, startsWith('先看图'));
-    });
-
-    test('升级失败或更差时保留原卡片，不降级成文字', () async {
-      for (final reply in [
-        '抱歉',
-        GugaUiPromptBuilder.wrap(weak),
-        GugaUiPromptBuilder.wrap('{"kind":"start"'),
-      ]) {
-        final out = await normalizeUiAnswer(
-          GugaUiPromptBuilder.wrap(weak),
-          userIntent: '讲讲爬楼梯动态规划',
-          repair: (_) async => reply,
-        );
-        expect(out, contains('"id":"m"'), reason: reply);
-        expect(out, contains('```guga-ui'));
-      }
-    });
-
-    test('规划器和计算器已有联动指标时不为缺图重试，明确要图或逐步时仍检查', () async {
-      final calculator = GugaUiPromptBuilder.wrap('''
-{"kind":"start","version":1,"root":"r","state":{"days":{"type":"number","min":1,"initial":7,"max":30,"step":1}},"computed":{}}
-{"kind":"node","id":"r","type":"card","props":{},"children":["s","n"]}
-{"kind":"node","id":"s","type":"slider","props":{"label":"天数","bind":"days"}}
-{"kind":"node","id":"n","type":"metric","props":{"label":"合计","value":{"op":"mul","args":[{"ref":"days"},3]}}}
-{"kind":"end"}
-''');
-      for (final (task, expected) in [
-        ('制作交互式复习规划器，天数滑块，用指标显示总小时数', 0),
-        ('做交互式绩点计算器，用滑块和指标', 0),
-        ('做交互式成绩目标反推计算器，用滑块调节目标分数', 0),
-        ('做一个滑块并画图展示学习总时长', 1),
-        ('01 背包算法交互演示', 1),
-      ]) {
-        var calls = 0;
-        final output = await normalizeUiAnswer(
-          calculator,
-          userIntent: task,
-          repair: (_) async {
-            calls++;
-            return '';
-          },
-        );
-        expect(calls, expected, reason: task);
-        expect(output, calculator, reason: task);
-      }
-    });
-
-    test('非讲解任务与达标卡片不会额外请求模型', () async {
-      var calls = 0;
-      Future<String> count(String _) async {
-        calls++;
-        return '';
-      }
-
-      await normalizeUiAnswer(
-        GugaUiPromptBuilder.wrap(weak),
-        userIntent: '帮我算算绩点',
-        repair: count,
-      );
-      await normalizeUiAnswer(
-        GugaUiPromptBuilder.wrap(gugaUiExampleBinarySearch),
-        userIntent: '讲讲二分查找',
-        repair: count,
-      );
-      expect(calls, 0);
-    });
   });
-
   group('cells 指针与区间', () {
     testWidgets('二分查找：指针与虚线框随步骤移动，末步播放键变为重新演示', (tester) async {
       tester.view.physicalSize = const Size(360 * 3, 900 * 3);

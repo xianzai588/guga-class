@@ -221,7 +221,8 @@ class ChatTurn {
       sentAt: first['sentAt'] is int ? first['sentAt'] as int : null,
       hasImages: first['hasImages'] == true,
       images: messageImages(first),
-      uiLanguage: reply.uiLanguage,
+      uiLanguage: UiLanguage.v2,
+      localFigures: reply.localFigures,
       partial: research?.attempted == true ? '' : reply.visible.trim(),
     );
   }
@@ -294,6 +295,7 @@ class StoppedTurn {
     required this.hasImages,
     this.images = const [],
     required this.uiLanguage,
+    required this.localFigures,
     required this.partial,
   });
 
@@ -302,6 +304,7 @@ class StoppedTurn {
   final bool hasImages;
   final List<ChatImageRef> images;
   final UiLanguage uiLanguage;
+  final bool localFigures;
   final String partial;
   String get sessionId => edit.target.id;
   String get text => edit.text;

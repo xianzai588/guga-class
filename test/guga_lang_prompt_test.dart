@@ -7,7 +7,6 @@ import 'package:guga_schedule/features/ai/agent_reply.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
-import 'package:guga_schedule/features/ai/memory/memory_protocol.dart';
 import 'package:guga_schedule/features/ai/memory/memory_service.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/memory/memory_tools.dart';
@@ -16,13 +15,10 @@ import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/research.dart';
 import 'package:guga_schedule/features/ai/web_search.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
-import 'package:guga_schedule/features/ai/turn_answer.dart' show replyProtocols;
-import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
-import 'package:timetable/timetable.dart';
 
 const questions = ['你好', '一年有几个月？', '二维数组', '只要文字，解释一下坐标系', '我明天有哪些课？'];
 
@@ -41,8 +37,6 @@ class _Search implements SearchProvider {
 
 Future<Data> capture(
   String q, {
-  UiLanguage mode = UiLanguage.legacy,
-  GugaUiMode detail = GugaUiMode.auto,
   int budget = 64000,
   AiCapabilityPolicy caps = AiCapabilityPolicy.allowAll,
   bool services = false,
@@ -90,13 +84,10 @@ Future<Data> capture(
   });
   try {
     final decision = TurnDecision.resolve(
-      uiLanguage: mode,
       text: q,
       skill: AiSkill.route(q),
       scene: const ConversationScene(),
-      followingLesson: false,
     );
-    final protocols = replyProtocols(decision, q, budget: budget, mode: detail);
     await runAgent(
       client,
       endpoint,
@@ -114,17 +105,8 @@ Future<Data> capture(
       sessionId: 's',
       memoryService: services ? MemoryService(store: MemoryStore()) : null,
       memoryPolicy: services ? policy : null,
-      memoryProtocol:
-          !decision.v2 &&
-              services &&
-              policy.evaluate(MemoryOperation.explicitWrite).isAllowed
-          ? memoryProtocolPrompt(autoMemory: false, nativeMemoryTools: true)
-          : '',
       selectedSkill: decision.skill,
       userText: q,
-      cardProtocol: protocols.cards,
-      generativeUiProtocol: protocols.figures,
-      maxTokens: protocols.maxTokens,
     );
     return requests.single;
   } finally {
@@ -141,23 +123,71 @@ Set<String> names(Data r) => {
 };
 
 void main() {
+  test('S4 真实请求按轮收窄课表和派生查询，不限制时重新开放', () async {
+    final denied = await capture('别查我的课表', services: true);
+    expect(system(denied), isNot(contains('```guga-card')));
+    for (final tool in [
+      'get_schedule',
+      'get_statistics',
+      'find_free_time',
+      'check_conflicts',
+    ]) {
+      expect(names(denied), isNot(contains(tool)));
+    }
+    final ordinary = await capture('查询我的课表', services: true);
+    expect(names(ordinary), contains('get_schedule'));
+    expect(system(ordinary), contains('```guga-card'));
+    final none = await capture('查询我的课表，不要用工具', services: true);
+    expect(none, isNot(contains('tools')));
+    expect(system(none), isNot(contains('```guga-card')));
+  });
+  test('S2 授权轮实际请求同时含计划、空档和课表考试格式，拒绝轮不注入', () async {
+    final request = await capture('你好', services: true);
+    final prompt = system(request);
+    stdout.writeln(
+      'S2 首轮系统提示 ${prompt.runes.length} 字符，估算 ${estimateTokens(prompt)} token',
+    );
+    for (final token in [
+      '```guga-card',
+      'study_plan',
+      'free_time',
+      'find_free_time',
+      '"courses"',
+      '"exams"',
+    ]) {
+      expect(prompt.contains(token), isTrue, reason: token);
+    }
+    final limited = system(await capture('不要用工具'));
+    for (final token in [
+      '```guga-card',
+      'study_plan',
+      'free_time',
+      '"courses"',
+      '"exams"',
+    ]) {
+      expect(limited.contains(token), isFalse, reason: token);
+    }
+  });
   test('v2 五类输入共用完整前缀和回答策略，工具仅按授权开放', () async {
     String? common;
     for (final q in questions) {
-      final r = await capture(q, mode: UiLanguage.v2, services: true);
+      final r = await capture(q, services: true);
       final s = system(r);
       expect(s, startsWith('$gugaHandbook\n$gugaAnswerStrategy\n'));
       expect(s.contains('用户本轮要求只用文字'), q.startsWith('只要文字'));
       expect(s, isNot(contains('guga-ui')));
+      expect(jsonEncode(r['tools']), isNot(contains('guga-ui')));
       expect(s, isNot(contains('```svg')));
       common ??= s;
       expect(s.replaceFirst('用户本轮要求只用文字，请不要画图。\n', ''), common);
       expect(names(r), {
         'get_schedule',
         'get_exams',
-        'check_conflicts',
-        'find_free_time',
-        'get_statistics',
+        if (AiSkill.route(q) != AiSkill.agenda) ...[
+          'check_conflicts',
+          'find_free_time',
+          'get_statistics',
+        ],
         'web_search',
         'calculate',
         'describe_numbers',
@@ -173,20 +203,11 @@ void main() {
     }
   });
   test('v2 不因旧档位缩减手册，纯文字与禁用工具要求优先', () async {
-    for (final detail in [GugaUiMode.basic, GugaUiMode.full]) {
-      final request = await capture(
-        '不要调用任何工具，演示乱序到达',
-        mode: UiLanguage.v2,
-        detail: detail,
-        services: true,
-      );
+    {
+      final request = await capture('不要调用任何工具，演示乱序到达', services: true);
       expect(request, isNot(contains('tools')));
       expect(system(request), startsWith(gugaHandbook));
-      final plain = await capture(
-        '只要文字，解释乱序到达',
-        mode: UiLanguage.v2,
-        detail: detail,
-      );
+      final plain = await capture('只要文字，解释乱序到达');
       expect(system(plain), contains('请不要画图'));
     }
   });
@@ -198,12 +219,7 @@ void main() {
         AiCapability.writeMemory,
       },
     );
-    final r = await capture(
-      '我的课表',
-      mode: UiLanguage.v2,
-      services: true,
-      caps: caps,
-    );
+    final r = await capture('我的课表', services: true, caps: caps);
     expect(names(r), {
       'get_exams',
       'web_search',
@@ -212,11 +228,7 @@ void main() {
       'lookup_trace',
     });
     expect(system(r), isNot(contains('第一周周一是')));
-    final refused = await capture(
-      '不要读取个人资料',
-      mode: UiLanguage.v2,
-      services: true,
-    );
+    final refused = await capture('不要读取个人资料', services: true);
     expect(names(refused), {
       'web_search',
       'calculate',
@@ -264,8 +276,6 @@ void main() {
         text: story ? '进入角色扮演' : '',
         skill: AiSkill.scan,
         scene: ConversationScene(story: story),
-        uiLanguage: UiLanguage.v2,
-        followingLesson: true,
         contextualInput: !story,
       );
       expect(decision.readTools, isEmpty);
@@ -273,11 +283,9 @@ void main() {
     }
   });
   test('预算不足才裁示例，保留语法和组件表', () async {
-    final full = await capture('你好', mode: UiLanguage.v2);
+    final full = await capture('你好');
     final size = estimateTokens(jsonEncode([full['messages'], full['tools']]));
-    final compact = system(
-      await capture('你好', mode: UiLanguage.v2, budget: size - 1),
-    );
+    final compact = system(await capture('你好', budget: size - 1));
     expect(
       compact,
       startsWith('$gugaHandbookWithoutExamples\n$gugaAnswerStrategy'),
@@ -328,7 +336,7 @@ void main() {
     final run = AgentRun('s')..start();
     addTearDown(run.finish);
     final reply = AgentReply(run: run, active: () => true, publish: (_) {})
-      ..configure(question: '一步步演示', explaining: true, basic: true, v2: true);
+      ..configure(question: '一步步演示');
     addTearDown(reply.close);
     const body = '原文\n```guga\n<box>原位</box>\n```\n结束';
     final answer = Completion()..text = '$body\n```json\n{"memory":[]}\n```';
@@ -338,25 +346,9 @@ void main() {
       answer,
       question: '一步步演示',
       privateInput: false,
-      mode: GugaUiMode.auto,
       budget: 64000,
       repair: (_) => fail('不应补图'),
     );
     expect(result, body);
-  });
-  test('legacy 系统提示逐字匹配改动前请求', () async {
-    final today = schoolToday();
-    final date =
-        '今天是 ${calendarDate(today)}，周${timetableWeekdayNames[today.weekday - 1]}';
-    final baseline = File('test/fixtures/guga_legacy_prompts.json');
-    final actual = <String, String>{};
-    for (final q in questions) {
-      final request = await capture(q);
-      actual[q] = (request['messages'][0]['content'] as String).replaceFirst(
-        date,
-        '{{DATE}}',
-      );
-    }
-    expect(actual, jsonDecode(baseline.readAsStringSync()));
   });
 }

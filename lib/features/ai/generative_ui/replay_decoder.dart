@@ -1,17 +1,13 @@
 import 'dart:convert';
 
-import '../components/availability_binding.dart';
-import '../decision_diagnostics.dart';
-import 'protocol.dart';
+import '../reply_intent.dart';
 import 'figure_blocks.dart';
 import 'inline_steps.dart';
 import 'lookup_anchor.dart';
 import 'parser.dart';
-import 'prompt.dart';
-import 'repair.dart';
+import 'replay_validation.dart';
 import 'svg_diagram.dart';
 import 'text_diagram.dart';
-import 'teaching_evidence.dart';
 
 final _block = replyBlocks;
 final _partialHeader = RegExp(
@@ -37,30 +33,20 @@ bool _pendingDocument(String text) {
   }.any((kind) => '{"kind":"$kind"'.startsWith(body));
 }
 
-/// 一轮回答共用一个实例。只有输出到相应位置的图解才会出现，正文和图解
-/// 位置来自同一条流。缓存已经验证的块，后续每个字都不必重新解析所有帧。
-class InlineUiReply {
-  InlineUiReply({
-    required this.basic,
-    required this.allowFigures,
-    required this.explaining,
+/// 只读解码早期记录的文本图、简写和 JSONL。没有网络、持久化或工具入口。
+class ReplayDecoder {
+  ReplayDecoder({
+    this.basic = false,
+    this.allowFigures = true,
+    this.explaining = true,
     this.question = '',
-    this.allowBusinessCards = false,
-    this.lookup,
-    this.availability,
-    this.diagnostics,
   });
 
-  LookupAnchor? lookup;
-  final AvailabilityBinding? availability;
-  final DecisionDiagnostics? diagnostics;
   final String question;
-  final bool basic, allowFigures, explaining, allowBusinessCards;
+  final bool basic, allowFigures, explaining;
   final _validated = <String, String?>{};
-  final _documents = <String, GugaUiDocument>{};
   final compiledBlocks = <String>{};
   final _drawings = <String, String?>{};
-  final _diagrams = <String, SvgInspection>{};
 
   String? _drawing(String body) => _drawings.putIfAbsent(body, () {
     final diagram = readTextDiagram(body);
@@ -91,10 +77,6 @@ class InlineUiReply {
 
   bool composing = false;
   bool hasFigure = false;
-  bool hasNativeFigure = false;
-  bool hasStaticDiagram = false;
-  bool hasInteraction = false;
-  bool attemptedSvg = false;
   String? followups;
   final _draftBlocks = <String>{};
 
@@ -128,7 +110,6 @@ class InlineUiReply {
   }
 
   String? _validate(String raw) {
-    var checkingRuntime = false;
     try {
       var doc = raw;
       var compiled = false;
@@ -152,7 +133,6 @@ class InlineUiReply {
       }
       doc = _draftOnly(deterministicUiPreRepair(doc));
       final parsed = parseGugaUiJsonl(doc);
-      checkingRuntime = true;
       validateUiRuntime(parsed);
       final buttons = parsed.nodes.values.where((n) => n.type == 'button');
       final draftsOnly =
@@ -171,23 +151,11 @@ class InlineUiReply {
             }.contains(n.type),
           );
       if (!matchesFigureInput(question, parsed) ||
-          (!draftsOnly && lookup != null && !lookup!.matches(parsed))) {
-        diagnostics?.observed(FigureDecision.rejected, FigureReason.mismatch);
-        return null;
-      }
-      if (parsed.nodes.values.any((n) => n.isDegraded)) {
-        diagnostics?.observed(
-          FigureDecision.unsupported,
-          FigureReason.capability,
-        );
-        if (compiled) return null;
-      }
-      if (basic &&
-          parsed.nodes.values.any((n) => !gugaUiBasicTypes.contains(n.type))) {
-        diagnostics?.observed(
-          FigureDecision.unsupported,
-          FigureReason.capability,
-        );
+          compiled && parsed.nodes.values.any((n) => n.isDegraded) ||
+          basic &&
+              parsed.nodes.values.any(
+                (n) => !gugaUiBasicTypes.contains(n.type),
+              )) {
         return null;
       }
       if (explaining &&
@@ -196,148 +164,51 @@ class InlineUiReply {
               parsed.nodes.values.any(
                 (n) => n.type == 'timeline' || n.type == 'week_grid',
               ))) {
-        diagnostics?.observed(FigureDecision.rejected, FigureReason.action);
         return null;
       }
-      _documents[raw] = parsed;
       if (draftsOnly) _draftBlocks.add(raw);
       if (compiled ||
           buttons.any((n) => n.props['action']['type'] == 'draft_prompt')) {
         compiledBlocks.add(doc.trim());
       }
-      if (!draftsOnly && !parsed.nodes.values.any((n) => n.isDegraded)) {
-        diagnostics?.observed(FigureDecision.accepted);
-      }
-      return GugaUiPromptBuilder.wrap(doc);
-    } catch (error) {
-      if (diagnostics != null) {
-        final unsupported = RegExp(r'"type"\s*:\s*"([^"]+)"')
-            .allMatches(raw)
-            .any((m) {
-              final name = m[1]!;
-              return !const {
-                    'string',
-                    'number',
-                    'boolean',
-                    'copy',
-                  }.contains(name) &&
-                  (!gugaUiKnownTypes.contains(name) ||
-                      (basic && !gugaUiBasicTypes.contains(name)));
-            });
-        if (unsupported) {
-          diagnostics!.observed(
-            FigureDecision.unsupported,
-            FigureReason.capability,
-          );
-        } else if (checkingRuntime) {
-          diagnostics!.observed(FigureDecision.rejected, FigureReason.runtime);
-        } else {
-          diagnostics!.observed(
-            FigureDecision.invalid,
-            error is GugaUiProtocolException
-                ? FigureReason.schema
-                : FigureReason.syntax,
-          );
-        }
-      }
-      // 完整回复仍可走一次受控修复。流式阶段不显示未通过校验的内容。
+      return wrapReplay(doc);
+    } catch (_) {
       return null;
     }
   }
 
-  String present(
-    String input, {
-    required bool streaming,
-    bool separateDrafts = false,
-  }) {
+  String present(String input, {required bool streaming}) {
     composing = false;
     hasFigure = false;
-    hasNativeFigure = false;
-    hasStaticDiagram = false;
-    hasInteraction = false;
-    attemptedSvg = false;
     followups = null;
     final text = normalizeFigureBlocks(
       streaming ? input : input.trimRight(),
-      source: GugaUiPromptBuilder.keepSvgCode(question),
+      source: ReplyIntent.keepSvgCode(question),
       teaching: explaining && allowFigures,
       streaming: streaming,
     );
     if (text.isEmpty) return '';
     final out = StringBuffer();
     final leading = <String>[];
-    // 每次以目前已经到达的全部正文为准，协议与代码块中的数字不作为独立证据。
-    late final prose = text.replaceAll(_block, '\n');
-    var bound = false;
-    void availabilityCard(Map request) {
-      if (bound || !allowFigures || (explaining && !allowBusinessCards)) return;
-      final card = availability?.card(request);
-      if (card == null) return;
-      out.write('\n\n$card\n\n');
-      bound = true;
-    }
-
     void figure(String raw, bool closed) {
-      if (!allowFigures) {
-        diagnostics?.observed(FigureDecision.rejected, FigureReason.declined);
-        return;
-      }
+      if (!allowFigures) return;
       if (streaming && !closed) {
         composing = true;
         return;
       }
       final content = raw.trim();
-      if (!closed && !streaming) {
-        diagnostics?.observed(FigureDecision.invalid, FigureReason.incomplete);
-      }
       final valid = _validated.putIfAbsent(content, () => _validate(content));
-      final parsed = _documents[content];
-      if (valid != null && parsed != null) {
-        // 建议不是讲解，也不能代替题目要求的图。最终在校验和补图后再拼回。
-        if (_draftBlocks.contains(content)) {
-          if (separateDrafts) {
-            followups ??= valid;
-          } else if (!streaming && followups == null) {
-            followups = valid;
-            out.write(valid);
-          }
-          return;
-        }
-        try {
-          if (!TeachingEvidence.agreesWithDocument(parsed, question, prose) ||
-              (lookup != null &&
-                  (!lookup!.matches(parsed) ||
-                      !lookup!.consistentWith(prose)))) {
-            diagnostics?.observed(
-              FigureDecision.rejected,
-              FigureReason.mismatch,
-            );
-            return;
-          }
-        } on GugaUiProtocolException {
-          diagnostics?.observed(FigureDecision.rejected, FigureReason.runtime);
-          return;
-        }
-      }
       if (valid == null) {
-        if (streaming) return;
-        if (lookup != null) {
-          // 矛盾的查找图不进入历史。最终校验只会按已确认的数据本地重建。
-          return;
-        }
-        // 紧凑帧中的非法数据不能变成动作，普通 JSONL 仍走原有修复流程。
-        if (explaining ||
-            RegExp(
-              r'"kind"\s*:\s*"(?:steps|bars|lookup|quiz|tree|compose|followups)"',
-            ).hasMatch(content)) {
-          out.write(uiFallback);
-        } else {
-          out.write(GugaUiPromptBuilder.wrap(content));
+        if (!streaming) out.write(uiFallback);
+        return;
+      }
+      if (_draftBlocks.contains(content)) {
+        if (!streaming && followups == null) {
+          followups = valid;
+          out.write(valid);
         }
         return;
       }
-      hasInteraction |= parsed?.nodes.values.any(isInteractiveControl) ?? false;
-      hasNativeFigure = true;
       if (out.toString().trim().isEmpty) {
         leading.add(valid);
       } else {
@@ -357,83 +228,26 @@ class InlineUiReply {
       for (final m in _block.allMatches(text)) {
         out.write(text.substring(cursor, m.start));
         final lang = m[1]!.trim().toLowerCase().replaceAll('_', '-');
-        final request = streaming && m[3]!.isEmpty
-            ? null
-            : availabilityRequest(lang, m[2]!);
-        if (request != null) {
-          if (m[3]!.isNotEmpty) availabilityCard(request);
-        } else if (lang == 'guga-ui') {
+        if (lang == 'guga-ui') {
           figure(m[2]!, m[3]!.isNotEmpty);
         } else if (lang == 'svg') {
-          attemptedSvg = true;
-          if (!allowFigures) {
-            diagnostics?.observed(
-              FigureDecision.rejected,
-              FigureReason.declined,
-            );
-          } else if (streaming && m[3]!.isEmpty) {
+          if (allowFigures && streaming && m[3]!.isEmpty) {
             composing = true;
-          } else if (m[3]!.isNotEmpty) {
-            final raw = m[2]!.trim();
-            final inspection = _diagrams.putIfAbsent(
-              raw,
-              () => inspectSvg(raw),
-            );
-            final parsed = inspection.document;
-            if (parsed != null) {
-              // 自由绘制的标签和路径无法证明某组输入或逐帧计算正确。
-              // 约束同样作用于流式预览，不能把图内文字作为本轮证据。
-              if (lookup != null ||
-                  TeachingEvidence.needsDataView(question, prose, [
-                    parsed.title,
-                    parsed.description,
-                    ...parsed.labels,
-                  ])) {
-                diagnostics?.observed(
-                  FigureDecision.rejected,
-                  FigureReason.mismatch,
-                );
-                cursor = m.end;
-                continue;
-              }
-              diagnostics?.observed(FigureDecision.accepted);
-              hasStaticDiagram = true;
-              if (out.toString().trim().isEmpty) {
-                leading.add(m[0]!);
-              } else {
-                hasFigure = true;
-                out.write(m[0]);
-              }
+          } else if (allowFigures &&
+              m[3]!.isNotEmpty &&
+              parseSafeSvg(m[2]!.trim()) != null) {
+            if (out.toString().trim().isEmpty) {
+              leading.add(m[0]!);
             } else {
-              final (decision, reason) = switch (inspection.issue) {
-                SvgIssue.claim => (
-                  FigureDecision.rejected,
-                  FigureReason.mismatch,
-                ),
-                SvgIssue.forbidden => (
-                  FigureDecision.rejected,
-                  FigureReason.action,
-                ),
-                SvgIssue.unsupported => (
-                  FigureDecision.unsupported,
-                  FigureReason.capability,
-                ),
-                _ => (FigureDecision.invalid, FigureReason.syntax),
-              };
-              diagnostics?.observed(decision, reason);
+              hasFigure = true;
+              out.write(m[0]);
             }
-          } else {
-            diagnostics?.observed(
-              FigureDecision.invalid,
-              FigureReason.incomplete,
-            );
           }
         } else if (allowFigures && explaining && _textFence(lang)) {
           if (streaming && m[3]!.isEmpty) {
             composing = true;
           } else {
             final drawing = m[3]!.isNotEmpty ? _drawing(m[2]!) : null;
-            if (drawing != null) hasNativeFigure = true;
             if (drawing == null) {
               out.write(m[0]);
             } else if (out.toString().trim().isEmpty) {
@@ -443,8 +257,7 @@ class InlineUiReply {
               out.write(drawing);
             }
           }
-        } else if (lang != 'guga-card' ||
-            (allowFigures && (!explaining || allowBusinessCards))) {
+        } else {
           out.write(m[0]);
         }
         cursor = m.end;
@@ -475,9 +288,6 @@ class InlineUiReply {
       }
       out.write(tail);
     }
-    if (!streaming && availability?.automatic == true && !bound) {
-      availabilityCard(const {});
-    }
     final reply = out.toString().trim();
     if (leading.isEmpty) return reply;
     final first = leading.join('\n\n');
@@ -493,3 +303,5 @@ class InlineUiReply {
     return '${reply.substring(0, boundary.start)}\n\n$first\n\n${reply.substring(boundary.end).trimLeft()}';
   }
 }
+
+String wrapReplay(String doc) => '```guga-ui\n${doc.trim()}\n```';

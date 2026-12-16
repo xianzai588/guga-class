@@ -13,7 +13,6 @@ import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/repair.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/render_probe.dart';
-import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 class _Local extends HttpOverrides {}
@@ -33,7 +32,6 @@ Future<_Result> _finish(
   int limit = 64000,
   bool exhaust = false,
   bool private = false,
-  bool v2 = true,
   int status = 200,
   String? Function(String)? check,
 }) async {
@@ -76,7 +74,7 @@ Future<_Result> _finish(
   }
   final reply = AgentReply(run: run, active: () => true, publish: (_) {})
     ..renderCheck = check
-    ..configure(question: '你好', explaining: false, basic: true, v2: v2);
+    ..configure(question: '你好');
   try {
     final completion = Completion()..text = body;
     reply.update(completion);
@@ -85,7 +83,6 @@ Future<_Result> _finish(
       completion,
       question: '你好',
       privateInput: private,
-      mode: GugaUiMode.auto,
       budget: limit,
       repair: (prompt) => repairUiCompletion(
         client,
@@ -93,7 +90,7 @@ Future<_Result> _finish(
         prompt,
         () => true,
         budget: run.budget,
-        singleRequest: v2,
+        singleRequest: true,
         maxTokens: repairOutputLimit(prompt, limit),
       ),
     );
@@ -320,13 +317,6 @@ void main() {
     expect(r.requests, isEmpty);
     expect(r.log, contains('围栏未闭合'));
   });
-  test('legacy 不进入 v2 校验和修复', () async {
-    final r = await _finish(bad, v2: false);
-    expect(r.requests, isEmpty);
-    expect(r.body, bad);
-    expect(r.log, isNot(contains('抽样')));
-  });
-
   test('不同控件从原快照独立抽样，按钮连续点击，遍历每个选项', () {
     final r = inspectGuga('''
 {@state x=1}{@state b=false}{@state s="A"}{@state k=0}

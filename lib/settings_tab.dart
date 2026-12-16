@@ -537,34 +537,16 @@ class SettingsTab extends StatelessWidget {
               header: '开发者',
               children: [
                 IosRow(
-                  key: const ValueKey('guga-ui-language'),
-                  icon: Icons.code_rounded,
-                  tint: const Color(0xFF5E5CE6),
-                  title: '图解语言',
-                  value: store.book.uiLanguage.name,
-                  subtitle: 'v2 启用组件语言，保留旧图解',
-                  onTap: () => guard(
-                    () => store.change(
-                      (b) => b.uiLanguage = b.uiLanguage == UiLanguage.legacy
-                          ? UiLanguage.v2
-                          : UiLanguage.legacy,
-                    ),
+                  key: const ValueKey('guga-lang-preview'),
+                  icon: Icons.view_quilt_outlined,
+                  tint: const Color(0xFF149478),
+                  title: '图解开发预览',
+                  chevron: true,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const GugaPreviewPage()),
                   ),
                 ),
-                if (store.book.uiLanguage == UiLanguage.v2)
-                  IosRow(
-                    key: const ValueKey('guga-lang-preview'),
-                    icon: Icons.view_quilt_outlined,
-                    tint: const Color(0xFF149478),
-                    title: '图解开发预览',
-                    chevron: true,
-                    onTap: () => Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => const GugaPreviewPage(),
-                      ),
-                    ),
-                  ),
                 IosRow(
                   icon: Icons.data_object_rounded,
                   tint: const Color(0xFF5E5CE6),

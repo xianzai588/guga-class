@@ -66,8 +66,9 @@ void main() {
     final events = <ag.BaseEvent>[];
     run.events.listen(events.add);
     run.start();
-    run.present(block);
-    run.present(block);
+    const figure = '```guga\n<text>张力 19</text>\n```';
+    run.present(figure);
+    run.present(figure);
     run.finish();
     expect(
       events.whereType<ag.CustomEvent>().map((e) => e.name),

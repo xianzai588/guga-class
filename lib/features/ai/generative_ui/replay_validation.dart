@@ -1,0 +1,279 @@
+import 'dart:convert';
+import 'expression.dart';
+import 'lookup_anchor.dart';
+import 'schema.dart';
+import 'protocol.dart';
+
+const uiFallback = '交互组件生成失败，请尝试简化要求或改用文字说明。';
+
+/// 题面只有一组明确的数字序列时，校对图表或第一帧显示的原始输入。
+/// 树的聚合节点、矩阵与算法的后续帧不适用这条规则。
+bool matchesFigureInput(
+  String question,
+  GugaUiDocument doc, {
+  String prose = '',
+}) {
+  final claim = gugaLocalClaim;
+  if (doc.nodes.values.any((n) => claim.hasMatch(jsonEncode(n.props))) ||
+      claim.hasMatch(jsonEncode(doc.header.computed))) {
+    return false;
+  }
+  final requestedBase = LookupAnchor.requestedIndex(question);
+  for (final node in doc.nodes.values.where(
+    (n) => n.type == 'cells' && n.props['range'] != null,
+  )) {
+    final base = node.props['indexFrom'] ?? 0;
+    if (requestedBase != null && requestedBase != base) return false;
+  }
+  for (final node in doc.nodes.values.where((n) => n.type == 'lookup')) {
+    final p = node.props, target = p['target'];
+    final initial = target is Map
+        ? doc.header.state[target['ref']]?.initial
+        : target;
+    if (!LookupAnchor.allowsParameters(question, p, initial)) return false;
+  }
+  final sequence = RegExp(
+    r'数组|数列|排序|序列|数据|柱状图|折线图|查找|搜索|\b(?:array|sort|search)\b',
+    caseSensitive: false,
+  ).hasMatch(question);
+  final arrays = RegExp(
+    r'[\[【]\s*(-?\d+(?:\.\d+)?(?:\s*[,，、]\s*-?\d+(?:\.\d+)?){1,31})\s*[\]】]',
+  ).allMatches(question);
+  if (arrays.length != 1) return true;
+  final original = arrays.single[1]!
+      .split(RegExp('[,，、]'))
+      .map((s) => num.parse(s.trim()))
+      .toList();
+  // 两个数字也可能表示区间。独立长列表即使没有写出“数组”二字也是明确数据。
+  if (!sequence && original.length < 3) return true;
+  var matchedSeries = false;
+  final eval = GugaExprEvaluator(
+    stateValues: {
+      for (final e in doc.header.state.entries) e.key: e.value.initial,
+    },
+    computedDefs: doc.header.computed,
+  );
+  // 对整组样本作统计时允许先排序，但原数据、重复次数和控件初值必须一致。
+  // 只核对初始样本，不能把用户调整后的探索状态当作错误。
+  final sorted = [...original]..sort();
+  bool agreesWithSample(Object? expr) {
+    if (expr is! Map || expr['args'] is! List) return true;
+    final args = expr['args'] as List;
+    if (expr['op'] == 'mean' || expr['op'] == 'median') {
+      if (args.length != sorted.length) return false;
+      final sample = args.map(eval.evaluate).whereType<num>().toList()..sort();
+      if (sample.length != sorted.length ||
+          sample.indexed.any((item) => item.$2 != sorted[item.$1])) {
+        return false;
+      }
+    }
+    return args.every(agreesWithSample);
+  }
+
+  if (!doc.header.computed.values.every(agreesWithSample)) return false;
+  for (final node in doc.nodes.values) {
+    final p = node.props;
+    if (node.type == 'metric' && !agreesWithSample(p['value'])) return false;
+    final data = switch (node.type) {
+      'cells' when p['parents'] == null => p['items'],
+      'lookup' => p['items'],
+      'bar_chart' || 'donut_chart' => p['series'],
+      'line_chart' => p['points'],
+      _ => null,
+    };
+    if (data is! List) continue;
+    final values = data.map((item) {
+      final value = eval.evaluate(
+        item is Map && item.containsKey('value') ? item['value'] : item,
+      );
+      return num.tryParse(value.toString());
+    }).toList();
+    if (values.every((v) => v == null)) continue;
+    if (values.length != original.length ||
+        values.indexed.any((e) => original[e.$1] != e.$2)) {
+      return false;
+    }
+    matchedSeries = true;
+  }
+  return matchedSeries ||
+      !doc.nodes.values.any((n) => n.type == 'vector') ||
+      (!sequence && arrays.single[0] != question.trim());
+}
+
+final _fence = RegExp(
+  r'^```guga[-_]ui[ \t]*\r?\n([\s\S]*?)(?:^```[ \t]*\r?$|(?![\s\S]))',
+  multiLine: true,
+);
+final _raw = RegExp(r'^(?:guga[-_]ui\s*)?\{[^\n]*"kind"\s*:\s*"start"');
+String? uiBody(String answer) {
+  final s = answer.trim();
+  final match = _fence.firstMatch(s);
+  if (match != null) return match[1]!.trim();
+  if (_raw.hasMatch(s)) return s.substring(s.indexOf('{'));
+  return null;
+}
+
+/// 确定性结构预处理：不放宽任何安全校验，仅在 JSONL 行结构完整时补全缺失的末尾 end 记录。
+String deterministicUiPreRepair(String body) {
+  var s = body.trim();
+  if (_raw.hasMatch(s) && !s.startsWith('{')) {
+    s = s.substring(s.indexOf('{')).trim();
+  }
+  final lines = s
+      .split(RegExp(r'\r?\n'))
+      .map((l) => l.trim())
+      .where((l) => l.isNotEmpty)
+      .toList();
+  if (lines.length >= 2 &&
+      lines.first.startsWith('{') &&
+      lines.first.contains('"start"') &&
+      lines.every((l) => l.startsWith('{') && l.endsWith('}')) &&
+      !lines.any((l) => RegExp(r'"kind"\s*:\s*"end"').hasMatch(l))) {
+    lines.add('{"kind":"end"}');
+    return lines.join('\n');
+  }
+  return s;
+}
+
+bool _hasDynamicDisplay(GugaUiDocument doc) {
+  for (final node in doc.nodes.values) {
+    if (node.isDegraded) continue;
+    final p = node.props;
+    switch (node.type) {
+      case 'metric':
+      case 'progress':
+      case 'donut_chart':
+      case 'bar_chart':
+      case 'line_chart':
+      case 'cells':
+      case 'diagram':
+      case 'function_plot':
+      case 'geometry':
+      case 'vector':
+      case 'matrix':
+      case 'graph':
+        return true;
+      case 'code':
+        if ((p['highlight'] as List?)?.isNotEmpty == true) return true;
+      case 'math':
+        if ((p['vars'] as Map?)?.isNotEmpty == true) return true;
+      case 'text':
+      case 'callout':
+        if (p['value'] is Map) return true;
+      case 'table':
+        for (final row in p['rows'] as List) {
+          for (final cell in row as List) {
+            if (cell is Map) return true;
+          }
+        }
+    }
+  }
+  return false;
+}
+
+bool isInteractiveControl(GugaUiNodeRecord node) =>
+    !node.isDegraded &&
+    const {
+      'slider',
+      'stepper',
+      'segmented',
+      'select',
+      'checkbox',
+    }.contains(node.type) &&
+    node.props['bind'] is String;
+
+/// 运行时验证层：执行初始求值与边界值/典型值扫描，拦截除零、越界和无联动死控件。
+void validateUiRuntime(GugaUiDocument doc) {
+  final initialVals = <String, Object>{
+    for (final e in doc.header.state.entries) e.key: e.value.initial,
+  };
+  final baseEval = GugaExprEvaluator(
+    stateValues: initialVals,
+    computedDefs: doc.header.computed,
+  );
+  baseEval.evaluateAll();
+  validateBarRanges(doc, baseEval);
+  final baseSnapshot = jsonEncode(evaluateDisplayValues(doc, baseEval));
+
+  final boundStates = <String>{
+    for (final node in doc.nodes.values)
+      if (isInteractiveControl(node)) node.props['bind'] as String,
+  };
+  if (boundStates.isEmpty) return;
+
+  // 保持 32 次预算。小状态空间逐一验算，否则先覆盖各变量边界，再交错补测。
+  const budget = 32;
+  final samples = <String, List<Object>>{};
+  var combinations = 1;
+  for (final key in boundStates) {
+    final def = doc.header.state[key]!;
+    final probes = <Object>{};
+    switch (def.kind) {
+      case GugaStateKind.number:
+        final lo = def.min!, hi = def.max!, step = def.step ?? 1.0;
+        final count = ((hi - lo) / step).round();
+        probes.addAll([lo, hi, lo + (count / 2).round() * step]);
+        if (count < budget) {
+          for (var i = 1; i < count; i++) {
+            probes.add(lo + i * step);
+          }
+        } else {
+          combinations = budget + 1;
+        }
+      case GugaStateKind.boolean:
+        probes.addAll([true, false]);
+      case GugaStateKind.string:
+        probes.addAll(def.options);
+    }
+    if (combinations <= budget) combinations *= probes.length;
+    samples[key] = probes.toList();
+  }
+  var anyChanged = false;
+  void check(Map<String, Object> values) {
+    final ev = GugaExprEvaluator(
+      stateValues: values,
+      computedDefs: doc.header.computed,
+    );
+    ev.evaluateAll();
+    validateBarRanges(doc, ev);
+    if (jsonEncode(evaluateDisplayValues(doc, ev)) != baseSnapshot) {
+      anyChanged = true;
+    }
+  }
+
+  if (combinations <= budget) {
+    for (var i = 0; i < combinations; i++) {
+      var cursor = i;
+      final next = {...initialVals};
+      for (final entry in samples.entries) {
+        next[entry.key] = entry.value[cursor % entry.value.length];
+        cursor ~/= entry.value.length;
+      }
+      check(next);
+    }
+  } else {
+    var remaining = budget;
+    if (samples.length > 1) {
+      for (var i = 0; i < 2; i++) {
+        check({
+          ...initialVals,
+          for (final e in samples.entries) e.key: e.value[i % e.value.length],
+        });
+        remaining--;
+      }
+    }
+    for (var i = 0; i < budget && remaining > 0; i++) {
+      for (final entry in samples.entries) {
+        if (i >= entry.value.length ||
+            entry.value[i] == initialVals[entry.key]) {
+          continue;
+        }
+        check({...initialVals, entry.key: entry.value[i]});
+        if (--remaining == 0) break;
+      }
+    }
+  }
+  if (_hasDynamicDisplay(doc) && !anyChanged) {
+    throw const GugaUiProtocolException('交互控件在边界测试中未联动任何展示结果', code: 'runtime');
+  }
+}

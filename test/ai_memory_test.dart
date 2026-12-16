@@ -532,7 +532,6 @@ void main() {
           {'role': 'user', 'content': '帮我安排学习'},
         ],
         memorySection: formatMemorySection(recalled),
-        memoryProtocol: memoryProtocolPrompt(autoMemory: false),
         update: (_) {},
         onTool: (_) {},
         budget: 32000,

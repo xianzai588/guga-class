@@ -1,4 +1,4 @@
-/// 只分析本轮表达形式，决定保留哪段历史与如何组织回答。
+/// 只用于历史边界与追问承接。
 /// 题名不决定画什么图、是否调用工具，更不能作为写操作的授权。
 abstract final class TurnShape {
   static final _reference = RegExp(
@@ -97,7 +97,7 @@ abstract final class TurnShape {
         !RegExp(r'^(?:一下|例子|图解|一遍|细节|具体|原因|过程|详细|步骤|代码|为什么)$').hasMatch(topic);
   }
 
-  /// 只允许无附加指令、无指代的单一名词短语出现在可选的讲解修订请求里。
+  /// 只允许无附加指令、无指代的单一名词短语作为相邻主题线索。
   static String? independentSubject(String input) {
     if (input.length > 100 || !startsTopic(input)) return null;
     final name = subject(input).replaceFirst(_prefix, '').trim();

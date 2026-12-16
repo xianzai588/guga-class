@@ -8,7 +8,6 @@ import 'chat_turn.dart';
 import 'components/availability_binding.dart';
 import 'components/card_state.dart';
 import 'context_request.dart';
-import 'generative_ui/prompt.dart';
 import 'generative_ui/state.dart';
 import 'lesson_topic.dart';
 import 'mcp/mcp.dart';
@@ -122,7 +121,8 @@ class ChatDispatch {
         !input.contextual &&
         !input.keepDraft &&
         settings.webMode != WebSearchMode.required &&
-        decision.explanationOnly;
+        !decision.story &&
+        decision.skill == AiSkill.free;
     final previousTopic = sameContext
         ? LessonTopic.previous(session, decision, question)
         : null;
@@ -134,9 +134,7 @@ class ChatDispatch {
     if (query == null) {
       session.provider = origin;
       reply.configure(
-        v2: decision.v2,
-        allowBusinessCards: decision.schedule,
-        narrative: decision.story,
+        decision: decision,
         availability: AvailabilityBinding(
           turn.availability,
           question,
@@ -149,12 +147,7 @@ class ChatDispatch {
               turn.research?.attempted != true &&
               decision.allowsQuery('find_free_time', policy.capabilities),
         ),
-        basic: !decision.v2 && GugaUiPromptBuilder.usesBasic(
-          settings.uiMode,
-          compact: settings.effectiveWindow < 8000,
-        ),
         question: question,
-        explaining: decision.teaching,
       );
     }
     _check();
@@ -195,7 +188,6 @@ class ChatDispatch {
       ),
       privacy: turn.research?.privacy,
     );
-    reply.followUp(prepared.lookup);
     onSent();
     _check();
     final extraTools = [
@@ -232,6 +224,7 @@ class ChatDispatch {
       decision: decision,
       history: prepared,
       continuedLessonRunId: continuing,
+      retry: input.retry != null,
       previousTopic:
           previousTopic != null &&
               !TurnInput.containsCredential(settings, previousTopic.name)
@@ -273,10 +266,12 @@ class ChatDispatch {
     }
     session.messages.last['failed'] = true;
     final failed = session.record('assistant', '$partial\n$reason'.trim());
+    failed['uiLanguage'] = 'v2';
+    if (!input.decision.localFigures) failed['localFigures'] = false;
     failed['runMetrics'] = turn.run.metrics;
     failed['tools'] = turn.run.state.tools;
     failed['activities'] = turn.run.state.activities;
-    if (input.decision.teaching && input.webQuery == null) {
+    if (input.webQuery == null && !input.contextual && !input.decision.story) {
       failed['explanation'] = true;
     }
     failed['failed'] = true;

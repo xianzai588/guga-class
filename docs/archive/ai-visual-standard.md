@@ -1,8 +1,10 @@
 # 咕嘎 AI 可视化回答总标准
 
+> 已归档，不具实施效力。当前依据见[文档索引](../README.md)。
+
 适用于 AI 助手正文里的 `guga-ui` 卡片。目标：不管讲什么话题、用哪个模型，输出质量都有同一个下限。
 
-[生成规则](../lib/features/ai/generative_ui/standard.dart)分为完整版 `gugaVisualStandard` 和基础版 `gugaBasicVisualStandard`。[提示词与示例](../lib/features/ai/generative_ui/prompt.dart)按模式下发。修改规则时同步这两处和本文。
+[生成规则](https://github.com/zhouwu97/guga-class/blob/0482b7e4c123f2966a58692b141767126614ec02/lib/features/ai/generative_ui/standard.dart)分为完整版 `gugaVisualStandard` 和基础版 `gugaBasicVisualStandard`。[提示词与示例](https://github.com/zhouwu97/guga-class/blob/0482b7e4c123f2966a58692b141767126614ec02/lib/features/ai/generative_ui/prompt.dart)按模式下发。修改规则时同步这两处和本文。
 
 详细的[组件契约与实现进度](guga-intelligent-ui-specification.md)和[验收清单](guga-ui-p1-acceptance.md)分别维护设计边界与测试证据。
 

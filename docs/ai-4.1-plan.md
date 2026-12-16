@@ -2,6 +2,7 @@
 
 > 状态：**唯一有效实施计划**（修订基线：`main` `5a56aac` / 代码基线 `b190041`，2026-12-16）  
 > 效力说明：本计划取代仓库中所有旧版 AI 方案与执行约束（包括 `guga-ui-language-plan.md`、`ai-memory-auto.md` 及历史 2.0/3.0 计划）。历史文档仅作设计演变追溯，不再具有实施指令效力。  
+> [当前架构](ai-architecture.md) · [公开验收规范](ai-acceptance.md) · [文档索引](README.md)
 > 配套文件：监督与验收方法见 [ai-4.1-supervision.md](ai-4.1-supervision.md)；当前阶段任务见 [ai-4.1-m0-workorder.md](ai-4.1-m0-workorder.md)。它们只细化执行与验收，不另起路线。  
 > 原则：只规划**尚未落地**的重构与质量收口；已在 `b190041` 落地的底层设施不再重复列入。
 
@@ -76,7 +77,7 @@
 3. **隐私隔离一刀切误伤图解修复**：[turn_answer.dart](../lib/features/ai/turn_answer.dart#L373-L380) 将任意 `_recalled.isNotEmpty` 划入 `privateInput`，直接禁用了图解修复；正确做法不是盲目放开，而是**按实际外发的修复载荷做数据级隐私审查**。
 4. **多轮上下文与指标未适配统一协议**：[figure_context.dart](../lib/features/ai/generative_ui/figure_context.dart) 不摘要 ```` ```guga ````，完整图解源码反复进入后续多轮上下文；[agent_run.dart](../lib/features/ai/agent_run.dart#L148-L151) 的 `_figure` 仅统计 `guga-ui`，V2 图解未计入 `figures` / `firstFigureMs` 与 `guga.figure` 事件。
 5. **模型适配依赖名称正则且降级不透明**：[ai_endpoint.dart](../lib/ai_endpoint.dart#L300-L358) 按模型名猜思考档位；[agent.dart](../lib/features/ai/agent.dart#L639-L642) 被拒后静默清空 `effort` 重试无记录；[agent.dart](../lib/features/ai/agent.dart#L103) 硬编码 2 分钟单次超时导致慢思考模型频繁中断；[ai_settings.dart](../lib/ai_settings.dart#L76-L85) 默认展示 258K 却暗自截断至 32K。
-6. **自动记忆未落地且存在“过度常驻”与“通道冲突”风险**：原 [ai-memory-auto.md](ai-memory-auto.md) 拟无条件全量注入四类画像，且与 V2 禁用 `memory_candidates` 冲突，需要重构为分层记忆架构与统一写入协议。
+6. **自动记忆未落地且存在“过度常驻”与“通道冲突”风险**：原 [ai-memory-auto.md](archive/ai-memory-auto.md) 拟无条件全量注入四类画像，且与 V2 禁用 `memory_candidates` 冲突，需要重构为分层记忆架构与统一写入协议。
 
 ---
 
@@ -89,7 +90,7 @@
 **目标**：先完成架构统一，消灭双轨分支与过时约束，为 M1–M4 扫清历史包袱。
 
 1. **函数级依赖分析后再清理 Legacy（禁止误删有效能力）**
-   - 彻底移除 `UiLanguage.legacy` 正式生成路径、模式切换与隐藏回退入口（保留已存配置平滑迁移），但对 [turn_decision.dart](../lib/features/ai/turn_decision.dart)、[turn_shape.dart](../lib/features/ai/turn_shape.dart)、[prompt.dart](../lib/features/ai/generative_ui/prompt.dart) 及 `evidence` 相关文件**必须先做函数级依赖分析，禁止按文件名整块删除**，按以下边界区别处理：
+   - 彻底移除 `UiLanguage.legacy` 正式生成路径、模式切换与隐藏回退入口（保留已存配置平滑迁移），但对 [turn_decision.dart](../lib/features/ai/turn_decision.dart)、[turn_shape.dart](../lib/features/ai/turn_shape.dart)、[prompt.dart 的去向](ai-4.1-m0-map.md) 及 `evidence` 相关文件**必须先做函数级依赖分析，禁止按文件名整块删除**，按以下边界区别处理：
 
    | 应当删除 | 应当保留或迁入统一架构 |
    |---|---|

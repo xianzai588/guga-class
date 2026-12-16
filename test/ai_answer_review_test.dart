@@ -4,7 +4,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_reply.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
-import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
 
 void main() {
   const subject = '熔点降低';
@@ -18,33 +17,27 @@ void main() {
     String question,
     String first, {
     bool private = false,
-    bool explaining = true,
     int budget = 32000,
-    String revision = answer,
     bool cancel = false,
-    bool offline = false,
   }) async {
     calls = 0;
-    enabled = true;
+    enabled = !cancel;
     final run = AgentRun('check');
     final reply = AgentReply(run: run, active: () => enabled, publish: (_) {})
       ..start()
-      ..configure(question: question, explaining: explaining, basic: false);
+      ..configure(question: question);
     try {
       return await reply.finalize(
         Completion()..text = first,
         question: question,
         privateInput: private,
-        mode: GugaUiMode.auto,
         budget: budget,
         repair: (prompt) async {
           calls++;
           expect(prompt, isNot(contains(first)));
           expect(prompt, isNot(contains('内部测试正文')));
           expect(prompt, isNot(contains('周期表格私有记录')));
-          if (cancel) enabled = false;
-          if (offline) throw Exception('offline');
-          return revision;
+          fail('简短答复不能触发补写');
         },
       );
     } finally {
@@ -56,10 +49,8 @@ void main() {
 
   test('独立学习目标只收到反问或同义反复，同一轮至多修正一次，调试仅输出枚举', () async {
     for (final first in [stalled, '熔点降低就是熔点降低。', '熔点降低是一个常见现象。你更想了解定义还是应用？']) {
-      expect(await finish('请解释$subject', first), answer);
-      expect(calls, 1);
-      expect(diagnostics['review'], 'revised');
-      expect(diagnostics['delivery'], 'lesson');
+      expect(await finish('请解释$subject', first), first);
+      expect(calls, 0);
       expect(jsonEncode(diagnostics), isNot(contains(subject)));
     }
   });
@@ -86,34 +77,17 @@ void main() {
     expect(await finish(subject, stalled, budget: 200), stalled);
     expect(calls, 0);
   });
-  test('丢弃偏题、失效、引入行为和不完整的修订，保留原回复，取消时不交付', () async {
-    for (final bad in [
-      '',
-      stalled,
-      '这是一段无关的讲解。因为温度不同，结果也不同。例如空气。',
-      '$answer\n已为你保存。',
-      '$answer\nhttps://example.org',
-      '$answer\n```guga-ui\n{}\n```',
-      '$answer\n结果是 928。',
-    ]) {
-      expect(await finish(subject, stalled, revision: bad), stalled);
-      expect(calls, 1);
-      expect(diagnostics['review'], 'kept');
-    }
-    expect(await finish(subject, stalled, offline: true), stalled);
-    expect(calls, 1);
+  test('取消后即使收到完整回答也不再交付', () async {
     await expectLater(
       finish(subject, stalled, cancel: true),
       throwsA(anything),
     );
-    expect(calls, 1);
+    expect(calls, 0);
   });
   test('未预判为教学时也根据实际讲解结构评估交付，不发生额外请求', () async {
-    expect(await finish('这事儿怎么想才对', answer, explaining: false), answer);
-    expect(diagnostics['delivery'], 'lesson');
+    expect(await finish('这事儿怎么想才对', answer), answer);
     expect(calls, 0);
-    expect(await finish('昨晚休息得好吗', '还不错。', explaining: false), '还不错。');
-    expect(diagnostics['delivery'], 'direct');
+    expect(await finish('昨晚休息得好吗', '还不错。'), '还不错。');
     expect(calls, 0);
   });
 }

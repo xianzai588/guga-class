@@ -1,6 +1,8 @@
 # 咕嘎 AI 2.0 实施计划：Skill、长期记忆、原生卡片
 
-> 历史方案。文中的分支、开发步骤和 5 项失败测试只描述起草时的基线。当前实现与待验收项见[文档索引](README.md)。
+> 已归档，不具实施效力。当前依据见[文档索引](../README.md)。
+
+> 历史方案。文中的分支、开发步骤和 5 项失败测试只描述起草时的基线。当前实现与待验收项见[文档索引](../README.md)。
 
 写于 2026-12-13，交给接手的 AI 编程助手按阶段实现。每个阶段单独成一个分支和 PR，做完一个阶段、测试通过、作者确认后再开始下一个。
 
@@ -10,8 +12,8 @@
 |---|---|
 | 仓库 | `https://github.com/zhouwu97/guga-class`（本地 `E:\AI\guga`） |
 | 主分支 | `main`；当前工作分支 `release/v1.0-baseline` |
-| 规则 | 先读 [AGENTS.md](../AGENTS.md)：提交只署作者本人，**不得出现任何 AI 名字或 `Co-Authored-By` 行**；只改任务需要的文件；未经同意不推送、不改历史 |
-| 构建与测试 | 见 [README.md](../README.md)。完整版加 `--dart-define=GUGA_EDITION=full`，不加是应用商店版 |
+| 规则 | 先读 [AGENTS.md](../../AGENTS.md)：提交只署作者本人，**不得出现任何 AI 名字或 `Co-Authored-By` 行**；只改任务需要的文件；未经同意不推送、不改历史 |
+| 构建与测试 | 见 [README.md](../../README.md)。完整版加 `--dart-define=GUGA_EDITION=full`，不加是应用商店版 |
 | 两个版本 | `lib/ai_endpoint.dart` 里 `aiBuiltinEnabled = fullEdition`。内置接口、Skill 执行、记忆只在完整版里编进去；应用商店版只有「外部 AI 导入」 |
 | 设计稿 | `output/design/guga-ai-preview.html`，AI 页界面以它为准；稿子以外的新界面先给作者看方案再写代码 |
 | 体积目标 | AI 相关增量：完整版 ≤ 800 KiB，应用商店版 ≤ 300 KiB，以 Release 构建实测为准。不引入大型原生依赖 |

@@ -138,6 +138,7 @@ class ContextRequestTool {
         for (final source in ContextSource.values)
           if (source != ContextSource.memories &&
               source != ContextSource.history &&
+              decision.readTools.contains(source.tool) &&
               hostCapabilities.allowsTool(decision.skill, source.tool) &&
               policy.capabilities.allowsTool(decision.skill, source.tool))
             source,

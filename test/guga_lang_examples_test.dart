@@ -4,7 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
 
 void main() {
-  final source = File('docs/guga-ui-language-plan.md').readAsStringSync();
+  final source = File('test/fixtures/guga_examples.md').readAsStringSync();
   final examples = RegExp(
     r'^```guga\r?\n[\s\S]*?^```\r?$',
     multiLine: true,

@@ -2,7 +2,8 @@ import 'dart:convert';
 import 'dart:math' as math;
 
 import '../workspaces/workspace.dart';
-import 'answer.dart' show fences, isGugaFigure, savedUiLanguage;
+import 'answer.dart' show fences;
+import 'generative_ui/replay.dart';
 import 'components/availability_binding.dart';
 import 'components/card_model.dart';
 import 'components/card_state.dart';
@@ -36,7 +37,9 @@ class TurnHistory {
     required bool allowAvailability,
     SearchPrivacy? privacy,
   }) {
-    final lesson = decision.teaching
+    final lesson =
+        decision.startsTopic ||
+            TurnShape.refersBack(question) && !decision.story
         ? session.lessonStart(newTopic: decision.startsTopic)
         : null;
     final scene = decision.scene.from;
@@ -75,7 +78,7 @@ class TurnHistory {
 
     // 只穿过连续的、同一话题的追问。遇到其他操作、不同来源或一张新图即停止。
     // 每跨过一轮先检查原始问答是否均被保留，故请求中的对应下标不会错位。
-    final followV2 = decision.v2 && continuation && !decision.noTools;
+    final followControls = continuation && !decision.noTools;
     int cursor = rows.length - 2;
     for (
       int i = original.length - 2;
@@ -95,7 +98,7 @@ class TurnHistory {
       final body = a['content'];
       if (body is! String) break;
       final language = savedUiLanguage(a['uiLanguage']);
-      if (followV2 && language != UiLanguage.legacy) {
+      if (followControls && !decodeJsonFences(language)) {
         final scope = GugaUiStateRegistry.scopeKey(
           workspaceId: term.id,
           sessionId: session.id,
@@ -121,7 +124,7 @@ class TurnHistory {
         if (index > 0) break;
       }
       if (body.contains('```guga-ui')) {
-        if (!decision.teaching && !continuation) break;
+        if (!continuation || decision.noTools) break;
         final anchors = <LookupAnchor>[];
         String scope(int block) => GugaUiStateRegistry.scopeKey(
           workspaceId: term.id,
@@ -144,8 +147,9 @@ class TurnHistory {
         return TurnHistory._(rows, recent, anchor);
       }
       if (i == original.length - 2 &&
-          !decision.teaching &&
           allowAvailability &&
+          decision.schedule &&
+          decision.readTools.contains('find_free_time') &&
           a['runId'] is String &&
           body.contains('```guga-card') &&
           _selection.hasMatch(question)) {
@@ -166,15 +170,16 @@ class TurnHistory {
         });
         break;
       }
-      // v2 没有旧版的「讲解」标记，连续的纯文字追问仍能衔接最近一张图。
+      // 连续的纯文字追问即使没有「讲解」标记，也能衔接最近一张图。
       final tools = a['tools'];
-      final plainV2 =
-          followV2 &&
-          language == UiLanguage.v2 &&
+      final plainFollowUp =
+          followControls &&
+          !isReadOnlyReplay(a) &&
           (tools == null || tools is List && tools.isEmpty) &&
           !body.contains('```') &&
           !body.contains('~~~');
-      if ((!plainV2 && a['explanation'] != true) ||
+      if ((tools is List && tools.isNotEmpty) ||
+          (!plainFollowUp && a['explanation'] != true) ||
           a['startsTopic'] == true ||
           !continuation ||
           q['content'] is! String ||

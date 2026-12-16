@@ -31,12 +31,6 @@ class LookupAnchor {
     'indexFrom': indexFrom,
   };
 
-  Map<String, dynamic> get figure => {
-    'kind': 'lookup',
-    'title': method == 'binary' ? '二分查找' : '顺序查找',
-    ...parameters,
-  };
-
   bool same(LookupAnchor other) =>
       target == other.target &&
       indexFrom == other.indexFrom &&

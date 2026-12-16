@@ -450,93 +450,21 @@ extension _Panels on _AssistantState {
     },
   );
 
-  GugaActionCallbacks _uiActionCallbacks(
-    Data message,
-    int index,
-    int blockIndex, {
-    required bool researched,
-  }) {
-    if (!_messageCanAct(message, index)) return const GugaActionCallbacks();
-    bool enabled() => _messageCanAct(message, index) && !busy && !_preparing;
-    Future<bool> preview(StudyPlanDraft draft, {bool previewOnly = false}) {
-      if (!enabled() ||
-          !capabilityPolicy.allowsTool(AiSkill.free, 'find_free_time')) {
-        return Future.value(false);
-      }
-      return _previewPlan(
-        message,
-        index,
-        'ui$blockIndex',
-        (origin) => scheduleStudyDraft(draft, term, origin: origin),
-        previewOnly: previewOnly,
-      );
+  bool _draftFromReplay(Data message, int index, String question) {
+    if (!_messageCanAct(message, index) ||
+        busy ||
+        _preparing ||
+        external ||
+        input.text.isNotEmpty ||
+        _items.isNotEmpty) {
+      return false;
     }
-
-    return GugaActionCallbacks(
-      onStatus: (text) {
-        if (_messageCanAct(message, index)) notice(text);
-      },
-      onDraftPrompt: researched
-          ? null
-          : (question) {
-              if (!enabled() ||
-                  external ||
-                  input.text.isNotEmpty ||
-                  _items.isNotEmpty) {
-                return false;
-              }
-              input.value = TextEditingValue(
-                text: question,
-                selection: TextSelection.collapsed(offset: question.length),
-              );
-              beginTyping();
-              return true;
-            },
-      onSendPrompt: researched || isExplanation(message)
-          ? null
-          : (promptText) async {
-              if (!enabled() ||
-                  external ||
-                  input.text.isNotEmpty ||
-                  _items.isNotEmpty) {
-                return false;
-              }
-              input.text = promptText;
-              return request(fromCard: true);
-            },
-      onOpenSchedule: researched
-          ? null
-          : (date) async {
-              final parsed = date == null ? null : DateTime.tryParse(date);
-              if (!enabled() ||
-                  widget.onOpenSchedule == null ||
-                  (date != null && parsed == null)) {
-                return false;
-              }
-              widget.onOpenSchedule!(parsed);
-              return true;
-            },
-      onOpenExam: researched
-          ? null
-          : (examId) async {
-              if (!enabled() ||
-                  !capabilityPolicy.allows(AiCapability.readExams)) {
-                return false;
-              }
-              final target = term.exams
-                  .where((e) => examId == null || e.id == examId)
-                  .firstOrNull;
-              if (target == null || widget.onOpenExam == null) return false;
-              widget.onOpenExam!(target);
-              return true;
-            },
-      onPreviewPlan: researched
-          ? null
-          : (draft) async {
-              await preview(draft, previewOnly: true);
-            },
-      onSavePlan: researched ? null : preview,
+    input.value = TextEditingValue(
+      text: question,
+      selection: TextSelection.collapsed(offset: question.length),
     );
+    beginTyping();
+    return true;
   }
 
   void hidePet() {

@@ -7,7 +7,6 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'ai_endpoint.dart';
 import 'features/ai/completion.dart';
 import 'features/ai/agent_budget.dart';
-import 'features/ai/generative_ui/prompt.dart';
 import 'features/ai/model_picker.dart';
 import 'features/ai/web_search.dart';
 import 'glass_dock.dart';
@@ -89,8 +88,7 @@ class AiProfiles {
       for (final key in ['key', 'tavily_key'])
         if (p[key] case final String s when s.isNotEmpty) s,
   };
-  // 旧配置可能仍保存 ui_mode，升级后统一提供完整图解。
-  GugaUiMode get uiMode => GugaUiMode.full;
+
   WebSearchMode get webMode => WebSearchMode.parse(active['web_mode']);
   String get tavilyKey => (active['tavily_key'] as String? ?? '').trim();
   // 旧配置可能留有密钥。只有明确选择后才改用单独的接收方。

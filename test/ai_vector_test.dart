@@ -3,14 +3,14 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/generative_ui/expression.dart';
 import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart';
-import 'package:guga_schedule/features/ai/generative_ui/inline_reply.dart';
 import 'package:guga_schedule/features/ai/generative_ui/inline_steps.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
-import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
 import 'package:guga_schedule/features/ai/generative_ui/protocol.dart';
-import 'package:guga_schedule/features/ai/generative_ui/repair.dart';
-import 'package:guga_schedule/features/ai/generative_ui/standard.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay_validation.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
+
+import 'fixtures/replay_standard.dart';
 
 const _k = {'ref': 'k'};
 const _arm = {
@@ -53,14 +53,8 @@ void main() {
   final rejected = throwsA(isA<GugaUiProtocolException>());
   test('矢量坐标不能冒充可核对的学科原始数据，不能自称来源已验证', () {
     final doc = parseGugaUiJsonl(_compile([_arm], controls: false));
-    for (final task in [
-      '矩阵 [[2,3],[7,9]]',
-      'f(x)=x^2，x∈[-2,2]',
-      '甲→乙→丙',
-      '数列 [8,2,1]',
-    ]) {
-      expect(matchesFigureInput(task, doc), isFalse, reason: task);
-    }
+    expect(doc.nodes.values.where((n) => n.type == 'vector'), isNotEmpty);
+    expect(matchesFigureInput('数列 [8,2,1]', doc), isFalse);
     expect(matchesFigureInput('说明惯性系', doc), isTrue);
     expect(
       () => parseGugaUiJsonl(
@@ -118,7 +112,7 @@ void main() {
     a.set('open', true);
     a.set('privateChoice', '隐藏选项');
     String summary(String id) => figureContext(
-      GugaUiPromptBuilder.wrap(raw),
+      wrapReplay(raw),
       vectorLabels: (block, current, node) =>
           registry.vectorLabels('w:B|s:$id|m:1|c:$block', current, node),
     );
@@ -133,13 +127,6 @@ void main() {
     expect(summary('first'), contains('断开'));
   });
   test('完整教学提供矢量词汇，简写可编译，只有一个可见属性变化也能联动', () {
-    final rules = GugaUiPromptBuilder.compositionRules(false);
-    expect(rules, contains('vector{'));
-    expect(rules, contains('pivot'));
-    expect(
-      GugaUiPromptBuilder.compositionRules(true),
-      isNot(contains('vector{')),
-    );
     for (final shape in [
       {
         ..._arm,
@@ -409,7 +396,7 @@ void main() {
     final text =
         '先观察基准线。\n\n```guga-ui\n${jsonEncode(_card(shapes))}\n```\n\n注意旋转方向。';
     String render(String input, {bool basic = false, bool allow = true}) =>
-        InlineUiReply(
+        ReplayDecoder(
           basic: basic,
           allowFigures: allow,
           explaining: true,

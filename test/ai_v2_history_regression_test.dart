@@ -307,7 +307,6 @@ void main() {
 
     String request(String question) {
       final input = TurnInput.prepare(
-        uiLanguage: store.book.uiLanguage,
         session: session,
         input: question,
         files: [],
@@ -327,7 +326,9 @@ void main() {
         cards: () => null,
         allowAvailability: false,
       );
-      return history.messages[1]['content'] as String;
+      return history.messages.length == 1
+          ? ''
+          : history.messages[1]['content'] as String;
     }
 
     test('连续两次追问沿用同一张图的读数，但新话题不携带', () {
@@ -362,7 +363,7 @@ void main() {
       expect(figures.controlValues('$other/0', _source), isEmpty);
     });
 
-    test('出现工具调用或切到旧版后不跨轮借用 v2 读数', () {
+    test('出现工具调用后不跨轮借用读数，存量配置不影响正常追问', () {
       session.record('user', '刚才那天有课吗？');
       session.record('assistant', '已经查过。').addAll({
         'uiLanguage': 'v2',
@@ -371,7 +372,7 @@ void main() {
       expect(request('解释刚才的角度'), _figure);
       session.messages.removeRange(2, session.messages.length);
       store.book.uiLanguage = UiLanguage.legacy;
-      expect(request('解释刚才的角度'), _figure);
+      expect(request('解释刚才的角度'), contains('当前图解控件读数'));
     });
 
     test('同条回答含旧图和新版图时不能重新拼入旧图原始协议', () {

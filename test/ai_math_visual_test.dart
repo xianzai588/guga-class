@@ -7,7 +7,7 @@ import 'package:guga_schedule/features/ai/generative_ui/expression.dart';
 import 'package:guga_schedule/features/ai/generative_ui/inline_steps.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/generative_ui/protocol.dart';
-import 'package:guga_schedule/features/ai/generative_ui/repair.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay_validation.dart';
 
 Map<String, dynamic> op(String name, List args) => {'op': name, 'args': args};
 void main() {
@@ -98,116 +98,5 @@ void main() {
         throwsA(isA<GugaUiProtocolException>()),
       );
     }
-  });
-
-  test('主曲线与标明的辅助线可共存，单条线命中个别取样点不能掩盖错误主曲线', () {
-    const x = {'ref': 'x'};
-    final main = {
-      'label': 'h(t)',
-      'y': op('pow', [x, 2]),
-    };
-    final helper = {'label': '对照线', 'y': x};
-    const task = 'h(t)=t^2，t∈[-2,2]';
-    bool matches(
-      List fns, {
-      String question = task,
-      String prose = '',
-      List? points,
-    }) {
-      final raw = expandInlineFigure({
-        'kind': 'compose',
-        'children': [
-          {
-            'type': 'function_plot',
-            'x': [-2, 2],
-            'fns': fns,
-            if (points != null) 'points': points,
-          },
-        ],
-      }, basic: true);
-      final doc = parseGugaUiJsonl(raw);
-      validateUiRuntime(doc);
-      return matchesFigureInput(question, doc, prose: prose);
-    }
-
-    expect(matches([main, helper]), true);
-    expect(matches([helper, main]), true);
-    final line = {'label': 'g(t)', 'y': x};
-    expect(matches([main, line], prose: '再比较 g(t)=t。'), true);
-    expect(matches([main, helper], prose: '再比较 g(t)=t。'), true);
-    expect(matches([main, line], question: '$task，g(t)=t。'), true);
-    expect(matches([main, line], question: '$task，g(t)=2t。'), false);
-    expect(matches([main, line], prose: 'h(t)=2t，g(t)=t。'), false);
-    expect(
-      matches(
-        [main, helper],
-        points: [
-          {'x': 2},
-        ],
-      ),
-      true,
-    );
-    expect(
-      matches(
-        [helper, main],
-        points: [
-          {'x': 2},
-        ],
-      ),
-      false,
-    );
-    expect(
-      matches(
-        [helper, main],
-        points: [
-          {'x': 2, 'y': 4},
-        ],
-      ),
-      true,
-    );
-    expect(
-      matches([
-        helper,
-        {'label': 'h(t)', 'y': 0},
-      ]),
-      false,
-    );
-    expect(
-      matches([
-        main,
-        {'label': 'h(t)', 'y': 0},
-      ]),
-      false,
-    );
-    expect(
-      matches([
-        main,
-        {'y': 0},
-      ]),
-      false,
-    );
-    expect(
-      matches([
-        {
-          'label': 'h(t)',
-          'y': op('max', [
-            x,
-            op('pow', [x, 2]),
-          ]),
-        },
-        helper,
-      ]),
-      false,
-    );
-    expect(
-      matches([
-        {'label': 'h(t)', 'y': x},
-        {
-          'label': '对照线',
-          'y': op('pow', [x, 2]),
-        },
-      ]),
-      false,
-    );
   });
 }

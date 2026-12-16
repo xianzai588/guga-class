@@ -11,7 +11,6 @@ TurnDecision decide(
   text: text,
   skill: AiSkill.route(text, disabled: disabled),
   scene: const ConversationScene(),
-  followingLesson: false,
   contextualInput: attachment,
   disabled: disabled,
 );

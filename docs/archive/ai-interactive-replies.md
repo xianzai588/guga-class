@@ -1,5 +1,7 @@
 # 互动图解与流式回复验收
 
+> 已归档，不具实施效力。当前依据见[文档索引](../README.md)。
+
 2026-12-14 · 完整版 · [界面规范](guga-intelligent-ui-specification.md) · [P1 分项记录](guga-ui-p1-results.md)
 
 ## 从哪里开始
@@ -66,4 +68,4 @@ flutter test --no-pub --dart-define=GUGA_EDITION=full test/ai_agent_runtime_test
 flutter test --no-pub --dart-define=GUGA_EDITION=full test/ai_memory_test.dart test/ai_memory_review_test.dart test/ai_memory_portability_test.dart test/ai_security_and_memory_v2_test.dart
 ```
 
-当前全量结果见[工作区复核](README.md#验证范围)。本文上面的计时、模拟器和接口数据属于早先的构建，不代表当前运行时的实网延迟。
+当前全量结果见[工作区复核](../README.md#验证范围)。本文上面的计时、模拟器和接口数据属于早先的构建，不代表当前运行时的实网延迟。

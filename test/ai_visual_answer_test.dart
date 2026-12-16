@@ -6,10 +6,11 @@ import 'package:guga_schedule/features/ai/answer_format.dart';
 import 'package:guga_schedule/features/ai/generative_ui/expression.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/generative_ui/protocol.dart';
-import 'package:guga_schedule/features/ai/generative_ui/examples.dart';
-import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
+import 'package:guga_schedule/features/ai/generative_ui/decision_marker.dart';
+
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
-import 'package:guga_schedule/features/ai/generative_ui/repair.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay_validation.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 
 const steps = '''
@@ -32,55 +33,22 @@ def climb_stairs(n):
     return b
 ```''';
 Widget visualAnswer() => Answer(
-  '$example\n\n${GugaUiPromptBuilder.wrap(steps)}\n\n$code',
+  '$example\n\n${wrapReplay(steps)}\n\n$code',
   uiBuilder: (body, index, streaming, fallback) =>
       GugaUiRenderer(raw: body, scopeKey: 'lesson', fallback: fallback),
 );
 
 void main() {
-  test('自动补图标记逐字符隐藏，只有独立末行触发陌生主题', () async {
+  test('兼容旧候选标记，逐字符隐藏且不触发补图', () async {
     const prose = '示例中，热端和冷端之间有温差。';
-    const task = '热电效应';
-    expect(GugaUiPromptBuilder.interactive(task), isFalse);
+
     for (var i = 1; i <= gugaUiDecisionMarker.length; i++) {
       final chunk = '$prose\n${gugaUiDecisionMarker.substring(0, i)}';
       expect(stripGugaUiDecisionMarker(chunk, streaming: true), prose);
     }
     expect(stripGugaUiDecisionMarker('$prose\n[[GUGA_UI_CANDI'), prose);
     expect(stripGugaUiDecisionMarker('数组 a['), '数组 a[');
-    final prompts = <String>[];
-    Future<String> check(
-      String text, {
-      String question = task,
-      bool allow = true,
-    }) => normalizeUiAnswer(
-      text,
-      userIntent: question,
-      supplementMode: allow ? GugaUiMode.auto : null,
-      repair: (prompt) async {
-        prompts.add(prompt);
-        return '''
-{"kind":"start","version":1,"root":"r","state":{},"computed":{}}
-{"kind":"node","id":"r","type":"card","props":{},"children":["h","n"]}
-{"kind":"node","id":"h","type":"text","props":{"value":"热电效应","style":"heading"}}
-{"kind":"node","id":"n","type":"cells","props":{"items":["热端","冷端"]}}
-{"kind":"end"}
-$gugaUiDecisionMarker''';
-      },
-    );
-    const raw = '$prose\n$gugaUiDecisionMarker';
-    final result = await check(raw);
-    expect(result, startsWith(prose));
-    expect(result, isNot(contains(gugaUiDecisionMarker)));
-    expect(uiBody(result), contains('热电效应'));
-    expect(prompts.single, contains(GugaUiPromptBuilder.rules));
-    expect(prompts.single, isNot(contains(prose)));
-    expect(await check('$prose$gugaUiDecisionMarker'), prose);
-    expect(await check(raw, allow: false), prose);
-    expect(await check(raw, question: '纯文字讲热电效应'), prose);
-    expect(await check(raw, question: '热电效应 学号12345678'), prose);
-    expect(await check('信息不足\n$gugaUiDecisionMarker'), '信息不足');
-    expect(prompts, hasLength(1));
+    expect(stripGugaUiDecisionMarker('$prose$gugaUiDecisionMarker'), prose);
   });
   test('数学操作边界与未激活分支的参数校验', () {
     final ev = GugaExprEvaluator(stateValues: {}, computedDefs: {});
@@ -142,85 +110,6 @@ $gugaUiDecisionMarker''';
     expect(ctrl.get('n'), 5);
     expect(ctrl.get('k'), 1);
   });
-  test('自然教学、明确拒绝和非教学语境', () {
-    for (final query in [
-      '给我讲讲动态规划',
-      '爬楼梯有几种走法',
-      '如何理解二次函数',
-      'Explain binary search',
-      '制定期末复习计划',
-      '分析数据趋势 3 6 9',
-      '帮我算一下绩点',
-      '背包问题怎么做',
-    ]) {
-      expect(GugaUiPromptBuilder.interactive(query), isTrue, reason: query);
-    }
-    for (final query in [
-      '今天爬楼梯好累',
-      '只给代码，讲解递归',
-      '爬楼梯怎么解，只要 Python 代码',
-      'Explain binary search without a chart',
-      '不要可视化，讲讲动态规划',
-      '动态规划几点上课',
-      '翻译二次函数的原理',
-      '你好',
-      '我的递归代码报错怎么办',
-      '纯文字解释二分查找',
-      '讲讲交互设计',
-    ]) {
-      expect(GugaUiPromptBuilder.interactive(query), isFalse, reason: query);
-    }
-  });
-  test('算法缺少锚点时不另造算例，概念补图只尝试一次且不能加入原文没有的标签', () async {
-    const query = '讲讲爬楼梯的动态规划';
-    var calls = 0;
-    Future<String> run(
-      String input,
-      String reply, {
-      String task = query,
-      bool active = true,
-    }) => normalizeUiAnswer(
-      input,
-      userIntent: task,
-      supplementMode: GugaUiMode.auto,
-      active: () => active,
-      repair: (prompt) async {
-        calls++;
-        expect(prompt, isNot(contains('私有正文')));
-        return reply;
-      },
-    );
-    final demo = steps.replaceFirst('"slider"', '"stepper"');
-    expect(await run('私有正文', demo), '私有正文');
-    expect(calls, 0);
-    final result = await run('私有正文\n\n${GugaUiPromptBuilder.wrap(demo)}', demo);
-    expect(result, startsWith('私有正文'));
-    expect(uiBody(result), demo.trim());
-    expect(await run(result, steps), result);
-    expect(await run(result, steps, task: '不要图表'), '私有正文');
-    for (final task in ['你好', '讲讲爬楼梯，学号12345678', '讲讲动态规划，只要文字']) {
-      expect(await run('私有正文', steps, task: task), '私有正文');
-    }
-    expect(await run('私有正文', steps, active: false), '私有正文');
-    expect(calls, 0);
-    const topic = '画图说明热电效应';
-    const prose = '私有正文含热端和冷端。';
-    for (final bad in [
-      'broken',
-      steps,
-      gugaUiMinimal,
-      steps.replaceFirst('"green"', '"unknown"'),
-      '''
-{"kind":"start","version":1,"root":"r","state":{},"computed":{}}
-{"kind":"node","id":"r","type":"card","props":{},"children":["h","n"]}
-{"kind":"node","id":"h","type":"text","props":{"value":"热电效应","style":"heading"}}
-{"kind":"node","id":"n","type":"cells","props":{"items":["热端","第三种材料"]}}
-{"kind":"end"}''',
-    ]) {
-      expect(await run(prose, bad, task:topic), prose);
-    }
-    expect(calls, 5);
-  });
   test('逐级独立验算，越界、分数索引及中途除零拒绝', () {
     final doc = parseGugaUiJsonl(steps);
     validateUiRuntime(doc);
@@ -279,10 +168,12 @@ $gugaUiDecisionMarker''';
       expect(find.byType(Math), findsOneWidget);
       expect(find.byType(CodeCard), findsOneWidget);
       final card = t.widget<Container>(
-        find.descendant(
-          of: find.byType(CodeCard),
-          matching: find.byType(Container),
-        ).first,
+        find
+            .descendant(
+              of: find.byType(CodeCard),
+              matching: find.byType(Container),
+            )
+            .first,
       );
       final frame = card.decoration! as BoxDecoration;
       for (final color in [frame.color!, frame.border!.top.color]) {

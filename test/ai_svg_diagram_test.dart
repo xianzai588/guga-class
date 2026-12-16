@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart';
-import 'package:guga_schedule/features/ai/generative_ui/inline_reply.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/svg_diagram.dart';
 import 'package:guga_schedule/features/ai/generative_ui/svg_view.dart';
@@ -85,7 +85,7 @@ void main() {
   });
 
   test('流式阶段隐藏未闭合 SVG 源码，完成后保留合法图解并拦截禁图与恶意图', () {
-    final inline = InlineUiReply(
+    final inline = ReplayDecoder(
       basic: false,
       allowFigures: true,
       explaining: true,
@@ -101,7 +101,7 @@ void main() {
     expect(done, contains('```svg'));
     expect(inline.hasFigure, isTrue);
 
-    final declined = InlineUiReply(
+    final declined = ReplayDecoder(
       basic: false,
       allowFigures: false,
       explaining: true,
@@ -142,10 +142,7 @@ void main() {
           home: const Scaffold(
             body: SingleChildScrollView(
               padding: EdgeInsets.all(16),
-              child: SizedBox(
-                width: 340,
-                child: Answer(text),
-              ),
+              child: SizedBox(width: 340, child: Answer(text)),
             ),
           ),
         ),

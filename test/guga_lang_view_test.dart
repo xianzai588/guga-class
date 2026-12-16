@@ -187,7 +187,10 @@ void main() {
     final title = find.text('ABCDEFGH');
     final size = t.widget<Text>(title).style!.fontSize!;
     expect(t.getSize(title).height, lessThan(2 * size));
-    expect(t.getTopRight(title).dx, lessThan(t.getTopLeft(find.text('2/3')).dx));
+    expect(
+      t.getTopRight(title).dx,
+      lessThan(t.getTopLeft(find.text('2/3')).dx),
+    );
   });
   testWidgets('纯滑轨、显式读数、按钮等宽和图标正方形、弹性空白', (t) async {
     await show(
@@ -291,7 +294,7 @@ void main() {
       for (final m in RegExp(
         r'^```guga\r?\n([\s\S]*?)^```\r?$',
         multiLine: true,
-      ).allMatches(File('docs/guga-ui-language-plan.md').readAsStringSync()))
+      ).allMatches(File('test/fixtures/guga_examples.md').readAsStringSync()))
         m[1]!,
       for (final m
           in RegExp("const src = r'''([\\s\\S]*?)''';")

@@ -8,11 +8,11 @@ import 'package:guga_schedule/features/ai/generative_ui/actions.dart';
 import 'package:guga_schedule/features/ai/generative_ui/expression.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/generative_ui/examples.dart';
-import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
 import 'package:guga_schedule/features/ai/generative_ui/protocol.dart';
 import 'package:guga_schedule/features/ai/generative_ui/registry.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
-import 'package:guga_schedule/features/ai/generative_ui/repair.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay_validation.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 
 void expectNear(Object actual, double expected, {double tol = 1e-8}) {
@@ -21,6 +21,18 @@ void expectNear(Object actual, double expected, {double tol = 1e-8}) {
 }
 
 void main() {
+  test('回放独立 JSONL 和缺失 end 的旧图，普通代码原样保留', () {
+    final missing = gugaUiMinimal.trim().replaceFirst('\n{"kind":"end"}', '');
+    for (final text in [missing, wrapReplay(missing), gugaUiMinimal]) {
+      final result = ReplayDecoder(
+        explaining: false,
+      ).present(text, streaming: false);
+      expect(parseGugaUiJsonl(uiBody(result)!).isComplete, isTrue);
+    }
+    final code = '```dart\n$missing\n```';
+    expect(ReplayDecoder().present(code, streaming: false), code);
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   test('相同节点数的文档也能刷新属性与表达式，保留滑块状态', () {
@@ -547,43 +559,7 @@ void main() {
         expect(spec, isNotNull);
         expect(spec!.isContainer, entry.value.container);
         expect(spec.boundStateKind, entry.value.binding);
-        expect(
-          GugaUiPromptBuilder.rules,
-          contains(entry.value.describe(entry.key)),
-        );
       }
-      expect(GugaUiPromptBuilder.rules, contains('绝非函数'));
-      expect(GugaUiPromptBuilder.brief, contains('不可将它当作工具调用'));
-    });
-
-    test('GugaUiPromptBuilder 按场景动态注入，普通聊天不注入完整协议', () {
-      final chatPrompt = GugaUiPromptBuilder.build('你好，今天终于放假了，陪我聊两句吧。');
-      expect(chatPrompt, GugaUiPromptBuilder.brief);
-      expect(chatPrompt, isNot(contains('"kind":"start"')));
-
-      final gpaPrompt = GugaUiPromptBuilder.build('帮我做一个交互式绩点计算器');
-      expect(gpaPrompt, contains(GugaUiPromptBuilder.rules));
-      expect(gpaPrompt, isNot(contains('绩点模拟器')));
-      expect(gpaPrompt, contains('slider{'));
-
-      final reviewPrompt = GugaUiPromptBuilder.build('做一个可调滑块的复习规划器');
-      expect(reviewPrompt, isNot(contains('个性化复习规划器')));
-      expect(reviewPrompt, contains('slider{'));
-
-      final unseenPrompt = GugaUiPromptBuilder.build('做复利交互可视化');
-      expect(unseenPrompt, isNot(contains(gugaUiMinimal.trim())));
-      expect(unseenPrompt, contains('参数探索'));
-      final quadraticPrompt = GugaUiPromptBuilder.build('做二次函数交互可视化');
-      expect(quadraticPrompt, isNot(contains(gugaUiExampleQuadratic.trim())));
-      expect(quadraticPrompt,contains('function_plot{'));
-
-      final compactPrompt = GugaUiPromptBuilder.build(
-        '做一个交互式复习规划器',
-        compact: true,
-      );
-      expect(compactPrompt, isNot(contains(gugaUiMinimal.trim())));
-      expect(compactPrompt, contains(GugaUiPromptBuilder.basicRules));
-      expect(compactPrompt, isNot(contains('个性化复习规划器')));
     });
 
     test('解析器提供结构化错误码与节点定位', () {
@@ -601,77 +577,6 @@ void main() {
               .having((e) => e.toJson()['node'], 'toJson.node', 'root'),
         ),
       );
-    });
-
-    test('normalizeUiAnswer 兼容无围栏严格 JSONL，支持单次安全修复与降级', () async {
-      // 1. 合法但缺少围栏的原始 JSONL 自动包回围栏
-      final wrapped = await normalizeUiAnswer(gugaUiMinimal);
-      expect(wrapped, startsWith('```guga-ui\n'));
-      expect(parseGugaUiJsonl(uiBody(wrapped)!).isComplete, isTrue);
-
-      // 2. 非法属性触发单次修复并成功恢复
-      const broken = '''下面是交互卡片：
-```guga-ui
-{"kind":"start","version":1,"root":"box","state":{"x":{"type":"number","initial":2,"min":1,"max":8,"step":1}},"computed":{"y":{"op":"mul","args":[{"ref":"x"},2]}}}
-{"kind":"node","id":"box","type":"card","props":{"title":"非法标题"},"children":["s","m"]}
-{"kind":"node","id":"s","type":"slider","props":{"label":"数量","bind":"x"}}
-{"kind":"node","id":"m","type":"metric","props":{"label":"结果","value":{"ref":"y"}}}
-{"kind":"end"}
-```''';
-      var calls = 0;
-      final repaired = await normalizeUiAnswer(
-        broken,
-        repair: (prompt) async {
-          calls++;
-          expect(prompt, contains('unknown_prop'));
-          return GugaUiPromptBuilder.wrap(gugaUiMinimal);
-        },
-      );
-      expect(calls, 1);
-      expect(repaired, contains('下面是交互卡片：'));
-      expect(parseGugaUiJsonl(uiBody(repaired)!).isComplete, isTrue);
-
-      // 3. 修复结果尝试注入非 copy 业务动作时拒绝并降级
-      const unsafeActionDoc = '''
-{"kind":"start","version":1,"root":"box","state":{"x":{"type":"number","initial":2,"min":1,"max":8,"step":1}},"computed":{}}
-{"kind":"node","id":"box","type":"card","props":{},"children":["btn"]}
-{"kind":"node","id":"btn","type":"button","props":{"label":"发送","action":{"type":"send_prompt","template":"执行操作"}}}
-{"kind":"end"}
-''';
-      final blockedAction = await normalizeUiAnswer(
-        broken,
-        repair: (_) async => GugaUiPromptBuilder.wrap(unsafeActionDoc),
-      );
-      expect(blockedAction, contains(uiFallback));
-      expect(blockedAction, contains('下面是交互卡片：'));
-
-      // 4. 请求已取消（active == false）或包含敏感协议字段时禁止发起修复
-      var skippedCalls = 0;
-      final cancelled = await normalizeUiAnswer(
-        broken,
-        active: () => false,
-        repair: (_) async {
-          skippedCalls++;
-          return GugaUiPromptBuilder.wrap(gugaUiMinimal);
-        },
-      );
-      expect(skippedCalls, 0);
-      expect(cancelled, contains(uiFallback));
-
-      const tainted = '''```guga-ui
-{"kind":"start","version":1,"root":"box","state":{},"computed":{}}
-{"kind":"node","id":"box","type":"card","props":{"memory_candidates":[]},"children":[]}
-{"kind":"end"}
-```''';
-      final blockedTainted = await normalizeUiAnswer(
-        tainted,
-        repair: (_) async {
-          skippedCalls++;
-          return GugaUiPromptBuilder.wrap(gugaUiMinimal);
-        },
-      );
-      expect(skippedCalls, 0);
-      expect(blockedTainted, uiFallback);
     });
 
     testWidgets('bar_chart 固定量程柱长随滑块变化、相对量程保持比例并校验异常量程', (tester) async {
@@ -756,38 +661,6 @@ void main() {
   });
 
   group('AI 3.0.3：语义与运行时防漂移验证、多围栏修复与能力分级', () {
-    test('语义验证拦截修复结果退化为无关模板，且修复提示词不含最小示例锚定', () async {
-      const brokenQuadratic = '''```guga-ui
-{"kind":"start","version":1,"root":"root","state":{"a":{"type":"number","initial":1,"min":-5,"max":5,"step":1},"x":{"type":"number","initial":2,"min":0,"max":5,"step":1}},"computed":{"y":{"op":"add","args":[{"op":"mul","args":[{"ref":"a"},{"op":"mul","args":[{"ref":"x"},{"ref":"x"}]}]},1]}}}
-{"kind":"node","id":"root","type":"card","props":{"title":"不合法标题"},"children":["s","m"]}
-{"kind":"node","id":"s","type":"slider","props":{"label":"自变量 x","bind":"x"}}
-{"kind":"node","id":"m","type":"metric","props":{"label":"二次函数值","value":{"ref":"y"}}}
-{"kind":"end"}
-```''';
-      String? capturedPrompt;
-      final drifted = await normalizeUiAnswer(
-        brokenQuadratic,
-        userIntent: '做二次函数 y=ax^2+1 交互可视化，滑块 x 范围 0 到 5',
-        repair: (prompt) async {
-          capturedPrompt = prompt;
-          return GugaUiPromptBuilder.wrap(gugaUiMinimal);
-        },
-      );
-      expect(capturedPrompt, isNotNull);
-      expect(capturedPrompt, isNot(contains('"id":"box"')));
-      expect(capturedPrompt, contains('二次函数'));
-      expect(drifted, uiFallback);
-
-      final validRepaired = await normalizeUiAnswer(
-        brokenQuadratic,
-        userIntent: '做二次函数 y=ax^2+1 交互可视化，滑块 x 范围 0 到 5',
-        repair: (_) async =>
-            brokenQuadratic.replaceFirst('{"title":"不合法标题"}', '{}'),
-      );
-      expect(validRepaired, isNot(contains(uiFallback)));
-      expect(parseGugaUiJsonl(uiBody(validRepaired)!).isComplete, isTrue);
-    });
-
     test('运行时验证拦截无联动死控件、边界除零与固定量程边界越界', () async {
       const deadSlider = '''```guga-ui
 {"kind":"start","version":1,"root":"root","state":{"x":{"type":"number","initial":2,"min":1,"max":8,"step":1},"y":{"type":"number","initial":0,"min":0,"max":16,"step":1}},"computed":{"mul2x":{"op":"mul","args":[{"ref":"x"},2]}}}
@@ -806,7 +679,6 @@ void main() {
           ),
         ),
       );
-      expect(await normalizeUiAnswer(deadSlider), uiFallback);
 
       const boundaryDivZero = '''```guga-ui
 {"kind":"start","version":1,"root":"root","state":{"x":{"type":"number","initial":2,"min":0,"max":5,"step":1}},"computed":{"inv":{"op":"div","args":[10,{"ref":"x"}]}}}
@@ -834,74 +706,6 @@ void main() {
           isA<GugaUiProtocolException>().having((e) => e.code, 'code', 'range'),
         ),
       );
-    });
-
-    test('确定性补全缺失 end 记录，多 UI 围栏逐块校验且整轮最多修复一次', () async {
-      final missingEnd = gugaUiMinimal.trim().replaceFirst(
-        '\n{"kind":"end"}',
-        '',
-      );
-      var calls = 0;
-      final recovered = await normalizeUiAnswer(
-        '```guga-ui\n$missingEnd\n```',
-        repair: (_) async {
-          calls++;
-          return '';
-        },
-      );
-      expect(calls, 0);
-      expect(parseGugaUiJsonl(uiBody(recovered)!).isComplete, isTrue);
-
-      const twoBroken = '''第一块：
-```guga-ui
-{"kind":"start","version":1,"root":"box","state":{"x":{"type":"number","initial":2,"min":1,"max":8,"step":1}},"computed":{"y":{"op":"mul","args":[{"ref":"x"},2]}}}
-{"kind":"node","id":"box","type":"card","props":{"title":"错1"},"children":["s","m"]}
-{"kind":"node","id":"s","type":"slider","props":{"label":"数量","bind":"x"}}
-{"kind":"node","id":"m","type":"metric","props":{"label":"结果","value":{"ref":"y"}}}
-{"kind":"end"}
-```
-第二块：
-```guga-ui
-{"kind":"start","version":1,"root":"box","state":{"x":{"type":"number","initial":2,"min":1,"max":8,"step":1}},"computed":{"y":{"op":"mul","args":[{"ref":"x"},2]}}}
-{"kind":"node","id":"box","type":"card","props":{"title":"错2"},"children":["s","m"]}
-{"kind":"node","id":"s","type":"slider","props":{"label":"数量","bind":"x"}}
-{"kind":"node","id":"m","type":"metric","props":{"label":"结果","value":{"ref":"y"}}}
-{"kind":"end"}
-```''';
-      final multiOut = await normalizeUiAnswer(
-        twoBroken,
-        repair: (_) async {
-          calls++;
-          return GugaUiPromptBuilder.wrap(gugaUiMinimal);
-        },
-      );
-      expect(calls, 1);
-      expect(multiOut, contains('第一块：'));
-      expect(multiOut, contains('```guga-ui'));
-      expect(multiOut, contains('第二块：\n$uiFallback'));
-    });
-
-    test('GugaUiMode 自动/基础/完整分级与防示例锚定', () {
-      for (final mode in GugaUiMode.values) {
-        expect(
-          GugaUiPromptBuilder.build('今天天气不错，聊两句', mode: mode),
-          GugaUiPromptBuilder.brief,
-        );
-      }
-      final basicComplex = GugaUiPromptBuilder.build(
-        '做01背包算法交互演示',
-        mode: GugaUiMode.basic,
-      );
-      expect(basicComplex, contains('基础交互模式'));
-      expect(basicComplex, contains('优先用清晰文字'));
-      expect(basicComplex, isNot(contains('donut_chart{')));
-
-      final fullGpa = GugaUiPromptBuilder.build(
-        '做交互式绩点计算器',
-        mode: GugaUiMode.full,
-      );
-      expect(fullGpa, isNot(contains('gradeA')));
-      expect(fullGpa, contains('donut_chart{'));
     });
   });
 }

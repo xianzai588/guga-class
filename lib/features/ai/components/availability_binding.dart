@@ -3,16 +3,13 @@ import 'dart:convert';
 import '../notice_review.dart';
 import 'card_model.dart';
 
-/// 新协议只描述原生组件组合，历史 free_time 仍可回放。两个入口都不接收模型给的空档。
+/// 只识别宿主卡。旧消息的 kind=availability 在回放组件内单独解码。
 Map? availabilityRequest(String lang, String body) {
-  if (lang != 'guga-card' && lang != 'guga-ui') return null;
-  if (lang == 'guga-ui' && !body.contains('availability')) return null;
-  if (!body.trimLeft().startsWith('{')) return null;
+  if (lang != 'guga-card' || !body.trimLeft().startsWith('{')) return null;
   try {
     final raw = jsonDecode(body);
-    if (raw is! Map) return null;
-    if (lang == 'guga-ui') return raw['kind'] == 'availability' ? raw : null;
-    if (GugaCardType.fromWire(raw['type']) != GugaCardType.freeTime) {
+    if (raw is! Map ||
+        GugaCardType.fromWire(raw['type']) != GugaCardType.freeTime) {
       return null;
     }
     return raw['data'] is Map ? raw['data'] as Map : const {};
@@ -38,10 +35,6 @@ class AvailabilityBinding {
   String? card(Map request) {
     final range = observed.lastRange;
     if (range == null || !allowed()) return null;
-    if (request['kind'] == 'availability' &&
-        request['source'] != 'find_free_time') {
-      return null;
-    }
     final options = AvailabilityOptions.read(request);
     final periods = FreePeriod.values
         .skip(1)

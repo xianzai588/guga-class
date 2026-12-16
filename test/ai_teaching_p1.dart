@@ -153,86 +153,6 @@ void _acceptanceTests() {
     expect(find.text('R'), findsNothing);
   });
 
-  test('A5 基础提示快照和修复请求只声明兼容能力', () async {
-    final basic = GugaUiPromptBuilder.build('讲讲二分查找', mode: GugaUiMode.basic);
-    expect(GugaUiPromptBuilder.build('讲讲二分查找', compact: true), basic);
-    const types = [
-      'card',
-      'column',
-      'row',
-      'grid',
-      'divider',
-      'text',
-      'metric',
-      'progress',
-      'callout',
-      'table',
-      'slider',
-      'segmented',
-      'checkbox',
-      'bar_chart',
-      'button',
-      'function_plot',
-      'cells',
-      'matrix',
-      'graph',
-      'stepper',
-      'lookup',
-      'math',
-      'code',
-    ];
-    void check(String prompt) {
-      expect(
-        RegExp(
-          r'^(\w+)(?: \+children)?\{',
-          multiLine: true,
-        ).allMatches(prompt).map((m) => m[1]),
-        types,
-      );
-      expect(prompt, contains('done,srcA,srcB,cur,pick,skip,pend'));
-      expect(
-        prompt,
-        contains(
-          'metric{label:str,value:expr,digits:?0..6,unit:?str,accent:?bool}',
-        ),
-      );
-      expect(prompt, contains('highlight:?[int]'));
-      expect(
-        RegExp(
-          r'\b(mid|tabs|diagram|geometry|timeline|week_grid|line_chart|donut_chart|select)\b',
-        ).hasMatch(prompt),
-        isFalse,
-      );
-      expect(prompt, isNot(contains('at = -1')));
-    }
-
-    check(basic);
-    final upgrade = teachingUpgradeRequest(
-      gugaUiMinimal,
-      GugaTeachingIssue.values,
-      basic: true,
-    );
-    check(upgrade);
-    expect(upgrade, isNot(contains('highlight 请引用')));
-    final requests = <String>[];
-    for (final raw in [
-      gugaUiMinimal,
-      '{"kind":"start","version":1}',
-    ]) {
-      await normalizeUiAnswer(
-        GugaUiPromptBuilder.wrap(raw),
-        userIntent: '讲讲二分查找',
-        mode: GugaUiMode.basic,
-        repair: (p) async {
-          requests.add(p);
-          return '';
-        },
-      );
-    }
-    expect(requests, hasLength(2));
-    requests.forEach(check);
-  });
-
   testWidgets('A5 旧版标题和整数高亮回放不重试', (tester) async {
     final lines = gugaUiExampleStairs
         .trim()
@@ -246,16 +166,7 @@ void _acceptanceTests() {
           return jsonEncode(record);
         })
         .join('\n');
-    var calls = 0;
-    final answer = await normalizeUiAnswer(
-      GugaUiPromptBuilder.wrap(lines),
-      userIntent: '讲讲爬楼梯的递推过程',
-      repair: (p) async {
-        calls++;
-        return '';
-      },
-    );
-    expect(calls, 0);
+    final answer = ReplayDecoder().present(wrapReplay(lines), streaming: false);
     final ctrl = _controller(uiBody(answer)!);
     await tester.pumpWidget(_host(GugaUiDocumentView(controller: ctrl)));
     expect(find.text('复习'), findsOneWidget);
@@ -263,35 +174,6 @@ void _acceptanceTests() {
     ctrl.set('i', 5);
     await tester.pump();
     expect(_highlightedLines(tester), [4]);
-  });
-
-  test('B1 过程题需要步进器，函数几何及图表探索可只用滑块', () {
-    for (final source in [
-      gugaUiExampleBinarySearch,
-      gugaUiExampleNoAdjacent,
-      gugaUiExampleStairs,
-    ]) {
-      final slider = parseGugaUiJsonl(
-        source.replaceFirst('"type":"stepper"', '"type":"slider"'),
-      );
-      expect(
-        gugaTeachingIssues(slider, stepwise: true),
-        contains(GugaTeachingIssue.noStepper),
-      );
-    }
-    for (final source in [
-      gugaUiExampleQuadratic,
-      gugaUiExamplePythagoras,
-      gugaUiMinimal,
-    ]) {
-      expect(
-        gugaTeachingIssues(parseGugaUiJsonl(source), stepwise: false),
-        isEmpty,
-      );
-    }
-    for (final query in ['讲解二分查找', '讲递推', '排序过程']) {
-      expect(GugaUiPromptBuilder.requiresStepper(query), isTrue);
-    }
   });
 
   test('B2 中间帧越界高亮在播放前拦下', () {
@@ -307,63 +189,6 @@ void _acceptanceTests() {
         isA<GugaUiProtocolException>().having((e) => e.nodeId, '节点', 'code'),
       ),
     );
-  });
-
-  test('B3 降级、问题增多和非复制按钮不替换，升级和修复共享一次请求', () async {
-    final slide = gugaUiExampleNoAdjacent.replaceFirst('"stepper"', '"slider"');
-    final original = GugaUiPromptBuilder.wrap(slide);
-    final broken = GugaUiPromptBuilder.wrap('{"kind":"start","version":1}');
-    final degraded = gugaUiExampleNoAdjacent.replaceFirst(
-      '"id":"foot","type":"text"',
-      '"id":"foot","type":"unknown"',
-    );
-    final action = gugaUiExampleNoAdjacent.replaceFirst(
-      RegExp(r'"id":"foot".*'),
-      '"id":"foot","type":"button","props":{"label":"打开","action":{"type":"open_schedule"}}}',
-    );
-    final worse = slide.replaceFirst(
-      RegExp(r'"id":"eq".*'),
-      '"id":"eq","type":"math","props":{"tex":"1+1=2"}}',
-    );
-    expect(
-      parseGugaUiJsonl(degraded, lenientNodes: true).nodes['foot']!.isDegraded,
-      isTrue,
-    );
-    final withButton = parseGugaUiJsonl(action);
-    validateUiRuntime(withButton);
-    expect(withButton.nodes['foot']!.props['action']['type'], 'open_schedule');
-    expect(gugaTeachingIssues(withButton, stepwise: true), isEmpty);
-    expect(gugaTeachingIssues(parseGugaUiJsonl(slide), stepwise: true), [
-      GugaTeachingIssue.noStepper,
-    ]);
-    expect(gugaTeachingIssues(parseGugaUiJsonl(worse), stepwise: true), [
-      GugaTeachingIssue.noStepper,
-      GugaTeachingIssue.staticFormula,
-    ]);
-    for (final reply in [degraded, action, worse]) {
-      var calls = 0;
-      final result = await normalizeUiAnswer(
-        '$original\n$broken',
-        userIntent: '动态规划选数不相邻',
-        repair: (p) async {
-          calls++;
-          return GugaUiPromptBuilder.wrap(reply);
-        },
-      );
-      expect(calls, 1);
-      expect(result, '$original\n$uiFallback');
-    }
-    var calls = 0;
-    final result = await normalizeUiAnswer(
-      '$broken\n$original',
-      userIntent: '动态规划选数不相邻',
-      repair: (p) async {
-        calls++;
-        return '';
-      },
-    );
-    expect(calls, 1);
-    expect(result, '$uiFallback\n$original');
   });
 
   testWidgets('B4 首帧静止、首尾禁用和重新演示', (tester) async {
@@ -463,7 +288,6 @@ void _acceptanceTests() {
   });
 
   test('D1 仅指针可以用 −1 隐藏，其余非法下标拒绝', () {
-    expect(GugaUiPromptBuilder.rules, contains('at = -1'));
     for (final at in [-1, -2, 2, 0.5]) {
       final doc = parseGugaUiJsonl(
         _doc(
@@ -481,7 +305,6 @@ void _acceptanceTests() {
     }
   });
   testWidgets('D2 D3 找 12 逐帧清空并回退复原', (tester) async {
-    expect(GugaUiPromptBuilder.build('二分查找目标为 12'),isNot(contains(gugaUiExampleBinarySearchMiss.trim())));
     final ctrl = _controller(gugaUiExampleBinarySearchMiss);
     await tester.pumpWidget(_host(GugaUiDocumentView(controller: ctrl)));
     List<Color>? third;

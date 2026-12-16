@@ -93,7 +93,6 @@ bool _done(List<String> row, List<String> header) {
 Future<int> _parallel({
   required File input,
   required Directory out,
-  required String mode,
   required bool resume,
   required int count,
   required Map<String, String> baseEnv,
@@ -146,7 +145,6 @@ Future<int> _parallel({
   final common = {
     ...baseEnv,
     'GUGA_EVAL_INPUT': input.absolute.path,
-    'GUGA_EVAL_MODE': mode,
     'GUGA_EVAL_REPLAY': 'false',
   };
   final warm = await _worker({
@@ -334,13 +332,13 @@ Future<void> main(List<String> args) async {
     exitCode = 64;
     return;
   }
-  final mode = replay ? 'v2' : args.elementAtOrNull(1) ?? 'v2';
+  // 旧命令的 v2 位置参数只为兼容现有脚本，工作进程没有模式参数。
   if (args.isEmpty ||
       args.length > 3 ||
-      !{'legacy', 'v2'}.contains(mode) ||
+      (!replay && args.length > 1 && args[1] != 'v2') ||
       !replay && !File(args.first).existsSync()) {
     stderr.writeln(
-      '用法 dart tool/eval_run.dart [--resume] [--concurrency N] [--model-timeout 秒] 输入.csv [v2|legacy] [输出目录]',
+      '用法 dart tool/eval_run.dart [--resume] [--concurrency N] [--model-timeout 秒] 输入.csv [v2 输出目录]',
     );
     exitCode = 64;
     return;
@@ -356,7 +354,7 @@ Future<void> main(List<String> args) async {
       return;
     }
   }
-  final out = Directory(args.elementAtOrNull(2) ?? 'build/eval-$mode').absolute;
+  final out = Directory(args.elementAtOrNull(2) ?? 'build/eval-v2').absolute;
   final common = <String, String>{
     if (replay)
       for (final name in requiredSettings) name: '',
@@ -366,7 +364,6 @@ Future<void> main(List<String> args) async {
         ? Directory(args[1]).absolute.path
         : File(args.first).absolute.path,
     'GUGA_EVAL_OUT': out.path,
-    'GUGA_EVAL_MODE': mode,
     'GUGA_EVAL_MODEL_TIMEOUT': timeout?.toString() ?? '',
     'GUGA_EVAL_SHARD': 'false',
     'GUGA_EVAL_METRICS_ONLY': 'false',
@@ -377,7 +374,6 @@ Future<void> main(List<String> args) async {
         : await _parallel(
             input: File(args.first),
             out: out,
-            mode: mode,
             resume: resume,
             count: concurrency,
             baseEnv: common,

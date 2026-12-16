@@ -15,8 +15,8 @@ import 'package:guga_schedule/features/ai/calculation_tools.dart';
 import 'package:guga_schedule/features/ai/generative_ui/inline_steps.dart';
 import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lookup_anchor.dart';
-import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
-import 'package:guga_schedule/features/ai/generative_ui/repair.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay_decoder.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay_validation.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/public_page.dart';
 import 'package:guga_schedule/features/ai/research.dart';
@@ -25,6 +25,13 @@ import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/ai/web_search.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
+
+// 只有旧会话样本使用这种简写，计算工具本身只返回原始参数与步骤。
+Data _savedLookup(LookupAnchor anchor) => {
+  'kind': 'lookup',
+  'title': anchor.method == 'binary' ? '二分查找' : '顺序查找',
+  ...anchor.parameters,
+};
 
 class _Http extends HttpOverrides {}
 
@@ -124,10 +131,9 @@ Future<List<Data>> _chat(
       [
         {'role': 'user', 'content': '只留在模型上下文的旧问题'},
         {'role': 'assistant', 'content': '旧消息'},
-        {'role': 'user', 'content': teaching ? '解释这一步' : '按我的课表做备赛计划'},
+        {'role': 'user', 'content': teaching ? '别查我的课表，解释这一步' : '按我的课表做备赛计划'},
       ],
       selectedSkill: teaching ? AiSkill.free : AiSkill.study,
-      explanationOnly: teaching,
       budget: 32000,
       memorySection: '隐私偏好',
       capabilities: capabilities,
@@ -227,8 +233,8 @@ void main() {
   test('查找图追问复用会话中当前值，不能以原始目标或手绘帧冒充', () async {
     final original = LookupAnchor.fromTask('二分查找 [3,7,7,10] 目标为 7，从 1 开始编号')!;
     expect(original.indexFrom, 1);
-    final body = GugaUiPromptBuilder.wrap(
-      expandInlineFigure(original.figure, basic: false),
+    final body = wrapReplay(
+      expandInlineFigure(_savedLookup(original), basic: false),
     );
     final current = <LookupAnchor>[];
     figureContext(
@@ -246,13 +252,7 @@ void main() {
       contains('error'),
     );
     expect(jsonDecode(await tool.execute(anchor.parameters))['index'], -1);
-    final replaced = await normalizeUiAnswer(
-      '保留正文\n$body',
-      userIntent: '这一步为什么？',
-      verifiedLookup: anchor,
-    );
-    expect(replaced.trim(), '保留正文');
-    final other = GugaUiPromptBuilder.wrap(
+    final other = wrapReplay(
       expandInlineFigure({
         'kind': 'bars',
         'title': '替代数据',
@@ -260,26 +260,19 @@ void main() {
         'labels': ['甲', '乙'],
       }, basic: false),
     );
-    expect(
-      (await normalizeUiAnswer(
-        '保留说明\n$other',
-        userIntent: '画数据 [9,3] 的柱状图',
-      )).trim(),
-      '保留说明',
-    );
-    expect(
-      (await normalizeUiAnswer('保留说明\n$other', userIntent: '画数据 [2,4] 的柱状图')),
-      contains('bar_chart'),
-    );
+
+    final doc = parseGugaUiJsonl(uiBody(other)!);
+    expect(matchesFigureInput('画数据 [9,3] 的柱状图', doc), isFalse);
+    expect(matchesFigureInput('画数据 [2,4] 的柱状图', doc), isTrue);
   });
 
-  test('流式拒绝换数组的查找图，结束按原始参数本机重建，不再请求模型', () async {
+  test('流式拒绝旧查找图，结束保留正文，不再请求模型', () async {
     const task = '请逐步演示二分查找，在 [-4, 1, 5, 9] 中找 5，下标从 1 开始';
     final run = AgentRun('local');
     final views = <AgentRunView>[];
     final reply = AgentReply(run: run, active: () => true, publish: views.add)
       ..start()
-      ..configure(question: task, explaining: true, basic: true);
+      ..configure(question: task);
     addTearDown(reply.close);
     final answer = Completion()
       ..text =
@@ -290,16 +283,11 @@ void main() {
       answer,
       question: task,
       privateInput: false,
-      mode: GugaUiMode.auto,
       budget: 32000,
       repair: (_) async => fail('不应再次请求'),
     );
-    expect(text, isNot(contains('错误示例')));
-    expect(
-      LookupAnchor.fromTask(task)!.matches(parseGugaUiJsonl(uiBody(text)!)),
-      isTrue,
-    );
-    expect(run.state.figures, 1);
+    expect(text, '命中下标 3。');
+    expect(run.state.figures, 0);
     run.finish();
   });
   test('确认检索词前后都隔离本轮私有信息，只有最终公开词进入供应商', () async {
@@ -504,49 +492,19 @@ void main() {
     run.finish();
   });
 
-  test('有原始数据才在本机补查找图，保留用户下标，拒绝错例、歧义和纯代码', () async {
+  test('回放查找图和计算工具保留用户下标，拒绝错例', () async {
     const task = '逐步演示二分查找，在 [-5, 4, 4, 8, 17] 中找 8，下标从 1 开始';
     final anchor = LookupAnchor.fromTask(task)!;
     expect(anchor.indexFrom, 1);
-    var calls = 0;
-    Future<String> render(String prose, {String question = task}) =>
-        normalizeUiAnswer(
-          prose,
-          userIntent: question,
-          candidate: true,
-          supplementMode: GugaUiMode.auto,
-          repair: (_) async {
-            calls++;
-            return '';
-          },
-        );
-    const text = '命中下标 4。';
-    final result = await render(text);
+    final result = wrapReplay(
+      expandInlineFigure(_savedLookup(anchor), basic: false),
+    );
     final doc = parseGugaUiJsonl(uiBody(result)!);
     expect(anchor.matches(doc), isTrue);
     expect(
       figureContext(result, current: (_) => {'step': 2}),
       contains('对应下标 4'),
     );
-    for (final prose in [
-      '返回下标 3。',
-      '使用数组 [1,2,3]。',
-      '没找到目标。',
-      '目标是 9。',
-      '信息不足',
-    ]) {
-      expect(await render(prose), prose);
-    }
-    for (final q in [
-      '只要代码，$task',
-      '仅用文字，$task',
-      '二分查找，演示一下',
-      '二分查找 [1,2,3] 和 [4,5] 找 2',
-      '二分查找 [1,2,2] 找第一个 2',
-    ]) {
-      expect(await render(text, question: q), text, reason: q);
-    }
-    expect(calls, 0);
     final tool = calculationsFor(
       task,
       null,
@@ -942,7 +900,17 @@ void main() {
       }
       expect(cursor, actual.length);
       expect(result['index'], expected);
-      final figure = expandInlineFigure(result['figure'], basic: false);
+      expect(result, isNot(contains('figure')));
+      expect(result['input'], {
+        'method': binary ? 'binary' : 'linear',
+        'items': values,
+        'target': target,
+        'indexFrom': start,
+      });
+      final figure = expandInlineFigure(
+        _savedLookup(LookupAnchor.checked(result['input'])),
+        basic: false,
+      );
       final model = parseGugaUiJsonl(figure);
       expect(model.nodes['view']!.props['indexFrom'], start);
       expect(model.header.state['target']!.initial, target);

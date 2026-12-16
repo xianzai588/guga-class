@@ -85,10 +85,8 @@ void main() {
       await tester.tap(preview);
       await tester.pumpAndSettle();
       final v2 = find.byType(GugaLangView);
-      if (language == UiLanguage.legacy) {
-        expect(v2, findsNothing);
-        expect(find.byType(GugaUiRenderer), findsOneWidget);
-      } else {
+      {
+        expect(find.byType(GugaUiRenderer), findsNothing);
         expect(v2, findsOneWidget);
         expect(find.textContaining('5 + 3 = 8'), findsOneWidget);
         tester.widget<Slider>(find.byType(Slider)).onChanged!(6);

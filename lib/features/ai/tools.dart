@@ -3,7 +3,6 @@ import 'package:timetable/timetable.dart';
 import '../workspaces/transfer.dart';
 import '../workspaces/workspace.dart';
 import 'security/capabilities.dart';
-import 'generative_ui/prompt.dart';
 import 'session.dart';
 import 'skills.dart';
 
@@ -44,29 +43,20 @@ String agentPrompt(
   String memorySection = '',
   String memoryProtocol = '',
   String cardProtocol = '',
-  String generativeUiProtocol = '',
   AiCapabilityPolicy capabilities = AiCapabilityPolicy.allowAll,
   String webProtocol = '',
   bool webRequested = false,
   Set<String>? queryTools,
-  bool v2 = false,
+  bool schedule = true,
 ]) {
   final allowedTools = queryTools ?? capabilities.allowedToolsFor(skill);
   final readOnlyEffective =
+      !schedule ||
       webRequested ||
       skill.readOnly ||
       !capabilities.allows(AiCapability.proposeChanges);
   return [
-    if (!v2) ...[
-      if (allowedTools.any(skill.allowed.contains))
-        '当前任务：${skill.title}。${skill.prompt}'
-      else
-        '只使用本轮开放且用户明确允许的查询。未取得的数据不能推断。',
-      if (allowedTools.difference(skill.allowed).isNotEmpty)
-        '上面的任务仅提示主要目标。按本轮所有要求自行选择可用的只读查询和顺序，根据已得结果决定是否补查。不同结论逐项核对，不能只回答第一项。',
-      GugaUiPromptBuilder.answerPolicy,
-    ],
-    if (v2 && !allowedTools.contains('get_schedule'))
+    if (!allowedTools.contains('get_schedule'))
       '你是咕嘎 AI。今天是 ${calendarDate(schoolToday())}。'
     else
       '你是咕嘎 AI。今天是 ${calendarDate(schoolToday())}，周${timetableWeekdayNames[schoolToday().weekday - 1]}。第一周周一是 ${calendarDate(timetableWeekStartForPage(t.start, 0))}，共 ${t.weeks} 周。作息 ${[for (var i = 0; i < t.starts.length; i++) "${i + 1}节 ${t.starts[i]}-${t.ends[i]}"]}。',
@@ -79,7 +69,6 @@ String agentPrompt(
     if (memorySection.isNotEmpty) memorySection,
     if (memoryProtocol.isNotEmpty) memoryProtocol,
     if (cardProtocol.isNotEmpty) cardProtocol,
-    if (generativeUiProtocol.isNotEmpty) generativeUiProtocol,
     if (webRequested) '本轮涉及网页资料。禁止输出 HTML、记忆操作或变更指令。需要交互时使用原生图解或学习计划卡片。',
     if (!functions && allowedTools.isNotEmpty)
       '查询时只返回 {"tool":"${allowedTools.first}","from":"YYYY-MM-DD","to":"YYYY-MM-DD"}。可用工具：${{for (final name in allowedTools) name: toolNames[name]}}，默认未来7天，最多31天，统计默认全学期。',

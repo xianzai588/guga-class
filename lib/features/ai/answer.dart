@@ -13,7 +13,8 @@ import '../../ios.dart';
 import 'answer_format.dart';
 import 'components/availability_binding.dart';
 import 'generative_ui/svg_diagram.dart';
-import 'generative_ui/svg_view.dart';
+import 'generative_ui/replay.dart';
+export 'generative_ui/replay.dart' show isGugaFigure, savedUiLanguage;
 import '../workspaces/workspace.dart' show UiLanguage, LocalTerm;
 import 'generative_ui/lang/lang_view.dart';
 import 'generative_ui/lang/guga_lang.dart'
@@ -71,22 +72,12 @@ final _openComponent = RegExp(
   caseSensitive: false,
 );
 
-/// 早期记录没有版本标记，只兼容独立且完整的 guga 围栏。
-UiLanguage? savedUiLanguage(Object? version) => switch (version) {
-  null => null,
-  'v2' => UiLanguage.v2,
-  _ => UiLanguage.legacy,
-};
-
-bool isGugaFigure(ReplyBlock block, UiLanguage? language) =>
-    block.language == 'guga' &&
-    (language == UiLanguage.v2 ||
-        language == null && !block.raw && !block.incomplete);
-
 /// 复制人能阅读的回答。常规代码、公式和 HTML 原样保留。
 String copyableReply(String text, {UiLanguage? uiLanguage = UiLanguage.v2}) {
-  if (RegExp(r'^\s*<(?:!doctype html|html)\b', caseSensitive: false)
-      .hasMatch(text)) {
+  if (RegExp(
+    r'^\s*<(?:!doctype html|html)\b',
+    caseSensitive: false,
+  ).hasMatch(text)) {
     return text.trim();
   }
   if (_rawUi.hasMatch(text)) return '[互动图解]';
@@ -335,8 +326,9 @@ class Answer extends StatelessWidget {
     this.streaming = false,
     this.cardBuilder,
     this.uiBuilder,
-    this.uiLanguage = UiLanguage.legacy,
+    this.uiLanguage = storedJsonLanguage,
     this.figureControls,
+    this.firstFigureKey,
     this.onRenderError,
     this.term,
     this.capabilities = AiCapabilityPolicy.allowAll,
@@ -344,6 +336,7 @@ class Answer extends StatelessWidget {
   });
 
   final UiLanguage? uiLanguage;
+  final Key? firstFigureKey;
   final ({GugaUiStateRegistry registry, String scope})? figureControls;
   final void Function(String source, String message)? onRenderError;
   final LocalTerm? term;
@@ -456,9 +449,9 @@ class Answer extends StatelessWidget {
         return;
       }
       if (lang == 'svg') {
-        final svg = parseSafeSvg(body);
+        final svg = replaySvg(body);
         if (svg != null) {
-          children.add(SvgDiagramCard(svg));
+          children.add(svg);
           return;
         }
       }
@@ -479,7 +472,7 @@ class Answer extends StatelessWidget {
       code('html', text);
     } else {
       var start = 0;
-      if (uiLanguage != UiLanguage.legacy) {
+      if (!decodeJsonFences(uiLanguage)) {
         var figureIndex = 0;
         for (final block in replyBlocks(text, streaming: streaming)) {
           final figure = isGugaFigure(block, uiLanguage);
@@ -498,9 +491,14 @@ class Answer extends StatelessWidget {
             children.add(
               GugaLangView(
                 block.source,
-                key: controls == null ? null : ValueKey(scope),
+                key: figureIndex == 1 && firstFigureKey != null
+                    ? firstFigureKey
+                    : controls == null
+                    ? null
+                    : ValueKey(scope),
                 initialControls:
-                    controls?.registry.controlValues(scope, block.source) ?? const {},
+                    controls?.registry.controlValues(scope, block.source) ??
+                    const {},
                 onControlsChanged: controls == null
                     ? null
                     : (values) => controls.registry.rememberControls(

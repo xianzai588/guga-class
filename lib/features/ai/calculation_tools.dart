@@ -80,7 +80,7 @@ List<AgentTool> calculationsFor(
   AgentTool(
     toolSchema(
       'lookup_trace',
-      '本机逐步执行二分或顺序查找，按约定返回下标，未命中返回 -1。原样使用 figure 作为 guga-ui，不改数据。二分要求升序，indexFrom 默认 0。',
+      '本机逐步执行二分或顺序查找，按约定返回下标，未命中返回 -1。按原始输入和返回的步骤解释，不改数据。二分要求升序，indexFrom 默认 0。',
       {
         'items': {
           'type': 'array',
@@ -145,7 +145,7 @@ List<AgentTool> calculationsFor(
                 'hit': f.hit,
               },
           ],
-          'figure': anchor.figure,
+          'input': anchor.parameters,
         });
       } on GugaUiProtocolException catch (e) {
         return toolError(e.message);

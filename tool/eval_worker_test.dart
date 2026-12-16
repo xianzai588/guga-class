@@ -14,8 +14,6 @@ import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/repair.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/render_probe.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/reply_blocks.dart';
-import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
-import 'package:guga_schedule/features/ai/turn_answer.dart' show replyProtocols;
 import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
@@ -105,7 +103,6 @@ Future<_Answer> _finish(
     result,
     question: question,
     privateInput: privateInput || offline,
-    mode: GugaUiMode.auto,
     budget: 64000,
     audit: audit,
     repair: (prompt) async {
@@ -135,7 +132,7 @@ Future<_Answer> _finish(
 Future<_Answer> _replay(File file) async {
   final run = AgentRun('offline')..start();
   final reply = AgentReply(run: run, active: () => true, publish: (_) {})
-    ..configure(question: '', explaining: false, basic: false, v2: true);
+    ..configure(question: '');
   try {
     return await _finish(
       reply,
@@ -150,7 +147,6 @@ Future<_Answer> _replay(File file) async {
 
 Future<_Answer> _ask(
   AiEndpoint endpoint,
-  UiLanguage mode,
   List<String> questions,
   File file,
   Duration? modelTimeout,
@@ -166,8 +162,6 @@ Future<_Answer> _ask(
         text: q,
         skill: AiSkill.route(q),
         scene: ConversationScene.resolve(session, q),
-        uiLanguage: mode,
-        followingLesson: session.messages.lastOrNull?['explanation'] == true,
       );
       session.record('user', q);
       final history = TurnHistory.prepare(
@@ -181,21 +175,17 @@ Future<_Answer> _ask(
         cards: () => null,
         allowAvailability: false,
       );
-      final protocols = replyProtocols(decision, q, budget: 64000);
       final run = AgentRun(
         'eval',
         budget: modelTimeout == null
             ? null
             : AgentBudget(deadline: modelTimeout),
       )..start();
-      final reply =
-          AgentReply(run: run, active: () => !run.state.ended, publish: (_) {})
-            ..configure(
-              question: q,
-              explaining: decision.teaching,
-              basic: false,
-              v2: decision.v2,
-            );
+      final reply = AgentReply(
+        run: run,
+        active: () => !run.state.ended,
+        publish: (_) {},
+      )..configure(question: q, decision: decision);
       try {
         final operation = runAgent(
           client,
@@ -206,10 +196,7 @@ Future<_Answer> _ask(
           decision: decision,
           selectedSkill: decision.skill,
           userText: q,
-          cardProtocol: protocols.cards,
-          generativeUiProtocol: protocols.figures,
-          maxTokens: protocols.maxTokens,
-          run: decision.v2 ? run : null,
+          run: run,
           budgetOverride: modelTimeout == null ? null : run.budget,
           modelResponseTimeout: modelTimeout ?? const Duration(minutes: 2),
           onToolRound: reply.nextRound,
@@ -225,21 +212,19 @@ Future<_Answer> _ask(
             ? file
             : File('${file.path}.prior-${i + 1}.md');
         await target.writeAsString(result.text);
-        answer = decision.v2
-            ? await _finish(
-                reply,
-                result,
-                q,
-                privateInput: decision.story,
-                client: client,
-                endpoint: endpoint,
-              )
-            : (original: result.text, body: result.text, audit: null);
+        answer = await _finish(
+          reply,
+          result,
+          q,
+          privateInput: decision.story,
+          client: client,
+          endpoint: endpoint,
+        );
         if (answer.body != answer.original) {
           await File('${target.path}.final.md').writeAsString(answer.body);
         }
         final record = session.record('assistant', answer.body);
-        if (decision.teaching) record['explanation'] = true;
+        record['uiLanguage'] = 'v2';
         if (decision.startsTopic) record['startsTopic'] = true;
       } finally {
         reply.close();
@@ -607,7 +592,6 @@ void main() {
   final env = Platform.environment;
   final replay = env['GUGA_EVAL_REPLAY'] == 'true';
   final resume = env['GUGA_EVAL_RESUME'] == 'true';
-  final mode = UiLanguage.values.byName(env['GUGA_EVAL_MODE']!);
   final input = env['GUGA_EVAL_INPUT']!;
   final files = replay
       ? (Directory(input)
@@ -670,7 +654,6 @@ void main() {
                       model: env['GUGA_EVAL_MODEL']!,
                       effort: null,
                     ),
-                    mode,
                     entry.value,
                     File('${out.path}/$id.md'),
                     modelTimeout,

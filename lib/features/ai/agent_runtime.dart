@@ -81,7 +81,7 @@ class AgentTool {
     },
     'lookup_trace' => {
       'type': 'object',
-      'required': ['index', 'figure'],
+      'required': ['input', 'indexFrom', 'index', 'steps'],
     },
     _ => {'type': 'object'},
   };
