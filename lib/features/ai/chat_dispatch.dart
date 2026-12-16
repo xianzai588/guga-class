@@ -110,6 +110,7 @@ class ChatDispatch {
         settings.effectiveWindow,
         clean: visibleReply,
         manual: input.compress,
+        credentials: settings.reservedTokens,
         scene: decision.scene,
       );
       _check();
@@ -191,6 +192,7 @@ class ChatDispatch {
         'find_free_time',
       ),
       privacy: turn.research?.privacy,
+      credentials: settings.reservedTokens,
     );
     onSent();
     _check();

@@ -6,6 +6,7 @@ Widget _figure(GugaNode node, GugaLangDiagnostics log) => LayoutBuilder(
     final d = GugaFigurePainter._(
       theme.colorScheme.onSurface,
       theme.brightness == Brightness.dark,
+      theme.textTheme.bodyMedium ?? DefaultTextStyle.of(context).style,
     );
     try {
       switch (node.type) {
@@ -54,9 +55,10 @@ typedef _Panel = ({Rect rect, bool highlighted, bool pointer});
 
 /// 每帧只布局一次。离屏探测和实际绘制共用同一组坐标、字体度量及边界。
 class GugaFigurePainter extends CustomPainter {
-  GugaFigurePainter._(this.ink, this.dark);
+  GugaFigurePainter._(this.ink, this.dark, this.labelStyle);
   final Color ink;
   final bool dark;
+  final TextStyle labelStyle;
   final labels = <({String text, Rect bounds})>[];
   final strokes = <_Stroke>[];
   final circles = <_Dot>[];
@@ -86,7 +88,7 @@ class GugaFigurePainter extends CustomPainter {
   TextPainter _text(String text) => TextPainter(
     text: TextSpan(
       text: text,
-      style: TextStyle(
+      style: labelStyle.copyWith(
         color: ink,
         fontSize: 13,
         height: 1.2,

@@ -510,14 +510,14 @@ class Answer extends StatelessWidget {
                     ? null
                     : ValueKey(scope),
                 initialControls:
-                    controls?.registry.controlValues(scope, block.source) ??
+                    controls?.registry.controlState(scope, block.source) ??
                     const {},
-                onControlsChanged: controls == null
+                onControlFrame: controls == null
                     ? null
-                    : (values) => controls.registry.rememberControls(
+                    : (frame) => controls.registry.rememberFrame(
                         scope,
                         block.source,
-                        values,
+                        frame,
                       ),
                 term: term,
                 capabilities: capabilities,

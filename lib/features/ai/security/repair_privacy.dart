@@ -23,6 +23,34 @@ class RepairDenied implements Exception {
   const RepairDenied();
 }
 
+/// 图解历史只准按时间顺序删减。选窗、工具轮和兼容重发后，核对即将
+/// 写出的 JSON 中的历史区，不能改写已批准的摘要或插入其他图源。
+class FigureHistoryPrivacy {
+  FigureHistoryPrivacy(Iterable<Map> rows)
+    : _approved = [for (final row in rows) (row['role'], row['content'])];
+
+  final List<(Object?, Object?)> _approved;
+
+  bool permits(String serialized, {required int trailing}) {
+    final body = jsonDecode(serialized) as Map;
+    final messages = body['messages'] as List;
+    final end = messages.length - trailing;
+    if (end < 1 || messages.first['role'] != 'system') return false;
+    var next = 0;
+    for (var i = 1; i < end; i++) {
+      final row = messages[i];
+      if (row is! Map || row.length != 2) return false;
+      final key = (row['role'], row['content']);
+      while (next < _approved.length && _approved[next] != key) {
+        next++;
+      }
+      if (next == _approved.length) return false;
+      next++;
+    }
+    return true;
+  }
+}
+
 /// 本轮只授权目标图的源码和本机诊断。接收端、用途及字段均封闭，
 /// 即使扩展传输层也不能悄悄附带完整历史、附件或工具。
 class RepairPrivacy {
@@ -49,6 +77,21 @@ class RepairPrivacy {
   final Set<String> credentials;
   final SearchPrivacy? protected;
   final Iterable<String> history;
+
+  static bool _safeText(String text, Iterable<String> credentials) =>
+      !credentials.any((s) => s.isNotEmpty && text.contains(s)) &&
+      !containsSensitiveMemory(text);
+
+  /// 历史图是聊天请求中的数据，无权借用在线修图的独立信封。
+  /// 原文与实际投影分别核对，求值拼出的显示文字也必须经过过滤。
+  static bool permitsFigure(
+    String text, {
+    Set<String> credentials = const {},
+    SearchPrivacy? protected,
+  }) =>
+      _safeText(text, credentials) &&
+      _safeText(jsonEncode(text), credentials) &&
+      (protected?.permits(text) ?? true);
 
   bool permits(
     String serialized,
@@ -81,11 +124,7 @@ class RepairPrivacy {
     if (serialized != expected) return false;
     final body = jsonDecode(serialized) as Map;
     final content = body['messages'].single['content'] as String;
-    if ({
-          endpoint.key,
-          ...credentials,
-        }.any((s) => s.isNotEmpty && content.contains(s)) ||
-        containsSensitiveMemory(content)) {
+    if (!_safeText(content, {endpoint.key, ...credentials})) {
       return false;
     }
 

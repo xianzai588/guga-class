@@ -17,6 +17,9 @@ import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_history.dart';
+import 'package:guga_schedule/features/ai/turn_input.dart';
+import 'package:guga_schedule/features/ai/research.dart' show SearchPrivacy;
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
 import 'package:guga_schedule/features/ai/components/cards.dart'
@@ -51,6 +54,7 @@ import 'fake_photo_library.dart';
 import 'fixtures/tcp_reassembly.dart';
 
 part 'ai_chat_flows.dart';
+part 'ai_figure_history.dart';
 part 'ai_model_flows.dart';
 
 class _Store extends WorkspaceStore {
@@ -150,8 +154,15 @@ class _Request extends Fake implements HttpClientRequest {
   @override
   bool followRedirects = true;
   late Data body;
+  bool aborted = false;
   @override
-  void add(List<int> bytes) => body = jsonDecode(utf8.decode(bytes));
+  void abort([Object? exception, StackTrace? stackTrace]) => aborted = true;
+  @override
+  void add(List<int> bytes) {
+    if (aborted) throw StateError('请求已终止');
+    body = jsonDecode(utf8.decode(bytes));
+  }
+
   @override
   Future<HttpClientResponse> close() async => response;
 }
@@ -224,6 +235,7 @@ void _size(WidgetTester tester, Size size) {
 }
 
 void main() {
+  _figureHistoryTests();
   _modelTests();
   if (aiBuiltinEnabled) _chatFlowTests();
   test('本轮检索服务按发行版创建，商店版不会因旧配置开启联网', () async {

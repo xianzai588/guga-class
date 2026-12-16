@@ -79,6 +79,7 @@ Future<Completion> runAgent(
   AiEndpoint e,
   LocalTerm term,
   List<Data> messages, {
+  FigureHistoryPrivacy? figurePrivacy,
   required void Function(Completion) update,
   required void Function(String) onTool,
   required int budget,
@@ -578,7 +579,16 @@ Future<Completion> runAgent(
           },
         ...adapter.effort,
       };
-      writeStreamingRequest(req, e, fields);
+      final payload = serializeStreamingRequest(e, fields);
+      if (figurePrivacy != null &&
+          !figurePrivacy.permits(
+            payload,
+            trailing: history.length - window.current,
+          )) {
+        req.abort();
+        throw const AiEndpointException('图解历史在发送前发生变化，已停止发送');
+      }
+      writeSerializedRequest(req, e, payload);
       adapter.sent(fields);
       stage('等待模型回复');
       final result = await exchange.receive<Completion?>(req, (response) async {

@@ -17,6 +17,7 @@ part 'components.dart';
 part 'figures.dart';
 part 'curves.dart';
 part 'inspection.dart';
+part 'figure_summary.dart';
 part 'prefix.dart';
 
 class GugaLangException implements Exception {

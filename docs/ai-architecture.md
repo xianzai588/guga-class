@@ -5,7 +5,7 @@
 ## 一次发送
 
 1. [AssistantPage](../lib/features/ai/assistant.dart) 的 `request` 等待配置、权限与附件准备，检查当前草稿和会话，交给 [TurnInput.prepare](../lib/features/ai/turn_input.dart)。[TurnDecision.resolve](../lib/features/ai/turn_decision.dart) 根据用户本轮原话、技能、剧情与附件确定权限。`TurnShape` 只参与历史边界和追问。`Workbook.uiLanguage` 保留存档往返，不参与请求。
-2. `_runRequest` 绑定预算、当时的工作区修订、会话、服务商和取消信号。[ChatDispatch.execute](../lib/features/ai/chat_dispatch.dart) 启动 `ChatTurn`，安装 `AgentReply.configure` 与空档绑定，记录问题。[TurnHistory.prepare](../lib/features/ai/turn_history.dart) 只修改出站副本。连续追问可取同会话当前控件值，独立新话题、清空边界、工具轮和其他会话限制追溯。
+2. `_runRequest` 绑定预算、当时的工作区修订、会话、服务商和取消信号。[ChatDispatch.execute](../lib/features/ai/chat_dispatch.dart) 启动 `ChatTurn`，安装 `AgentReply.configure` 与空档绑定，记录问题。[TurnHistory.prepare](../lib/features/ai/turn_history.dart) 只修改出站副本。普通无图问答之间可以承接同会话的控件读数，图源取回和追溯边界见[图解历史](#图解历史)。
 3. [TurnAnswer.finish](../lib/features/ai/turn_answer.dart) 依次检查身份、按权限召回记忆、经 `_complete` 调用 [runAgent](../lib/features/ai/agent.dart)。`model` 拼接提示，[AgentRuntime](../lib/features/ai/agent_runtime.dart) 调度工具。`validate` 拦截未授权操作。流式更新交给 `AgentReply.update` 和 `AgentRun.present`。
 4. `_checkEvidence` 核对联网证据，[AgentReply.finalize](../lib/features/ai/agent_reply.dart) 去除内部协议，经 [ReplyProtocol.present](../lib/features/ai/reply_protocol.dart) 处理业务块，再调用 [checkGugaReply](../lib/features/ai/generative_ui/lang/repair.dart)。`_record` 写入回答、来源及运行指标。启用且满足条件时还会进行周期记忆审查。页面接收消息、登记待确认项、解析提案并按会话策略持久化。
 5. 单次检索有独立结果类型。自动模式下，`TurnInput.directSearch` 只接受明确、单一的公开检索意图。输入框的检索入口和自动直搜都经过检索词确认与提交前复核。`ChatDispatch.execute` 内的 `ChatTurn.searchOnce` 不发送聊天历史或记忆，返回来源记录。附件、卡片、角色扮演、禁用工具、禁止联网或检索词含隐私内容时不能走这条捷径。普通问答不为路由增加模型请求。
@@ -113,6 +113,14 @@
 |`json` 围栏的 `courses`、`exams`|`changePayload` 提取提案，`parseAiReply` 解析操作，页面 `parse` 生成勾选预览。`apply` 核对当前待确认项与修订后通过 `WorkspaceStore.change` 应用，`revert` 依赖应用后的修订。切换会话清除待确认项。|
 
 **空档采用工作单选项 (a)**。它已经有专用类型、查询绑定和 Flutter 组件，沿用 `guga-card` 可以复用同一处权限检查与日期校验。新回答不解释或执行 `guga-ui` 指令，不为旧 `kind=availability` 开生成白名单。
+
+## 图解历史
+
+[首次检查](../lib/features/ai/generative_ui/lang/inspection.dart)把展开后的可见节点交给 [GugaFigureSummary](../lib/features/ai/generative_ui/lang/figure_summary.dart)。`TurnAnswer.finish` 将通过检查、实际交付的块与原消息对应，修订后使用采纳的版本。旧存档第一次使用时补做本地首帧求值。缓存跟随消息生命期，正文或版本改变就失效。原会话仍存源码，摘要和临时操作不落盘。
+
+[ChatSession.outbound](../lib/features/ai/session.dart) 供历史组装、窗口估算和压缩共用。[figureContext](../lib/features/ai/generative_ui/figure_context.dart) 在原位写入不超过 300 个 UTF-16 码元的摘要。`Answer` 在控件事件成功绘制后向[状态注册表](../lib/features/ai/generative_ui/state.dart)登记，按工作区、会话、消息、块下标和原文匹配。同一条回复取最近一次成功交互。更新后的读数并入同一段，未操作的新图只给初值。追问无需特定措辞，明确换题、清空、场景、私密来源和工具轮限制回溯。
+
+用户明确要求修改或复用时，[FigureEdit](../lib/features/ai/turn_shape.dart) 与 `TurnHistory` 用当前话题内的图号、唯一标题、单图回复的正文引用或最近单图指代定位。只允许一张原图占据该图的历史位置。定位冲突或含糊时保留摘要。原始问答按来源成对过滤，候选内容经过[凭据、敏感字段和保护值检查](../lib/features/ai/security/repair_privacy.dart)。`HistoryWindow` 按预算选取历史后，`runAgent` 在写出前核对序列化请求中的历史是已批准消息的有序子集。图解修订仍使用独立的单消息请求。
 
 ## 历史回放和记忆
 

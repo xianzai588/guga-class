@@ -55,6 +55,7 @@ class GugaInspection {
     this.labels = const {},
     this.anchors = const {},
     this.readings = const [],
+    this.figure,
     this.sampleFailure = false,
   });
   final String stage;
@@ -70,6 +71,7 @@ class GugaInspection {
   final Map<String, int> anchors;
   bool get usesLocalData => anchors.containsKey('本机数据');
   final List<String> readings;
+  final GugaFigureSummary? figure;
   final bool sampleFailure;
   bool get initialFailure => stage != '运行抽样' && !sampleFailure;
   bool get empty => stage == '可见性';
@@ -93,6 +95,7 @@ class GugaInspection {
     labels: labels,
     anchors: anchors,
     readings: readings,
+    figure: figure,
     sampleFailure: sample,
   );
   String get summary {
@@ -149,6 +152,7 @@ GugaInspection inspectGuga(
   final states = <String>{}, controls = <String>{}, labels = <String>{};
   final anchors = <String, int>{};
   final readings = <String>[];
+  GugaFigureSummary? figure;
   void keep(String key) => anchors[key] = (anchors[key] ?? 0) + 1;
   void sample(GugaResult result) {
     if (frames.length < frameLimit) frames.add(result.state);
@@ -169,6 +173,7 @@ GugaInspection inspectGuga(
         labels: labels,
         anchors: anchors,
         readings: readings,
+        figure: figure,
       );
   try {
     GugaLangException? syntax;
@@ -291,6 +296,9 @@ GugaInspection inspectGuga(
     if (!first.hasVisibleNodes) {
       stage = '可见性';
       return finish(error: const GugaLangException(1, 1, '无可见节点'));
+    }
+    if (!anchors.containsKey('本机数据')) {
+      figure = GugaFigureSummary.from(first);
     }
     stage = '运行抽样';
     final inputs = first.allNodes

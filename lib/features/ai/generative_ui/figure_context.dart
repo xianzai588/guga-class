@@ -1,7 +1,11 @@
 import 'dart:convert';
 
+import '../security/repair_privacy.dart';
 import 'expression.dart';
-import 'figure_blocks.dart';
+import 'figure_blocks.dart' show summarizeSvgBlocks;
+import 'lang/guga_lang.dart';
+import 'lang/reply_blocks.dart';
+import 'replay.dart' show isGugaFigure, savedUiLanguage;
 import 'parser.dart';
 import 'protocol.dart';
 import 'lookup.dart';
@@ -9,16 +13,146 @@ import 'lookup_anchor.dart';
 import 'svg_diagram.dart';
 import 'tree_layout.dart';
 
+/// 一个图块只占一个历史位置。缓存跟随原消息生命期，不落盘，不缓存操作和授权。
+class HistoryFigure {
+  HistoryFigure._(this.block, this.index, this.initial);
+  final ReplyBlock block;
+  final int index;
+  final GugaFigureSummary? initial;
+  late final String _summary = describe();
+  late final bool _safe =
+      initial != null &&
+      RepairPrivacy.permitsFigure(block.source) &&
+      RepairPrivacy.permitsFigure(_summary);
+  static final _cache =
+      Expando<({String text, Object? version, List<HistoryFigure> figures})>();
+
+  static List<HistoryFigure> inMessage(
+    Map message, {
+    Map<String, GugaFigureSummary?> checked = const {},
+  }) {
+    final text = message['content'], version = message['uiLanguage'];
+    if (text is! String ||
+        message['role'] != 'assistant' ||
+        !(text.contains('```') ||
+            text.contains('~~~') ||
+            version == 'v2' && text.contains('<'))) {
+      return const [];
+    }
+    final cached = _cache[message];
+    if (cached != null && cached.text == text && cached.version == version) {
+      return cached.figures;
+    }
+    final figures = _parse(text, version, checked);
+    _cache[message] = (text: text, version: version, figures: figures);
+    return figures;
+  }
+
+  static List<HistoryFigure> _parse(
+    String text,
+    Object? version,
+    Map<String, GugaFigureSummary?> checked,
+  ) {
+    final result = <HistoryFigure>[];
+    final language = savedUiLanguage(version);
+    for (final b in replyBlocks(text)) {
+      if (!isGugaFigure(b, language)) continue;
+      final raw = text.substring(b.start, b.end);
+      GugaFigureSummary? initial;
+      if (!b.incomplete) {
+        if (checked.containsKey(raw)) {
+          initial = checked[raw];
+        } else {
+          // 旧存档没有交付报告，只检查首帧，不重跑交互抽样或在线修订。
+          initial = inspectGuga(b.source, limit: 0).figure;
+        }
+      }
+      result.add(HistoryFigure._(b, result.length, initial));
+    }
+    return result;
+  }
+
+  String describe([GugaFigureSummary? current]) {
+    final first = initial;
+    if (first == null) return '〔图解〕';
+    final view = current ?? first;
+    final live = current != null;
+    final values = <String, num>{};
+    if (live) {
+      for (final entry in view.values.entries) {
+        final next = {...values, entry.key: entry.value};
+        if (jsonEncode(next).length <= 164) values[entry.key] = entry.value;
+      }
+    }
+    // 同一段末尾的完整 JSON 供既有读数消费者直接解码。优先给当前值留位置。
+    final suffix = values.isEmpty
+        ? '〕'
+        : '，当前图解控件读数〕${jsonEncode({'图${index + 1}': values})}';
+    final out = StringBuffer(live ? '〔提问时的图解状态，仅供参考' : '〔图解初始数据');
+    void add(String text) {
+      if (text.isNotEmpty &&
+          out.length + text.length + 1 + suffix.length <= 300) {
+        out.write('，$text');
+      }
+    }
+
+    add(view.title);
+    for (final entry in view.controls.entries) {
+      final c = entry.value;
+      final original = first.controls[entry.key];
+      final start = original == null || original.value.isEmpty
+          ? ''
+          : ' 初${original.value}';
+      final now = live && !values.containsKey(c.id) && c.value.isNotEmpty
+          ? ' 现${c.value}'
+          : '';
+      add('${c.spec}$start$now');
+    }
+    for (final reading in view.readings) {
+      if (reading != view.title) add(reading);
+    }
+    for (final entry in view.shapes.entries) {
+      add('${entry.key}${entry.value}');
+    }
+    return '$out$suffix';
+  }
+}
+
 /// 记录对话含义，不把渲染用的 JSONL、表达式和内部协议教给下一轮模型。
-/// 当前图解仅接受有限的数值状态。对话记录仍存原图，临时调整不写入磁盘。
+/// 对话记录仍存原图，临时调整不写入磁盘。V2 源码与其摘要互斥。
 String figureContext(
   String text, {
+  List<HistoryFigure>? figures,
+  HistoryFigure? source,
+  ({HistoryFigure figure, GugaFigureSummary frame})? live,
+  bool Function(String)? permits,
   Map<String, num> Function(int index)? current,
   num? Function(int index, GugaUiDocument doc, String id)? displayedMetric,
   List<String>? Function(int index, GugaUiDocument doc, String id)?
   vectorLabels,
   void Function(LookupAnchor)? onLookup,
 }) {
+  figures ??= HistoryFigure._parse(text, null, const {});
+  if (figures.isNotEmpty) {
+    final out = StringBuffer();
+    var start = 0;
+    for (final f in figures) {
+      final b = f.block;
+      out.write(text.substring(start, b.start));
+      start = b.end;
+      final summary = live?.figure == f ? f.describe(live?.frame) : f._summary;
+      final projection = f == source ? text.substring(b.start, b.end) : summary;
+      bool safe(String value) =>
+          permits?.call(value) ?? RepairPrivacy.permitsFigure(value);
+      final include =
+          f._safe &&
+          (permits == null && live?.figure != f || safe(summary)) &&
+          (source != f || safe(projection));
+      out.write(include ? projection : '〔图解〕');
+    }
+    out.write(text.substring(start));
+    text = out.toString();
+  }
   text = summarizeSvgBlocks(text, (xml) {
     final parsed = parseSafeSvg(xml);
     return parsed == null ? '〔示意图〕' : '〔示意图，仅作参考：${parsed.semanticSummary}〕';

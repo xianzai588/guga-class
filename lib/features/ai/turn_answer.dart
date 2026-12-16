@@ -6,6 +6,7 @@ import 'agent_runtime.dart';
 import 'chat_turn.dart';
 import 'context_request.dart';
 import 'generative_ui/decision_marker.dart';
+import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/repair.dart';
 import 'lesson_topic.dart';
 import 'memory/memory_model.dart';
@@ -122,6 +123,7 @@ class TurnAnswer {
         endpoint,
         term,
         history.messages,
+        figurePrivacy: history.figurePrivacy,
         budget: settings.effectiveWindow,
         extraTools: extraTools,
         priorMessages: contextualInput || decision.story
@@ -274,9 +276,11 @@ class TurnAnswer {
       if (_attempted || turn.review.needsReview) RepairSource.search,
       if (hadMemory) RepairSource.memoryProtocol,
     };
+    final audit = GugaReplyAudit();
     final content = await budget.wait(
       turn.reply.finalize(
         answer,
+        audit: audit,
         question: question,
         budget: settings.effectiveWindow,
         repair: (prompt) => repairUiCompletion(
@@ -321,6 +325,14 @@ class TurnAnswer {
               hadMemoryPayload: hadMemory,
             ),
     );
+    if (audit.delivered.isNotEmpty) {
+      if (sources.isNotEmpty || turn.reply.repairSources.isNotEmpty) {
+        message['privateFigures'] = true;
+      } else if (turn.run.state.tools.isNotEmpty) {
+        message['publicFigureTools'] = true;
+      }
+      HistoryFigure.inMessage(message, checked: audit.delivered);
+    }
     if (!_attempted &&
         _allowed(MemoryOperation.periodicReview) &&
         reviewer().shouldTrigger(_session, policy)) {

@@ -15,6 +15,8 @@ typedef GugaFrameCheck =
 
 /// 图序号始终以原回复为准，包括未闭合和最终被失败卡替代的图。
 class GugaReplyAudit {
+  // 按实际交付块匹配。失败卡、被拒的候选及改过正文的消息不能复用。
+  final delivered = <String, GugaFigureSummary?>{};
   List<GugaInspection> before = const [];
   final accepted = <int, GugaInspection>{};
   List<GugaInspection> get after => [
@@ -392,7 +394,9 @@ Future<String> checkGugaReply(
     final i = index++;
     final r = reports[i];
     if (!r.failed) {
-      out.write(replacements[i] ?? original);
+      final delivered = replacements[i] ?? original;
+      record.delivered[delivered] = r.figure;
+      out.write(delivered);
       continue;
     }
     failed.add(i);

@@ -60,6 +60,7 @@ class GugaLangView extends StatefulWidget {
     this.onRenderError,
     this.initialControls = const {},
     this.onControlsChanged,
+    this.onControlFrame,
     this.incomplete = false,
     this.unfenced = false,
     this.streaming = false,
@@ -70,6 +71,7 @@ class GugaLangView extends StatefulWidget {
   final GugaLangDiagnostics? diagnostics;
   final Map<String, Object?> initialControls;
   final ValueChanged<Map<String, num>>? onControlsChanged;
+  final ValueChanged<GugaResult>? onControlFrame;
   final void Function(String source, String message)? onRenderError;
   final bool incomplete, streaming, unfenced;
 
@@ -296,6 +298,7 @@ class _GugaLangViewState extends State<GugaLangView>
   }
 
   void _reportControls(GugaResult current) {
+    widget.onControlFrame?.call(current);
     final report = widget.onControlsChanged;
     if (report == null) return;
     final values = <String, num>{};

@@ -1,0 +1,619 @@
+part of 'ai_lesson_test.dart';
+
+const _wave = '''
+{@state A=1}
+{@state k=2}
+<card title="波形实验">
+  <slider label="振幅" min={1} max={5} step={1} bind:value={A}/>
+  <slider label="频率系数" min={1} max={6} step={1} bind:value={k}/>
+  <text>峰谷差 {2*A}</text>
+  <plot x={[-4,4]} y={[-6,6]} curves={[x=>A*Math.sin(k*x),x=>A]} marks={[[0,0,"O"]]}/>
+</card>
+''';
+const _grid = '''
+{@state p=0}
+<card title="格子移动">
+  <stepper label="位置" min={0} max={3} bind:value={p}/>
+  <tiles values={[[10,20],[30,40]]} pointer={p}/>
+  <text>格号 {p+1}</text>
+</card>
+''';
+const _moved = '{"图1":{"A":3,"k":4}}';
+String _block(String source) => '```guga\n$source```';
+
+/// 从真实输入决策到 HttpClientRequest.add，只替换网络另一端。
+class _FigureChat {
+  final term = LocalTerm('w', 'id', '公开样本', 'term', DateTime.utc(2026, 1, 5));
+  late ChatSession session = ChatSession(term.id);
+  final registry = GugaUiStateRegistry();
+  final settings = AiProfiles([_profile]);
+
+  String scope(String run) => GugaUiStateRegistry.scopeKey(
+    workspaceId: term.id,
+    sessionId: session.id,
+    messageId: run,
+    cardId: 'guga',
+  );
+
+  void move(String run, int index, String source, Map<String, num> values) =>
+      registry.rememberControls('${scope(run)}/$index', source, values);
+
+  void pair(String run, String answer, {String question = '请演示', Data? extra}) {
+    final input = TurnInput.prepare(
+      session: session,
+      input: question,
+      files: [],
+      profiles: settings,
+      disabled: {},
+      notice: fail,
+    )!;
+    input.recordQuestion(reviewOrigin: null);
+    session.record('assistant', answer).addAll({
+      'uiLanguage': 'v2',
+      'runId': run,
+      if (input.decision.startsTopic) ...{
+        'startsTopic': true,
+        'explanation': true,
+      },
+      ...?extra,
+    });
+  }
+
+  Future<Data> send(
+    String question, {
+    int budget = 32000,
+    SearchPrivacy? privacy,
+    void Function(List<Data>)? beforeSend,
+  }) async {
+    final input = TurnInput.prepare(
+      session: session,
+      input: question,
+      files: [],
+      profiles: settings,
+      disabled: {},
+      notice: fail,
+    )!;
+    input.recordQuestion(reviewOrigin: null);
+    try {
+      final history = TurnHistory.prepare(
+        session: session,
+        decision: input.decision,
+        term: term,
+        question: question,
+        content: input.content,
+        contextualInput: false,
+        figures: registry,
+        cards: () => null,
+        allowAvailability: false,
+        privacy: privacy,
+        credentials: settings.reservedTokens,
+      );
+      final client = _Client([_ok()]);
+      beforeSend?.call(history.messages);
+      await runAgent(
+        client,
+        settings.endpoint!,
+        term,
+        history.messages,
+        figurePrivacy: history.figurePrivacy,
+        decision: input.decision,
+        userText: question,
+        selectedSkill: input.decision.skill,
+        budget: budget,
+        update: (_) {},
+        onTool: fail,
+      );
+      return client.requests.single.body;
+    } finally {
+      session.messages.removeLast();
+    }
+  }
+
+  Future<String> history(String q, {SearchPrivacy? privacy}) async {
+    final request = await send(q, privacy: privacy);
+    final messages = request['messages'] as List;
+    return messages
+        .sublist(1, messages.length - 1)
+        .map((m) => m['content'])
+        .join('\n');
+  }
+}
+
+void _figureHistoryTests() {
+  late _FigureChat chat;
+  group('M3A', () {
+    setUp(() {
+      chat = _FigureChat();
+      addTearDown(chat.registry.disposeAll);
+    });
+
+    test('S1 只替换图块，摘要来自展开后的可见数据并逐字节稳定', () async {
+      final original =
+          '前文\n${_block(_wave)}\n后文\n```dart\n<text>代码</text>\n```';
+      chat.pair('one', original);
+      Future<String> read() => chat.history('为什么波峰会挪动？');
+      final first = await read();
+      expect(first, isNot(contains('```guga')));
+      expect(first, isNot(contains('Math.sin')));
+      expect(first, startsWith('请演示\n前文\n〔'));
+      expect(first, endsWith('〕\n后文\n```dart\n<text>代码</text>\n```'));
+      for (final fragment in [
+        '波形实验',
+        '振幅',
+        'slider',
+        '1–5',
+        '初',
+        '峰谷差 2',
+        '曲线2',
+        '标注点1',
+      ]) {
+        expect(first, contains(fragment));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      chat.session = ChatSession.read(
+        jsonDecode(jsonEncode(chat.session.toJson())),
+      );
+      expect(utf8.encode(await read()), utf8.encode(first));
+      expect(chat.session.messages.last['content'], original);
+      expect(
+        chat.session.context.last['content'],
+        isNot(contains('bind:value')),
+      );
+      expect(
+        chat.session.tokens,
+        estimateTokens(jsonEncode(chat.session.context)),
+      );
+    });
+
+    test('S1 超长文本、条件、空图和破损图均有界，示例代码不执行', () async {
+      final source =
+          '<card><text>${"🌱" * 400}</text>{#if false}<text>隐藏 9876</text>{/if}'
+          '<text>可见 23</text><text>${"长文本 43" * 120}</text></card>\n';
+      chat.pair('one', _block(source));
+      final first = chat.session.context.last['content'] as String;
+      expect(first.runes.length, lessThanOrEqualTo(300));
+      expect(first, contains('可见 23'));
+      expect(first, isNot(contains('隐藏')));
+      chat.pair(
+        'two',
+        '~~~guga\n{@state secret=9}\n~~~\n```guga\n<bad badSource',
+      );
+      final broken = await chat.history('再说一遍');
+      expect(broken, isNot(contains('secret')));
+      expect(broken, isNot(contains('badSource')));
+      const example = '````markdown\n```guga\n<text>示例</text>\n```\n````';
+      chat.pair('three', example);
+      expect(chat.session.context.last['content'], example);
+    });
+
+    test('S1 版本和正文变化失效，裸图、SVG 和可见循环计数', () async {
+      const source = '''<card title="重复标注">
+<svg viewBox="0 0 320 120">
+{#each [1,2,3] as x}<circle cx={x*40} cy={45} r={8}/>{/each}
+<g opacity={0}><text x={3} y={20}>不可见 500</text></g>
+<text x={15} y={80}>总数 3</text></svg></card>''';
+      chat.pair('one', source);
+      final m = chat.session.messages.last;
+      final summary = chat.session.context.last['content'];
+      expect(summary, contains('circle3'));
+      expect(summary, contains('总数 3'));
+      expect(summary, isNot(contains('不可见')));
+      m['uiLanguage'] = 'legacy';
+      expect(chat.session.context.last['content'], source);
+      m['uiLanguage'] = 'v2';
+      m['content'] = _block(_grid);
+      expect(chat.session.context.last['content'], contains('格子移动'));
+      chat.move('one', 0, _wave, {'A': 3, 'k': 4});
+      expect(await chat.history('为什么？'), isNot(contains(_moved)));
+    });
+
+    test('S2 七轮四图的完整请求与窗口计数', () async {
+      final points = [
+        for (var i = 0; i < 120; i++) [i, (i * i + 17 * i) % 97],
+      ];
+      final samples = <(String, String)>[
+        ('请画波形并给出参数。', _block(_wave)),
+        (
+          '再画一张采样记录。',
+          _block('''
+<card title="采样记录">
+  <plot x={[0,120]} y={[0,100]} curves={[{points:${jsonEncode(points)}}]} guides={{y:[25,50,75]}}/>
+  <text>样本数 120</text>
+</card>
+'''),
+        ),
+        ('那两组数据如何比较？', '可以先比较峰值和范围。'),
+        (
+          '再把观测结果排成表。',
+          _block('''
+<card title="读数矩阵">
+  <tiles matrix values={${jsonEncode([
+            for (var i = 0; i < 10; i++) [for (var j = 0; j < 12; j++) points[i * 12 + j][1]],
+          ])}}/>
+  <caption>每行 12 次采样</caption>
+</card>
+'''),
+        ),
+        (
+          '再用树表示分组关系。',
+          _block('''
+<card title="分组路径">
+  <network tree nodes={${jsonEncode([for (var i = 0; i < 15; i++) '组$i'])}}
+    edges={${jsonEncode([
+            for (var i = 1; i < 15; i++) [(i - 1) ~/ 2, i],
+          ])}}/>
+  <text>共有 8 个末端</text>
+</card>
+'''),
+        ),
+        ('那些分支共有几层？', '从根开始共有四层。'),
+        ('帮我概括要点。', ''),
+      ];
+      final requests = <Data>[];
+      for (final (i, (q, a)) in samples.indexed) {
+        final request = await chat.send(q);
+        requests.add(request);
+        if (a.isNotEmpty) chat.pair('run$i', a, question: q);
+      }
+      const output = String.fromEnvironment('M3A_SAMPLE');
+      if (output.isNotEmpty) {
+        File(output).writeAsStringSync(jsonEncode(requests));
+      }
+      final copy = jsonDecode(jsonEncode(chat.session.toJson())) as Data;
+      final elapsed = <int>[], cached = <int>[];
+      for (var i = 0; i < 41; i++) {
+        final fresh = ChatSession.read(copy);
+        final stopwatch = Stopwatch()..start();
+        final rows = fresh.context;
+        stopwatch.stop();
+        expect(rows, hasLength(12));
+        if (i > 0) elapsed.add(stopwatch.elapsedMicroseconds);
+        final watch = Stopwatch()..start();
+        final again = fresh.context;
+        watch.stop();
+        expect(again, rows);
+        if (i > 0) cached.add(watch.elapsedMicroseconds);
+      }
+      elapsed.sort();
+      cached.sort();
+      debugPrint('M3A 四图冷读 us n=40 p50=${elapsed[19]} p95=${elapsed[37]}');
+      debugPrint('M3A 四图复读 us n=40 p50=${cached[19]} p95=${cached[37]}');
+      for (final (i, r) in requests.indexed) {
+        final messages = r['messages'] as List;
+        expect(messages, hasLength(2 * i + 2));
+        final previous = messages.skip(1).toList();
+        expect(jsonEncode(previous), isNot(contains('```guga')));
+        expect(
+          '〔图解初始数据'.allMatches(jsonEncode(previous)),
+          hasLength([0, 1, 2, 2, 3, 4, 4][i]),
+        );
+        if (i > 0) {
+          final raw = chat.session.messages
+              .take(2 * i)
+              .map((m) => m['content'])
+              .join();
+          final sent = messages
+              .sublist(1, 2 * i + 1)
+              .map((m) => m['content'])
+              .join();
+          expect(estimateTokens(sent), lessThan(estimateTokens(raw)));
+        }
+      }
+    });
+
+    for (final question in [
+      "So what's the period now?",
+      '那这时候周期是多少',
+      '为什么变平了？',
+      '峰与峰之间隔多远？',
+      'How far apart are the peaks?',
+      "With the current slider values, what's the period?",
+    ]) {
+      for (final gap in [0, 1]) {
+        test('S3 隔 $gap 轮追问 $question', () async {
+          chat.pair(
+            'one',
+            _block(_wave),
+            extra: {'startsTopic': true, 'explanation': true},
+          );
+          chat.move('one', 0, _wave, {'A': 3, 'k': 4});
+          if (gap == 1) chat.pair('two', '等于七。', question: '三加四等于几？');
+          final body = await chat.history(question);
+          expect(body, contains(_moved), reason: 'gap=$gap');
+          expect(body, contains('峰谷差 6'));
+          expect(body, isNot(contains('峰谷差 2')));
+          expect('当前图解控件读数'.allMatches(body), hasLength(1));
+          expect(body, isNot(contains('bind:value')));
+        });
+      }
+    }
+
+    testWidgets('S3 真滑块成功绘制后经 Answer 注册到追问请求', (t) async {
+      chat.pair('one', _block(_wave));
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: Answer(
+                _block(_wave),
+                uiLanguage: UiLanguage.v2,
+                figureControls: (
+                  scope: chat.scope('one'),
+                  registry: chat.registry,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      for (final (id, value) in [('A', 3.0), ('k', 4.0)]) {
+        t.widget<Slider>(find.byKey(ValueKey('guga-slider-$id'))).onChanged!(
+          value,
+        );
+        await t.pumpAndSettle();
+      }
+      expect(find.text('峰谷差 6'), findsOneWidget);
+      final body = (await t.runAsync(
+        () => chat.history("So what's the period now?"),
+      ))!;
+      expect(body, contains('峰谷差 6'));
+      expect(body, contains('"k":4'));
+      expect(body, contains('"A":3'));
+    });
+
+    test('S4 同条多图按注册顺序，跨回复新图不借旧值', () async {
+      chat.pair('one', '${_block(_wave)}\n${_block(_grid)}');
+      chat.move('one', 1, _grid, {'p': 3});
+      chat.move('one', 0, _wave, {'k': 4, 'A': 3});
+      const q = '刚才拖完后呢？';
+      final first = await chat.history(q);
+      expect(first, isNot(contains('"p":3')));
+      expect(first, contains(_moved));
+      chat.move('one', 1, _grid, {'p': 0});
+      final reset = await chat.history(q);
+      expect(reset, contains('{"图2":{"p":0}}'));
+      expect(reset, isNot(contains(_moved)));
+      chat.pair('new', _block(_grid));
+      final next = await chat.history(q);
+      expect(next, isNot(contains('当前图解控件读数')));
+      expect(next, contains('格号 1'));
+    });
+
+    testWidgets('S4 切换非数值控件只读可见状态，内部变量不进入历史', (t) async {
+      const source = '''{@state flag=false}
+{@state hidden=15798}
+<checkbox label="展开" bind:value={flag}/>
+<text>数量 {flag?8:2}</text>
+''';
+      chat.pair('c', _block(source));
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Answer(
+              _block(source),
+              uiLanguage: UiLanguage.v2,
+              figureControls: (scope: chat.scope('c'), registry: chat.registry),
+            ),
+          ),
+        ),
+      );
+      await t.tap(find.text('展开'));
+      await t.pumpAndSettle();
+      expect(find.text('数量 8'), findsOneWidget);
+      final body = (await t.runAsync(() => chat.history('结果怎么变了？')))!;
+      expect(body, contains('数量 8'));
+      expect(body, contains('现true'));
+      expect(body, isNot(contains('15798')));
+      expect(body, isNot(contains('数量 2')));
+    });
+
+    test('S5 图号、标题或紧邻单图引用只取一份原文', () async {
+      chat.pair('one', '前文\n${_block(_wave)}\n中间\n${_block(_grid)}\n后文');
+      chat.pair('two', _block('<text>第三个面板</text>\n'));
+      for (final q in ['修改第一张图，把线改成蓝色', '复用「波形实验」加条线', 'Edit figure 1']) {
+        final body = await chat.history(q);
+        expect(body, contains(_block(_wave)), reason: q);
+        expect(body, isNot(contains('bind:value={p}')));
+        expect(body, contains('格子移动'));
+        expect(body, contains('第三个面板'));
+        expect('波形实验'.allMatches(body), hasLength(1));
+        expect('```guga'.allMatches(body), hasLength(1));
+      }
+      final second = await chat.history('在图2基础上添加标记');
+      expect(second, contains(_block(_grid)));
+      expect(second, isNot(contains('Math.sin')));
+      expect(await chat.history('请复用图二'), contains(_block(_grid)));
+      expect(
+        await chat.history('Extend the second figure'),
+        contains(_block(_grid)),
+      );
+      final recent = await chat.history('请把刚才那张图改成竖排');
+      expect(recent, contains('<text>第三个面板</text>'));
+      expect(recent, isNot(contains('bind:value')));
+    });
+
+    test('S5 多义、否定、非编辑、冲突或不存在的引用不取源码', () async {
+      chat.pair('one', '${_block(_wave)}\n${_block(_grid)}');
+      for (final q in [
+        '图1为什么变了？',
+        '别修改第一张图',
+        '修改图1和图2',
+        '改一下刚才的图',
+        '复用第九张图',
+        '修改图1「格子移动」',
+        '如何修改图1？',
+        '图1的修改记录是什么？',
+        'Did you change figure 2?',
+      ]) {
+        expect(await chat.history(q), isNot(contains('bind:value')), reason: q);
+      }
+      chat.pair('two', _block(_wave));
+      expect(await chat.history('复用「波形实验」'), isNot(contains('Math.sin')));
+    });
+
+    test('S5 直接引用回复正文、无引号标题和紧邻图元，引用本身不能授权编辑', () async {
+      chat.pair('one', '先从连续变化看起。\n${_block(_wave)}');
+      expect(await chat.history('把刚才的红色曲线改成蓝色'), contains(_block(_wave)));
+      chat.pair('two', _block(_grid));
+      for (final q in ['复用波形实验', '> 先从连续变化看起。\n请把线改为虚线']) {
+        final body = await chat.history(q);
+        expect(body, contains(_block(_wave)));
+        expect(body, isNot(contains('bind:value={p}')));
+      }
+      for (final q in [
+        '> 修改图1\n只解释这句话',
+        '> 不存在的那一行\n修改这张图',
+        'Explain the change in figure 1',
+        '引用“修改图1”这句话',
+      ]) {
+        expect(await chat.history(q), isNot(contains('bind:value')), reason: q);
+      }
+    });
+
+    test('S6 明确换题阻断，含糊追问只承接读数', () async {
+      chat.pair('one', _block(_wave));
+      chat.move('one', 0, _wave, {'A': 3, 'k': 4});
+      for (final q in ['介绍二分查找', '换个话题，讲讲火山', 'New topic: edit figure 1']) {
+        final body = await chat.history(q);
+        expect(body, isNot(contains('Math.sin')), reason: q);
+        expect(body, isNot(contains(_moved)));
+      }
+      final uncertain = await chat.history('咦，怎么会变窄？');
+      expect(uncertain, contains(_moved));
+      expect(uncertain, isNot(contains('Math.sin')));
+      chat.pair(
+        'two',
+        '这是一个新话题。',
+        extra: {'startsTopic': true, 'explanation': true},
+      );
+      expect(await chat.history('咦，怎么会变窄？'), isNot(contains(_moved)));
+    });
+
+    test('S7 私密来源、剧情、状态、工具和清空边界不能恢复图', () async {
+      for (final (q, a) in <(Data, Data)>[
+        ({'hasAttachments': true}, {}),
+        ({'fromCard': true}, {}),
+        ({'hasImages': true}, {}),
+        ({}, {'story': true}),
+        ({}, {'status': '完成'}),
+        ({}, {'failed': true}),
+        ({}, {'webSources': []}),
+        ({}, {'externalTool': true}),
+        (
+          {},
+          {
+            'memories': [
+              {'id': 'test'},
+            ],
+          },
+        ),
+        ({'status': '暂存'}, {}),
+        (
+          {},
+          {
+            'tools': ['schedule'],
+          },
+        ),
+      ]) {
+        chat.session = ChatSession(chat.term.id);
+        chat.pair('old', _block(_wave), extra: a);
+        chat.session.messages.first.addAll(q);
+        chat.move('old', 0, _wave, {'A': 3, 'k': 4});
+        for (final text in [
+          await chat.history('修改第一张图'),
+          jsonEncode(chat.session.context),
+        ]) {
+          expect(text, isNot(contains('波形实验')), reason: '$q $a');
+          expect(text, isNot(contains('Math.sin')));
+          expect(text, isNot(contains('峰谷差')));
+        }
+      }
+      chat.session = ChatSession(chat.term.id);
+      chat.pair('one', _block(_wave));
+      chat.session.reset();
+      expect(await chat.history('修改第一张图'), isEmpty);
+    });
+
+    test('S7 无联网服务时保护单次附件片段，同题后轮生成的图也不能带回该片段', () async {
+      chat.pair('private', '读过了。', question: '本机专属附件内容编号甲');
+      chat.session.messages.first['hasAttachments'] = true;
+      chat.pair('public', _block('<text>说明 本机专属附件内容编号甲 72</text>\n'));
+      for (final q in ['为什么？', '修改第一张图']) {
+        final answer = (await chat.send(q))['messages'] as List;
+        expect(
+          answer
+              .where((r) => r['role'] == 'assistant')
+              .map((m) => m['content'])
+              .join(),
+          isNot(contains('本机专属附件内容编号甲')),
+        );
+      }
+    });
+
+    test('S7 最终内容检查敏感字段、保护值和表达式拼接', () async {
+      for (final source in [
+        '<text>学号 12345678</text>\n',
+        '<text>{"学"+"号 12345678"}</text>\n',
+        '<text>合成保护词</text>\n',
+      ]) {
+        chat.session = ChatSession(chat.term.id);
+        chat.pair('one', _block(source));
+        for (final q in ['刚才说什么？', '修改第一张图']) {
+          final body = await chat.history(
+            q,
+            privacy: SearchPrivacy()..protectValues(['合成保护词']),
+          );
+          expect(body, isNot(contains('12345678')));
+          expect(body, isNot(contains('合成保护词')));
+        }
+      }
+    });
+
+    test('S7 最终序列化后拒绝篡改，接口凭据不随源码或摘要发出', () async {
+      chat.pair('one', _block(_wave));
+      for (final q in ['修改图1', '为什么？']) {
+        await expectLater(
+          chat.send(
+            q,
+            beforeSend: (rows) => rows[1]['content'] = _block(_grid),
+          ),
+          throwsA(isA<AiEndpointException>()),
+        );
+      }
+      chat.pair('two', _block('<text>local</text>\n'));
+      for (final q in ['修改图2', '为什么？']) {
+        expect(await chat.history(q), isNot(contains('local')));
+      }
+    });
+
+    test('S7 窄窗不发送半张或超预算源码，宽窗保留 L1', () async {
+      final long =
+          '<card title="长图">${'<caption>${'长' * 180}</caption>' * 75}</card>\n';
+      chat.pair('one', _block(long));
+      final wide = await chat.send('修改第一张图', budget: 64000);
+      final small = await chat.send('修改第一张图', budget: 12000);
+      final plain = await chat.send('为什么？', budget: 64000);
+      expect(wide['messages'][2]['content'], _block(long));
+      expect(jsonEncode(small['messages']), isNot(contains('<caption>长')));
+      expect(small['messages'].last['content'], '修改第一张图');
+      expect(wide['messages'][0]['content'], plain['messages'][0]['content']);
+      expect(jsonEncode(plain['messages']), isNot(contains('<caption>长')));
+    });
+
+    test('S8 旧 JSONL 回放与混合消息保留原读数语义', () async {
+      const old = '''```guga-ui
+{"kind":"start","version":1,"root":"root","state":{},"computed":{}}
+{"kind":"node","id":"root","type":"metric","props":{"label":"质量","value":36,"unit":"kg"}}
+{"kind":"end"}
+```''';
+      const summary = '〔图解数据，仅作参考：{"读数 质量":36.0,"读数单位 质量":"kg"}〕';
+      chat.pair('old', old, extra: {'uiLanguage': 'legacy'});
+      expect(chat.session.context.last['content'], summary);
+      chat.pair('both', '$old\n${_block(_grid)}');
+      final body = await chat.history('复用「格子移动」');
+      expect(summary.allMatches(body), hasLength(2));
+      expect(body, contains(_block(_grid)));
+      expect(body, isNot(contains('"kind":"start"')));
+    });
+  });
+}

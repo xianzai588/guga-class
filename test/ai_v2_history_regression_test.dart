@@ -20,6 +20,7 @@ import 'package:guga_schedule/features/workspaces/workspace.dart';
 const _source =
     '{@state n=3}<slider label="角度" bind:value={n} min={1} max={9}/><text>读数{n}</text>\n';
 const _figure = '```guga\n$_source```';
+const _initial = '〔图解初始数据，读数3，slider 角度(n) 1–9 初3〕';
 
 class _Saved extends ChatStorage {
   ChatSession? session;
@@ -357,7 +358,8 @@ void main() {
       );
       figures.rememberControls('$other/0', _source, {'n': 5});
       figures.clearSession(session.id);
-      expect(request('解释刚才的角度'), _figure);
+      expect(request('解释刚才的角度'), _initial);
+      expect(session.messages[1]['content'], _figure);
       expect(figures.controlValues('$other/0', _source), {'n': 5});
       figures.disposeAll();
       expect(figures.controlValues('$other/0', _source), isEmpty);
@@ -369,7 +371,8 @@ void main() {
         'uiLanguage': 'v2',
         'tools': ['schedule'],
       });
-      expect(request('解释刚才的角度'), _figure);
+      expect(request('解释刚才的角度'), _initial);
+      expect(session.messages[1]['content'], _figure);
       session.messages.removeRange(2, session.messages.length);
       store.book.uiLanguage = UiLanguage.legacy;
       expect(request('解释刚才的角度'), contains('当前图解控件读数'));

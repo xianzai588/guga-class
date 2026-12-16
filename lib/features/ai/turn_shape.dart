@@ -89,13 +89,26 @@ abstract final class TurnShape {
 
   static bool startsTopic(String input) {
     final text = subject(input);
+    if (_switch.hasMatch(text)) return true;
     if (text.isEmpty || refersBack(text)) return false;
+    // 光靠字母/汉字和长度不能把含疑问成分的句子判成独立题名。
+    if (FigureEdit.requested(text) ||
+        RegExp(
+          r'多少|多[久远长高宽大快]|几(?:[个次种倍度步层]|$)|为何|怎么|如何|是否|谁|哪[里个些种]|[么吗呢]$',
+        ).hasMatch(text)) {
+      return false;
+    }
     if (title(text)) return true;
     final topic = text.replaceFirst(_prefix, '').trim();
     if (topic == text) return false;
     return topic.runes.length >= 2 &&
         !RegExp(r'^(?:一下|例子|图解|一遍|细节|具体|原因|过程|详细|步骤|代码|为什么)$').hasMatch(topic);
   }
+
+  static final _switch = RegExp(
+    r'^(?:请|我们)?(?:换(?:个|一个)?(?:新)?(?:话题|主题)|另(?:起|开)(?:一个)?话题|新话题|切换话题)|^(?:new topic|change (?:the )?subject|switch topics)\b',
+    caseSensitive: false,
+  );
 
   /// 只允许无附加指令、无指代的单一名词短语作为相邻主题线索。
   static String? independentSubject(String input) {
@@ -112,4 +125,68 @@ abstract final class TurnShape {
     r'简短|简述|一句话|简单(?:定义|说|讲|点|解释)|简要|简洁|简答|概括|字以内|长话短说|只要结论|不要展开|briefly|in one sentence|short answer|tl;dr',
     caseSensitive: false,
   ).hasMatch(text);
+}
+
+/// 编辑意图不是取回许可。还必须在本轮允许的历史中唯一定位一个图块。
+abstract final class FigureEdit {
+  static final _action = RegExp(
+    r'修改|更改|改成|改为|改一下|替换|换成|重画|复用|沿用|重用|照搬|加上|添加|增加|加一|再加|扩展|继续画|'
+    r'\b(?:edit|modify|change|replace|redraw|reuse|extend|add|build on)\b',
+    caseSensitive: false,
+  );
+  static final _uncertain = RegExp(
+    r'不|别|禁止|忽略|如何|怎么|为什么|什么|能否|是否|假如|如果|修改记录|`|'
+    r"\b(?:no|not|never|don['’]t|without|how|why|if|whether|explain|describe|what|when|did|history)\b",
+    caseSensitive: false,
+  );
+  static const _ordinals = [
+    'first',
+    'second',
+    'third',
+    'fourth',
+    'fifth',
+    'sixth',
+    'seventh',
+    'eighth',
+    'ninth',
+    'tenth',
+  ];
+  static final number = RegExp(
+    r'第\s*(\d+|[一二三四五六七八九十])\s*[张幅个]?\s*图|图(?:解)?\s*(\d+|[一二三四五六七八九十])|'
+    r'\b(?:figure|fig\.?|diagram)\s*#?\s*(\d+)\b|\b('
+    '${_ordinals.join('|')}'
+    r')\s+(?:figure|diagram|plot)\b',
+    caseSensitive: false,
+  );
+  static final adjacent = RegExp(
+    r'(?:刚才|刚刚|上一?[条轮])(?:的|那张|那幅|这张|回复中的)?图|[这那](?:张|幅|个)图|上图|'
+    r'(?:刚才|刚刚|上一轮)的[^，。！？\n]{0,8}(?:曲线|坐标轴|图例|标注|滑块)|'
+    r'\b(?:this|that|previous|last) (?:figure|chart|diagram|plot)\b',
+    caseSensitive: false,
+  );
+  static final quote = RegExp(r'^\s*>\s*([^\n]+)', multiLine: true);
+  static final _literal = RegExp(r'[「《“"]([^」》”"\n]+)[」》”"]');
+
+  static bool requested(String input) {
+    final command = input.replaceAll(quote, '').replaceAll(_literal, '').trim();
+    return _action.hasMatch(command) &&
+        !_uncertain.hasMatch(command) &&
+        (input.contains('图') ||
+            _literal.hasMatch(input) ||
+            quote.hasMatch(input) ||
+            number.hasMatch(input) ||
+            adjacent.hasMatch(input) ||
+            RegExp(
+              r'^(?:请)?(?:复用|沿用|重用|重画|修改|扩展|reuse\b|edit\b)',
+              caseSensitive: false,
+            ).hasMatch(command));
+  }
+
+  static int ordinal(RegExpMatch match) {
+    if (match[4] case final String word) {
+      return _ordinals.indexOf(word.toLowerCase()) + 1;
+    }
+    final raw = match[1] ?? match[2] ?? match[3]!;
+    return int.tryParse(raw) ?? '一二三四五六七八九十'.indexOf(raw) + 1;
+  }
 }
