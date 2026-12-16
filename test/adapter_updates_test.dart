@@ -6,6 +6,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/app_info.dart';
 import 'package:guga_schedule/updates/adapters.dart';
 import 'package:guga_schedule/updates/adapter_page.dart';
 import 'package:guga_schedule/updates/checker.dart';
@@ -157,7 +158,7 @@ void main() {
     final compatibility = {
       'platforms': ['android'],
       'minBuild': minBuild,
-      'maxBuild': 99,
+      'maxBuild': appBuild + 1,
       'schemaVersion': 1,
       'bridgeApi': 1,
     };
@@ -594,7 +595,7 @@ void main() {
         appCalls++;
         if (fail) throw const SocketException('offline');
         return (
-          version: '2.0.0',
+          version: '${int.parse(appVersion.split('.').first) + 1}.0.0',
           url: 'https://example.invalid',
           notes: '',
           date: null,
@@ -643,6 +644,7 @@ void main() {
 
   test('手动与自动共享进行中的请求；后台取消', () async {
     final gate = Completer<void>();
+    final started = Completer<void>();
     DownloadCancel? request;
     var count = 0;
     final checker = UpdateChecker(
@@ -654,6 +656,7 @@ void main() {
       fetchApp: ({cancel}) async {
         request = cancel;
         count++;
+        started.complete();
         await gate.future;
         cancel?.check();
         return null;
@@ -663,7 +666,7 @@ void main() {
     final a = checker.checkApp(automatic: true);
     final b = checker.checkApp();
     expect(identical(a, b), isTrue);
-    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await started.future;
     await checker.handleLifecycle(AppLifecycleState.inactive);
     expect(request!.cancelled, isFalse);
     expect(checker.foreground, isTrue);
@@ -677,7 +680,7 @@ void main() {
   test('未知公钥、不兼容版本和 HTTPS 下载边界', () async {
     final repository = repo();
     await repository.initialize();
-    final r = await release(minBuild: 2);
+    final r = await release(minBuild: appBuild + 1);
     serve(r);
     expect(await repository.checkUpdate(), isNull);
     final envelope =

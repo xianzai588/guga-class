@@ -14,6 +14,7 @@ import 'package:timetable/timetable.dart';
 
 import 'ai_endpoint.dart' show aiBuiltinEnabled;
 import 'features/ai/assistant.dart';
+import 'features/ai/files/image_import.dart';
 import 'appearance_page.dart';
 import 'course_sheet.dart';
 import 'exam_sheet.dart';
@@ -33,6 +34,7 @@ import 'platform/projection.dart';
 import 'settings_tab.dart';
 import 'theme_reveal.dart';
 import 'today_page.dart';
+import 'week_exams.dart';
 
 class SchedulePage extends StatefulWidget {
   const SchedulePage(this.store, {super.key});
@@ -57,8 +59,9 @@ class _SchedulePageState extends State<SchedulePage>
   final picture = GlobalKey();
   int reminderCount = 0;
 
-  /// 底栏标签：0 今天、1 课表、2 导入、3 设置。打开先停在今天。
+  /// 底栏标签：0 今天、1 课表、2 AI、3 设置。导入单独打开页面。打开先停在今天。
   int tab = 0;
+  late String dockEntry;
 
   /// AI、设置首次切到时才构建，之后保留滚动位置。
   final visited = {0, 1};
@@ -68,6 +71,9 @@ class _SchedulePageState extends State<SchedulePage>
 
   /// AI 页把一行输入框交给底栏画；打字时底栏让位。
   final ai = AiDock();
+  // 同一个页面在底栏和独立路由之间移动，保留会话、草稿和图解状态。
+  final _assistantKey = GlobalKey();
+  MaterialPageRoute<void>? _assistantRoute;
 
   /// AI 页点了底栏左边小圆：标签胶囊展开，输入框收回圆钮。
   bool aiTabs = false;
@@ -81,11 +87,21 @@ class _SchedulePageState extends State<SchedulePage>
   @override
   void initState() {
     super.initState();
+    dockEntry = widget.store.book.dockEntry;
     selected = term.id;
     firstDay = term.start;
     WidgetsBinding.instance.addObserver(this);
     widget.store.addListener(changed);
     timetableRequests.addListener(showTimetable);
+    ImageImport.shared.addListener(showShared);
+    // 冷启动的分享可能在加载课表期间已送达，此时还没有页面监听通知。
+    if (aiBuiltinEnabled && ImageImport.hasPending) {
+      if (dockEntry == 'import') {
+        WidgetsBinding.instance.addPostFrameCallback((_) => showShared());
+      } else {
+        visited.add(tab = 2);
+      }
+    }
     sync();
     // 取色上线前选的壁纸补算一次；图片损坏时保持原样显示。
     ensureWallpaperTint(widget.store).ignore();
@@ -100,6 +116,7 @@ class _SchedulePageState extends State<SchedulePage>
     WidgetsBinding.instance.removeObserver(this);
     widget.store.removeListener(changed);
     timetableRequests.removeListener(showTimetable);
+    ImageImport.shared.removeListener(showShared);
     clock?.cancel();
     pages.dispose();
     selectedDay.dispose();
@@ -202,6 +219,15 @@ class _SchedulePageState extends State<SchedulePage>
   }
 
   void changed() {
+    final entry = widget.store.book.dockEntry;
+    if (entry != dockEntry) {
+      dockEntry = entry;
+      if (tab == 2) {
+        tab = 0;
+        aiTabs = false;
+        dockCollapsed = false;
+      }
+    }
     if (selected != term.id || firstDay != term.start || week > term.weeks) {
       // 换到另一张课表（含刚从备份恢复的）：图丢了回到默认背景，没取过色的补算。
       if (selected != term.id) ensureWallpaperTint(widget.store).ignore();
@@ -311,8 +337,50 @@ class _SchedulePageState extends State<SchedulePage>
     onAiImport: () => guarded(aiImport),
   );
 
-  /// 各处的「咕嘎 AI」入口都切到 AI 标签。
-  Future<void> aiImport() async => select(2);
+  Future<void> aiImport() async {
+    if (dockEntry == 'import') return _pushAssistant(autofocus: true);
+    select(2, expandInput: true);
+  }
+
+  Future<void> _pushAssistant({required bool autofocus}) async {
+    if (_assistantRoute != null) return;
+    final route = MaterialPageRoute<void>(
+      builder: (_) => AssistantPage(
+        widget.store,
+        key: _assistantKey,
+        showBack: true,
+        autofocus: autofocus,
+        fieldShown: autofocus,
+        onOpenExam: (e) => guarded(() => examEditor(exam: e)),
+        onOpenSchedule: (day) {
+          Navigator.of(context).pop();
+          _showSchedule(day);
+        },
+      ),
+    );
+    setState(() {
+      _assistantRoute = route;
+      visited.add(2);
+    });
+    final popped = Navigator.of(context).push(route);
+    // 退场动画结束时与路由移除同帧挂回 IndexedStack。
+    route.animation!.addStatusListener((status) {
+      if (status == AnimationStatus.dismissed && mounted) {
+        setState(() => _assistantRoute = null);
+      }
+    });
+    await popped;
+  }
+
+  void _showSchedule(DateTime? day) {
+    if (day != null) selectedDay.value = day;
+    final w = day == null ? null : teachingWeekOf(term, day);
+    select(1);
+    if (w != null && w >= 1 && w <= term.weeks) {
+      setState(() => week = w);
+      if (pages.hasClients) pages.jumpToPage(w - 1);
+    }
+  }
 
   /// 课表页右上角圆钮和今天页「去导入」：推进原来的导入页，导入后回到课表。
   Future<void> openImport() async {
@@ -1067,7 +1135,7 @@ class _SchedulePageState extends State<SchedulePage>
     if (mounted) message('长按主屏幕，在小组件列表中选择咕嘎课程表');
   }
 
-  void select(int index) {
+  void select(int index, {bool expandInput = false}) {
     if (index == 0 && tab == 0) {
       selectedDay.value = schoolToday();
     } else if (index == 1 && tab == 1) {
@@ -1080,7 +1148,7 @@ class _SchedulePageState extends State<SchedulePage>
       setState(() {
         visited.add(tab = index);
         dockCollapsed = false;
-        aiTabs = false;
+        aiTabs = index == 2 && !expandInput;
       });
     }
   }
@@ -1101,6 +1169,7 @@ class _SchedulePageState extends State<SchedulePage>
 
   /// 手指往上推（内容往下走）一段收起，往回拉一段展开；回到顶部附近总是展开。
   bool dockScroll(ScrollNotification n) {
+    if (tab == 2) return false;
     final m = n.metrics;
     if (m.axis != Axis.vertical) return false;
     if (n is UserScrollNotification) {
@@ -1135,6 +1204,17 @@ class _SchedulePageState extends State<SchedulePage>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) backToCurrentWeek();
     });
+  }
+
+  /// 从别的应用分享图片进来：切到 AI 页，图片由 AI 页放进输入框。
+  void showShared() {
+    if (!mounted || !aiBuiltinEnabled) return;
+    Navigator.of(context).popUntil((r) => r.isFirst || r == _assistantRoute);
+    if (dockEntry == 'import') {
+      unawaited(_pushAssistant(autofocus: false));
+    } else {
+      unawaited(aiImport());
+    }
   }
 
   void backToCurrentWeek() {
@@ -1448,9 +1528,17 @@ class _SchedulePageState extends State<SchedulePage>
           if (c.startSection >= first && c.startSection < first + count) c,
       ];
     }
+    final exams = rows == null
+        ? weekExamEvents(
+            term,
+            blocks,
+            fontScale: value('font', 1),
+            onTap: preview ? null : (e) => guarded(() => examEditor(exam: e)),
+          )
+        : const <TimetableWeekEvent>[];
     final header = titleBar(context);
     final text = scheduleText(term, Theme.of(context).brightness);
-    if (blocks.isEmpty && term.courses.isEmpty) {
+    if (blocks.isEmpty && term.courses.isEmpty && exams.isEmpty) {
       return Column(
         children: [
           header,
@@ -1467,7 +1555,7 @@ class _SchedulePageState extends State<SchedulePage>
               message: '导入或添加课程后，即可按周查看。',
               actions: [
                 FilledButton(
-                  onPressed: () => select(2),
+                  onPressed: () => guarded(openImport),
                   child: const Text('从学校导入'),
                 ),
                 OutlinedButton(
@@ -1488,6 +1576,7 @@ class _SchedulePageState extends State<SchedulePage>
     return TimetableWeekView(
       header: rows == null ? header : const SizedBox.shrink(),
       courses: shown,
+      events: exams,
       firstSlot: first,
       weekStart: d,
       academicWeek: week,
@@ -1528,8 +1617,7 @@ class _SchedulePageState extends State<SchedulePage>
     // 今天页、AI 页之外，底栏上方再托一条「下一节」，列表底部一并让出。
     final compose = tab == 2 && !aiTabs,
         next = tab == 0 || tab == 2 ? null : nextClassOf(term, DateTime.now()),
-        pad = MediaQuery.paddingOf(context).bottom,
-        keyboard = MediaQuery.viewInsetsOf(context).bottom,
+        pad = MediaQuery.viewPaddingOf(context).bottom,
         lift = pad + 12,
         dock =
             lift +
@@ -1537,10 +1625,19 @@ class _SchedulePageState extends State<SchedulePage>
             (next == null
                 ? 0
                 : GugaDock.accessoryHeight + GugaDock.accessoryGap),
-        inset = keyboard > dock ? keyboard : dock,
-            // 收起时小条挪进底栏中间；列表底部仍按展开时让出，收展时内容不跳。
-            collapsed =
-            dockCollapsed && tab != 2;
+        // 收起时小条挪进底栏中间；列表底部仍按展开时让出，收展时内容不跳。
+        collapsed = dockCollapsed && tab != 2;
+
+    // 只有当前列表需要让出键盘高度。不要让动画每一帧都重建整个 IndexedStack。
+    Widget insetPage(int index, Widget Function(double) page) {
+      final inactive = tab != index ? page(dock) : null;
+      return Builder(
+        builder: (context) =>
+            inactive ??
+            page(math.max(dock, MediaQuery.viewInsetsOf(context).bottom)),
+      );
+    }
+
     // AI 页开侧栏、弹配置时，整页（含底栏）被推开或缩小；其他页面不受影响。
     return AiBackdrop(
       dock: ai,
@@ -1564,18 +1661,22 @@ class _SchedulePageState extends State<SchedulePage>
                                 term: term,
                                 child: SafeArea(
                                   bottom: false,
-                                  child: TodayPage(
-                                    store: widget.store,
-                                    day: selectedDay,
-                                    bottomInset: inset,
-                                    onImport: () => guarded(openImport),
-                                    onCourseTap: (c, w) =>
-                                        guarded(() => detail(c, shownWeek: w)),
-                                    onExamTap: (e) =>
-                                        guarded(() => examEditor(exam: e)),
-                                    onAddExam: (d) =>
-                                        guarded(() => examEditor(day: d)),
-                                    onExamHistory: () => guarded(examHistory),
+                                  child: insetPage(
+                                    0,
+                                    (inset) => TodayPage(
+                                      store: widget.store,
+                                      day: selectedDay,
+                                      bottomInset: inset,
+                                      onImport: () => guarded(openImport),
+                                      onCourseTap: (c, w) => guarded(
+                                        () => detail(c, shownWeek: w),
+                                      ),
+                                      onExamTap: (e) =>
+                                          guarded(() => examEditor(exam: e)),
+                                      onAddExam: (d) =>
+                                          guarded(() => examEditor(day: d)),
+                                      onExamHistory: () => guarded(examHistory),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1587,35 +1688,17 @@ class _SchedulePageState extends State<SchedulePage>
                                   child: SafeArea(child: timetable(pages)),
                                 ),
                               ),
-                              if (visited.contains(2))
+                              if (visited.contains(2) && _assistantRoute == null)
                                 AssistantPage(
                                   widget.store,
+                                  key: _assistantKey,
                                   dock: ai,
                                   active: tab == 2,
                                   fieldShown: compose,
                                   bottomInset: lift + GugaDock.height,
                                   onOpenExam: (e) =>
                                       guarded(() => examEditor(exam: e)),
-                                  onOpenSchedule: (day) {
-                                    if (day != null) selectedDay.value = day;
-                                    final w = day == null
-                                        ? null
-                                        : teachingWeekOf(term, day);
-                                    setState(() {
-                                      tab = 1;
-                                      if (w != null &&
-                                          w >= 1 &&
-                                          w <= term.weeks) {
-                                        week = w;
-                                      }
-                                    });
-                                    if (w != null &&
-                                        w >= 1 &&
-                                        w <= term.weeks &&
-                                        pages.hasClients) {
-                                      pages.jumpToPage(w - 1);
-                                    }
-                                  },
+                                  onOpenSchedule: _showSchedule,
                                 )
                               else
                                 const SizedBox.shrink(),
@@ -1624,31 +1707,36 @@ class _SchedulePageState extends State<SchedulePage>
                                   color: ios.page,
                                   child: SafeArea(
                                     bottom: false,
-                                    child: SettingsTab(
-                                      store: widget.store,
-                                      currentWeek: currentWeek,
-                                      today: todayStatus(),
-                                      guard: guarded,
-                                      bottomInset: inset,
-                                      actions: SettingsActions(
-                                        aiSettings: aiBuiltinEnabled
-                                            ? _openAiSettings
-                                            : null,
-                                        manage: manage,
-                                        startDate: startDate,
-                                        removed: removed,
-                                        toggleReminder: toggle,
-                                        toggleCalendar: calendarBusy
-                                            ? null
-                                            : toggleCalendar,
-                                        testReminder: testReminder,
-                                        reminderSetup: reminderSetup,
-                                        toggleKeepAlive: toggleKeepAlive,
-                                        widgets: widgets,
-                                        periods: periods,
-                                        appearance: appearance,
-                                        disconnect: disconnect,
-                                        licenses: licenses,
+                                    child: insetPage(
+                                      3,
+                                      (inset) => SettingsTab(
+                                        store: widget.store,
+                                        currentWeek: currentWeek,
+                                        today: todayStatus(),
+                                        guard: guarded,
+                                        bottomInset: inset,
+                                        actions: SettingsActions(
+                                          aiSettings: aiBuiltinEnabled
+                                              ? _openAiSettings
+                                              : null,
+                                          openAi: () =>
+                                              _pushAssistant(autofocus: false),
+                                          manage: manage,
+                                          startDate: startDate,
+                                          removed: removed,
+                                          toggleReminder: toggle,
+                                          toggleCalendar: calendarBusy
+                                              ? null
+                                              : toggleCalendar,
+                                          testReminder: testReminder,
+                                          reminderSetup: reminderSetup,
+                                          toggleKeepAlive: toggleKeepAlive,
+                                          widgets: widgets,
+                                          periods: periods,
+                                          appearance: appearance,
+                                          disconnect: disconnect,
+                                          licenses: licenses,
+                                        ),
                                       ),
                                     ),
                                   ),
@@ -1703,7 +1791,14 @@ class _SchedulePageState extends State<SchedulePage>
                   // 「下一节」交给底栏摆放：展开时托在上方，收起时同一块玻璃连贯地落进底栏中间。
                   child: GugaDock(
                     tab: tab,
-                    onTab: select,
+                    importEntry: dockEntry == 'import',
+                    onTab: (index) {
+                      if (index == 2 && dockEntry == 'import') {
+                        guarded(openImport);
+                      } else {
+                        select(index);
+                      }
+                    },
                     action: dockAction(day),
                     field: compose
                         ? ListenableBuilder(

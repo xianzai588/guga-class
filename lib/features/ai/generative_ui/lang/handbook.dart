@@ -1,0 +1,172 @@
+import 'guga_lang.dart';
+
+const gugaAnswerStrategy = '按问题自行决定回答深度。只给知识点名称时，按入门水平完整讲解。话题切换时，不沿用上一轮的篇幅和格式。';
+
+const _principles = r'''# 咕嘎图解手册
+
+## 回答与用图
+1. 先用文字建立直觉，把图放在对应段落，图后解释观察到的现象。
+2. 可以配多张小图。演示先后顺序时用步进展示关键状态，比较参数时让滑杆或切换控件联动画面与读数。静态内容不加控件。
+3. 正文只提图里真实存在的控件和读数。
+4. 让表达式从原始数据计算图中数字，避免手写结论。核对横纵轴各自的变量、刻度和单位，确保正文与图中读数一致。
+5. 优先使用用户给的数据。
+6. 寒暄、简单事实或要求纯文字时不画图。
+7. 颜色优先语义 token，SVG 文字优先用 currentColor，确保深浅色模式都有足够对比度。
+8. 手机竖屏内容约宽 340，SVG viewBox 宽取 320–360。给标签留边距，连线避开文字，长说明放在图外。''';
+
+const gugaSyntax = r'''## 语法
+每张图写成独立的 Markdown 代码块，起始行是 ```guga，结束行是 ```。
+围栏里只写组件语言。多个根节点自上而下排列，围栏之间不共享变量。
+标签用 <box gap={8}>内容</box> 或 <divider/>，名称与属性区分大小写。
+字符串属性加引号，数字、布尔、对象和计算用花括号，如 border={{size:1,color:"blue"}}。
+无值属性等于 true。正文可混排 **粗体**、`代码`、\(公式\) 和 {表达式}。
+{@state x=2} 声明可变状态，初值只算一次。
+{@const y=x*2} 声明派生值，按依赖重算。先声明再引用。
+{#each items as item,i}<text>{i} {item.name}</text>{/each} 下标从 0 开始，可省略下标。
+{#if x>1}多{:else if x===1}一{:else}无{/if} 可以嵌套。
+bind:value={x} 双向绑定 state，onChange={v=>x=v} 接收新值。
+onClick={()=>x=x+1} 只能给已声明的 state 赋值。
+事件中多次赋值用括号和逗号，如 onClick={()=>(x=1,k=0)}，从左到右执行。
+表达式支持数字、字符串、模板字符串 `值 ${x}`、布尔、null、数组、对象、... 展开。
+支持算术、比较、!、&&、||、??、?:、属性、下标与可选链，== 按 === 比较。
+箭头函数只有表达式体，如 (v,i)=>v*i。没有语句、new、循环语句、原型、全局对象或 I/O。
+内置 Math、Number、String、Array.from({length:n},(_,i)=>i)、Object.keys/values/entries。
+数组支持 length、map filter reduce slice concat includes indexOf find findIndex some every join fill flat reverse sort，返回新值。
+数字和字符串支持 toFixed toString padStart split trim replace，replace 用字符串参数。
+尺寸用数值、"24px" 或 "74%"，size 同时设宽高。gap 和 padding 用数值。
+radius 可用数字或 none sm md lg xl full。align 对齐交叉轴，justify 对齐主轴，支持 center。
+row 中 spacer 占空白，flex={1} 分配余宽，wrap 可换行。grid 的 columns 为列数。
+字号 sm md lg xl 2xl，颜色 default secondary success danger warning surface-secondary surface-tertiary。
+button 默认 solid，可选 outline 或 ghost，block 平分余宽。icon 可用 rotate-ccw chevron-left chevron-right check plus minus。
+list 可设 marker="number" 或 "dot"、connector="solid"。math 的 value 是 TeX 字符串。
+slider 默认纯滑轨，有 label 才显示读数。marks 用 [{value:0,label:"起点"}]，options 用数组或 [{label,value}]。
+SVG 的 viewBox 用 "0 0 340 180"，坐标向右向下增加，样式属性用 camelCase，g 的样式由子图元继承。
+SVG 文字用 <text>，填充色用 fill，描边用 stroke。SVG 可用 currentColor、hex、rgba() 和 none。arrow 的 from/to 与 label 的 at 用 [x,y]。
+每图上限 600 节点、100000 步、调用深度 64、单个字面量 8000 字符、生成字符串 32000 字符。''';
+
+const _compatibilityOnly = {
+  'diagram',
+  'vector',
+  'geometry',
+  'function_plot',
+  'lookup',
+  'graph',
+};
+
+// 部分兼容属性仅供读取旧消息，不推荐生成。
+final handbookProperties = {
+  for (final e in gugaComponentProperties.entries)
+    if (!_compatibilityOnly.contains(e.key))
+      e.key: e.value.difference({
+        'flex',
+        if (e.key == 'grid') ...['align', 'justify'],
+        if (e.key == 'svg' || e.key == 'g') ...['x', 'y', 'dx', 'dy'],
+        if (e.key == 'svg' || e.key == 'marker') 'transform',
+        if (e.key == 'marker') ...['markerStart', 'markerEnd'],
+        if (e.key == 'math') ...['tex', 'vars', 'display'],
+      }),
+};
+
+String _compact(Set<String> fields) {
+  final names = {...fields};
+  for (final group in gugaAttributeGroups.entries) {
+    final keys = group.value.split(' ');
+    if (names.containsAll(keys)) {
+      names
+        ..removeAll(keys)
+        ..add(group.key);
+    }
+  }
+  return names.isEmpty ? '—' : names.join(' ');
+}
+
+final _reference = [
+  _principles,
+  '',
+  gugaSyntax,
+  '',
+  '## 已注册组件',
+  'row 的直接子组件通用 flex。SVG 属性组如下',
+  for (final group in gugaAttributeGroups.entries)
+    '- ${group.key} = ${group.value}',
+  '',
+  '名称 | 属性 | 用途',
+  '--- | --- | ---',
+  for (final entry in handbookProperties.entries)
+    '${entry.key} | ${_compact(entry.value)} | ${gugaComponentUses[entry.key]!}',
+].join('\n');
+
+const _examples = r'''## 结构示例
+
+### 预先列出各帧，共用一个步骤下标
+```guga
+{@const steps=[{values:[2,4,1],at:0},{values:[2,4,1],at:1},{values:[2,4,1],at:2}]}
+{@state idx=0}
+{@const frame=steps[idx]}
+<card gap={8}>
+  <title>第 {idx+1} / {steps.length} 帧</title>
+  <grid columns={3} gap={6}>
+    {#each frame.values as v,i}
+      <box background={i===frame.at?"#2563eb":"surface-secondary"} radius="md" padding={10} align="center">{v}</box>
+    {/each}
+  </grid>
+  <text>当前值 {frame.values[frame.at]}</text>
+  <slider min={0} max={steps.length-1} step={1} bind:value={idx}/>
+  <row>
+    <button block variant="outline" disabled={idx===0} onClick={()=>idx=idx-1}>上一步</button>
+    <button block disabled={idx===steps.length-1} onClick={()=>idx=idx+1}>下一步</button>
+  </row>
+</card>
+```
+
+### 一个参数同时驱动图形和读数
+```guga
+{@state p=40}
+{@const x=20+3*p}
+<card gap={8}>
+  <svg viewBox="0 0 340 80" width="100%">
+    <line x1={20} y1={40} x2={320} y2={40} stroke="currentColor" opacity={0.3}/>
+    <circle cx={x} cy={40} r={9} fill="#3b82f6"/>
+  </svg>
+  <slider label="位置" min={0} max={100} step={1} unit="%" bind:value={p}/>
+  <metric label="横坐标" value={x}/>
+</card>
+```
+
+### 静态结构和图例共用颜色
+```guga
+{@const colors=["#3b82f6","#f97316"]}
+<box border radius="lg" padding={12} gap={8}>
+  <svg viewBox="0 0 340 110">
+    <g stroke="currentColor" opacity={0.6}>
+      <path d="M60 80 L170 24 L280 80 Z" fill="none"/>
+    </g>
+    {#each [[60,80],[170,24],[280,80]] as point,i}
+      <circle cx={point[0]} cy={point[1]} r={12} fill={colors[i%2]}/>
+    {/each}
+  </svg>
+  <row justify="center" gap={12}>
+    {#each ["外侧","中心"] as name,i}
+      <box size="10px" radius="full" background={colors[i]}/><caption>{name}</caption>
+    {/each}
+  </row>
+</box>
+```
+
+### 用同一个分母比较两组数据
+```guga
+{@const total=80}
+<card gap={8}>
+  {#each [52,36] as count,i}
+    {@const pct=Math.round(100*count/total)}
+    <row><text>{["甲","乙"][i]}</text><spacer/><title>{pct}%</title></row>
+    <box height="18px" radius="sm" clip background="surface-secondary">
+      <box width={pct+"%"} height="18px" background={["#3b82f6","#16a34a"][i]}/>
+    </box>
+  {/each}
+</card>
+```''';
+
+/// 不含日期、用户数据、技能或本轮意图，始终置于系统消息开头。
+final gugaHandbook = '$_reference\n\n$_examples';
+String get gugaHandbookWithoutExamples => _reference;

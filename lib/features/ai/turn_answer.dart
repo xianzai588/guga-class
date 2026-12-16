@@ -2,10 +2,12 @@ import '../../ai_endpoint.dart';
 import '../../ai_settings.dart';
 import '../workspaces/workspace.dart';
 import 'agent.dart';
+import 'agent_runtime.dart';
 import 'chat_turn.dart';
 import 'components/renderer.dart' show gugaCardProtocolPrompt;
 import 'context_request.dart';
 import 'generative_ui/prompt.dart';
+import 'generative_ui/lang/repair.dart';
 import 'lesson_topic.dart';
 import 'memory/memory_model.dart';
 import 'memory/memory_protocol.dart';
@@ -17,7 +19,30 @@ import 'session.dart';
 import 'skills.dart';
 import 'turn_decision.dart';
 import 'turn_history.dart';
+import 'turn_input.dart';
 import 'web_search.dart';
+
+/// 正式请求、兼容快照与离线渲染工具共用同一组协议选择。
+({String cards, String figures, int? maxTokens}) replyProtocols(
+  TurnDecision decision,
+  String question, {
+  required int budget,
+  GugaUiMode mode = GugaUiMode.auto,
+}) {
+  if (decision.v2) return (cards: '', figures: '', maxTokens: null);
+  return (
+    cards: gugaCardProtocolPrompt,
+    figures: GugaUiPromptBuilder.build(
+      question,
+      explaining: decision.teaching,
+      compact: budget < 8000,
+      mode: mode,
+    ),
+    maxTokens: !decision.teaching && GugaUiPromptBuilder.interactive(question)
+        ? 4096
+        : null,
+  );
+}
 
 /// 一次正式回答。只消费本轮授权、历史副本和工具结果，页面只负责交互和展示。
 /// 所有后续步骤均使用同一预算、会话与取消信号，不从界面重新取得会话。
@@ -37,6 +62,8 @@ class TurnAnswer {
     required this.spokenAt,
     required this.policy,
     required this.service,
+    this.extraTools = const [],
+    this.hasAttachments = false,
   });
 
   final ChatTurn turn;
@@ -53,6 +80,10 @@ class TurnAnswer {
   final DateTime spokenAt;
   final MemoryPolicy policy;
   final MemoryService service;
+  final List<AgentTool> extraTools;
+  final bool hasAttachments;
+  bool get _remote =>
+      turn.run.state.toolNames.any((name) => name.startsWith('mcp_'));
   final proposed = <PendingMemoryConfirmation>[];
   final cache = <String, MemoryItem>{};
   final saved = <({MemoryItem item, MemoryItem? previous, bool updated})>[];
@@ -66,7 +97,10 @@ class TurnAnswer {
   bool get _attempted => turn.research?.attempted == true;
   bool get _researched => turn.research?.used == true;
   bool _allowed(MemoryOperation op) =>
-      decision.memory && policy.evaluate(op).isAllowed;
+      !hasAttachments &&
+      !_remote &&
+      decision.memory &&
+      policy.evaluate(op).isAllowed;
 
   void _check() {
     if (!turn.active() ||
@@ -89,6 +123,7 @@ class TurnAnswer {
       skill: decision.skill,
       query: question,
       recentContext: history.recent,
+      requireRelevanceForUnpinnedUser: true,
       workspaceId: term.id,
       sessionId: _session.id,
     );
@@ -102,34 +137,47 @@ class TurnAnswer {
 
   Future<Completion> _complete() {
     final reply = turn.reply;
+    final protocols = replyProtocols(
+      decision,
+      question,
+      budget: settings.effectiveWindow,
+      mode: settings.uiMode,
+    );
     return turn.run.budget.wait(
       runAgent(
         turn.client,
         endpoint,
         term,
         history.messages,
-        budget: settings.limit,
+        budget: settings.effectiveWindow,
+        extraTools: extraTools,
+        priorMessages: contextualInput || decision.story
+            ? null
+            : (basis) =>
+                  TurnHistory.recall(
+                        _session,
+                        basis,
+                        sceneStart: decision.scene.from,
+                      )
+                      .where((s) => !TurnInput.containsCredential(settings, s))
+                      .toList(),
+        hasAttachments: hasAttachments,
         selectedSkill: decision.skill,
         approveContext: approveContext,
         capabilities: policy.capabilities,
         memorySection: _recalled.isEmpty ? '' : formatMemorySection(_recalled),
-        memoryProtocol: _allowed(MemoryOperation.explicitWrite)
+        memoryProtocol: !decision.v2 && _allowed(MemoryOperation.explicitWrite)
             ? memoryProtocolPrompt(
                 autoMemory: _allowed(MemoryOperation.autoWrite),
                 nativeMemoryTools: true,
               )
             : '',
-        cardProtocol: gugaCardProtocolPrompt,
+        cardProtocol: protocols.cards,
         decision: decision,
         run: turn.run,
         research: turn.research,
         onStage: reply.stage,
-        generativeUiProtocol: GugaUiPromptBuilder.build(
-          question,
-          explaining: decision.teaching,
-          compact: settings.limit < 8000,
-          mode: settings.uiMode,
-        ),
+        generativeUiProtocol: protocols.figures,
         memoryService: service,
         userText: question,
         spokenAt: spokenAt,
@@ -138,10 +186,7 @@ class TurnAnswer {
         sessionId: _session.id,
         onPendingMemoryConfirmation: proposed.add,
         onMemorySaved: (n) => _savedCount += n,
-        maxTokens:
-            !decision.teaching && GugaUiPromptBuilder.interactive(question)
-            ? 4096
-            : null,
+        maxTokens: protocols.maxTokens,
         onTool: (_) {},
         onToolRound: reply.nextRound,
         onLookup: reply.verifiedLookup,
@@ -180,20 +225,23 @@ class TurnAnswer {
   Data _record(String content) {
     final run = turn.run;
     final state = run.state;
-    if (_attempted) {
+    if (_attempted || _remote) {
       final user = _session.messages.last;
-      user['webQuery'] = true;
+      if (_attempted) user['webQuery'] = true;
+      if (_remote) user['externalTool'] = true;
       user['excludeFromReview'] = true;
     }
     final message = <String, dynamic>{
       'role': 'assistant',
       'content': content,
+      'uiLanguage': decision.uiLanguage.name,
       'runId': run.runId,
       if (_insufficient) 'insufficientEvidence': true,
-      if (_attempted) 'excludeFromReview': true,
+      if (_attempted || _remote || hasAttachments) 'excludeFromReview': true,
+      if (_remote) 'externalTool': true,
       if (_researched) ...{
         'agentSearch': true,
-        'webSources': state.sources,
+        'webSources': turn.research!.records(content),
         if (_insufficient || turn.review.needsReview)
           'planSources': [
             if (!_insufficient)
@@ -313,6 +361,11 @@ class TurnAnswer {
     _check();
     usage = answer.usage;
     _checkEvidence(answer);
+    // 正文交付后可能进入记忆提交或辅助请求，先撤销可继续状态。
+    if (turn.run.checkpoint != null) {
+      await turn.run.beforeDispatch(unsafe: true);
+    }
+    _check();
     final modelText = stripGugaUiDecisionMarker(answer.text);
     final hadMemory =
         withoutMemoryPayload(modelText).trim() != modelText.trim();
@@ -320,6 +373,7 @@ class TurnAnswer {
     final privateInput =
         decision.story ||
         contextualInput ||
+        _remote ||
         _recalled.isNotEmpty ||
         _attempted ||
         turn.review.needsReview ||
@@ -331,18 +385,23 @@ class TurnAnswer {
         standalone: decision.startsTopic,
         privateInput: privateInput,
         mode: settings.uiMode,
-        budget: settings.limit,
+        budget: settings.effectiveWindow,
         repair: (prompt) => repairUiCompletion(
           turn.client,
           endpoint,
           prompt,
           turn.active,
           budget: budget,
+          singleRequest: decision.v2,
+          maxTokens: decision.v2
+              ? repairOutputLimit(prompt, settings.effectiveWindow)
+              : 4096,
         ),
       ),
     );
     _check();
-    if (hadMemory) await _remember(modelText, notice);
+    // v2 只接受走过工具权限和确认队列的写入，不让兼容 JSON 直接落库。
+    if (hadMemory && !decision.v2) await _remember(modelText, notice);
     _check();
     final message = _record(
       content.trim().isNotEmpty
@@ -363,6 +422,7 @@ class TurnAnswer {
           endpoint: endpoint,
           policy: policy,
           beforeSend: budget.model,
+          maxOutput: budget.policy.capped ? 4096 : null,
           currentPolicy: () => turn.active() ? currentPolicy() : null,
         ),
       );

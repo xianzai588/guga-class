@@ -90,7 +90,7 @@ class GugaUiPromptBuilder {
       '每轮按当前问题判断目标和已有基础。明确追问沿用相关条件，另起话题时不要沿用前一任务的篇幅或格式。'
       '日常问题先给直接可用的答案。只给知识点名称也按完整入门问题处理，先建立直觉，再用一个例子解释关键因果，核对结论和边界。熟练用户优先解释难点。遵守用户的详略和输出限制。'
       '先辨别当前目标是独立问题、追问、纠错还是同时有多项目标。任务提示仅是建议，即使未提示教学也可完整讲解，已掌握的步骤无需复述。'
-      '按需选用已提供的工具。文字、公式、图表、交互和代码可以组合。交付前检查每项目标是否已回答，核对例子、数值、单位、状态依赖和图文一致性。不要输出决策过程。';
+      '稳定知识直接回答。需要当前外部事实时核对来源；精确数值按需调用计算工具。根据观察决定补查或结束，严禁把请求、失败或待授权描述成已完成。依据与要求冲突或缺少条件时说明，不机械复述上文或追问。文字、公式、图表、交互和代码可以组合。交付前检查每项目标是否已回答，核对例子、数值、单位、状态依赖和图文一致性。不要输出决策过程。';
   static const brief =
       '$gugaUiAutoDecisionPrompt\n图解属于回答正文，不可将它当作工具调用。'
       r'普通聊天、简短事实和简单定义优先自然语言。只在画面能明确提高理解时使用下述格式。数学公式用 \( ... \) 或 \[ ... \]。'
@@ -459,8 +459,8 @@ class GugaUiPromptBuilder {
   static String get rules => _rulesFor(gugaSchemas.keys);
   static const _vectorRules =
       '空间结构、运动或自定义演示可用 vector，description 简述图意，shapes 按顺序叠加（最多48个、共128点）。不用来替代可核算的公式、图表或查找。'
-      '左上原点，x 向右 0..320，y 向下 0..200。每项含 kind 和 points:[[x,y],...]。line/arrow 两端点，rect/ellipse 两个对角点，circle 一个圆心加 radius(0,200]，polyline/polygon 至多16点，curve 三或四个贝塞尔点，label 一点加 text（最多24字，可用 <<数字变量>>）。'
-      '坐标、radius、angle（顺时针度数）、pivot（旋转中心[x,y]，默认首点）、visible（布尔值）可用 state 或 computed 表达式。slider 连续调参，stepper 分步显隐，联动标注和读数。封闭图形可 fill，线条可 dashed，禁止脚本、事件、外链和 SVG 源码。';
+      '左上原点，x 向右 0..320，y 向下 0..200。每项含 kind 和 points:[[x,y],...]。point 单点，axis/line/arrow 两端点，rect/ellipse 两个对角点，circle 一个圆心加 radius(0,200]，polyline/polygon 至多16点，curve 三或四个贝塞尔点，label 一点加 text（最多24字，可用 <<数字变量>>）。'
+      '坐标、radius、scale（绕 pivot 等比缩放 0.01..10）、translate（旋转后平移 [dx,dy]）、angle（顺时针度数）、pivot（旋转中心[x,y]，默认首点）、visible（布尔值）可用 state 或 computed 表达式。slider 连续调参，stepper 分步显隐，联动标注和读数。封闭图形可 fill，线条可 dashed，禁止脚本、事件、外链和 SVG 源码。';
   // 基础模式保留旧版 v1 能力，解析器仍支持回放完整协议。
   static String _describe(String type, bool basic) {
     final schema = gugaSchemas[type]!;

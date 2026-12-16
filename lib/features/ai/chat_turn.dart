@@ -4,7 +4,7 @@ import 'dart:io';
 
 import '../../ai_endpoint.dart';
 import '../../ai_settings.dart';
-import '../workspaces/workspace.dart' show schoolToday;
+import '../workspaces/workspace.dart' show UiLanguage, schoolToday;
 import 'agent.dart' show publicProgress;
 import 'agent_budget.dart';
 import 'agent_reply.dart';
@@ -12,6 +12,7 @@ import 'agent_run.dart';
 import 'notice_review.dart';
 import 'research.dart';
 import 'session.dart';
+import 'source_evidence.dart';
 import 'turn_decision.dart';
 import 'turn_input.dart';
 import 'web_search.dart';
@@ -47,6 +48,8 @@ class ChatTurn {
   late final SearchProvider _provider;
   AgentResearch? _research;
   AgentResearch? get research => _research;
+  List<Data> _singleSources = const [];
+  List<Data> get singleSources => _singleSources;
   bool _closed = false;
 
   bool active() => !_closed && run.budget.active && isCurrent();
@@ -68,6 +71,8 @@ class ChatTurn {
       client,
       allowTavily: allowTavily,
       beforeSearch: run.budget.search,
+      onSearchUsage: run.budget.usage,
+      maxSearchOutputTokens: run.budget.policy.capped ? 4096 : null,
       onSummary: (summary) {
         if (!active()) return;
         run.reason(publicProgress(summary));
@@ -83,7 +88,11 @@ class ChatTurn {
     }
     final host = profiles.searchHost(allowTavily: allowTavily);
     _research = AgentResearch(
-      allowPages: false,
+      publicTopic:
+          profiles.approvedSearch &&
+              (!allowTavily || profiles.useTavily || profiles.tavilyKey.isEmpty)
+          ? question
+          : null,
       review: review,
       mode: explicitlyRequestsWeb(question)
           ? WebSearchMode.required
@@ -94,7 +103,7 @@ class ChatTurn {
       active: active,
       onStage: reply.stage,
       run: run,
-    );
+    )..privacy.protectValues(profiles.reservedTokens);
   }
 
   Future<void> searchOnce(String query) async {
@@ -118,6 +127,14 @@ class ChatTurn {
     run.present(
       review.needsReview ? review.summary(result.sources) : result.text,
     );
+    _singleSources = [
+      for (final (index, source) in result.sources.indexed)
+        (SourceEvidence()..summary = result.summaryOf(source)).record(
+          source,
+          index + 1,
+          run.state.body,
+        ),
+    ];
   }
 
   /// 单次压缩只处理当前窗口能容纳的完整前缀。原文不分批反复外发。
@@ -167,9 +184,12 @@ class ChatTurn {
         client,
         endpoint,
         '$instructions\n$text',
+        maxOutput: run.budget.policy.capped ? 4096 : null,
         beforeSend: () {
           if (!active()) throw const AiEndpointException('已停止');
-          run.budget.model();
+          run.budget.model(
+            input: estimateTokens(text) + estimateTokens(instructions) + 32,
+          );
         },
       ),
     );
@@ -193,13 +213,15 @@ class ChatTurn {
     if (first['role'] != 'user' ||
         first['fromCard'] == true ||
         text is! String ||
-        text.trim().isEmpty) {
+        (text.trim().isEmpty && first['hasImages'] != true)) {
       return null;
     }
     return StoppedTurn(
       edit: MessageEdit.fromMessage(target, first),
       sentAt: first['sentAt'] is int ? first['sentAt'] as int : null,
       hasImages: first['hasImages'] == true,
+      images: messageImages(first),
+      uiLanguage: reply.uiLanguage,
       partial: research?.attempted == true ? '' : reply.visible.trim(),
     );
   }
@@ -212,6 +234,33 @@ class ChatTurn {
   ChatSession committedCopy() {
     final copy = ChatSession.read(target.toJson());
     _before.restore(copy);
+    return copy;
+  }
+
+  /// 进入后台时的落盘快照：已提交内容加上本轮问题，二者标为中断。
+  /// 回复照常继续，成功后整段覆盖；进程若在后台被系统回收，重开仍能看到并重发问题。
+  ChatSession? interruptedCopy() {
+    if (target.messages.length <= _before.messages.length) return null;
+    final first = target.messages[_before.messages.length];
+    final text = first['content'];
+    if (first['role'] != 'user' ||
+        text is! String ||
+        (text.trim().isEmpty && first['hasImages'] != true)) {
+      return null;
+    }
+    final copy = committedCopy();
+    if (copy.title.isEmpty) {
+      copy.title = text.trim().isEmpty
+          ? '图片'
+          : String.fromCharCodes(text.runes.take(24)).replaceAll('\n', ' ');
+    }
+    copy.messages
+      ..add({...Data.from(first), 'failed': true})
+      ..add({
+        'role': 'assistant',
+        'content': '回复途中应用被系统关闭，请重新发送',
+        'failed': true,
+      });
     return copy;
   }
 
@@ -243,12 +292,16 @@ class StoppedTurn {
     required this.edit,
     required this.sentAt,
     required this.hasImages,
+    this.images = const [],
+    required this.uiLanguage,
     required this.partial,
   });
 
   final MessageEdit edit;
   final int? sentAt;
   final bool hasImages;
+  final List<ChatImageRef> images;
+  final UiLanguage uiLanguage;
   final String partial;
   String get sessionId => edit.target.id;
   String get text => edit.text;

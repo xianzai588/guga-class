@@ -1,6 +1,9 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 
 import '../../workspaces/workspace.dart';
+import '../security/capabilities.dart';
 import 'card_model.dart';
 import 'card_state.dart';
 import 'cards.dart';
@@ -29,6 +32,7 @@ class GugaCardRenderer extends StatelessWidget {
     required this.fallback,
     this.streaming = false,
     this.allowFreeTime = true,
+    this.capabilities = AiCapabilityPolicy.allowAll,
     this.runId,
     this.workspaceId,
     this.sessionId,
@@ -42,6 +46,7 @@ class GugaCardRenderer extends StatelessWidget {
   final WidgetBuilder fallback;
   final bool streaming;
   final bool allowFreeTime;
+  final AiCapabilityPolicy capabilities;
   final String? runId;
   final String? workspaceId;
   final String? sessionId;
@@ -49,7 +54,38 @@ class GugaCardRenderer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final spec = parseGugaCard(raw, term, allowFreeTime: allowFreeTime);
+    // 旧卡片在解析期间就会查本机数据（含当日考试和计划冲突），先判权限。
+    if (capabilities.disabled.isNotEmpty) {
+      final Object? json;
+      try {
+        json = jsonDecode(raw);
+      } on FormatException {
+        return fallback(context);
+      }
+      final type = json is Map ? GugaCardType.fromWire(json['type']) : null;
+      final both =
+          type == GugaCardType.freeTime ||
+          type == GugaCardType.studyPlan ||
+          type == GugaCardType.schedule;
+      if ((both || type == GugaCardType.chart) &&
+          !capabilities.allows(AiCapability.readSchedule)) {
+        return const Card(
+          child: Padding(padding: EdgeInsets.all(12), child: Text('未授权读取课表')),
+        );
+      }
+      if ((both || type == GugaCardType.examCountdown) &&
+          !capabilities.allows(AiCapability.readExams)) {
+        return const Card(
+          child: Padding(padding: EdgeInsets.all(12), child: Text('未授权读取考试')),
+        );
+      }
+    }
+    final spec = parseGugaCard(
+      raw,
+      term,
+      allowFreeTime:
+          allowFreeTime && capabilities.allows(AiCapability.findFreeTime),
+    );
     if (spec == null) return fallback(context);
     if (streaming && spec is! FreeTimeCardSpec) return const Text('正在整理卡片…');
     final scope = scopedCardStateKey(

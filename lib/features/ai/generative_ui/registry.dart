@@ -1,6 +1,7 @@
 import 'package:flutter/widgets.dart';
 
 import '../../workspaces/workspace.dart';
+import '../security/capabilities.dart';
 import 'actions.dart';
 import 'protocol.dart';
 import 'state.dart';
@@ -14,15 +15,18 @@ class GugaRenderContext {
     required this.dispatcher,
     required this.renderChild,
     required this.streaming,
+    this.v2 = false,
     this.confirmedRefs = const {},
     this.stepExplanation,
     this.term,
+    this.capabilities = AiCapabilityPolicy.allowAll,
   });
 
   final GugaUiController controller;
   final GugaActionDispatcher dispatcher;
   final GugaChildRenderer renderChild;
   final bool streaming;
+  final bool v2;
 
   /// 仅有一段与当前步骤相关的说明时，一起提供给读屏。
   final String? stepExplanation;
@@ -34,6 +38,7 @@ class GugaRenderContext {
 
   /// 本机当前课表。timeline、week_grid 只从这里读取日期与时间，不信任模型给出的数据。
   final LocalTerm? term;
+  final AiCapabilityPolicy capabilities;
 }
 
 typedef GugaComponentBuilder =

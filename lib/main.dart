@@ -13,6 +13,7 @@ import 'schedule_page.dart';
 import 'startup_page.dart';
 import 'theme_reveal.dart';
 import 'edition.dart';
+import 'features/ai/files/image_import.dart';
 import 'updates/app_install.dart' show clearDownloadedUpdates;
 import 'updates/checker.dart';
 import 'about_page.dart' show showAnnouncement, showAppUpdateSheet;
@@ -46,6 +47,7 @@ class _GugaAppState extends State<GugaApp> with WidgetsBindingObserver {
         });
       });
     }
+    if (fullEdition) ImageImport.listen();
     links.setMethodCallHandler((call) async {
       if (call.method == 'timetable') {
         navigator.currentState?.popUntil((r) => r.isFirst);

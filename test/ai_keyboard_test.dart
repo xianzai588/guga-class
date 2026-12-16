@@ -1,0 +1,183 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/ai_endpoint.dart';
+import 'package:guga_schedule/features/ai/files/composer_attachments.dart';
+import 'package:guga_schedule/features/ai/files/image_import.dart';
+import 'package:guga_schedule/features/ai/files/photo_drawer.dart';
+import 'package:guga_schedule/features/workspaces/workspace.dart';
+import 'package:guga_schedule/schedule_page.dart';
+import 'package:guga_schedule/today_page.dart';
+
+import 'fake_photo_library.dart';
+
+void main() {
+  testWidgets('完整版冷启动分享先于首页就绪时也能进入 AI，附件只接收一次并能预览', (tester) async {
+    if (!aiBuiltinEnabled) return;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(400, 890);
+    addTearDown(tester.view.reset);
+    FlutterSecureStorage.setMockInitialValues({
+      'ai.profiles': jsonEncode([
+        {
+          'url': 'https://example.org/v1',
+          'key': 'local',
+          'model': 'gpt-6.1-sol',
+        },
+      ]),
+    });
+    const channel = MethodChannel('guga/images');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final reads = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'takeShared') return ['share-1', 'share-2'];
+      if (call.method == 'read') {
+        reads.add(call.arguments['token']);
+        return {'bytes': tinyPng, 'width': 1, 'height': 1};
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    ImageImport.listen();
+    await tester.pump();
+    expect(ImageImport.hasPending, isTrue);
+    addTearDown(ImageImport.take);
+    final store = WorkspaceStore(File('unused'))..book = Workbook.initial();
+    addTearDown(store.dispose);
+    await tester.pumpWidget(MaterialApp(home: SchedulePage(store)));
+    await tester.pumpAndSettle();
+    expect(ImageImport.hasPending, isFalse);
+    expect(reads, ['share-1', 'share-2']);
+    expect(find.text('2/10'), findsOneWidget);
+    expect(ImageImport.take(), isEmpty);
+    await tester.tap(
+      find
+          .descendant(
+            of: find.byType(ComposerAttachments),
+            matching: find.byType(Image),
+          )
+          .last,
+    );
+    await tester.pumpAndSettle();
+    expect(tester.widget<ImageViewer>(find.byType(ImageViewer)).start, 1);
+    await tester.pumpWidget(const SizedBox());
+
+    // 首屏尚未建立时收到分享，导入模式也应打开独立的 AI 页。
+    Future<void> share() async {
+      await messenger.handlePlatformMessage(
+        channel.name,
+        channel.codec.encodeMethodCall(const MethodCall('shared')),
+        (_) {},
+      );
+      await tester.pumpAndSettle();
+    }
+
+    store.book.dockEntry = 'import';
+    reads.clear();
+    await share();
+    expect(ImageImport.hasPending, isTrue);
+    await tester.pumpWidget(MaterialApp(home: SchedulePage(store)));
+    await tester.pumpAndSettle();
+    expect(reads, ['share-1', 'share-2']);
+    expect(find.text('2/10'), findsOneWidget);
+    expect(find.byType(BackButton), findsOneWidget);
+    expect(tester.testTextInput.isVisible, isFalse);
+    // 独立页打开时再次分享，继续用原草稿，不叠第二个路由。
+    await share();
+    expect(find.text('4/10'), findsOneWidget);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.byType(TodayPage), findsOneWidget);
+    expect(find.byKey(const ValueKey('guga-dock-import')), findsOneWidget);
+    expect(ImageImport.take(), isEmpty);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('AI 底栏带附件时点文字上方也能重新唤起键盘，动画不重建其他标签或附件', (tester) async {
+    if (!aiBuiltinEnabled) return;
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(400, 890);
+    addTearDown(tester.view.reset);
+    FlutterSecureStorage.setMockInitialValues({
+      'ai.profiles': jsonEncode([
+        {
+          'url': 'https://example.org/v1',
+          'key': 'local',
+          'model': 'gpt-6.1-sol',
+        },
+      ]),
+    });
+    const channel = MethodChannel('guga/images');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'read');
+      return {'bytes': tinyPng, 'width': 1, 'height': 1};
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final store = WorkspaceStore(File('unused'))..book = Workbook.initial();
+    addTearDown(store.dispose);
+    await tester.pumpWidget(MaterialApp(home: SchedulePage(store)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('guga-dock-ai')));
+    await tester.pumpAndSettle();
+    final compact = find.byKey(const ValueKey('guga-ai-input'));
+    expect(compact, findsNothing);
+    expect(tester.testTextInput.isVisible, isFalse);
+    await tester.tap(find.byKey(const ValueKey('guga-dock-action')));
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    await tester.tap(compact);
+    await tester.pumpAndSettle();
+    tester.view.viewInsets = const FakeViewPadding(bottom: 330);
+    await tester.pumpAndSettle();
+    final insert = tester
+        .widget<TextField>(field)
+        .contentInsertionConfiguration!;
+    for (var i = 0; i < 6; i++) {
+      insert.onContentInserted(
+        KeyboardInsertedContent(
+          mimeType: 'image/png',
+          uri: 'test://$i',
+          data: tinyPng,
+        ),
+      );
+    }
+    await tester.pumpAndSettle();
+    expect(find.text('6/10'), findsOneWidget);
+    final attachments = find.byType(ComposerAttachments);
+    final strip = find.descendant(
+      of: attachments,
+      matching: find.byType(Scrollable),
+    );
+    await tester.drag(attachments, const Offset(-150, 0));
+    await tester.pumpAndSettle();
+    final offset = tester.state<ScrollableState>(strip).position.pixels;
+    expect(offset, greaterThan(0));
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(field, findsNothing);
+
+    await tester.tapAt(tester.getCenter(compact) - const Offset(0, 20));
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
+    expect(find.text('6/10'), findsOneWidget);
+    expect(tester.state<ScrollableState>(strip).position.pixels, offset);
+    final today = find.byType(TodayPage, skipOffstage: false);
+    final composer = find.byKey(const ValueKey('guga-composer-region'));
+    final oldToday = tester.widget(today);
+    final oldAttachments = tester.widget(attachments);
+    for (final h in [80.0, 190.0, 330.0]) {
+      tester.view.viewInsets = FakeViewPadding(bottom: h);
+      await tester.pump(const Duration(milliseconds: 16));
+      expect(tester.getBottomLeft(composer).dy, 890 - h - 8);
+      expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+      expect(tester.widget(today), same(oldToday));
+      expect(tester.widget(attachments), same(oldAttachments));
+    }
+    await tester.pumpWidget(const SizedBox());
+  });
+}

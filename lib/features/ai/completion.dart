@@ -66,28 +66,47 @@ class ContextRejection {
 }
 
 /// 接口返回的数据可能含密钥或原始请求，只显示本地定义的原因。
-AiEndpointException completionProblem(int status, String detail) {
+AiEndpointException completionProblem(int status, Object payload) {
+  Object? data = payload;
+  if (payload is String && payload.trimLeft().startsWith('{')) {
+    try {
+      data = jsonDecode(payload);
+    } on FormatException {
+      // 网关也可能返回纯文本或不完整的 JSON，仍可按 HTTP 状态判断。
+    }
+  }
+  if (endpointTimeout(status, data) case final error?) return error;
+  final detail = payload.toString();
   final busy = RegExp(
     r'overloaded|over capacity|high demand|服务繁忙|过载',
     caseSensitive: false,
   ).hasMatch(detail);
-  return AiEndpointException(switch (status) {
-    401 || 403 => '接口拒绝访问，请检查 API Key 和模型权限',
-    404 => '未找到接口或模型，请检查地址和模型名称',
-    429 => '请求过于频繁或额度不足，请稍后再试',
-    _ when busy => '模型服务繁忙，请稍后重试',
-    >= 500 => '模型服务暂时不可用（$status），请稍后重试',
-    200 => '模型服务中断了回答，请重试',
-    _ => '接口返回 $status，请检查模型和请求格式',
-  });
+  return AiEndpointException(
+    switch (status) {
+      401 || 403 => '接口拒绝访问，请检查 API Key 和模型权限',
+      404 => '未找到接口或模型，请检查地址和模型名称',
+      429 => '请求过于频繁或额度不足，请稍后再试',
+      _ when busy => '模型服务繁忙，请稍后重试',
+      >= 500 => '模型服务暂时不可用（$status），请稍后重试',
+      200 => '模型服务中断了回答，请重试',
+      _ => '接口返回 $status，请检查模型和请求格式',
+    },
+    statusCode: status,
+    modelMissing:
+        status == 404 ||
+        RegExp(
+          r'model[_ -]not[_ -]found|model.{0,60}(?:does not exist|not found|不存在)',
+          caseSensitive: false,
+        ).hasMatch(detail),
+  );
 }
 
 Future<({Duration firstText, bool streamed})> testAiConnection(
   HttpClient client,
   AiEndpoint endpoint,
 ) async {
-  final clock = Stopwatch()..start();
-  try {
+  Future<({Duration firstText, bool streamed})> probe() async {
+    final clock = Stopwatch()..start();
     final req = await client.postUrl(chatCompletionsUri(endpoint.url));
     writeStreamingRequest(req, endpoint, {
       ...effortFields(endpoint),
@@ -95,12 +114,9 @@ Future<({Duration firstText, bool streamed})> testAiConnection(
         {'role': 'user', 'content': '只回复两个字“收到”'},
       ],
     });
-    final response = await req.close().timeout(const Duration(seconds: 45));
+    final response = await req.close();
     if (response.statusCode != 200) {
-      final body = await response
-          .transform(utf8.decoder)
-          .join()
-          .timeout(const Duration(seconds: 10));
+      final body = await response.transform(utf8.decoder).join();
       if (rejectsEffort(response.statusCode, body)) {
         throw const AiEndpointException('模型不支持当前思考强度，请更换档位');
       }
@@ -109,11 +125,16 @@ Future<({Duration firstText, bool streamed})> testAiConnection(
     Duration? first;
     final answer = await readCompletion(response, (v) {
       if (first == null && v.text.trim().isNotEmpty) first = clock.elapsed;
-    }).timeout(const Duration(seconds: 45));
+    });
     if (first == null || answer.calls.isNotEmpty) {
       throw const AiEndpointException('测试没有收到有效正文，请检查模型');
     }
     return (firstText: first!, streamed: answer.streamed);
+  }
+
+  try {
+    // 建连、等待响应和读完正文共用一次超时，流式分块不会重置计时。
+    return await probe().timeout(const Duration(seconds: 5));
   } on TimeoutException {
     client.close(force: true);
     throw const AiEndpointException('连接测试超时，请稍后重试');
@@ -125,6 +146,11 @@ Future<({Duration firstText, bool streamed})> testAiConnection(
     throw const AiEndpointException('与 AI 服务的连接中断，请稍后重试');
   } on FormatException {
     throw const AiEndpointException('接口返回的内容无法解析，请检查是否兼容聊天接口');
+  } on AiEndpointException {
+    rethrow;
+  } on Object {
+    // 少见的传输错误可能带有请求头或完整地址。
+    throw const AiEndpointException('连接测试失败，请检查网络和接口设置');
   }
 }
 
@@ -176,19 +202,24 @@ class Completion {
   String text = '', reasoning = '';
   String summary = '';
   String get publicReasoning => summary.isEmpty ? reasoning : summary;
-  int? usage;
+  int? usage, inputTokens, outputTokens;
   final calls = <int, Data>{};
   bool finished = false, streamed = false;
   void add(Object? event) {
     if (event is! Data) throw const FormatException('无效的回复');
-    if (event['error'] case final error?) {
-      // 部分网关在 HTTP 200 的 SSE 中发送错误，不能视为连接测试成功。
-      throw completionProblem(200, error.toString());
-    }
-    if (event['type'] == 'error') {
-      throw completionProblem(200, event['message'].toString());
+    if (event['error'] != null || event['type'] == 'error') {
+      // 部分网关通过 HTTP 200 的 SSE 传回错误，保留结构化的 code 和 type。
+      throw completionProblem(200, event);
     }
     if (event['usage'] case {'total_tokens': final int n}) usage = n;
+    if (event['usage'] case {
+      'prompt_tokens': final int i,
+      'completion_tokens': final int o,
+    } when i >= 0 && o >= 0) {
+      inputTokens = i;
+      outputTokens = o;
+      usage ??= i + o;
+    }
     final choices = event['choices'];
     if (choices == null) return;
     if (choices is! List) throw const FormatException('无效的回答列表');
@@ -251,15 +282,16 @@ class Completion {
 
 Future<Completion> readCompletion(
   Stream<List<int>> bytes,
-  void Function(Completion) update,
-) async {
+  void Function(Completion) update, {
+  Duration idleTimeout = const Duration(minutes: 2),
+}) async {
   final result = Completion();
   final plain = StringBuffer();
   await for (final line
       in bytes
           .transform(utf8.decoder)
           .transform(const LineSplitter())
-          .timeout(const Duration(minutes: 2))) {
+          .timeout(idleTimeout)) {
     if (!line.startsWith('data:')) {
       if (!result.streamed &&
           line.isNotEmpty &&

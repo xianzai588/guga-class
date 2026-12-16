@@ -3,6 +3,8 @@ part of 'expression.dart';
 /// 仅支持固定视口的声明式原语。点的单位为逻辑坐标，角度为顺时针度数。
 const gugaVectorKinds = <String, (int, int)>{
   'line': (2, 2),
+  'point': (1, 1),
+  'axis': (2, 2),
   'arrow': (2, 2),
   'polyline': (2, 16),
   'polygon': (3, 16),
@@ -61,7 +63,7 @@ class GugaVectorShape {
     final (x1, y1) = points.last;
     final dx = x1 - x0, dy = y1 - y0;
     if (kind == 'arrow' && dx * dx + dy * dy < epsilon * epsilon) return false;
-    if (angle == 0) return true; // 输入点已经过视口范围校验。
+
     final radians = angle * math.pi / 180;
     final c = math.cos(radians), s = math.sin(radians);
     if (kind == 'rect' || kind == 'ellipse') {
@@ -141,7 +143,11 @@ bool _vectorText(Object? value, int max) =>
     !gugaLocalClaim.hasMatch(value);
 
 /// 标签仅允许纯文本和数字占位，不能把任意字符串状态拼进图注或后续请求。
-void validateGugaVector(Map<String, dynamic> props, Set<String> ids) {
+void validateGugaVector(
+  Map<String, dynamic> props,
+  Set<String> ids, {
+  bool Function(Object?)? acceptsColor,
+}) {
   gugaSchemas['vector']!.check(props);
   if (!_vectorText(props['description'], 80)) _vectorError('需要简短的纯文本说明');
   final shapes = props['shapes'];
@@ -179,18 +185,23 @@ void validateGugaVector(Map<String, dynamic> props, Set<String> ids) {
       'color',
       'angle',
       'pivot',
+      'translate',
+      'scale',
       if (kind == 'label') 'text' else 'dashed',
       if (kind == 'circle') 'radius',
       if (const {'polygon', 'circle', 'rect', 'ellipse'}.contains(kind)) 'fill',
     };
     if (!s.keys.every(allowed.contains) ||
-        (s.containsKey('color') && !gugaUiAllowedColors.contains(s['color'])) ||
+        (s.containsKey('color') &&
+            !(acceptsColor ?? gugaUiAllowedColors.contains)(s['color'])) ||
         (s.containsKey('fill') && s['fill'] is! bool) ||
         (s.containsKey('dashed') && s['dashed'] is! bool)) {
       _vectorError('图形字段或样式不允许');
     }
     if (s.containsKey('visible')) expr(s['visible']);
     if (s.containsKey('angle')) expr(s['angle']);
+    if (s.containsKey('translate')) point(s['translate']);
+    if (s.containsKey('scale')) expr(s['scale']);
     if (s.containsKey('pivot')) point(s['pivot']);
     if (kind == 'circle') expr(s['radius']);
     if (kind == 'label') {
@@ -230,11 +241,29 @@ GugaVectorScene resolveGugaVector(
   for (final s in props['shapes'] as List) {
     final visible = value(s['visible'] ?? true);
     if (visible is! bool) _vectorError('visible 需要布尔值');
-    final points = [for (final v in s['points'] as List) point(v)];
-    final pivot = s['pivot'] == null ? points.first : point(s['pivot']);
+    final raw = [for (final v in s['points'] as List) point(v)];
+    final origin = s['pivot'] == null ? raw.first : point(s['pivot']);
+    final shift = s['translate'] ?? const [0, 0];
+    final dx = number(shift[0], -320, 320), dy = number(shift[1], -200, 200);
+    final factor = number(s['scale'] ?? 1, 0.01, 10);
+    final pivot = (origin.$1 + dx, origin.$2 + dy);
+    final points = [
+      for (final p in raw)
+        (
+          pivot.$1 + (p.$1 - origin.$1) * factor,
+          pivot.$2 + (p.$2 - origin.$2) * factor,
+        ),
+    ];
+
     final angle = number(s['angle'] ?? 0, -3600, 3600).remainder(360);
-    final kind = s['kind'] as String;
-    final radius = kind == 'circle' ? number(s['radius'], 0, 200) : 0.0;
+    final kind = switch (s['kind']) {
+      'point' => 'circle',
+      'axis' => 'arrow',
+      _ => s['kind'] as String,
+    };
+    final radius = kind == 'circle'
+        ? (s['kind'] == 'point' ? 3.5 : number(s['radius'], 0, 200)) * factor
+        : 0.0;
     if (kind == 'circle' && radius <= 0) _vectorError('圆的半径必须大于零');
     String? text;
     if (kind == 'label') {
@@ -257,7 +286,7 @@ GugaVectorScene resolveGugaVector(
       radius: radius,
       text: text,
       color: s['color'] as String?,
-      fill: s['fill'] == true,
+      fill: s['kind'] == 'point' || s['fill'] == true,
       dashed: s['dashed'] == true,
     );
     if (shape._inView) result.add(shape);

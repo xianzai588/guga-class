@@ -106,6 +106,9 @@ class ChatSession {
       ],
       provider = data['provider'] is String ? data['provider'] as String : null,
       pinned = data['pinned'] == true,
+      pendingTask = data['pendingTask'] is Data
+          ? data['pendingTask'] as Data
+          : null,
       reviewedMessages = (data['reviewedMessages'] as num?)?.toInt() ?? 0;
 
   final String id, term;
@@ -113,6 +116,7 @@ class ChatSession {
   // 由本地对话边界生成。即便模型摘要遗漏角色，也不会恢复业务工具权限。
   bool storySummary = false;
   String? provider;
+  Data? pendingTask;
   // 连续讲解起始轮的标识。追问沿用，不落盘、不随编辑分支复制。
   String? lastLessonRunId;
   bool pinned = false;
@@ -147,7 +151,11 @@ class ChatSession {
       ..reviewedMessages = index;
   }
 
-  static bool inConversation(Data m) => m['failed'] != true && m['webQuery'] != true && m['webSources'] == null;
+  static bool inConversation(Data m) =>
+      m['failed'] != true &&
+      m['webQuery'] != true &&
+      m['webSources'] == null &&
+      m['externalTool'] != true;
 
   List<Data> get context => contextFrom();
   bool get hasContext =>
@@ -174,13 +182,23 @@ class ChatSession {
 
   static Data _contextRow(Data m) {
     final text = m['content'].toString();
-    final prose = m['role'] == 'assistant' ? figureContext(text) : text;
+    final prose = m['role'] == 'assistant'
+        ? figureContext(text)
+        : _withImages(m, text);
     return {
       'role': m['role'],
       'content': m['status'] == null
           ? prose
           : "$prose\n本地操作状态：${m['status']} ${m['applied'] ?? ''}",
     };
+  }
+
+  // 图片不随历史重发，只告诉模型这一条带过图，避免把空文字当成没说话。
+  static String _withImages(Data m, String text) {
+    if (m['hasImages'] != true) return text;
+    final count = (m['images'] as List?)?.length ?? 0;
+    final mark = count > 1 ? '[图片 ×$count]' : '[图片]';
+    return text.isEmpty ? mark : '$mark $text';
   }
 
   List<Data> contextFrom([int? start]) => [
@@ -225,7 +243,11 @@ class ChatSession {
   int get split {
     var rounds = 0;
     for (var i = messages.length - 1; i >= boundary; i--) {
-      if (messages[i]['role'] == 'user' && inConversation(messages[i]) && ++rounds == 2) return i;
+      if (messages[i]['role'] == 'user' &&
+          inConversation(messages[i]) &&
+          ++rounds == 2) {
+        return i;
+      }
     }
     return boundary;
   }
@@ -244,6 +266,7 @@ class ChatSession {
   }
 
   void reset() {
+    pendingTask = null;
     reviewedMessages = messages.length;
     boundary = messages.length;
     summary = '';
@@ -271,6 +294,20 @@ class ChatSession {
     return changed;
   }
 
+  // 搜索摘录和原文片段只在当前会话内存中可见，持久化保留出处、日期和回答引用。
+  static Data _persistentMessage(Data message) {
+    final sources = message['webSources'];
+    if (sources is! List) return message;
+    return {
+      ...message,
+      'webSources': [
+        for (final source in sources)
+          if (source is Map)
+            Map<String, dynamic>.from(source)..remove('evidence'),
+      ],
+    };
+  }
+
   Data toJson() => {
     'term': term,
     'id': id,
@@ -278,9 +315,10 @@ class ChatSession {
     'summary': summary,
     if (storySummary) 'storySummary': true,
     'boundary': boundary,
-    'messages': messages,
+    'messages': messages.map(_persistentMessage).toList(),
     'updated': updated,
     'provider': provider,
+    if (pendingTask != null) 'pendingTask': pendingTask,
     if (pinned) 'pinned': true,
     if (reviewedMessages > 0) 'reviewedMessages': reviewedMessages,
   };
@@ -341,6 +379,39 @@ Future<ChatSession?> _openSession(Data envelope, List<int> key, bool large) {
 
   return large ? Isolate.run(open) : open();
 }
+
+// 图片密文布局：12 字节随机数 + 16 字节校验码 + 密文。附加数据绑定图片编号，文件不能被换名冒用。
+Future<Uint8List> _sealImage(String id, Uint8List payload, List<int> key) =>
+    Isolate.run(() async {
+      final box = await AesGcm.with256bits().encrypt(
+        payload,
+        secretKey: SecretKey(key),
+        aad: utf8.encode('guga-image-v1:$id'),
+      );
+      return Uint8List.fromList([
+        ...box.nonce,
+        ...box.mac.bytes,
+        ...box.cipherText,
+      ]);
+    });
+
+Future<Uint8List> _openImage(String id, Uint8List sealed, List<int> key) =>
+    Isolate.run(() async {
+      final bytes = await AesGcm.with256bits().decrypt(
+        SecretBox(
+          sealed.sublist(28),
+          nonce: sealed.sublist(0, 12),
+          mac: Mac(sealed.sublist(12, 28)),
+        ),
+        secretKey: SecretKey(key),
+        aad: utf8.encode('guga-image-v1:$id'),
+      );
+      return Uint8List.fromList(bytes);
+    });
+
+final _imageId = RegExp(
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+);
 
 class SessionMigrationReport {
   const SessionMigrationReport({
@@ -469,11 +540,7 @@ class ChatStorage {
     final task = _tail.then((_) async {
       final dir = await directory();
       if (!await dir.exists()) {
-        return const SessionMigrationReport(
-          scanned: 0,
-          migrated: 0,
-          failed: 0,
-        );
+        return const SessionMigrationReport(scanned: 0, migrated: 0, failed: 0);
       }
       var scanned = 0;
       var migrated = 0;
@@ -521,30 +588,105 @@ class ChatStorage {
     return task;
   }
 
+  Future<Directory> _media() async =>
+      Directory('${(await directory()).path}/media');
+
+  /// 保存发出的图片，和会话用同一把密钥加密。临时对话不调用。
+  Future<void> saveImage(String id, Uint8List bytes) {
+    if (!_imageId.hasMatch(id)) return Future.error(ArgumentError(id));
+    final task = _tail.then((_) async {
+      final dir = await _media();
+      await dir.create(recursive: true);
+      final key = await (await _key()).extractBytes();
+      final sealed = await _sealImage(id, bytes, key);
+      final pending = File('${dir.path}/$id.img.tmp');
+      await pending.writeAsBytes(sealed, flush: true);
+      await pending.rename('${dir.path}/$id.img');
+    });
+    _tail = task.catchError((_) {});
+    return task;
+  }
+
+  /// 读取已保存的图片。不存在、被改动或密钥不符时返回 null。
+  Future<Uint8List?> readImage(String id) async {
+    if (!_imageId.hasMatch(id)) return null;
+    await _tail;
+    try {
+      final sealed = await File(
+        '${(await _media()).path}/$id.img',
+      ).readAsBytes();
+      if (sealed.length <= 28) return null;
+      final key = await (await _key()).extractBytes();
+      return await _openImage(id, sealed, key);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 删除没有任何会话引用的图片。编辑分支会共用图片，所以按全部会话统计。
+  Future<int> pruneImages({Set<String> keep = const {}}) async {
+    final scan = await _scanSessions(null);
+    // 密钥暂不可用或个别会话损坏时，无法证明哪些图片已无人引用。
+    if (!scan.complete) return 0;
+    final used = <String>{
+      for (final s in scan.sessions)
+        for (final m in s.messages)
+          for (final item in (m['images'] as List? ?? const []))
+            if (item is Map && item['id'] is String) item['id'] as String,
+    };
+    final dir = await _media();
+    if (!await dir.exists()) return 0;
+    var removed = 0;
+    await for (final f in dir.list(followLinks: false)) {
+      if (f is! File) continue;
+      final name = f.uri.pathSegments.last;
+      if (!name.endsWith('.img')) continue;
+      final id = name.substring(0, name.length - 4);
+      if (used.contains(id) || keep.contains(id)) continue;
+      try {
+        // 刚发出、会话还没落盘的图片不算孤儿。
+        final age = DateTime.now().difference(await f.lastModified());
+        if (age < const Duration(hours: 1)) continue;
+        await f.delete();
+        removed++;
+      } catch (_) {}
+    }
+    return removed;
+  }
+
   /// [term] 为空时列出所有课表的会话（侧栏按课表分组）。
   Future<List<ChatSession>> list(String? term) async {
+    final scan = await _scanSessions(term);
+    return scan.sessions..sort((a, b) => b.updated.compareTo(a.updated));
+  }
+
+  Future<({List<ChatSession> sessions, bool complete})> _scanSessions(
+    String? term,
+  ) async {
     await _tail;
     final dir = await directory();
     final items = <ChatSession>[];
+    var complete = true;
     if (await dir.exists()) {
       await for (final f in dir.list(followLinks: false)) {
         if (f is! File || !f.path.endsWith('.json')) continue;
         try {
           final parsed = await _decodeFile(f);
-          if (parsed == null) continue;
-          final s = parsed.session;
-          if ((term == null || s.term == term) &&
-              f.uri.pathSegments.last == '${s.id}.json' &&
-              !s.id.contains('/') &&
-              !s.id.contains('\\')) {
-            items.add(s);
+          final s = parsed?.session;
+          if (s == null ||
+              f.uri.pathSegments.last != '${s.id}.json' ||
+              s.id.contains('/') ||
+              s.id.contains('\\')) {
+            complete = false;
+            continue;
           }
+          if (term == null || s.term == term) items.add(s);
         } catch (_) {
-          continue;
+          complete = false;
         }
       }
     }
-    return items..sort((a, b) => b.updated.compareTo(a.updated));
+    return (sessions: items, complete: complete);
   }
 
   /// AI 页自己的偏好（陪伴形象等），存在会话目录里，不进课表文件。

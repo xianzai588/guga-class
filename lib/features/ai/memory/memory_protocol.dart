@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../answer.dart' show fences;
+import 'memory_filter.dart' show containsForbiddenMemory;
 import 'memory_model.dart';
 
 const _maxProtocolPayloadBytes = 32 * 1024;
@@ -369,9 +370,17 @@ final _asciiAnchorPattern = RegExp(r'[A-Za-z][A-Za-z0-9+#._-]*|\d+(?:\.\d+)?');
 final _summaryFillerPattern = RegExp(
   r'用户|平时|基本|主要|优先|一般|通常|习惯|喜欢|偏向|偏好|使用|采用|进行|任务|场景|的时候|时候|作为|用来|用于|只在|只有|仅在|仅有|仅|只|才|都|的|了|会|在|做|用|写|刷|学|看|去|时|和|与|及|对|把|将|是',
 );
-final _optOutPattern = RegExp(r'不要记|别记|不用记');
+final _optOutPattern = RegExp(
+  r'不要记|别记|不用记|请勿记录|不允许记|不保存|不要保存|别保存|'
+  r"\b(?:don['’]t|do not|never)\s+(?:remember|save|store|retain|record)\b",
+  caseSensitive: false,
+);
 final _ungroundedSentencePattern = RegExp(
-  r'假如|如果|假设|例如|比如|据说|同学说|室友|朋友说|他说|她说|引用|小说|[“”「」"？?]',
+  r'假如|如果|假设|例如|比如|据说|同学说|室友|朋友说|他说|她说|引用|小说|[“”「」"？?]|'
+  r'^(?:我的?)?(?:朋友|同事|同学|家人|哥哥|姐姐|弟弟|妹妹|老师|父母)(?:说|的|喜欢|想|要|习惯|觉得|希望|打算|计划)|'
+  r'\b(?:if I|suppose|fictional|pretend|role[- ]?play|imagine|he said|she said|they said)\b|'
+  r'^\s*(?:he|she|they|my\s+(?:friend|roommate|classmate|colleague|sibling|mother|father|brother|sister))\b',
+  caseSensitive: false,
 );
 
 Set<String> _asciiAnchors(String text) => {
@@ -389,17 +398,6 @@ List<String> _cjkSegments(String text) {
   ];
 }
 
-bool _segmentGroundedIn(String seg, String clause) {
-  if (clause.contains(seg)) return true;
-  if (seg.length < 3) return false;
-  var hits = 0;
-  final total = seg.length - 1;
-  for (var i = 0; i < total; i++) {
-    if (clause.contains(seg.substring(i, i + 2))) hits++;
-  }
-  return hits * 2 >= total;
-}
-
 bool _clauseSupportsFact(
   String clause,
   Set<String> factAscii,
@@ -407,26 +405,24 @@ bool _clauseSupportsFact(
   bool factNegated,
 ) {
   if (_negationPattern.hasMatch(clause) != factNegated) return false;
-  final clauseAscii = _asciiAnchors(clause);
-  for (final a in factAscii) {
-    if (!clauseAscii.contains(a)) return false;
+  // 词袋重叠不能证明“谁对谁做了什么”。纯英文只走整句或分句的
+  // 精确对齐；中英混排按原文顺序检查每个实体，不允许部分命中。
+  if (factCjk.isEmpty) return false;
+  final ascii = _asciiAnchorPattern.allMatches(clause).iterator;
+  for (final anchor in factAscii) {
+    do {
+      if (!ascii.moveNext()) return false;
+    } while (ascii.current[0]!.toLowerCase() != anchor);
   }
-  var groundedCjk = 0;
+  var position = 0;
   for (final seg in factCjk) {
-    if (_segmentGroundedIn(seg, clause)) groundedCjk++;
+    final hit = clause.indexOf(seg, position);
+    if (hit < 0) return false;
+    position = hit + seg.length;
   }
-  if (factCjk.isNotEmpty && groundedCjk * 4 < factCjk.length * 3) {
-    return false;
-  }
-  final totalEvidence = factAscii.length + groundedCjk;
+  final totalEvidence = factAscii.length + factCjk.length;
   if (totalEvidence >= 2) return true;
-  if (groundedCjk == 1 &&
-      factCjk.length == 1 &&
-      factCjk.first.length >= 4 &&
-      clause.contains(factCjk.first)) {
-    return true;
-  }
-  return false;
+  return factCjk.first.length >= 4;
 }
 
 // 只在整条事实能与同一原分句对齐时接受这些等价写法。核验后仍返回原句。
@@ -490,7 +486,7 @@ bool supportedByUser(String candidate, String userText) =>
     evidenceQuote(candidate, userText) != null;
 String? evidenceQuote(String candidate, String userText, {DateTime? spokenAt}) {
   if (_optOutPattern.hasMatch(userText)) return null;
-  String clean(String s) => s.trim().replaceAll(RegExp(r'[。！!，,；;？?]+$'), '');
+  String clean(String s) => s.trim().replaceAll(RegExp(r'[.。！!，,；;？?]+$'), '');
   final fact = clean(candidate);
   if (fact.length < 4) return null;
   final rawSentences = [
@@ -499,7 +495,9 @@ String? evidenceQuote(String candidate, String userText, {DateTime? spokenAt}) {
   ].where((s) => s.isNotEmpty).toList();
   final sentences = <String>[
     for (final s in rawSentences)
-      if (!_ungroundedSentencePattern.hasMatch(s)) clean(s),
+      if (!_ungroundedSentencePattern.hasMatch(s) &&
+          !containsForbiddenMemory(s))
+        clean(s),
   ].where((s) => s.isNotEmpty).toList();
   if (sentences.isEmpty) return null;
   for (final part in sentences) {
@@ -594,6 +592,7 @@ MemoryDraft groundedDraft(
   MemoryDraft d,
   String sessionId, {
   String? quote,
+  String? messageId,
   bool periodic = false,
   DateTime? now,
 }) => MemoryDraft(
@@ -608,6 +607,7 @@ MemoryDraft groundedDraft(
   days: d.days,
   evidence: MemoryEvidence(
     sessionId: sessionId,
+    messageId: messageId,
     timestamp: (now ?? DateTime.now()).millisecondsSinceEpoch,
     quote: quote ?? d.text,
   ),

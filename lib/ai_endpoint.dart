@@ -19,6 +19,34 @@ Uri chatCompletionsUri(String url) {
   );
 }
 
+/// 只按接口明确返回的状态和错误标识分类，不从耗时或可回显用户输入的正文猜测。
+AiEndpointException? endpointTimeout(int status, Object? data) {
+  const upstream = '上游服务响应超时，请稍后重试';
+  const request = '接口报告请求超时，请稍后重试';
+  if (status == HttpStatus.gatewayTimeout) {
+    return AiEndpointException(upstream, statusCode: status);
+  }
+  if (status == HttpStatus.requestTimeout) {
+    return AiEndpointException(request, statusCode: status);
+  }
+  // 保留鉴权、余额、模型不存在及限流等明确的状态。
+  if (const {401, 402, 403, 404, 429}.contains(status)) return null;
+  if (data is! Map) return null;
+  final nested = data['error'];
+  if (status == 200 && nested == null && data['type'] != 'error') return null;
+  final error = nested is Map ? nested : data;
+  for (final field in [error['code'], error['type']]) {
+    if (field is! String) continue;
+    switch (field.toLowerCase()) {
+      case 'upstream_timeout' || 'gateway_timeout':
+        return AiEndpointException(upstream, statusCode: status);
+      case 'timeout' || 'timeout_error' || 'request_timeout':
+        return AiEndpointException(request, statusCode: status);
+    }
+  }
+  return null;
+}
+
 /// 拉取接口支持的模型名（GET …/models），按字母排序。
 /// 地址写基础地址或完整的 …/chat/completions 都行。
 Future<List<String>> listAiModels(
@@ -40,6 +68,9 @@ Future<List<String>> listAiModels(
         data = jsonDecode(body);
       } on FormatException {
         data = null;
+      }
+      if (endpointTimeout(res.statusCode, data) case final error?) {
+        throw error;
       }
       if (res.statusCode != 200) {
         final message = _redact(switch (data) {
@@ -78,6 +109,10 @@ Future<List<String>> listAiModels(
     throw const AiEndpointException('AI 服务的 HTTPS 证书无效');
   } on FormatException {
     throw const AiEndpointException('接口地址格式不对');
+  } on ArgumentError {
+    throw const AiEndpointException('请检查接口地址和 API Key 格式');
+  } on IOException {
+    throw const AiEndpointException('获取模型列表失败，请检查网络和接口设置');
   }
 }
 
@@ -91,6 +126,7 @@ Future<String> askAiEndpoint(
   List<int>? image,
   String mime = 'image/jpeg',
   void Function()? beforeSend,
+  int? maxOutput,
 }) async {
   try {
     return await () async {
@@ -110,6 +146,7 @@ Future<String> askAiEndpoint(
           utf8.encode(
             jsonEncode({
               'model': e.model,
+              if (maxOutput != null) 'max_tokens': maxOutput,
               ...effort,
               'messages': [
                 {
@@ -141,6 +178,9 @@ Future<String> askAiEndpoint(
           data = jsonDecode(body);
         } on FormatException {
           data = null;
+        }
+        if (endpointTimeout(res.statusCode, data) case final error?) {
+          throw error;
         }
         if (res.statusCode != 200) {
           final message = _redact(switch (data) {
@@ -174,6 +214,12 @@ Future<String> askAiEndpoint(
     throw const AiEndpointException('连不上 AI 服务，请检查网络');
   } on HandshakeException {
     throw const AiEndpointException('AI 服务的 HTTPS 证书无效');
+  } on FormatException {
+    throw const AiEndpointException('接口地址或响应内容格式不对');
+  } on ArgumentError {
+    throw const AiEndpointException('请检查接口地址和 API Key 格式');
+  } on IOException {
+    throw const AiEndpointException('与 AI 服务的连接中断，请稍后重试');
   }
 }
 
@@ -203,7 +249,13 @@ String _redact(String message, String key) {
 }
 
 class AiEndpointException implements Exception {
-  const AiEndpointException(this.message);
+  const AiEndpointException(
+    this.message, {
+    this.statusCode,
+    this.modelMissing = false,
+  });
+  final int? statusCode;
+  final bool modelMissing;
   final String message;
   @override
   String toString() => message;

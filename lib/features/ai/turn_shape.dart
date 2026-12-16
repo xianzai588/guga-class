@@ -49,6 +49,13 @@ abstract final class TurnShape {
   static bool refersBack(String input) {
     final text = subject(input);
     if (_priorTurn.hasMatch(text)) return true;
+    // 只有疑问词而无主语的短问句，沿用刚才的解释。
+    if (RegExp(
+      r'^(?:为什么|怎么会|什么意思|凭什么|然后呢|why|how so|what for)$',
+      caseSensitive: false,
+    ).hasMatch(text)) {
+      return true;
+    }
     // 独立教学问题后的代词通常回指本轮第一句。先判定主题句，避免将上一题
     // 的数据和控件引入本轮。明确指定使用上一轮时仍优先承接。
     final cut = _sentenceEnd.firstMatch(text);

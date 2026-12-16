@@ -5,25 +5,37 @@ import 'answer.dart';
 import 'research.dart';
 import 'web_search.dart';
 
-/// 单次查询在这里明确显示发送边界。没有搜索开关残留到下一次对话。
+/// 单次查询和任务授权均须实际提交，关闭弹窗不会授予权限。
 Future<String?> askWebQuery(
   BuildContext context,
   String host,
   String draft, {
   bool agent = false,
+  VoidCallback? onTaskConsent,
 }) => showModalBottomSheet<String>(
   context: context,
   isScrollControlled: true,
   useSafeArea: true,
   backgroundColor: Colors.transparent,
   constraints: const BoxConstraints(maxWidth: 540),
-  builder: (_) => _Query(host: host, draft: draft, agent: agent),
+  builder: (_) => _Query(
+    host: host,
+    draft: draft,
+    agent: agent,
+    onTaskConsent: onTaskConsent,
+  ),
 );
 
 class _Query extends StatefulWidget {
-  const _Query({required this.host, required this.draft, required this.agent});
+  const _Query({
+    required this.host,
+    required this.draft,
+    required this.agent,
+    this.onTaskConsent,
+  });
   final String host, draft;
   final bool agent;
+  final VoidCallback? onTaskConsent;
 
   @override
   State<_Query> createState() => _QueryState();
@@ -31,6 +43,7 @@ class _Query extends StatefulWidget {
 
 class _QueryState extends State<_Query> {
   late final input = TextEditingController(text: widget.draft);
+  bool task = false;
   int get limit => widget.agent
       ? 120
       : widget.host == 'api.tavily.com'
@@ -49,6 +62,7 @@ class _QueryState extends State<_Query> {
 
   void submit() {
     if (valid) {
+      if (task) widget.onTaskConsent?.call();
       Navigator.pop(context, input.text.trim());
     }
   }
@@ -111,7 +125,7 @@ class _QueryState extends State<_Query> {
                 ),
                 Text(
                   widget.agent
-                      ? '可编辑上方关键词。仅将这些字发给 ${widget.host} 检索，请移除个人信息。搜索结果将交给当前模型继续回答，可能额外计费。'
+                      ? '可编辑关键词，请移除个人信息。将交给 ${widget.host} 检索，结果由当前模型处理，可能额外计费。'
                       : '仅将上方文字交给 ${widget.host} 联网检索，不附带历史、课表、记忆或文件。搜索可能额外计费。',
                   style: TextStyle(
                     color: ios.secondary,
@@ -119,6 +133,17 @@ class _QueryState extends State<_Query> {
                     fontSize: 13,
                   ),
                 ),
+                if (widget.agent && widget.onTaskConsent != null)
+                  CheckboxListTile(
+                    key: const ValueKey('web-task'),
+                    value: task,
+                    onChanged: (v) => setState(() => task = v == true),
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    dense: true,
+                    title: const Text('本次任务内允许同一服务补查公开关键词'),
+                    subtitle: const Text('限确认主题，共最多 3 次。读取网页另行确认。'),
+                  ),
                 const SizedBox(height: 16),
                 ValueListenableBuilder(
                   valueListenable: input,
@@ -127,7 +152,13 @@ class _QueryState extends State<_Query> {
                       minimumSize: const Size(44, 48),
                     ),
                     onPressed: valid ? submit : null,
-                    label: Text(widget.agent ? '允许本次检索' : '搜索一次'),
+                    label: Text(
+                      task
+                          ? '允许本次任务检索'
+                          : widget.agent
+                          ? '允许本次检索'
+                          : '搜索一次',
+                    ),
                     icon: const Icon(Icons.search_rounded, size: 19),
                   ),
                 ),
@@ -150,11 +181,15 @@ class SearchReply extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
-    final sources = data
-        .map(SearchSource.read)
-        .whereType<SearchSource>()
-        .take(16)
-        .toList();
+    final records = <Map>[];
+    final sources = <SearchSource>[];
+    for (final row in data.whereType<Map>()) {
+      final source = SearchSource.read(row);
+      if (source == null) continue;
+      sources.add(source);
+      records.add(row);
+      if (sources.length == 16) break;
+    }
     final body = text
         .replaceAllMapped(
           RegExp(r'\[([^\]\n]{1,300})\]\((https://[^\s)]+)\)'),
@@ -206,14 +241,72 @@ class SearchReply extends StatelessWidget {
               style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
             ),
             subtitle: Text(
-              source.uri.host,
+              [
+                source.uri.host,
+                if (records[i]['pageRead'] is bool)
+                  records[i]['pageRead'] == true ? '已读原文' : '搜索摘要',
+              ].join(' · '),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
-            trailing: const Icon(Icons.open_in_new_rounded, size: 17),
+            trailing: records[i]['pageRead'] is bool
+                ? IconButton(
+                    tooltip: '查看引用依据',
+                    icon: const Icon(Icons.fact_check_outlined, size: 19),
+                    onPressed: () => _evidence(context, source, records[i]),
+                  )
+                : const Icon(Icons.open_in_new_rounded, size: 17),
             onTap: () => confirmAnswerLink(context, source.uri.toString()),
           ),
       ],
+    );
+  }
+
+  void _evidence(BuildContext context, SearchSource source, Map record) {
+    final read = record['pageRead'] == true;
+    final address =
+        SearchSource.read({'url': record['readUrl']})?.uri ?? source.uri;
+    final theme = Theme.of(context).textTheme;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      constraints: const BoxConstraints(maxWidth: 540),
+      builder: (context) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(source.title, style: theme.titleMedium),
+              const SizedBox(height: 12),
+              Text(read ? '网页文字片段' : '检索服务摘要，未读取网页', style: theme.labelLarge),
+              if (record['evidence'] case final String text)
+                SelectableText(text)
+              else
+                const Text('此来源当前没有可用片段。原文和摘要不随会话保存。'),
+              if (record['claim'] case final String claim) ...[
+                const SizedBox(height: 12),
+                Text('回答中的引用', style: theme.labelLarge),
+                SelectableText(claim),
+              ],
+              if (record['dates'] case final List dates) ...[
+                const SizedBox(height: 12),
+                Text('原文片段提及的日期，含义请参照上下文', style: theme.labelLarge),
+                Text(dates.whereType<String>().take(8).join('、')),
+              ],
+              const SizedBox(height: 12),
+              Text('来源身份及结论仍需核对', style: theme.bodySmall),
+              TextButton.icon(
+                onPressed: () => confirmAnswerLink(context, address.toString()),
+                label: Text('打开 ${address.host}'),
+                icon: const Icon(Icons.open_in_new_rounded, size: 17),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

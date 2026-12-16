@@ -74,12 +74,6 @@ class NotificationPreviewPage extends StatelessWidget {
   static const _cards = [
     ('normal', Icons.event_note_rounded, '平时', '离上课还早，普通常驻卡片'),
     ('soon', Icons.timer_rounded, '课前 10 分钟', '实时更新：右侧圆环数几分钟后上课，胶囊写教室'),
-    (
-      'soon_progress',
-      Icons.linear_scale_rounded,
-      '课前（ProgressStyle 测试）',
-      '排查浅色模式超级岛字色：带原生进度条模板与课程色',
-    ),
     ('ongoing', Icons.timelapse_rounded, '上课中', '右侧圆环数还剩几分钟，胶囊显示几点下课'),
     ('break', Icons.directions_walk_rounded, '课间', '提示下一节去哪个教室'),
     ('done', Icons.nights_stay_rounded, '今天上完', '显示明天第一节'),

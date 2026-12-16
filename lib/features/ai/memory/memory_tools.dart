@@ -31,7 +31,8 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
         'type': 'function',
         'function': {
           'name': 'search_memories',
-          'description': '按关键词与可选路径/作用域检索用户的长期记忆，仅返回当前作用域授权的条目。',
+          'description':
+              '按关键词检索已授权记忆。跨语言时可以把用户原词和同义词、译名用空格分隔，按同一次查询召回。不要据译名推断新事实。',
           'parameters': {
             'type': 'object',
             'properties': {
@@ -196,6 +197,7 @@ Future<String> executeMemoryTool({
   required String name,
   required Object? rawArgs,
   required bool isExplicitUserRequest,
+  bool requireConfirmation = false,
   String userText = '',
   DateTime? spokenAt,
   MemoryToolBudget? budget,
@@ -333,6 +335,7 @@ Future<String> executeMemoryTool({
           operations: ops,
           userText: userText,
           spokenAt: spokenAt,
+          requireConfirmation: requireConfirmation,
           isExplicitUserRequest: isExplicitUserRequest,
           stillActive: stillActive,
           sessionId: sessionId,
@@ -360,6 +363,7 @@ Future<String> executeMemoryTool({
           id: id,
           query: query,
           deleteAll: deleteAll,
+          requireConfirmation: requireConfirmation,
           isExplicitUserRequest: isExplicitUserRequest,
           stillActive: stillActive,
           now: now,

@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show ValueListenable;
 
 import '../../../ios.dart';
 import 'svg_diagram.dart';
@@ -161,15 +162,177 @@ class SvgDiagramCard extends StatelessWidget {
   }
 }
 
+/// 已经按当前主题解色的内嵌图，不重复添加卡片外框或做二次调色。
+class InlineSvgCanvas extends StatelessWidget {
+  const InlineSvgCanvas(this.doc, {super.key, this.reveals = const {}});
+  final Map<SafeSvgNode, ValueListenable<double>> reveals;
+  final SafeSvgDocument doc;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return RepaintBoundary(
+      child: Semantics(
+        image: true,
+        label: doc.semanticSummary,
+        child: AspectRatio(
+          aspectRatio: (doc.fitWidth / doc.fitHeight).clamp(.25, 12),
+          child: CustomPaint(
+            painter: _SafeSvgPainter(
+              doc: doc,
+              reveals: MediaQuery.disableAnimationsOf(context)
+                  ? const {}
+                  : reveals,
+              dark: false,
+              ink: theme.colorScheme.onSurface,
+              surface: IosColors.of(context).cell,
+              labelStyle:
+                  theme.textTheme.bodyMedium ??
+                  DefaultTextStyle.of(context).style,
+              direction: Directionality.of(context),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+typedef _SvgLabelBox = ({Rect bounds, Color color});
+
+// 仅在单帧绘制期间保存少量几何边界。无需读回画布像素或对曲线密集采样。
+class _SvgLabelLayout {
+  _SvgLabelLayout(this.boxes);
+  final List<_SvgLabelBox> boxes;
+  final _lines = <Rect>[];
+  final _labels = <Rect>[];
+  final _samples = <Offset>[];
+
+  // 函数曲线常由密集的折线点构成。均匀采样，限制每帧避让开销。
+  void polyline(Canvas canvas, List<(double, double)> points) {
+    if (points.length < 5 || _samples.length >= 128) return;
+    final transform = Matrix4.fromFloat64List(canvas.getTransform());
+    final stride = (points.length / (128 - _samples.length)).ceil();
+    for (var i = 0; i < points.length; i += stride) {
+      final (x, y) = points[i];
+      _samples.add(MatrixUtils.transformPoint(transform, Offset(x, y)));
+    }
+  }
+
+  void segment(
+    Canvas canvas,
+    double x,
+    double y,
+    double x2,
+    double y2,
+    double width,
+  ) {
+    if (_lines.length >= 128 || y != y2 || (x2 - x).abs() < 8) return;
+    final line = _canvasRect(
+      canvas,
+      Rect.fromLTRB(
+        math.min(x, x2),
+        y - width / 2,
+        math.max(x, x2),
+        y + width / 2,
+      ),
+    );
+    if (line.width > line.height * 4) _lines.add(line);
+  }
+
+  void path(Canvas canvas, List<SvgPathCommand> commands, double width) {
+    if (commands.length > 256 || _lines.length >= 128) return;
+    Offset? last;
+    for (final command in commands) {
+      switch (command) {
+        case SvgMoveTo(:final x, :final y):
+          last = Offset(x, y);
+        case SvgLineTo(:final x, :final y):
+          if (last != null) segment(canvas, last.dx, last.dy, x, y, width);
+          last = Offset(x, y);
+        default:
+          last = null;
+      }
+    }
+  }
+
+  // 只挪动被线条横穿中部的独立标签，保留原图数据和标注框的位置。
+  Offset place(Rect label, Rect room) {
+    var offset = Offset.zero;
+    final gap = label.height * .18;
+    bool fits(Offset delta) {
+      final candidate = label.shift(delta);
+      return candidate.left >= room.left &&
+          candidate.right <= room.right &&
+          candidate.top >= room.top &&
+          candidate.bottom <= room.bottom &&
+          !_lines.any(candidate.overlaps) &&
+          !_labels.any(candidate.overlaps) &&
+          !_samples.any(candidate.inflate(gap).contains) &&
+          !boxes.skip(1).any((box) => candidate.overlaps(box.bounds));
+    }
+
+    for (final line in _lines) {
+      if (line.left > label.left ||
+          line.right < label.right ||
+          (line.center.dy - label.center.dy).abs() > label.height * .28) {
+        continue;
+      }
+      for (final dy in [
+        line.top - gap - label.bottom,
+        line.bottom + gap - label.top,
+      ]) {
+        final delta = Offset(0, dy);
+        if (!fits(delta)) continue;
+        offset = delta;
+        break;
+      }
+      break;
+    }
+    final center = label.deflate(gap);
+    final crossesCurve =
+        label.width > label.height * 1.5 && _samples.any(center.contains);
+    final overlapsText = _labels.any(center.overlaps);
+    if (offset == Offset.zero && (crossesCurve || overlapsText)) {
+      for (final delta in [
+        for (final dy in [-1.2, 1.2, -1.65, 1.65]) Offset(0, dy * label.height),
+        if (overlapsText && label.width <= 3 * label.height)
+          for (final side in [-1, 1])
+            Offset(side * (label.width + gap), label.height * 1.2),
+      ]) {
+        if (fits(delta)) {
+          offset = delta;
+          break;
+        }
+      }
+    }
+    if (_labels.length < 128) _labels.add(label.shift(offset));
+    return offset;
+  }
+}
+
+// 底框和文字可能处在不同的平移组中。统一到画布坐标，再按文字的局部坐标排版。
+Rect _canvasRect(Canvas canvas, Rect bounds) => MatrixUtils.transformRect(
+  Matrix4.fromFloat64List(canvas.getTransform()),
+  bounds,
+);
+
 class _SafeSvgPainter extends CustomPainter {
-  const _SafeSvgPainter({
+  _SafeSvgPainter({
+    this.reveals = const {},
     required this.doc,
     required this.dark,
     required this.ink,
     required this.surface,
     required this.labelStyle,
     required this.direction,
-  });
+  }) : super(
+         repaint: reveals.isEmpty
+             ? null
+             : Listenable.merge(reveals.values.toSet().toList()),
+       );
+
+  final Map<SafeSvgNode, ValueListenable<double>> reveals;
 
   final SafeSvgDocument doc;
   final bool dark;
@@ -194,8 +357,17 @@ class _SafeSvgPainter extends CustomPainter {
     canvas.translate(dx, dy);
     canvas.scale(scale);
     canvas.translate(-doc.fitMinX, -doc.fitMinY);
+    final layout = _SvgLabelLayout([
+      (
+        bounds: _canvasRect(
+          canvas,
+          Rect.fromLTWH(doc.fitMinX, doc.fitMinY, doc.fitWidth, doc.fitHeight),
+        ),
+        color: surface,
+      ),
+    ]);
     for (final node in doc.nodes) {
-      _paintNode(canvas, node, 1.0, null, scale);
+      _paintNode(canvas, node, 1.0, null, scale, layout);
     }
     canvas.restore();
   }
@@ -283,18 +455,24 @@ class _SafeSvgPainter extends CustomPainter {
     SafeSvgNode node,
     double parentOpacity,
     Color? contextStroke,
-    double scale,
-  ) {
-    final opacity = (parentOpacity * node.style.opacity).clamp(0.0, 1.0);
+    double scale, [
+    _SvgLabelLayout? layout,
+  ]) {
+    final progress = reveals[node]?.value ?? 1.0;
+    final opacity = (parentOpacity * node.style.opacity * progress).clamp(
+      0.0,
+      1.0,
+    );
     if (opacity <= 0.001) return;
 
     canvas.save();
+    if (progress < 1) canvas.translate(0, 4 * (1 - progress) / scale);
     _applyTransforms(canvas, node.transforms);
 
     switch (node) {
       case SafeSvgGroup(:final children):
         for (final child in children) {
-          _paintNode(canvas, child, opacity, contextStroke, scale);
+          _paintNode(canvas, child, opacity, contextStroke, scale, layout);
         }
       case SafeSvgRect(
         :final x,
@@ -312,7 +490,15 @@ class _SafeSvgPainter extends CustomPainter {
         } else {
           path.addRect(Rect.fromLTWH(x, y, width, height));
         }
-        _paintPath(canvas, path, node.style, opacity, contextStroke, scale);
+        _paintPath(
+          canvas,
+          path,
+          node.style,
+          opacity,
+          contextStroke,
+          scale,
+          boxes: layout?.boxes,
+        );
       case SafeSvgCircle(:final cx, :final cy, :final r):
         final path = Path()
           ..addOval(Rect.fromCircle(center: Offset(cx, cy), radius: r));
@@ -341,6 +527,17 @@ class _SafeSvgPainter extends CustomPainter {
           defaultFilled: false,
         );
         final dx = x2 - x1, dy = y2 - y1;
+        if (stroke != null &&
+            opacity * stroke.a * node.style.strokeOpacity > .12) {
+          layout?.segment(
+            canvas,
+            x1,
+            y1,
+            x2,
+            y2,
+            node.style.strokeWidth ?? 1.5,
+          );
+        }
         if (dx * dx + dy * dy > 1e-9) {
           final angle = math.atan2(dy, dx);
           _paintMarkers(
@@ -368,6 +565,10 @@ class _SafeSvgPainter extends CustomPainter {
           defaultFilled: closed,
         );
         if (!closed && points.length >= 2) {
+          if (stroke != null &&
+              opacity * stroke.a * node.style.strokeOpacity > .12) {
+            layout?.polyline(canvas, points);
+          }
           final (x0, y0) = points.first;
           final (x1, y1) = points[1];
           final (xn1, yn1) = points[points.length - 2];
@@ -397,6 +598,12 @@ class _SafeSvgPainter extends CustomPainter {
           defaultFilled: node.style.stroke == null,
           markerFallbackFill: inMarker ? contextStroke : null,
         );
+        if (stroke != null &&
+            !node.style.strokeNone &&
+            node.style.stroke != null &&
+            opacity * stroke.a * node.style.strokeOpacity > .12) {
+          layout?.path(canvas, parsed.commands, node.style.strokeWidth ?? 1.5);
+        }
         _paintMarkers(
           canvas,
           node.style,
@@ -409,7 +616,7 @@ class _SafeSvgPainter extends CustomPainter {
           endAngle: parsed.endAngle,
         );
       case SafeSvgText():
-        _paintText(canvas, node, opacity, contextStroke, scale);
+        _paintText(canvas, node, opacity, contextStroke, scale, layout);
     }
 
     canvas.restore();
@@ -424,6 +631,7 @@ class _SafeSvgPainter extends CustomPainter {
     double scale, {
     bool defaultFilled = true,
     Color? markerFallbackFill,
+    List<_SvgLabelBox>? boxes,
   }) {
     final fillColor =
         _resolveFill(
@@ -434,6 +642,12 @@ class _SafeSvgPainter extends CustomPainter {
         (style.fillNone ? null : markerFallbackFill);
     if (fillColor != null) {
       final a = (fillColor.a * opacity * style.fillOpacity).clamp(0.0, 1.0);
+      if (boxes != null && a > 0) {
+        boxes.add((
+          bounds: _canvasRect(canvas, path.getBounds()),
+          color: fillColor.withValues(alpha: a),
+        ));
+      }
       canvas.drawPath(
         path,
         Paint()
@@ -548,13 +762,56 @@ class _SafeSvgPainter extends CustomPainter {
     canvas.restore();
   }
 
+  // 文字不能走色块的深色映射，否则默认的白字会再次变成卡片底色。
+  Color _labelColor(Color source, Color background) {
+    final l = background.computeLuminance();
+    bool readable(Color color) {
+      final fg = color.computeLuminance();
+      return (math.max(fg, l) + .05) / (math.min(fg, l) + .05) >= 4.5;
+    }
+
+    if (readable(source)) return source;
+    final adapted = _adaptColor(source, isFill: false);
+    if (readable(adapted)) return adapted;
+    // 图例靠色相区分数据系列。先沿原色调寻找对比度足够的明度。
+    final hsl = HSLColor.fromColor(source);
+    if (hsl.saturation >= .16) {
+      var near = hsl.lightness;
+      var far = l > .18 ? 0.0 : 1.0;
+      for (var i = 0; i < 6; i++) {
+        final mid = (near + far) / 2;
+        if (readable(hsl.withLightness(mid).toColor())) {
+          far = mid;
+        } else {
+          near = mid;
+        }
+      }
+      final tinted = hsl.withLightness(far).toColor();
+      if (readable(tinted)) return tinted;
+    }
+    final fallback = readable(ink)
+        ? ink
+        : readable(Colors.white)
+        ? Colors.white
+        : Colors.black;
+    return fallback.withValues(alpha: source.a);
+  }
+
   void _paintText(
     Canvas canvas,
     SafeSvgText node,
     double opacity,
     Color? contextStroke,
     double scale,
+    _SvgLabelLayout? layout,
   ) {
+    final boxes = layout?.boxes;
+    final transform = Matrix4.fromFloat64List(canvas.getTransform());
+    final inverse = Matrix4.tryInvert(transform);
+    if (inverse == null) return;
+    final viewport = boxes == null
+        ? null
+        : MatrixUtils.transformRect(inverse, boxes.first.bounds);
     var curX = node.x;
     var curY = node.y;
     for (final span in node.spans) {
@@ -563,17 +820,37 @@ class _SafeSvgPainter extends CustomPainter {
       if (span.y != null) curY = span.y!;
       curX += span.dx;
       curY += span.dy;
-      final fill =
-          _resolveFill(s, defaultFilled: true, contextStroke: contextStroke) ??
-          ink;
-      final a = (fill.a * opacity * s.fillOpacity).clamp(0.0, 1.0);
       final baseSize = s.fontSize ?? 14.0;
+      final anchor = MatrixUtils.transformPoint(transform, Offset(curX, curY));
+      var bounds = viewport;
+      var background = surface;
+      if (boxes != null && viewport != null) {
+        for (var i = 1; i < boxes.length; i++) {
+          final box = boxes[i];
+          if (!box.bounds.contains(anchor)) continue;
+          background = Color.alphaBlend(box.color, background);
+          final local = MatrixUtils.transformRect(inverse, box.bounds);
+          // 线条或小色标并非标签框，不要把文字挤进图标里。
+          if (local.width >= baseSize * 2 && local.height >= baseSize) {
+            bounds = viewport.intersect(local);
+          }
+        }
+      }
+      final source = s.fillContextStroke ? contextStroke : s.fill;
+      final fill = _labelColor(source ?? ink, background);
+      final a = (fill.a * opacity * s.fillOpacity).clamp(0.0, 1.0);
       // 避免桌面大 viewBox 缩到手机屏后文字缩成蚂蚁字，按比例温和兜底可读字号。
       final minLogical = scale > 0.05 ? 11.2 / scale : baseSize;
       final fontSize = baseSize < minLogical
           ? math.min(minLogical, baseSize * 1.4)
           : baseSize;
       final weight = _fontWeight(s.fontWeight);
+      // 贴近底边的刻度充分使用剩余高度，避免行间距把数字推回柱体内。
+      final bottomTick =
+          viewport != null &&
+          bounds == viewport &&
+          curY >= viewport.bottom - fontSize * .5 &&
+          !span.text.contains('\n');
       final tp = TextPainter(
         text: TextSpan(
           text: span.text,
@@ -581,25 +858,75 @@ class _SafeSvgPainter extends CustomPainter {
             color: fill.withValues(alpha: a),
             fontSize: fontSize,
             fontWeight: weight,
-            height: 1.2,
+            height: bottomTick ? 1 : 1.2,
           ),
         ),
         textDirection: direction,
-        maxLines: 2,
-      )..layout(maxWidth: math.max(120, doc.fitWidth * 0.94));
+        textAlign: switch (s.textAnchor) {
+          'middle' => TextAlign.center,
+          'end' => TextAlign.right,
+          _ => TextAlign.left,
+        },
+      )..layout();
+
+      // 短标签只差几像素时等比缩放，长文本先换行，保留完整内容。
+      final room = bounds == null
+          ? null
+          : EdgeInsets.fromLTRB(
+              5,
+              2,
+              5,
+              bottomTick ? 0 : 2,
+            ).deflateRect(bounds);
+      final fit = room != null && room.width >= 1 && room.height >= 1;
+      if (fit && tp.width > room.width * 1.25) {
+        tp.layout(maxWidth: room.width);
+      }
+      final factor = fit
+          ? math.min(
+              1.0,
+              math.min(room.width / tp.width, room.height / tp.height),
+            )
+          : 1.0;
+      final w = tp.width * factor, h = tp.height * factor;
 
       final dx = switch (s.textAnchor) {
-        'middle' => curX - tp.width / 2,
-        'end' => curX - tp.width,
+        'middle' => curX - w / 2,
+        'end' => curX - w,
         _ => curX,
       };
       final dy = switch (s.dominantBaseline) {
-        'middle' || 'central' => curY - tp.height / 2,
+        'middle' || 'central' => curY - h / 2,
         'hanging' || 'text-before-edge' => curY,
-        'text-after-edge' || 'ideographic' => curY - tp.height,
-        _ => curY - tp.height * 0.78,
+        'text-after-edge' || 'ideographic' => curY - h,
+        _ => curY - h * 0.78,
       };
-      tp.paint(canvas, Offset(dx, dy));
+      var left = fit
+          ? dx.clamp(room.left, math.max(room.left, room.right - w)).toDouble()
+          : dx;
+      var top = fit
+          ? dy.clamp(room.top, math.max(room.top, room.bottom - h)).toDouble()
+          : dy;
+      if (layout != null &&
+          fit &&
+          bounds == viewport &&
+          node.spans.length == 1 &&
+          transform[1] == 0 &&
+          transform[4] == 0 &&
+          transform[0] > 0 &&
+          transform[5] > 0) {
+        final offset = layout.place(
+          MatrixUtils.transformRect(transform, Rect.fromLTWH(left, top, w, h)),
+          MatrixUtils.transformRect(transform, room),
+        );
+        left += offset.dx / transform[0];
+        top += offset.dy / transform[5];
+      }
+      canvas.save();
+      canvas.translate(left, top);
+      canvas.scale(factor);
+      tp.paint(canvas, Offset.zero);
+      canvas.restore();
       tp.dispose();
     }
   }
@@ -683,6 +1010,7 @@ class _SafeSvgPainter extends CustomPainter {
   @override
   bool shouldRepaint(_SafeSvgPainter old) =>
       old.doc != doc ||
+      old.reveals != reveals ||
       old.dark != dark ||
       old.ink != ink ||
       old.surface != surface ||

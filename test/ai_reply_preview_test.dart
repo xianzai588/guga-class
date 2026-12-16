@@ -1,0 +1,125 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/ai_endpoint.dart' show aiBuiltinEnabled;
+import 'package:guga_schedule/features/ai/answer.dart';
+import 'package:guga_schedule/features/ai/assistant.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
+import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
+import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/workspaces/workspace.dart';
+
+class _OfflineChat extends ChatStorage {
+  int saves = 0;
+
+  @override
+  Future<Data> prefs() async => {'memory_enabled': false, 'pet': 'off'};
+
+  @override
+  Future<void> save(ChatSession s, {bool delete = false}) async {
+    saves++;
+  }
+}
+
+void main() {
+  test('复制 v2 围栏、可识别的裸图解与未完成的围栏时只保留占位和正文', () {
+    const source = '''图一
+~~~guga
+<card>第一张</card>
+~~~
+图二
+{@state x=2}
+<card><text>{x}</text></card>
+图三
+```guga
+<card>还在生成''';
+    expect(copyableReply(source), '图一\n[互动图解]\n图二\n[互动图解]\n图三\n[互动图解]');
+    expect(copyableReply('```guga\n<text>提示</text>\n```'), '[互动图解]');
+  });
+
+  test('复制混合回答保留普通代码与 HTML，旧版卡片继续转成占位', () {
+    const code = '''```dart
+<card>不是图解</card>
+```
+```html
+<table><tr><td>内容</td></tr></table>
+```''';
+    expect(
+      copyableReply('$code\n```guga-ui\n{}\n```\n```guga_card\n{}'),
+      '$code\n[互动图解]\n[互动卡片]',
+    );
+    for (final text in [
+      '<table><tr><td>内容</td></tr></table>',
+      '<!doctype html>\n<html>\n<svg></svg>\n</html>',
+      '```javascript\n<card>未结束的普通代码</card>',
+    ]) {
+      expect(copyableReply(text), text);
+    }
+  });
+
+  for (final language in UiLanguage.values) {
+    testWidgets('新对话体验页使用 $language，本机切换示例不保存对话', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 690);
+      addTearDown(tester.view.reset);
+      FlutterSecureStorage.setMockInitialValues({});
+      final store = WorkspaceStore(File('unused'))..book = Workbook.initial();
+      if (language == UiLanguage.legacy) store.book.uiLanguage = language;
+      addTearDown(store.dispose);
+      final chat = _OfflineChat();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData(brightness: Brightness.dark),
+          home: AssistantPage(store, storage: chat),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final preview = find.text('体验互动图解');
+      if (!aiBuiltinEnabled) {
+        expect(preview, findsNothing);
+        return;
+      }
+      await tester.ensureVisible(preview);
+      await tester.tap(preview);
+      await tester.pumpAndSettle();
+      final v2 = find.byType(GugaLangView);
+      if (language == UiLanguage.legacy) {
+        expect(v2, findsNothing);
+        expect(find.byType(GugaUiRenderer), findsOneWidget);
+      } else {
+        expect(v2, findsOneWidget);
+        expect(find.textContaining('5 + 3 = 8'), findsOneWidget);
+        tester.widget<Slider>(find.byType(Slider)).onChanged!(6);
+        await tester.pumpAndSettle();
+        expect(find.textContaining('8 + 5 = 13'), findsOneWidget);
+
+        await tester.tap(find.text('二分查找'));
+        await tester.pumpAndSettle();
+        expect(v2, findsOneWidget);
+        expect(find.textContaining('9 小于 13'), findsOneWidget);
+        await tester.ensureVisible(find.text('下一步'));
+        await tester.tap(find.text('下一步'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('21 大于 13'), findsOneWidget);
+        await tester.ensureVisible(find.byTooltip('增大目标'));
+        await tester.tap(find.byTooltip('增大目标'));
+        await tester.pumpAndSettle();
+        expect(find.text('恢复原例中的目标 13'), findsOneWidget);
+
+        await tester.tap(find.text('二次函数'));
+        await tester.pumpAndSettle();
+        expect(v2, findsOneWidget);
+        tester.widget<Slider>(find.byType(Slider)).onChanged!(-3);
+        await tester.pumpAndSettle();
+        expect(find.text('当 x = -3 时，y = 9。'), findsOneWidget);
+      }
+      await tester.tap(find.byTooltip('关闭图解'));
+      await tester.pumpAndSettle();
+      expect(find.text('互动图解'), findsNothing);
+      expect(chat.saves, 0);
+      expect(tester.takeException(), isNull);
+    });
+  }
+}

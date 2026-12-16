@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'about_page.dart';
 import 'accent.dart';
 import 'developer_page.dart';
+import 'features/ai/generative_ui/lang/preview_page.dart';
 import 'features/workspaces/workspace.dart';
 import 'glass_dock.dart' show showDockToast;
 import 'haptic_curve.dart';
@@ -24,6 +25,7 @@ class SettingsActions {
   const SettingsActions({
     required this.manage,
     this.aiSettings,
+    required this.openAi,
     required this.startDate,
     required this.removed,
     required this.toggleReminder,
@@ -39,6 +41,7 @@ class SettingsActions {
   });
   final Future<void> Function() manage, startDate, removed, widgets;
   final Future<void> Function()? aiSettings;
+  final Future<void> Function() openAi;
   final Future<void> Function() periods, appearance, disconnect, licenses;
   final Future<void> Function() testReminder, reminderSetup;
   final Future<void> Function(bool) toggleReminder;
@@ -358,6 +361,37 @@ class SettingsTab extends StatelessWidget {
           IosGroup(
             header: '外观',
             children: [
+              IosRow(
+                key: const ValueKey('guga-dock-entry-setting'),
+                icon: Icons.view_carousel_outlined,
+                tint: const Color(0xFF5E5CE6),
+                title: '底栏入口',
+                value: store.book.dockEntry == 'import' ? '导入' : 'AI',
+                chevron: true,
+                onTap: () => guard(() async {
+                  final choice = await showIosActions(
+                    context,
+                    title: '底栏入口',
+                    actions: ['AI', '导入'],
+                    selected: store.book.dockEntry == 'import' ? '导入' : 'AI',
+                  );
+                  if (choice != null) {
+                    await store.change(
+                      (b) => b.dockEntry = choice == '导入' ? 'import' : 'ai',
+                    );
+                  }
+                }),
+              ),
+              if (store.book.dockEntry == 'import')
+                IosRow(
+                  key: const ValueKey('guga-settings-open-ai'),
+                  icon: Icons.auto_awesome_outlined,
+                  tint: const Color(0xFF5E5CE6),
+                  title: '咕嘎 AI',
+                  subtitle: '打开对话',
+                  chevron: true,
+                  onTap: () => guard(actions.openAi),
+                ),
               if (startupFullEdition)
                 IosRow(
                   icon: Icons.auto_awesome_rounded,
@@ -503,6 +537,35 @@ class SettingsTab extends StatelessWidget {
               header: '开发者',
               children: [
                 IosRow(
+                  key: const ValueKey('guga-ui-language'),
+                  icon: Icons.code_rounded,
+                  tint: const Color(0xFF5E5CE6),
+                  title: '图解语言',
+                  value: store.book.uiLanguage.name,
+                  subtitle: 'v2 启用组件语言，保留旧图解',
+                  onTap: () => guard(
+                    () => store.change(
+                      (b) => b.uiLanguage = b.uiLanguage == UiLanguage.legacy
+                          ? UiLanguage.v2
+                          : UiLanguage.legacy,
+                    ),
+                  ),
+                ),
+                if (store.book.uiLanguage == UiLanguage.v2)
+                  IosRow(
+                    key: const ValueKey('guga-lang-preview'),
+                    icon: Icons.view_quilt_outlined,
+                    tint: const Color(0xFF149478),
+                    title: '图解开发预览',
+                    chevron: true,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => const GugaPreviewPage(),
+                      ),
+                    ),
+                  ),
+                IosRow(
                   icon: Icons.data_object_rounded,
                   tint: const Color(0xFF5E5CE6),
                   title: '本机数据',
@@ -553,8 +616,11 @@ class SettingsTab extends StatelessWidget {
                   icon: Icons.code_off_rounded,
                   tint: const Color(0xFF8E8E93),
                   title: '退出开发者模式',
-                  onTap: () =>
-                      guard(() => store.change((b) => b.developer = false)),
+                  onTap: () => guard(
+                    () => store.change((b) {
+                      b.developer = false;
+                    }),
+                  ),
                 ),
               ],
             ),

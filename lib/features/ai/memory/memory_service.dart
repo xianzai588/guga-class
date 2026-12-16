@@ -10,6 +10,7 @@ class PendingMemoryConfirmation {
     this._store,
     this._policy,
     this._revisions,
+    this._reviewAfter,
     this._changes,
     this.summary,
     DateTime now,
@@ -17,6 +18,7 @@ class PendingMemoryConfirmation {
   final MemoryStore _store;
   final MemoryPolicy _policy;
   final Map<String, int> _revisions;
+  final int _reviewAfter;
   final Map<String, MemoryItem?> _changes;
   final String summary;
   final DateTime expires;
@@ -168,6 +170,7 @@ class MemoryService {
     if (!valid()) return invalid;
     final ok = await store.commitPreview(
       revisions: pending._revisions,
+      reviewAfter: pending._reviewAfter,
       changes: pending._changes,
       canCommit: valid,
       now: now,
@@ -189,6 +192,7 @@ class MemoryService {
     DateTime? spokenAt,
     bool Function()? stillActive,
     bool deleteAll = false,
+    bool requireConfirmation = false,
     required bool isExplicitUserRequest,
     String? sessionId,
     DateTime? now,
@@ -211,7 +215,7 @@ class MemoryService {
     };
     final next = {...before};
     final sid = policy.activeSessionId ?? sessionId;
-    bool ask = deleteAll;
+    bool ask = requireConfirmation || deleteAll;
     if (deleteAll) next.clear();
     for (final op in operations) {
       final action = op['op'];
@@ -289,6 +293,7 @@ class MemoryService {
           sessionId: sid,
           now: clock,
           tombstones: load.tombstones,
+          reviewAfter: load.reviewAfter,
           allowOverwriteLocked: true,
         );
         final saved = result.saved;
@@ -345,6 +350,10 @@ class MemoryService {
             path: path,
             category: MemoryCategory.byName(op['category'] as String?),
             source: MemorySource.explicit,
+            evidence: MemoryEvidence(
+              sessionId: sid,
+              timestamp: clock.millisecondsSinceEpoch,
+            ),
             updatedAt: clock.millisecondsSinceEpoch,
           );
         default:
@@ -372,6 +381,7 @@ class MemoryService {
       store,
       policy,
       {for (final m in load.items) m.id: m.revision},
+      load.reviewAfter,
       changes,
       summary,
       clock,
@@ -392,6 +402,7 @@ class MemoryService {
     String? id,
     String? query,
     bool deleteAll = false,
+    bool requireConfirmation = false,
     required bool isExplicitUserRequest,
     DateTime? now,
     bool Function()? stillActive,
@@ -419,6 +430,7 @@ class MemoryService {
         for (final id in ids) {'op': 'remove', 'id': id},
       ],
       deleteAll: deleteAll,
+      requireConfirmation: requireConfirmation,
       isExplicitUserRequest: isExplicitUserRequest,
       now: now,
       stillActive: stillActive,

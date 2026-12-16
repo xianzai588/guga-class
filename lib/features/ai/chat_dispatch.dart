@@ -11,6 +11,7 @@ import 'context_request.dart';
 import 'generative_ui/prompt.dart';
 import 'generative_ui/state.dart';
 import 'lesson_topic.dart';
+import 'mcp/mcp.dart';
 import 'memory/memory_service.dart';
 import 'memory/periodic_review.dart';
 import 'security/memory_policy.dart';
@@ -68,6 +69,7 @@ class ChatDispatch {
     required Future<String?> Function(String host, String draft) approveQuery,
     required Future<bool> Function(SearchSource source) approvePage,
     required ApproveContext approveContext,
+    McpApproval? approveMcp,
     required void Function() onSent,
     required void Function(String message) notice,
     required PeriodicMemoryReviewer Function() reviewer,
@@ -84,7 +86,7 @@ class ChatDispatch {
     final origin = normalizeApiOrigin(endpoint.url);
     turn.start(
       profiles: settings,
-      question: decision.story ? '' : question,
+      question: decision.story || decision.noTools ? '' : question,
       allowTavily: allowTavily,
       enableResearch: input.canResearch,
       approveQuery: (host, draft) async {
@@ -105,7 +107,7 @@ class ChatDispatch {
       reply.stage('正在压缩上下文');
       compressed = await turn.compact(
         endpoint,
-        settings.limit,
+        settings.effectiveWindow,
         clean: visibleReply,
         manual: input.compress,
         scene: decision.scene,
@@ -132,6 +134,7 @@ class ChatDispatch {
     if (query == null) {
       session.provider = origin;
       reply.configure(
+        v2: decision.v2,
         allowBusinessCards: decision.schedule,
         narrative: decision.story,
         availability: AvailabilityBinding(
@@ -146,9 +149,9 @@ class ChatDispatch {
               turn.research?.attempted != true &&
               decision.allowsQuery('find_free_time', policy.capabilities),
         ),
-        basic: GugaUiPromptBuilder.usesBasic(
+        basic: !decision.v2 && GugaUiPromptBuilder.usesBasic(
           settings.uiMode,
-          compact: settings.limit < 8000,
+          compact: settings.effectiveWindow < 8000,
         ),
         question: question,
         explaining: decision.teaching,
@@ -168,7 +171,7 @@ class ChatDispatch {
       final result = session.record('assistant', run.state.body);
       if (turn.review.missing) result['insufficientEvidence'] = true;
       result['excludeFromReview'] = true;
-      result['webSources'] = run.state.sources;
+      result['webSources'] = turn.singleSources;
       if (run.state.reasoning.isNotEmpty) {
         result['reasoning'] = visibleReply(run.state.reasoning);
       }
@@ -195,8 +198,33 @@ class ChatDispatch {
     reply.followUp(prepared.lookup);
     onSent();
     _check();
+    final extraTools = [
+      ...input.fileTools(turn.active),
+      if (!decision.story &&
+          !decision.noTools &&
+          approveMcp != null &&
+          !policy.incognito &&
+          !input.contextual &&
+          !declinesMcp(question) &&
+          settings.webMode == WebSearchMode.auto &&
+          turn.research?.mustSearch != true)
+        ...await mcpTools(
+          approve: approveMcp,
+          active: turn.active,
+          budget: run.budget,
+          run: run,
+          modelHost: Uri.parse(endpoint.url).origin,
+          reservedTokens: settings.reservedTokens,
+          protect: turn.research?.privacy.protectText,
+        ),
+    ];
+    _check();
     final completion = answer = TurnAnswer(
-      approveContext: input.contextual ? null : approveContext,
+      extraTools: extraTools,
+      hasAttachments: input.hasAttachments,
+      approveContext: input.contextual || decision.noTools
+          ? null
+          : approveContext,
       turn: turn,
       endpoint: endpoint,
       settings: settings,

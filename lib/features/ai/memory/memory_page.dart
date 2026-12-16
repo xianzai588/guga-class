@@ -59,6 +59,7 @@ class MemoryPage extends StatefulWidget {
 class _MemoryPageState extends State<MemoryPage>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   final _swipe = IosSwipeGroup();
+  final _search = TextEditingController();
   late final AnimationController _countdown =
       AnimationController(vsync: this, duration: const Duration(seconds: 5))
         ..addStatusListener((s) {
@@ -73,7 +74,6 @@ class _MemoryPageState extends State<MemoryPage>
   late bool _autoMemory = widget.autoMemory;
   late int _periodicTurns = widget.periodicReviewTurns;
 
-  String _query = '';
   MemoryType? _typeFilter; // null = 全部
   MemoryScope? _scopeFilter; // null = 全部
   String _sourceFilter = 'all'; // all / manual / auto
@@ -99,7 +99,22 @@ class _MemoryPageState extends State<MemoryPage>
     _pending?.commit();
     _countdown.dispose();
     _swipe.dispose();
+    _search.dispose();
     super.dispose();
+  }
+
+  void _clearFilters({bool clearSearch = false}) {
+    if (clearSearch) {
+      _search.clear();
+      FocusScope.of(context).unfocus();
+    }
+    setState(() {
+      _typeFilter = null;
+      _scopeFilter = null;
+      _pathFilter = null;
+      _sourceFilter = 'all';
+      if (clearSearch) _filtersOpen = false;
+    });
   }
 
   @override
@@ -432,9 +447,10 @@ class _MemoryPageState extends State<MemoryPage>
                             runSpacing: 8,
                             children: [
                               for (final cat in MemoryCategory.values)
-                                ChoiceChip(
-                                  label: Text(cat.title),
+                                _MemoryChip(
+                                  label: cat.title,
                                   selected: category == cat,
+                                  singleChoice: true,
                                   onSelected: (_) => update(() {
                                     final prevDefault = category.defaultPath;
                                     category = cat;
@@ -1004,7 +1020,7 @@ class _MemoryPageState extends State<MemoryPage>
     final ios = IosColors.of(context);
     final ink = Theme.of(context).colorScheme.onSurface;
     final bottom = MediaQuery.paddingOf(context).bottom;
-    final q = _query.trim().toLowerCase();
+    final q = _search.text.trim().toLowerCase();
     final filtered =
         _typeFilter != null ||
         _scopeFilter != null ||
@@ -1141,10 +1157,49 @@ class _MemoryPageState extends State<MemoryPage>
                     child: Row(
                       children: [
                         Expanded(
-                          child: CupertinoSearchTextField(
-                            placeholder: '搜索记忆',
-                            style: TextStyle(fontSize: 15, color: ink),
-                            onChanged: (v) => setState(() => _query = v),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(minHeight: 44),
+                            child: CupertinoSearchTextField(
+                              controller: _search,
+                              placeholder: '搜索记忆',
+                              backgroundColor: ios.fill,
+                              borderRadius: BorderRadius.circular(12),
+                              padding: const EdgeInsetsDirectional.fromSTEB(
+                                6,
+                                10,
+                                6,
+                                10,
+                              ),
+                              prefixInsets:
+                                  const EdgeInsetsDirectional.fromSTEB(
+                                    10,
+                                    0,
+                                    0,
+                                    0,
+                                  ),
+                              suffixInsets:
+                                  const EdgeInsetsDirectional.fromSTEB(
+                                    0,
+                                    0,
+                                    8,
+                                    0,
+                                  ),
+                              prefixIcon: Icon(
+                                Icons.search_rounded,
+                                size: 19,
+                                color: ios.secondary,
+                              ),
+                              suffixIcon: const Icon(
+                                Icons.cancel_rounded,
+                                size: 18,
+                              ),
+                              placeholderStyle: TextStyle(
+                                fontSize: 16,
+                                color: ios.secondary,
+                              ),
+                              style: TextStyle(fontSize: 16, color: ink),
+                              onChanged: (_) => setState(() {}),
+                            ),
                           ),
                         ),
                         IconButton(
@@ -1202,16 +1257,16 @@ class _MemoryPageState extends State<MemoryPage>
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
                     child: Row(
                       children: [
-                        FilterChip(
-                          label: const Text('全局'),
+                        _MemoryChip(
+                          label: '全局',
                           selected: _scopeFilter == MemoryScope.global,
                           onSelected: (on) => setState(
                             () => _scopeFilter = on ? MemoryScope.global : null,
                           ),
                         ),
                         const SizedBox(width: 6),
-                        FilterChip(
-                          label: const Text('当前课表'),
+                        _MemoryChip(
+                          label: '当前课表',
                           selected: _scopeFilter == MemoryScope.workspace,
                           onSelected: (on) => setState(
                             () => _scopeFilter = on
@@ -1220,16 +1275,16 @@ class _MemoryPageState extends State<MemoryPage>
                           ),
                         ),
                         const SizedBox(width: 6),
-                        FilterChip(
-                          label: const Text('手动'),
+                        _MemoryChip(
+                          label: '手动',
                           selected: _sourceFilter == 'manual',
                           onSelected: (on) => setState(
                             () => _sourceFilter = on ? 'manual' : 'all',
                           ),
                         ),
                         const SizedBox(width: 6),
-                        FilterChip(
-                          label: const Text('自动'),
+                        _MemoryChip(
+                          label: '自动',
                           selected: _sourceFilter == 'auto',
                           onSelected: (on) => setState(
                             () => _sourceFilter = on ? 'auto' : 'all',
@@ -1237,8 +1292,8 @@ class _MemoryPageState extends State<MemoryPage>
                         ),
                         for (final path in allPaths.take(8)) ...[
                           const SizedBox(width: 6),
-                          FilterChip(
-                            label: Text(path),
+                          _MemoryChip(
+                            label: path,
                             selected: _pathFilter == path,
                             onSelected: (on) =>
                                 setState(() => _pathFilter = on ? path : null),
@@ -1253,15 +1308,7 @@ class _MemoryPageState extends State<MemoryPage>
                     alignment: Alignment.centerLeft,
                     child: Padding(
                       padding: const EdgeInsets.only(left: 16),
-                      child: TextButton(
-                        onPressed: () => setState(() {
-                          _typeFilter = null;
-                          _scopeFilter = null;
-                          _pathFilter = null;
-                          _sourceFilter = 'all';
-                        }),
-                        child: const Text('清除筛选'),
-                      ),
+                      child: IosTextButton('清除筛选', onPressed: _clearFilters),
                     ),
                   ),
                 if (_optionsOpen && !_selecting)
@@ -1271,8 +1318,13 @@ class _MemoryPageState extends State<MemoryPage>
                     children: [
                       if (widget.onMemoryEnabledChanged != null)
                         IosRow(
+                          icon: Icons.bookmark_rounded,
+                          tint: const Color(0xff7061cf),
                           title: '记忆',
-                          subtitle: '关闭后停止读写，保留现有数据可随时管理',
+                          subtitleWidget: const Text(
+                            '关闭后停止读写，仍可管理已有记忆',
+                            maxLines: 4,
+                          ),
                           trailing: IosSwitch(
                             key: const ValueKey('memory-master-switch'),
                             value: _memoryEnabled,
@@ -1283,8 +1335,10 @@ class _MemoryPageState extends State<MemoryPage>
                           ),
                         ),
                       IosRow(
+                        icon: Icons.auto_awesome_rounded,
+                        tint: const Color(0xff7061cf),
                         title: '自动记忆',
-                        subtitle: '关闭不影响读取已有记忆',
+                        subtitleWidget: const Text('关闭不影响读取已有记忆', maxLines: 3),
                         trailing: IosSwitch(
                           key: const ValueKey('memory-auto-switch'),
                           value: _autoMemory,
@@ -1295,6 +1349,8 @@ class _MemoryPageState extends State<MemoryPage>
                         ),
                       ),
                       IosRow(
+                        icon: Icons.shield_outlined,
+                        tint: const Color(0xff35836d),
                         title: '记忆与隐私',
                         onTap: () => showCupertinoDialog<void>(
                           context: context,
@@ -1312,6 +1368,8 @@ class _MemoryPageState extends State<MemoryPage>
                       ),
                       if (widget.consents != null)
                         IosRow(
+                          icon: Icons.verified_user_outlined,
+                          tint: const Color(0xff35836d),
                           title: '重置服务商记忆授权',
                           onTap: () async {
                             final choice = await showIosActions(
@@ -1328,17 +1386,23 @@ class _MemoryPageState extends State<MemoryPage>
                         ),
                       if (widget.onPeriodicReviewChanged != null)
                         IosRow(
+                          icon: Icons.autorenew_rounded,
+                          tint: const Color(0xffe89c26),
                           title: '周期对话整理',
                           value: periodicReviewLabel(_periodicTurns),
                           onTap: _pickPeriodicReview,
                         ),
                       IosRow(
+                        icon: Icons.import_export_rounded,
+                        tint: const Color(0xff397be8),
                         title: '数据迁移与导出',
                         value: '.gugamem',
                         onTap: _showPortabilitySheet,
                       ),
                       if (_items.isNotEmpty)
                         IosRow(
+                          icon: Icons.delete_outline_rounded,
+                          tint: const Color(0xffff3b30),
                           title: _selecting ? '退出批量选择' : '批量管理 / 清空',
                           titleColor: _selecting
                               ? Theme.of(context).colorScheme.primary
@@ -1377,58 +1441,11 @@ class _MemoryPageState extends State<MemoryPage>
                     child: Center(child: CupertinoActivityIndicator()),
                   )
                 else if (grouped.isEmpty && !_optionsOpen && !readOnly)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 28,
-                      vertical: 42,
-                    ),
-                    child: Column(
-                      children: [
-                        Container(
-                          width: 58,
-                          height: 58,
-                          decoration: BoxDecoration(
-                            color: ios.cell,
-                            shape: BoxShape.circle,
-                          ),
-                          child: Icon(
-                            filtered || q.isNotEmpty
-                                ? Icons.search_rounded
-                                : Icons.bookmark_border_rounded,
-                            color: Theme.of(context).colorScheme.primary,
-                            size: 30,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        Text(
-                          q.isEmpty && !filtered ? '还没有记忆' : '没有找到匹配的记忆',
-                          style: TextStyle(
-                            fontSize: 18,
-                            fontWeight: FontWeight.w600,
-                            color: ink,
-                          ),
-                        ),
-                        if (q.isEmpty && !filtered && !readOnly) ...[
-                          const SizedBox(height: 6),
-                          Text(
-                            _memoryEnabled
-                                ? '你可以告诉咕嘎「记住我喜欢先看例子」，也可以手动添加。'
-                                : '记忆已关闭，仍可手动管理。',
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 13,
-                              color: ios.secondary,
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-                          TextButton.icon(
-                            icon: const Icon(Icons.add_rounded, size: 18),
-                            label: const Text('添加记忆'),
-                            onPressed: () => _editSheet(),
-                          ),
-                        ],
-                      ],
-                    ),
+                  _MemoryEmptyState(
+                    hasFilter: filtered || q.isNotEmpty,
+                    memoryEnabled: _memoryEnabled,
+                    onAdd: () => _editSheet(),
+                    onShowAll: () => _clearFilters(clearSearch: true),
                   )
                 else
                   for (final MapEntry(key: cat, value: list) in grouped.entries)
@@ -1495,6 +1512,119 @@ class _MemoryPageState extends State<MemoryPage>
           ),
         ],
       ),
+    );
+  }
+}
+
+class _MemoryEmptyState extends StatelessWidget {
+  const _MemoryEmptyState({
+    required this.hasFilter,
+    required this.memoryEnabled,
+    required this.onAdd,
+    required this.onShowAll,
+  });
+
+  final bool hasFilter;
+  final bool memoryEnabled;
+  final VoidCallback onAdd;
+  final VoidCallback onShowAll;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final message = hasFilter
+        ? '试试其他关键词或调整筛选条件。'
+        : memoryEnabled
+        ? '你可以手动添加，也可以告诉咕嘎\n「记住我喜欢先看例子」。'
+        : '记忆已关闭，仍可手动管理。';
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 16),
+      child: IosGroup(
+        children: [
+          IosRow(
+            icon: hasFilter
+                ? Icons.search_rounded
+                : Icons.collections_bookmark_rounded,
+            tint: hasFilter ? const Color(0xff8e8e93) : const Color(0xff7061cf),
+            title: hasFilter ? '没有找到匹配的记忆' : '还没有记忆',
+            subtitleWidget: Text(
+              message,
+              maxLines: 6,
+              style: const TextStyle(height: 1.45),
+            ),
+          ),
+          IosRow(
+            tile: IosTile(
+              null,
+              scheme.primary,
+              child: Icon(
+                hasFilter ? Icons.refresh_rounded : Icons.add_rounded,
+                color: scheme.onPrimary,
+                size: 20,
+              ),
+            ),
+            title: hasFilter ? '显示全部' : '添加记忆',
+            onTap: hasFilter ? onShowAll : onAdd,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 与技能页保持一致的筛选胶囊，沿用原生 Chip 的焦点和选中语义。
+class _MemoryChip extends StatelessWidget {
+  const _MemoryChip({
+    required this.label,
+    required this.selected,
+    required this.onSelected,
+    this.singleChoice = false,
+  });
+
+  final String label;
+  final bool selected;
+  final ValueChanged<bool> onSelected;
+  final bool singleChoice;
+
+  @override
+  Widget build(BuildContext context) {
+    final ios = IosColors.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final style = TextStyle(
+      fontSize: 15,
+      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+      color: selected ? scheme.surface : scheme.onSurface,
+    );
+    final side = ios.dark && !selected
+        ? BorderSide(color: ios.separator.withValues(alpha: .4), width: .5)
+        : BorderSide.none;
+    const padding = EdgeInsets.symmetric(horizontal: 8, vertical: 4);
+    if (singleChoice) {
+      return ChoiceChip(
+        label: Text(label),
+        selected: selected,
+        onSelected: onSelected,
+        showCheckmark: false,
+        backgroundColor: ios.cell,
+        selectedColor: scheme.onSurface,
+        labelStyle: style,
+        side: side,
+        shape: const StadiumBorder(),
+        padding: padding,
+      );
+    }
+    return FilterChip(
+      label: Text(label),
+      selected: selected,
+      onSelected: onSelected,
+      showCheckmark: false,
+      backgroundColor: ios.cell,
+      selectedColor: scheme.onSurface,
+      labelStyle: style,
+      side: side,
+      shape: const StadiumBorder(),
+      padding: padding,
     );
   }
 }

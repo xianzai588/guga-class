@@ -63,6 +63,7 @@ class MemoryLoadResult {
     required this.status,
     required this.items,
     this.tombstones = const [],
+    this.reviewAfter = 0,
     this.errorMessage,
     this.hasRecoverySnapshot = false,
   });
@@ -70,6 +71,9 @@ class MemoryLoadResult {
   final MemoryStoreStatus status;
   final List<MemoryItem> items;
   final List<MemoryTombstone> tombstones;
+
+  /// 只允许整理此时刻之后的新证据。与有期限的内容指纹分开保存。
+  final int reviewAfter;
   final String? errorMessage;
   final bool hasRecoverySnapshot;
 
@@ -81,12 +85,14 @@ class _MemoryState {
     required this.status,
     required this.items,
     required this.tombstones,
+    this.reviewAfter = 0,
     this.errorMessage,
   });
 
   final MemoryStoreStatus status;
   final List<MemoryItem> items;
   final List<MemoryTombstone> tombstones;
+  final int reviewAfter;
   final String? errorMessage;
 }
 
@@ -119,9 +125,7 @@ class MemoryStore {
   Future<File> file() async {
     final dir =
         root ??
-        Directory(
-          '${(await getApplicationSupportDirectory()).path}/ai_memory',
-        );
+        Directory('${(await getApplicationSupportDirectory()).path}/ai_memory');
     return File('${dir.path}/memories.json');
   }
 
@@ -172,10 +176,7 @@ class MemoryStore {
       }
       final rng = Random.secure();
       final fresh = List<int>.generate(32, (_) => rng.nextInt(256));
-      await _memoryVault.write(
-        key: _memoryKeyName,
-        value: base64Encode(fresh),
-      );
+      await _memoryVault.write(key: _memoryKeyName, value: base64Encode(fresh));
       _cachedKey = fresh;
       return SecretKey(fresh);
     } catch (e) {
@@ -379,12 +380,14 @@ class MemoryStore {
       }
     }
 
+    var reviewAfter = (doc['reviewAfter'] as num?)?.toInt() ?? 0;
     final tombstones = <MemoryTombstone>[];
     if (doc['tombstones'] is List) {
       final cutoff = clock.subtract(_tombstoneRetention).millisecondsSinceEpoch;
       for (final entry in doc['tombstones'] as List) {
         if (entry is! Map) continue;
         final t = MemoryTombstone.fromJson(Map<String, dynamic>.from(entry));
+        reviewAfter = max(reviewAfter, t.deletedAt);
         if (t.textHash.isNotEmpty && t.deletedAt >= cutoff) {
           tombstones.add(t);
         }
@@ -395,6 +398,7 @@ class MemoryStore {
       status: items.isEmpty ? MemoryStoreStatus.empty : MemoryStoreStatus.ok,
       items: items,
       tombstones: tombstones,
+      reviewAfter: reviewAfter,
     );
   }
 
@@ -419,6 +423,7 @@ class MemoryStore {
   Future<String> _encryptEnvelope(
     List<MemoryItem> active,
     List<MemoryTombstone> tombstones, {
+    required int reviewAfter,
     int? snapshotAt,
   }) async {
     final trimmedTombstones = tombstones.length > _maxTombstones
@@ -427,6 +432,7 @@ class MemoryStore {
     final payload = utf8.encode(
       jsonEncode({
         'v': _maxSupportedDocVersion,
+        if (reviewAfter > 0) 'reviewAfter': reviewAfter,
         'items': [for (final item in active) item.toJson()],
         if (trimmedTombstones.isNotEmpty)
           'tombstones': [for (final t in trimmedTombstones) t.toJson()],
@@ -452,6 +458,7 @@ class MemoryStore {
   Future<void> _writeRaw(
     List<MemoryItem> items,
     List<MemoryTombstone> tombstones, {
+    required int reviewAfter,
     DateTime? now,
     bool purgeSnapshot = false,
     bool Function()? canCommit,
@@ -483,6 +490,7 @@ class MemoryStore {
         backup = await _encryptEnvelope(
           active,
           cleanTombstones,
+          reviewAfter: reviewAfter,
           snapshotAt: clock.millisecondsSinceEpoch,
         );
       }
@@ -493,13 +501,18 @@ class MemoryStore {
           backup = await _encryptEnvelope(
             previous.items,
             previous.tombstones,
+            reviewAfter: previous.reviewAfter,
             snapshotAt: clock.millisecondsSinceEpoch,
           );
         }
       } catch (_) {}
     }
 
-    final envelope = await _encryptEnvelope(active, cleanTombstones);
+    final envelope = await _encryptEnvelope(
+      active,
+      cleanTombstones,
+      reviewAfter: reviewAfter,
+    );
     requireCurrent();
     final pending = File('${f.path}.tmp');
     final snapPending = File('${snap.path}.tmp');
@@ -536,6 +549,7 @@ class MemoryStore {
           status: state.status,
           items: state.items,
           tombstones: state.tombstones,
+          reviewAfter: state.reviewAfter,
           errorMessage: state.errorMessage,
           hasRecoverySnapshot: hasSnap,
         );
@@ -576,12 +590,14 @@ class MemoryStore {
       sessionId: sessionId,
       now: now,
       tombstones: state.tombstones,
+      reviewAfter: state.reviewAfter,
       allowOverwriteLocked: allowOverwriteLocked,
     );
     if (!result.rejected) {
       await _writeRaw(
         result.items,
         state.tombstones,
+        reviewAfter: state.reviewAfter,
         now: now,
         canCommit: canCommit,
       );
@@ -609,31 +625,31 @@ class MemoryStore {
     if (idx >= 0) {
       final prev = state.items[idx];
       if (prev.locked && !allowOverwriteLocked) {
-        throw const MemoryStoreException(
-          MemoryStoreStatus.ok,
-          '已锁定的记忆不可自动修改',
-        );
+        throw const MemoryStoreException(MemoryStoreStatus.ok, '已锁定的记忆不可自动修改');
       }
       if (prev.text != item.text) {
-        updated = prev.withNextRevision(
-          text: item.text,
-          category: item.category,
-          type: item.type,
-          path: item.path,
-          scope: item.scope,
-          workspaceId: item.workspaceId,
-          source: item.source,
-          updatedAt: ts,
-          subject: item.subject,
-          semanticKey: item.semanticKey,
-          semanticValue: item.semanticValue,
-          qualifier: item.qualifier,
-          evidence: item.evidence,
-          confidence: item.confidence,
-          expires: item.expires,
-          clearExpires: item.expires == null,
-          reason: reason ?? '手动编辑',
-        ).copyWith(pinned: item.pinned, locked: item.locked);
+        updated = prev
+            .withNextRevision(
+              text: item.text,
+              category: item.category,
+              type: item.type,
+              path: item.path,
+              scope: item.scope,
+              workspaceId: item.workspaceId,
+              source: item.source,
+              updatedAt: ts,
+              subject: item.subject,
+              semanticKey: item.semanticKey,
+              semanticValue: item.semanticValue,
+              qualifier: item.qualifier,
+              // 手工改写的正文不能让旧引文继续为新的结论作证。
+              evidence: MemoryEvidence(timestamp: ts),
+              confidence: item.confidence,
+              expires: item.expires,
+              clearExpires: item.expires == null,
+              reason: reason ?? '手动编辑',
+            )
+            .copyWith(pinned: item.pinned, locked: item.locked);
       } else {
         updated = item.copyWith(updated: ts, revision: prev.revision + 1);
       }
@@ -642,19 +658,26 @@ class MemoryStore {
       updated = item.copyWith(updated: ts);
       state.items.add(updated);
     }
-    await _writeRaw(state.items, state.tombstones, now: clock);
+    await _writeRaw(
+      state.items,
+      state.tombstones,
+      now: clock,
+      reviewAfter: state.reviewAfter,
+    );
     return updated;
   });
 
   /// 在同一串行事务内比对预览版本并提交，避免确认期间覆盖其它编辑。
   Future<bool> commitPreview({
     required Map<String, int> revisions,
+    required int reviewAfter,
     required Map<String, MemoryItem?> changes,
     required bool Function() canCommit,
     DateTime? now,
   }) => _serialize(() async {
     final state = await _readRaw(now: now, throwOnFailure: true);
     if (!canCommit() ||
+        reviewAfter != state.reviewAfter ||
         revisions.length != state.items.length ||
         state.items.any((m) => revisions[m.id] != m.revision)) {
       return false;
@@ -679,6 +702,9 @@ class MemoryStore {
         ...changes.values.whereType<MemoryItem>(),
       ],
       tombstones,
+      reviewAfter: changes.containsValue(null)
+          ? max(state.reviewAfter, clock.millisecondsSinceEpoch)
+          : state.reviewAfter,
       now: clock,
       purgeSnapshot: changes.containsValue(null),
       canCommit: canCommit,
@@ -717,6 +743,7 @@ class MemoryStore {
           await _writeRaw(
             remaining,
             nextTombstones,
+            reviewAfter: max(state.reviewAfter, ts),
             now: clock,
             purgeSnapshot: true,
           );
@@ -756,6 +783,7 @@ class MemoryStore {
         await _writeRaw(
           remaining,
           nextTombstones,
+          reviewAfter: max(state.reviewAfter, ts),
           now: clock,
           purgeSnapshot: true,
         );
@@ -771,21 +799,35 @@ class MemoryStore {
   }) => _serialize(() async {
     final state = await _readRaw(now: now, throwOnFailure: true);
     final idx = state.items.indexWhere((e) => e.id == itemId);
-    if (idx < 0) {
-      if (previous == null) return false;
-      state.items.add(previous);
-      await _writeRaw(state.items, state.tombstones, now: now);
-      return true;
-    }
+    if (idx < 0 || previous != null && previous.id != itemId) return false;
     if (state.items[idx].revision != expectedRevision) {
       return false;
     }
+    final ts = (now ?? DateTime.now()).millisecondsSinceEpoch;
+    final tombstones = [...state.tombstones];
     if (previous == null) {
-      state.items.removeAt(idx);
+      final removed = state.items.removeAt(idx);
+      tombstones.add(
+        MemoryTombstone(
+          id: removed.id,
+          textHash: syncMemoryTextFingerprint(removed.text),
+          deletedAt: ts,
+        ),
+      );
     } else {
-      state.items[idx] = previous;
+      // 撤销也生成新版本，使旧预览失效。
+      state.items[idx] = previous.copyWith(
+        revision: expectedRevision + 1,
+        updated: ts,
+      );
     }
-    await _writeRaw(state.items, state.tombstones, now: now);
+    await _writeRaw(
+      state.items,
+      tombstones,
+      now: now,
+      reviewAfter: max(state.reviewAfter, ts),
+      purgeSnapshot: true,
+    );
     return true;
   });
 
@@ -803,7 +845,12 @@ class MemoryStore {
         } else {
           state.items.add(item);
         }
-        await _writeRaw(state.items, nextTombstones, now: now);
+        await _writeRaw(
+          state.items,
+          nextTombstones,
+          now: now,
+          reviewAfter: state.reviewAfter,
+        );
       });
 
   /// 记录记忆被召回使用，更新 lastUsedAt 与 useCount。
@@ -832,6 +879,7 @@ class MemoryStore {
       await _writeRaw(
         state.items,
         state.tombstones,
+        reviewAfter: state.reviewAfter,
         now: now,
         canCommit: canCommit,
       );
@@ -848,20 +896,22 @@ class MemoryStore {
     await _writeRaw(
       nextItems,
       nextTombstones ?? state.tombstones,
+      reviewAfter: state.reviewAfter,
       now: now,
     );
   });
 
-  /// 清除全部记忆、删除标记及恢复快照。
-  Future<void> clearAll({DateTime? now}) => _serialize(() async {
-    final f = await file();
-    final snap = await snapshotFile();
-    if (await snap.exists()) await snap.delete();
-    if (await f.exists()) await f.delete();
-    _lastStatus = MemoryStoreStatus.empty;
-    _lastError = null;
-    _readOnlyProtected = false;
-  });
+  /// 清除全部记忆、删除标记及恢复快照。只保留加密的时间边界，
+  /// 避免其他会话中尚未处理的原话在下次周期整理时重新生成个人资料。
+  Future<void> clearAll({DateTime? now}) => _serialize(
+    () => _writeRaw(
+      const [],
+      const [],
+      now: now,
+      purgeSnapshot: true,
+      reviewAfter: (now ?? DateTime.now()).millisecondsSinceEpoch,
+    ),
+  );
 
   /// 从加密恢复快照恢复记忆库，解除只读保护态。
   Future<MemoryLoadResult> recoverFromSnapshot({DateTime? now}) =>
@@ -875,15 +925,13 @@ class MemoryStore {
         }
         final state = await _readFile(snap, now: now);
         if (state.status.isFailure) {
-          throw MemoryStoreException(
-            state.status,
-            '恢复快照也无法解密或已损坏',
-          );
+          throw MemoryStoreException(state.status, '恢复快照也无法解密或已损坏');
         }
         _readOnlyProtected = false;
         await _writeRaw(
           state.items,
           state.tombstones,
+          reviewAfter: state.reviewAfter,
           now: now,
           purgeSnapshot: true,
         );
@@ -893,6 +941,7 @@ class MemoryStore {
               : MemoryStoreStatus.ok,
           items: state.items,
           tombstones: state.tombstones,
+          reviewAfter: state.reviewAfter,
           hasRecoverySnapshot: state.items.isNotEmpty,
         );
       });

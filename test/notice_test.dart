@@ -117,6 +117,7 @@ void main() {
     UpdateChecker checker(
       Future<Uint8List> Function({DownloadCancel? cancel}) fetch,
     ) => UpdateChecker(
+      build: 1,
       adapters: AdapterRepository(
         bundle: _NoAssets(),
         directory: () async => temp,

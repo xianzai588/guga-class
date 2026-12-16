@@ -128,9 +128,11 @@ class GugaDock extends StatefulWidget {
     this.onExpand,
     this.onFold,
     this.accessory,
+    this.importEntry = false,
   });
 
   final int tab;
+  final bool importEntry;
   final ValueChanged<int> onTab;
   final DockAction action;
 
@@ -159,10 +161,13 @@ class GugaDock extends StatefulWidget {
   /// 胶囊按内容宽度画：四个入口各 80，左右各留 4。
   static const capsuleWidth = 4 * 80.0 + 8;
 
-  static const _tabItems = [
+  List<(IconData, String, String)> get _tabItems => [
     (Icons.today_rounded, '今天', 'guga-dock-today'),
     (Icons.calendar_view_week_rounded, '课表', 'guga-dock-schedule'),
-    (Icons.auto_awesome_outlined, 'AI', 'guga-dock-ai'),
+    if (importEntry)
+      (Icons.download_rounded, '导入', 'guga-dock-import')
+    else
+      (Icons.auto_awesome_outlined, 'AI', 'guga-dock-ai'),
     (Icons.settings_outlined, '设置', 'guga-dock-settings'),
   ];
 
@@ -418,7 +423,7 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
   /// 底下垫一颗跟着收缩的玻璃，收到后半程，当前标签图标才在小圆中央浮现。
   /// 展开倒着走：小圆里的图标先淡掉，四个标签在原位被慢慢露出来。标签不会被挤扁。
   Widget _capsule(double full, double narrow) {
-    final tab = widget.tab;
+    final item = widget._tabItems[widget.tab];
     final mini = _stretched || _folded;
     // 图标透明度按 0.05 一档变，玻璃图集不用每帧重画。
     // 标签在 0.1～0.6 淡出，小圆图标在 0.45～0.75 接上，中途不留两边都看不清的空档。
@@ -440,19 +445,14 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
                   ? widget.onFieldEnd?.call()
                   : widget.onExpand?.call(),
               items: [
-                _stretched
-                    ? GlassItem(
-                        GugaDock._tabItems[tab].$1,
-                        '',
-                        key: const ValueKey('guga-dock-field-exit'),
-                        semanticLabel: '${GugaDock._tabItems[tab].$2}，展开标签栏',
-                      )
-                    : GlassItem(
-                        GugaDock._tabItems[tab].$1,
-                        '',
-                        key: const ValueKey('guga-dock-expand'),
-                        semanticLabel: '${GugaDock._tabItems[tab].$2}，展开标签栏',
-                      ),
+                GlassItem(
+                  item.$1,
+                  '',
+                  key: _stretched
+                      ? const ValueKey('guga-dock-field-exit')
+                      : const ValueKey('guga-dock-expand'),
+                  semanticLabel: '${item.$2}，展开标签栏',
+                ),
               ],
             ),
           ),
@@ -588,7 +588,7 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
       selected: widget.tab,
       onTap: widget.onTab,
       items: [
-        for (final (icon, label, key) in GugaDock._tabItems)
+        for (final (icon, label, key) in widget._tabItems)
           GlassItem(icon, label, key: ValueKey(key)),
       ],
     ),

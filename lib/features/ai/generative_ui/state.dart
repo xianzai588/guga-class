@@ -300,6 +300,20 @@ class GugaUiController extends ChangeNotifier {
 class GugaUiStateRegistry {
   final Map<String, GugaUiController> _controllers = {};
   final _source = <String, String>{};
+  // 只在用户操作后记录数值型滑块与步进器。重发、编辑、切会话均须重新匹配原图。
+  final _controls = <String, ({String source, Map<String, num> values})>{};
+
+  void rememberControls(String scope, String source, Map<String, num> values) {
+    _controls.remove(scope);
+    if (values.isEmpty) return;
+    if (_controls.length >= 32) _controls.remove(_controls.keys.first);
+    _controls[scope] = (source: source, values: Map.unmodifiable(values));
+  }
+
+  Map<String, num> controlValues(String scope, String source) {
+    final saved = _controls[scope];
+    return saved != null && saved.source == source ? saved.values : const {};
+  }
   String _content(GugaUiDocument doc) => jsonEncode([
     doc.ended,
     doc.warnings,
@@ -358,6 +372,16 @@ class GugaUiStateRegistry {
     };
   }
 
+  /// 允许复选框与选项改变可见读数，不导出选项本身、答题状态或内部变量。
+  num? displayedMetric(String scopeKey, GugaUiDocument doc, String id) {
+    final controller = _controllers[scopeKey];
+    if (controller == null || _source[scopeKey] != _content(doc)) return null;
+    final node = controller.document.nodes[id];
+    if (node == null || node.isDegraded || node.type != 'metric') return null;
+    final value = controller.evaluate(node.props['value']);
+    return value is num && value.isFinite ? value : null;
+  }
+
   /// 复选框或选项也会控制显隐。在卡片作用域内求值，只返回当前可见标注。
   List<String>? vectorLabels(String scopeKey, GugaUiDocument doc, String id) {
     final controller = _controllers[scopeKey];
@@ -368,6 +392,7 @@ class GugaUiStateRegistry {
   }
 
   void clearSession(String sessionId) {
+    _controls.removeWhere((k, _) => k.contains('|s:$sessionId|'));
     final toRemove = [
       for (final k in _controllers.keys)
         if (k.contains('|s:$sessionId|')) k,
@@ -379,6 +404,7 @@ class GugaUiStateRegistry {
   }
 
   void disposeAll() {
+    _controls.clear();
     for (final c in _controllers.values) {
       c.dispose();
     }

@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../ai_endpoint.dart';
+import '../workspaces/workspace.dart' show UiLanguage;
 import 'agent_run.dart';
 import 'completion.dart';
 import 'components/availability_binding.dart';
@@ -8,6 +9,7 @@ import 'decision_diagnostics.dart';
 import 'generative_ui/figure_blocks.dart';
 import 'generative_ui/inline_reply.dart';
 import 'generative_ui/lookup_anchor.dart';
+import 'generative_ui/lang/repair.dart';
 import 'generative_ui/prompt.dart';
 import 'generative_ui/repair.dart';
 import 'generative_ui/teaching_evidence.dart';
@@ -25,11 +27,19 @@ class AgentReply {
   final bool Function() active;
   final void Function(AgentRunView view) publish;
   bool Function()? withhold;
+  String? Function(String source)? renderCheck;
+  final _renderErrors = <String, String>{};
+  void recordRenderError(String source, String message) {
+    if (_v2 && active()) _renderErrors[source] = message;
+  }
+
   String _stage = '正在准备';
   Timer? _ticker, _clock;
   Completion? _partial;
   bool _thinking = false;
   InlineUiReply? _inline;
+  bool _v2 = false;
+  UiLanguage get uiLanguage => _v2 ? UiLanguage.v2 : UiLanguage.legacy;
   LookupAnchor? _computed;
   LookupAnchor? _previous;
   bool _ambiguous = false;
@@ -52,7 +62,13 @@ class AgentReply {
     AvailabilityBinding? availability,
     bool allowBusinessCards = false,
     bool narrative = false,
+    bool v2 = false,
   }) {
+    _v2 = v2;
+    if (v2) {
+      _inline = null;
+      return;
+    }
     _inline = InlineUiReply(
       basic: basic,
       availability: availability,
@@ -136,15 +152,46 @@ class AgentReply {
     required GugaUiMode mode,
     required int budget,
     bool? standalone,
+    GugaReplyAudit? audit,
     required Future<String> Function(String prompt) repair,
   }) async {
     _ticker?.cancel();
     _clock?.cancel();
     _partial = answer;
     refresh();
-    final inline = _inline!;
     final modelText = stripGugaUiDecisionMarker(answer.text);
     final stripped = withoutMemoryPayload(modelText);
+    final isolated =
+        !privateInput &&
+        stripped.trim() == modelText.trim() &&
+        !_ambiguous &&
+        run.state.toolNames.every(
+          const {'lookup_trace', 'calculate', 'describe_numbers'}.contains,
+        );
+    if (_v2) {
+      if (!active()) throw const AiEndpointException('已停止');
+      run.present(stripped);
+      final checked = await checkGugaReply(
+        stripped,
+        run: run,
+        active: active,
+        contextLimit: budget,
+        audit: audit,
+        renderCheck: (source) =>
+            _renderErrors[source] ?? renderCheck?.call(source),
+        allowRepair: isolated,
+        request: (prompt) {
+          run.diagnostics?.repairRequest(prompt);
+          run.stage('正在修复图解');
+          publish(run.view);
+          return repair(prompt);
+        },
+      );
+      if (!active()) throw const AiEndpointException('已停止');
+      run.present(checked);
+      return checked;
+    }
+    final inline = _inline!;
     var assembled = inline.present(
       stripped,
       streaming: false,
@@ -153,13 +200,6 @@ class AgentReply {
     var followups = inline.followups;
     final candidate = hasGugaUiDecisionMarker(answer.text);
     final verified = _ambiguous ? null : _computed;
-    final isolated =
-        !privateInput &&
-        stripped.trim() == modelText.trim() &&
-        !_ambiguous &&
-        run.state.toolNames.every(
-          const {'lookup_trace', 'calculate', 'describe_numbers'}.contains,
-        );
     // 讲解修订和图解修复共享一次机会。取消、预算、隐私与工具边界共用同一判断。
     var attempted = false;
     Future<String> revise(String prompt, {bool lesson = false}) async {
@@ -287,7 +327,7 @@ class AgentReply {
     if (!attempted &&
         !rebuilt &&
         missingControl &&
-        cleaned.contains(uiFallback) &&
+        (cleaned.contains(uiFallback) || !inline.hasFigure) &&
         isolated &&
         run.state.toolNames.isEmpty &&
         !inline.allowBusinessCards &&
@@ -358,7 +398,8 @@ class AgentReply {
         !inline.hasFigure &&
         inline.allowFigures &&
         GugaUiPromptBuilder.explicitlyVisual(question);
-    if ((missingControl && inline.hasFigure || rejectedDiagram) &&
+    if ((missingControl && !(_inline?.hasInteraction ?? false) ||
+            rejectedDiagram) &&
         !rebuilt &&
         !cleaned.contains(uiFallback)) {
       cleaned = '$cleaned\n\n$uiFallback';

@@ -69,7 +69,7 @@ class ReplyReview {
           caseSensitive: false,
         ).hasMatch(question) ||
         prose.length > 12000 ||
-        prose.contains('```') ||
+        RegExp(r'```|[=\d]|\\[\[(]|https?://|(?:sk|pk)-|@').hasMatch(prose) ||
         _limited.hasMatch(prose) ||
         !RegExp(
           r'滑块|拖动|调节|调整参数|slider|drag',
@@ -102,7 +102,7 @@ class ReplyReview {
     final conclusion = revised.substring(block.end).trim();
     if (intro.isEmpty ||
         conclusion.isEmpty ||
-        !_mechanism.hasMatch(conclusion) ||
+        _squash(intro) == _squash(conclusion) ||
         RegExp(
           r'```|[{}]|\[\[|(?:已|帮你)(?:经)?(?:添加|发送|删除|修改|查询|执行)',
         ).hasMatch('$intro$conclusion')) {
@@ -143,9 +143,22 @@ class ReplyReview {
       return false;
     }
     final panel = jsonDecode(block[2]!);
-    return panel is Map &&
-        panel['kind'] == 'compose' &&
-        panel['sliders'] is Map;
+    if (panel is! Map ||
+        panel['kind'] != 'compose' ||
+        panel['sliders'] is! Map ||
+        panel['metrics'] is! Map) {
+      return false;
+    }
+    // 连词不能证明图文一致。要求读者能从讲解定位实际输入和输出，
+    // 且结尾确实解释了某个读数，避免换成另一套无关控件。
+    bool mentions(String text, Object? label) =>
+        label is String &&
+        label.trim().isNotEmpty &&
+        _squash(text).contains(_squash(label));
+    return (panel['sliders'] as Map).values.any(
+          (s) => s is Map && mentions('$intro $conclusion', s['label']),
+        ) &&
+        (panel['metrics'] as Map).keys.any((k) => mentions(conclusion, k));
   }
 
   static bool _repeat(String subject, String text) {
@@ -184,45 +197,24 @@ class ReplyReview {
                   )
                 : answer)
             .trim();
-    // 一幅图或几个标题不能作为已经讲完的依据。只处理明确缺少正文的
-    // 独立学习目标，保留已有图解，用户指定只要成品时不额外补述。
-    if (standalone &&
-        lesson &&
-        isolated &&
-        text.length <= 1200 &&
-        !TurnShape.concise(question) &&
-        !GugaUiPromptBuilder.declined(question) &&
-        !GugaUiPromptBuilder.explicitlyVisual(question) &&
-        !_limited.hasMatch(text) &&
-        !_sensitive.hasMatch('$question\n$text')) {
-      final title = TurnShape.independentSubject(question);
-      final headings = _heading.allMatches(text);
-      final emptyBody = text.replaceAll(_heading, '').trim().isEmpty;
-      final unfinished =
-          headings.isNotEmpty &&
-          headings.last.end == text.length &&
-          !_mechanism.hasMatch(text) &&
-          !_concrete.hasMatch(text);
-      if (title != null && (unfinished || (hasFigure && emptyBody))) {
-        return ReplyReview._(
-          hasFigure ? Delivery.structured : Delivery.lesson,
-          title,
-          true,
-        );
-      }
+    if (!hasFigure && text.contains('```')) {
+      return const ReplyReview._(Delivery.code);
     }
-    if (hasFigure) return const ReplyReview._(Delivery.structured);
-    if (text.contains('```')) return const ReplyReview._(Delivery.code);
-    if (text.isEmpty || text.length > 12000) {
-      return ReplyReview._(lesson ? Delivery.lesson : Delivery.direct);
-    }
-    final worked = _mechanism.hasMatch(text) && _concrete.hasMatch(text);
-    if (worked) return const ReplyReview._(Delivery.lesson);
-    final normal = ReplyReview._(lesson ? Delivery.lesson : Delivery.direct);
+    // 表达风格仅用于诊断。是否值得重试只看可定位的缺失，不以篇幅或连词判分。
+    final normal = ReplyReview._(
+      hasFigure
+          ? Delivery.structured
+          : lesson ||
+                (text.length <= 12000 &&
+                    _mechanism.hasMatch(text) &&
+                    _concrete.hasMatch(text))
+          ? Delivery.lesson
+          : Delivery.direct,
+    );
     if (!standalone ||
         !lesson ||
         !isolated ||
-        text.length > 320 ||
+        text.length > 12000 ||
         TurnShape.concise(question) ||
         GugaUiPromptBuilder.declined(question) ||
         GugaUiPromptBuilder.explicitlyVisual(question) ||
@@ -232,20 +224,27 @@ class ReplyReview {
     }
     final title = TurnShape.independentSubject(question);
     if (title == null) return normal;
-    if (_repeat(title, text)) {
-      return ReplyReview._(Delivery.clarification, title);
-    }
-    if (_concrete.hasMatch(text) ||
-        _mechanism.hasMatch(text) ||
-        !RegExp(r'[?？]$').hasMatch(text)) {
-      return normal;
-    }
-    final sentences = text
+    final body = text.replaceAll(_heading, '').trim();
+    final sentences = body
         .split(RegExp(r'[。！!?？\n]+|\.\s+'))
-        .where((e) => e.trim().isNotEmpty)
+        .map((s) => s.trim())
+        .where((e) => e.isNotEmpty)
         .toList();
-    if (sentences.isEmpty ||
+    if (body.isEmpty && (hasFigure || _heading.hasMatch(text))) {
+      return ReplyReview._(normal.delivery, title, true);
+    }
+    if (sentences.isEmpty) return normal;
+    final repeats = sentences.every((s) => _repeat(title, s));
+    if (repeats) {
+      return ReplyReview._(
+        hasFigure ? Delivery.structured : Delivery.clarification,
+        title,
+        hasFigure,
+      );
+    }
+    if (hasFigure ||
         sentences.length > 2 ||
+        !RegExp(r'[?？]$').hasMatch(body) ||
         !_handoff.hasMatch(sentences.last)) {
       return normal;
     }
@@ -282,12 +281,28 @@ class ReplyReview {
         ).hasMatch(response)) {
       return false;
     }
-    return _mechanism.hasMatch(response) &&
-        _concrete.hasMatch(response) &&
-        response
-                .split(RegExp(r'[。！!\n]+|\.\s+'))
-                .where((s) => s.trim().isNotEmpty)
-                .length >=
-            2;
+    final body = response.replaceAll(_heading, '').trim();
+    if (RegExp(r'[?？]$').hasMatch(body)) {
+      return false;
+    }
+    // 拒绝把题名、标题或重复句加上“例如”再交付。不同语言不要求同一套衔接词。
+    final statements = body
+        .split(RegExp(r'[。！!\n]+|\.(?:\s+|$)'))
+        .where((s) => !_repeat(topic, s))
+        .map((s) => s.toLowerCase())
+        .map(
+          (s) => (
+            s.contains(topic.toLowerCase()),
+            _squash(
+              s
+                  .replaceAll(topic.toLowerCase(), '')
+                  .replaceAll(_mechanism, '')
+                  .replaceAll(_concrete, ''),
+            ),
+          ),
+        )
+        .where((s) => RegExp(r'\p{L}{2}', unicode: true).hasMatch(s.$2));
+    return statements.any((s) => s.$1) &&
+        statements.map((s) => s.$2).toSet().length >= 2;
   }
 }

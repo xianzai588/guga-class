@@ -406,7 +406,7 @@ SafeSvgDocument? _parseSvg(String raw, void Function(SvgIssue) reject) {
     if (depth > _maxSvgDepth || nodeCount >= _maxSvgNodes) return null;
     if (!_allowedTags.contains(el.tag)) return null;
     final style = _parseStyle(el.attrs).inheritFrom(parentStyle);
-    final transforms = _parseTransforms(el.attrs['transform']);
+    final transforms = parseSafeSvgTransforms(el.attrs['transform']);
     if (transforms == null) throw const FormatException();
 
     switch (el.tag) {
@@ -951,7 +951,7 @@ SafeSvgStyle _parseStyle(Map<String, String> attrs) {
   );
 }
 
-List<SafeSvgTransform>? _parseTransforms(String? raw) {
+List<SafeSvgTransform>? parseSafeSvgTransforms(String? raw) {
   if (raw == null || raw.trim().isEmpty) return const [];
   final out = <SafeSvgTransform>[];
   final pattern = RegExp(r'([a-zA-Z]+)\s*\(([^)]*)\)');

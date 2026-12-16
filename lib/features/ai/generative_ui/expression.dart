@@ -27,10 +27,16 @@ bool gugaUsesState(
 }
 
 const gugaMathOps =
-    'sin/cos/tan 用弧度，log 为自然对数且真数为正，exp 为自然指数，均为一参。pi 的 args 为 []。';
+    'sin/cos/tan 用弧度，log 为自然对数且真数为正，exp 为自然指数，均为一参。pi 的 args 为 []。asin/acos/atan 一参，atan2(y,x) 返回弧度。dot 的参数依次为两个等长向量的全部数字。matrixAt(零基行,零基列,列数,按行排列的值…)。';
 
 const Set<String> allowedGugaOps = {
   'at',
+  'dot',
+  'matrixAt',
+  'asin',
+  'acos',
+  'atan',
+  'atan2',
   'abs',
   'sqrt',
   'pi',
@@ -136,6 +142,9 @@ void validateGugaExpr(
   final validArity = switch (op) {
     'pi' => args.isEmpty,
     'at' => args.length >= 2,
+    'matrixAt' => args.length >= 4,
+    'dot' => args.length >= 2 && args.length.isEven,
+    'asin' || 'acos' || 'atan' => args.length == 1,
     'min' || 'max' || 'sum' || 'mean' || 'median' => true,
     'abs' ||
     'sin' ||
@@ -315,6 +324,50 @@ class GugaExprEvaluator {
         final divisor = numArg(args.last);
         if (divisor == 0) throw const GugaUiProtocolException('取模除数不能为零');
         result = numArg(args.first) % divisor;
+      case 'asin':
+      case 'acos':
+      case 'atan':
+        arity(1);
+        final x = numArg(args.first);
+        result = switch (op) {
+          'asin' => math.asin(x),
+          'acos' => math.acos(x),
+          _ => math.atan(x),
+        };
+      case 'atan2':
+        arity(2);
+        final y = numArg(args.first), x = numArg(args.last);
+        if (y == 0 && x == 0) throw const GugaUiProtocolException('零向量没有方向');
+        result = math.atan2(y, x);
+      case 'dot':
+        if (args.isEmpty || args.length.isOdd) {
+          throw const GugaUiProtocolException('点积需要等长向量');
+        }
+        final n = args.length ~/ 2;
+        var sum = 0.0;
+        for (var i = 0; i < n; i++) {
+          sum += numArg(args[i]) * numArg(args[i + n]);
+        }
+        result = sum;
+      case 'matrixAt':
+        if (args.length < 4) throw const GugaUiProtocolException('矩阵参数不足');
+        final row = numArg(args[0]),
+            col = numArg(args[1]),
+            width = numArg(args[2]);
+        final size = args.length - 3;
+        if (width < 1 ||
+            width > size ||
+            width != width.truncate() ||
+            size % width != 0 ||
+            col < 0 ||
+            col >= width ||
+            col != col.truncate() ||
+            row < 0 ||
+            row >= size / width ||
+            row != row.truncate()) {
+          throw const GugaUiProtocolException('矩阵维度或下标越界');
+        }
+        result = ev(args[3 + (row * width + col).toInt()]);
       case 'at':
         if (args.length < 2) {
           throw const GugaUiProtocolException('at 需要索引与候选值');

@@ -1,0 +1,656 @@
+part of 'lang_view.dart';
+
+const _icons = {
+  'rotate-ccw': Icons.replay_rounded,
+  'refresh': Icons.refresh_rounded,
+  'chevron-right': Icons.chevron_right_rounded,
+  'chevron-left': Icons.chevron_left_rounded,
+  'arrow-right': Icons.arrow_forward_rounded,
+  'arrow-left': Icons.arrow_back_rounded,
+  'play': Icons.play_arrow_rounded,
+  'pause': Icons.pause_rounded,
+  'check': Icons.check_rounded,
+  'plus': Icons.add,
+  'minus': Icons.remove,
+  'info': Icons.info_outline_rounded,
+  'circle': Icons.circle,
+  'square': Icons.square_rounded,
+  'settings': Icons.settings_rounded,
+  'layers': Icons.layers_outlined,
+  'star': Icons.star_outline_rounded,
+};
+
+final _inline = RegExp(r'\*\*([^*\n]+)\*\*|`([^`\n]+)`|\\\((.+?)\\\)');
+bool _safeFormula(String s) =>
+    s.length <= 2000 &&
+    '{'.allMatches(s).length <= 48 &&
+    !RegExp(
+      r'\\(?:def|gdef|newcommand|includegraphics|href|rule|kern|hspace|raisebox)',
+    ).hasMatch(s);
+
+Widget _rich(String value, TextStyle style, {TextAlign? align}) {
+  final spans = <InlineSpan>[];
+  var pos = 0;
+  for (final m in _inline.allMatches(value)) {
+    if (m.start > pos) spans.add(TextSpan(text: value.substring(pos, m.start)));
+    if (m[3] != null && _safeFormula(m[3]!)) {
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: tex.Math.tex(
+            m[3]!,
+            mathStyle: tex.MathStyle.text,
+            settings: const tex.TexParserSettings(maxExpand: 128),
+            textStyle: style,
+            onErrorFallback: (_) => Text(m[3]!),
+          ),
+        ),
+      );
+    } else {
+      spans.add(
+        TextSpan(
+          text: m[1] ?? m[2] ?? m[3],
+          style: m[1] != null
+              ? const TextStyle(fontWeight: FontWeight.bold)
+              : const TextStyle(
+                  fontFamily: 'monospace',
+                  backgroundColor: Color(0x13808080),
+                ),
+        ),
+      );
+    }
+    pos = m.end;
+  }
+  if (pos == 0) return Text(value, style: style, textAlign: align);
+  spans.add(TextSpan(text: value.substring(pos)));
+  return Text.rich(
+    TextSpan(children: spans),
+    style: style,
+    textAlign: align,
+  );
+}
+
+Widget _text(BuildContext context, GugaNode n, List<Widget> children) {
+  final caption = n.type == 'caption' || n.str('style') == 'caption';
+  final title =
+      n.type == 'title' ||
+      const {'heading', 'section'}.contains(n.str('style'));
+  final size =
+      const {'sm': 13.0, 'md': 16.0, 'lg': 19.0, 'xl': 23.0, '2xl': 28.0}[n.str(
+        'size',
+      )] ??
+      n.dim('size')?.clamp(8, 64) ??
+      (caption
+          ? 12.5
+          : title
+          ? 16.0
+          : 14.0);
+  final weight = switch (n.str('weight')) {
+    'bold' => 700,
+    'semibold' => 600,
+    'medium' => 500,
+    'normal' => 400,
+    _ => n.number('weight', title ? 700 : 400).toInt(),
+  };
+  final align = switch (n.str('textAlign')) {
+    'center' => TextAlign.center,
+    'end' || 'right' => TextAlign.end,
+    'justify' => TextAlign.justify,
+    _ => TextAlign.start,
+  };
+  final style = TextStyle(
+    fontSize: size,
+    height: title ? 1.32 : 1.5,
+    color:
+        _color(context, n.props['color'], foreground: true) ??
+        (caption ? IosColors.of(context).secondary : null),
+    fontWeight: FontWeight.values[(weight ~/ 100 - 1).clamp(0, 8)],
+    fontFeatures: n.props['tabularNums'] == true
+        ? const [FontFeature.tabularFigures()]
+        : null,
+  );
+  if (children.isNotEmpty) {
+    return DefaultTextStyle.merge(
+      style: style,
+      child: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: children,
+      ),
+    );
+  }
+  final text = _rich(n.content.trim(), style, align: align);
+  if (n.str('subtitle').isEmpty && n.str('tag').isEmpty) return text;
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Row(
+        children: [
+          Expanded(child: text),
+          Text(
+            n.str('tag'),
+            style: TextStyle(color: IosColors.of(context).secondary),
+          ),
+        ],
+      ),
+      if (n.str('subtitle').isNotEmpty)
+        Text(
+          n.str('subtitle'),
+          style: TextStyle(color: IosColors.of(context).secondary),
+        ),
+    ],
+  );
+}
+
+MainAxisAlignment _justify(String s) => switch (s) {
+  'center' => MainAxisAlignment.center,
+  'end' || 'flex-end' => MainAxisAlignment.end,
+  'between' || 'space-between' => MainAxisAlignment.spaceBetween,
+  'around' || 'space-around' => MainAxisAlignment.spaceAround,
+  'evenly' || 'space-evenly' => MainAxisAlignment.spaceEvenly,
+  _ => MainAxisAlignment.start,
+};
+
+CrossAxisAlignment _align(String s, bool row) => switch (s) {
+  'center' => CrossAxisAlignment.center,
+  'end' || 'flex-end' => CrossAxisAlignment.end,
+  'start' || 'flex-start' => CrossAxisAlignment.start,
+  _ => row ? CrossAxisAlignment.center : CrossAxisAlignment.stretch,
+};
+
+// 只预留确定宽度。色块、图例等组成的内层行也有确定宽度，
+// 不能让它与文字、弹性空白等分剩余空间。百分比以当前行宽为准。
+double? _rowWidth(GugaNode n, double width) {
+  if (n.type == 'button' && _iconOnly(n)) return 40;
+  if (n.type == 'icon') return n.number('size', 18).clamp(8, 96);
+  if (n.type == 'spacer') return n.dim('size', width);
+  if (!const {
+    'box',
+    'card',
+    'col',
+    'column',
+    'row',
+    'grid',
+    'grid-item',
+    'svg',
+  }.contains(n.type)) {
+    return null;
+  }
+  final explicit = n.dim('width', width) ?? n.dim('size', width);
+  if (explicit != null || n.type != 'row') return explicit;
+  if (n.children.isEmpty || n.props.containsKey('border')) return null;
+  var sum =
+      _padding(n.props['padding'], 0).horizontal +
+      n.number('gap', 8).clamp(0.0, 80.0) * (n.children.length - 1);
+  for (final child in n.children) {
+    final size = _rowWidth(child, width);
+    if (size == null || child.number('flex') > 0) return null;
+    sum += size;
+  }
+  return sum;
+}
+
+Widget _flow(GugaNode n, List<Widget> children, double gap) {
+  final row = n.type == 'row';
+  final main = _justify(n.str('justify'));
+  final cross = _align(n.str('align'), row);
+  if ((n.props['wrap'] == true || n.str('wrap') == 'wrap') &&
+      const {'row', 'col', 'column'}.contains(n.type)) {
+    return Wrap(
+      direction: row ? Axis.horizontal : Axis.vertical,
+      spacing: gap,
+      runSpacing: gap,
+      alignment: WrapAlignment.values[main.index],
+      crossAxisAlignment: switch (cross) {
+        CrossAxisAlignment.center => WrapCrossAlignment.center,
+        CrossAxisAlignment.end => WrapCrossAlignment.end,
+        _ => WrapCrossAlignment.start,
+      },
+      children: children,
+    );
+  }
+  if (n.children.isEmpty && n.text.isNotEmpty) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: main,
+      crossAxisAlignment: cross,
+      spacing: gap,
+      children: children,
+    );
+  }
+  if (!row) {
+    // 正文在滚动视口中没有固定高度。仅在容器明确给出高度时分配剩余空间。
+    if (n.dim('height') != null || n.dim('size') != null) {
+      final lead = children.length - n.children.length;
+      children = [
+        ...children.take(lead),
+        for (final (i, item) in n.children.indexed)
+          if (item.number('flex') >= 1 ||
+              item.type == 'spacer' && item.dim('size') == null)
+            Expanded(
+              key: children[i + lead].key,
+              flex: item.number('flex', 1).toInt().clamp(1, 100),
+              child: children[i + lead],
+            )
+          else
+            children[i + lead],
+      ];
+    }
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      spacing: gap,
+      mainAxisAlignment: main,
+      crossAxisAlignment: cross,
+      children: children,
+    );
+  }
+  return LayoutBuilder(
+    builder: (context, bounds) {
+      if (!bounds.hasBoundedWidth) {
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          spacing: gap,
+          crossAxisAlignment: cross,
+          children: children,
+        );
+      }
+      final widgets = <Widget>[];
+      final items = n.children;
+      var hasSpacer = false;
+      final width = bounds.maxWidth;
+      var reserved = gap * math.max(0, children.length - 1);
+      for (final (i, child) in children.indexed) {
+        final item = items[i];
+        final flex = item.number('flex').toInt().clamp(0, 100);
+        final space = item.type == 'spacer' && item.dim('size') == null;
+        final block =
+            item.type == 'button' &&
+            item.props['block'] == true &&
+            !_iconOnly(item);
+        hasSpacer |= space;
+        if (flex > 0 || space || block) {
+          widgets.add(
+            Expanded(key: child.key, flex: math.max(flex, 1), child: child),
+          );
+        } else if (_rowWidth(item, width) case final fixed?) {
+          reserved += fixed;
+          widgets.add(
+            ConstrainedBox(
+              key: child.key,
+              constraints: BoxConstraints(maxWidth: width),
+              child: child,
+            ),
+          );
+        } else {
+          widgets.add(Flexible(key: child.key, child: child));
+        }
+      }
+      // 固定内容已排不下时换行，不能再让 Flex 分配负的剩余空间。
+      if (reserved > width ||
+          reserved == width && widgets.any((w) => w is Flexible)) {
+        return Wrap(spacing: gap, runSpacing: gap, children: children);
+      }
+      if (hasSpacer) {
+        // Flexible 的剩余份额不会再分给 Spacer。先约束普通项，让空白获得实际余量。
+        // 弹性留白只占内容用剩的空间。若把它算作一列，标题和页码之间会
+        // 保留整整三分之一的空白，手机上的短标题也会被提前挤到第二行。
+        var slots = 0;
+        for (final (i, w) in widgets.indexed) {
+          if (w is Flexible && items[i].type != 'spacer') slots += w.flex;
+        }
+        final cap = (width - reserved) / math.max(1, slots);
+        for (final (i, w) in widgets.indexed) {
+          if (w is Flexible && w.fit == FlexFit.loose) {
+            widgets[i] = ConstrainedBox(
+              key: w.key,
+              constraints: BoxConstraints(maxWidth: cap),
+              child: w.child,
+            );
+          }
+        }
+      }
+      return Row(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment: main,
+        crossAxisAlignment: cross,
+        spacing: gap,
+        children: widgets,
+      );
+    },
+  );
+}
+
+Widget _grid(GugaNode n, List<Widget> children, double gap) {
+  final count = n.number('columns', 2).toInt().clamp(1, 24);
+  return LayoutBuilder(
+    builder: (context, bounds) => Column(
+      spacing: gap,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (var i = 0; i < children.length; i += count)
+          Row(
+            spacing: math.min(gap, bounds.maxWidth / count),
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (var j = 0; j < count; j++)
+                Expanded(
+                  child:
+                      children.elementAtOrNull(i + j) ??
+                      const SizedBox.shrink(),
+                ),
+            ],
+          ),
+      ],
+    ),
+  );
+}
+
+EdgeInsets _padding(Object? raw, double fallback) {
+  if (raw is List && raw.length == 2) {
+    return EdgeInsets.symmetric(
+      vertical: (_number(raw[0]) ?? 0).clamp(0, 80),
+      horizontal: (_number(raw[1]) ?? 0).clamp(0, 80),
+    );
+  }
+  return EdgeInsets.all((_number(raw) ?? fallback).clamp(0, 80));
+}
+
+// Column 在主轴上给子项无限高度，百分比高度以最近明确指定的容器为参照。
+class _Height extends InheritedWidget {
+  const _Height(this.value, {required super.child});
+  final double value;
+  @override
+  bool updateShouldNotify(_Height oldWidget) => oldWidget.value != value;
+}
+
+Widget _sized(GugaNode n, Widget child, {bool fill = false}) {
+  return LayoutBuilder(
+    builder: (context, bounds) {
+      final size = n.dim('size', bounds.maxWidth);
+      final h = bounds.hasBoundedHeight
+          ? bounds.maxHeight
+          : context.dependOnInheritedWidgetOfExactType<_Height>()?.value;
+      final width = n.dim('width', bounds.maxWidth) ?? size;
+      final height = n.dim('height', h) ?? size;
+      final minimum = n.dim('minHeight', h) ?? 0;
+      final content = ConstrainedBox(
+        constraints: BoxConstraints(minHeight: minimum),
+        child: SizedBox(
+          width:
+              width ??
+              (fill && bounds.hasBoundedWidth ? bounds.maxWidth : null),
+          height: height,
+          child: height == null ? child : _Height(height, child: child),
+        ),
+      );
+      if (width == null) return content;
+      return Align(
+        widthFactor: 1,
+        heightFactor: 1,
+        alignment: Alignment.centerLeft,
+        child: content,
+      );
+    },
+  );
+}
+
+double _radius(GugaNode n, bool card) =>
+    const {
+      'none': 0.0,
+      'sm': 5.0,
+      'md': 9.0,
+      'lg': 14.0,
+      'xl': 20.0,
+      'full': 2000.0,
+    }[n.str('radius')] ??
+    n.dim('radius') ??
+    (card ? 18 : 0);
+
+Widget _box(BuildContext context, GugaNode n, List<Widget> children) {
+  final dark = Theme.of(context).brightness == Brightness.dark;
+  final card = n.type == 'card';
+  final gap = n
+      .number(
+        'gap',
+        card
+            ? 14
+            : n.type == 'row'
+            ? 8
+            : 0,
+      )
+      .clamp(0.0, 80.0);
+  final border = n.props['border'];
+  final line = gugaCardLine(dark);
+  final outline = border is Map
+      ? Border.all(
+          color: _color(context, border['color']) ?? line,
+          width: (_number(border['size']) ?? 1).clamp(0, 8),
+        )
+      : border == true || border is String || card && border != false
+      ? Border.all(color: _color(context, border) ?? line)
+      : null;
+  final bg =
+      _color(context, n.props['background']) ??
+      (card ? gugaCellFill(dark) : null);
+  final body = <Widget>[
+    if (card && n.str('title').isNotEmpty)
+      _rich(
+        n.str('title'),
+        const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+      ),
+    if (card && n.str('subtitle').isNotEmpty)
+      _rich(
+        n.str('subtitle'),
+        TextStyle(fontSize: 13, color: IosColors.of(context).secondary),
+      ),
+    ...children,
+  ];
+  Widget child = n.type == 'grid' ? _grid(n, body, gap) : _flow(n, body, gap);
+  if (bg != null && bg.a > .75) {
+    final ink = bg.computeLuminance() < .35
+        ? Colors.white
+        : const Color(0xff20242a);
+    child = DefaultTextStyle.merge(
+      style: TextStyle(color: ink),
+      child: child,
+    );
+  }
+  final container = Container(
+    clipBehavior: n.props['clip'] == true ? Clip.antiAlias : Clip.none,
+    decoration: BoxDecoration(
+      color: bg,
+      border: outline,
+      borderRadius: BorderRadius.circular(_radius(n, card)),
+    ),
+    padding: _padding(n.props['padding'], card ? 16 : 0),
+    child: child,
+  );
+  if (n.type == 'row' &&
+      !n.props.keys.any(
+        const {'width', 'size', 'height', 'minHeight'}.contains,
+      )) {
+    return container;
+  }
+  return _sized(n, container, fill: n.type == 'box');
+}
+
+bool _iconOnly(GugaNode n) =>
+    n.children.length == 1 && n.children.single.type == 'icon';
+
+Widget _button(
+  BuildContext context,
+  GugaNode n,
+  List<Widget> children,
+  VoidCallback? click,
+) {
+  final block = n.props['block'] == true;
+  final solid = !const {'outline', 'ghost'}.contains(n.str('variant'));
+  final square = _iconOnly(n);
+  final color =
+      _color(context, n.props['color'], foreground: true) ??
+      Theme.of(context).colorScheme.primary;
+  final child = children.isEmpty
+      ? _rich(n.str('label', n.text), const TextStyle(fontSize: 14))
+      : Wrap(
+          spacing: 4,
+          alignment: WrapAlignment.center,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: children,
+        );
+  return Align(
+    widthFactor: 1,
+    heightFactor: 1,
+    alignment: Alignment.centerLeft,
+    child: SizedBox(
+      width: square
+          ? 40
+          : block
+          ? double.infinity
+          : null,
+      height: square ? 40 : null,
+      child: TextButton(
+        onPressed:
+            n.props['disabled'] == true || !n.events.containsKey('onClick')
+            ? null
+            : click,
+        style: TextButton.styleFrom(
+          minimumSize: const Size(40, 40),
+          padding: square ? EdgeInsets.zero : null,
+          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          foregroundColor: solid
+              ? (color.computeLuminance() < .4 ? Colors.white : Colors.black)
+              : color,
+          backgroundColor: solid ? color : null,
+          side: solid || n.str('variant') == 'ghost'
+              ? null
+              : BorderSide(
+                  color: n.props.containsKey('color')
+                      ? color
+                      : IosColors.of(context).separator,
+                ),
+        ),
+        child: child,
+      ),
+    ),
+  );
+}
+
+Widget _list(BuildContext context, GugaNode n, List<Widget> children) {
+  final gap = n.number('gap', 14).clamp(0.0, 60.0);
+  final connect = n.str('connector') == 'solid';
+  final ios = IosColors.of(context);
+  return Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      for (final (i, child) in children.indexed)
+        Stack(
+          key: child.key,
+          children: [
+            if (connect && i < children.length - 1)
+              Positioned(
+                top: 20,
+                bottom: 0,
+                left: 11,
+                child: Container(width: 1, color: ios.separator),
+              ),
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 23,
+                  height: 23,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: ios.fill,
+                  ),
+                  child:
+                      (n.children
+                                  .elementAtOrNull(i)
+                                  ?.str('marker', n.str('marker')) ??
+                              n.str('marker')) ==
+                          'number'
+                      ? Text(
+                          '${i + 1}',
+                          style: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        )
+                      : const Icon(Icons.circle, size: 6),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      bottom: i == children.length - 1 ? 0 : gap,
+                    ),
+                    child: child,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+    ],
+  );
+}
+
+Widget? _layout(
+  BuildContext context,
+  GugaNode n,
+  List<Widget> children,
+  VoidCallback? click,
+) {
+  if (n.text.isNotEmpty &&
+      const {
+        'box',
+        'card',
+        'column',
+        'col',
+        'row',
+        'grid',
+        'grid-item',
+        'list',
+        'list-item',
+      }.contains(n.type)) {
+    children = [
+      _rich(n.text.trim(), const TextStyle(fontSize: 14, height: 1.5)),
+    ];
+  }
+  switch (n.type) {
+    case 'box':
+    case 'card':
+    case 'column':
+    case 'col':
+    case 'row':
+    case 'grid':
+    case 'grid-item':
+      return _box(context, n, children);
+    case 'title':
+    case 'text':
+    case 'caption':
+    case '#text':
+      return _text(context, n, children);
+    case 'button':
+      return _button(context, n, children, click);
+    case 'spacer':
+      return SizedBox.square(dimension: n.dim('size') ?? 0);
+    case 'divider':
+      return Divider(
+        height: n.dim('height') ?? 1,
+        color: _color(context, n.props['color']),
+      );
+    case 'icon':
+      return Icon(
+        _icons[n.str('name')] ?? Icons.circle_outlined,
+        color: _color(context, n.props['color'], foreground: true),
+        size: n.number('size', 18).clamp(8, 96),
+      );
+    case 'list':
+      return _list(context, n, children);
+    case 'list-item':
+      return _flow(n, children, n.number('gap', 4).clamp(0, 60));
+    default:
+      return null;
+  }
+}

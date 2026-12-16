@@ -13,6 +13,7 @@
 | 改协议、渲染、交互或失败处理 | [智能回答界面规范](guga-intelligent-ui-specification.md)第 5–8 节。第 9 节列实施状态，第 10 节列验收方法 |
 | 逐项验收教学卡片和本机课表 | [P1 验收清单](guga-ui-p1-acceptance.md)和[分项结果、截图与设备记录](guga-ui-p1-results.md)，按 A–E 编号查找 |
 | 验证对话中的图解、接口首段耗时和设置入口 | [互动图解与流式回复验收](ai-interactive-replies.md)，区分本机演示、模型生成、模拟器和 iOS 复核 |
+| 改自动记忆的写入、常驻画像、保存提示或参考聊天记录 | [自动记忆方案](ai-memory-auto.md)，证据与删除规则见[长期记忆的证据与遗忘](ai-memory-lifecycle.md) |
 | 查新旧解析器、历史回答和本地模型抽样 | [生成式界面与记忆复核](ai-ui-memory-replay.md)，含模拟器读屏操作、修复次数和跨会话检索 |
 | 打包、签名、验证或发布学校资源 | [适配更新维护说明](adapter-updates.md) |
 | 调整首页公告和远程提示 | [公告维护说明](notice.md) |

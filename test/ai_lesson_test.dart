@@ -5,7 +5,8 @@ import 'dart:math' show Random;
 
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show SystemChannels;
+import 'package:flutter/services.dart'
+    show KeyboardInsertedContent, MethodChannel, SystemChannels, Uint8List;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
@@ -20,6 +21,7 @@ import 'package:guga_schedule/features/ai/assistant.dart';
 import 'package:guga_schedule/features/ai/completion.dart'
     show testAiConnection;
 import 'package:guga_schedule/features/ai/generative_ui/lesson.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lesson_view.dart';
 import 'package:guga_schedule/ios.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
@@ -27,14 +29,20 @@ import 'package:guga_schedule/features/ai/generative_ui/prompt.dart';
 import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/files/composer_attachments.dart';
+import 'package:guga_schedule/features/ai/files/photo_drawer.dart';
+import 'package:guga_schedule/features/ai/user_message.dart' show SentImages;
 import 'package:guga_schedule/features/ai/plans/study_plan_store.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
+
+import 'fake_photo_library.dart';
+import 'fixtures/tcp_reassembly.dart';
 
 part 'ai_chat_flows.dart';
 
 class _Store extends WorkspaceStore {
   _Store() : super(File('unused')) {
-    book = Workbook.initial();
+    book = Workbook.initial()..uiLanguage = UiLanguage.legacy;
   }
 }
 
@@ -51,6 +59,13 @@ class _Chat extends ChatStorage {
   Future<Data> prefs() async => {'memory_enabled': false, 'pet': 'off'};
   @override
   Future<void> savePrefs(Data value) async {}
+
+  final images = <String, Uint8List>{};
+  @override
+  Future<void> saveImage(String id, Uint8List bytes) async =>
+      images[id] = bytes;
+  @override
+  Future<Uint8List?> readImage(String id) async => images[id];
 }
 
 const _profile = {
@@ -148,6 +163,21 @@ class _Client extends Fake implements HttpClient {
 
   @override
   void close({bool force = false}) {}
+}
+
+class _SlowClient extends _Client {
+  _SlowClient(super.responses);
+  bool forcedClosed = false;
+
+  @override
+  Future<HttpClientRequest> postUrl(Uri url) async {
+    final request = await super.postUrl(url);
+    await Future<void>.delayed(const Duration(seconds: 3));
+    return request;
+  }
+
+  @override
+  void close({bool force = false}) => forcedClosed |= force;
 }
 
 class _Overrides extends HttpOverrides {
@@ -355,6 +385,97 @@ void main() {
       expect(r.body.containsKey('tools'), isFalse);
     }
   });
+
+  test('连接测试只按明确的 HTTP 状态或错误类型区分超时与过载', () async {
+    _seed();
+    final endpoint = (await AiProfiles.load()).endpoint!;
+    for (final (status, body, reason) in [
+      (504, 'overloaded local-secret', '上游服务响应超时'),
+      (408, 'local-secret', '请求超时'),
+      (
+        502,
+        '{"error":{"code":"upstream_timeout","message":"overloaded local-secret"}}',
+        '上游服务响应超时',
+      ),
+      (
+        200,
+        '{"error":{"type":"gateway_timeout","message":"overloaded local-secret"}}',
+        '上游服务响应超时',
+      ),
+      (
+        200,
+        '{"type":"error","code":"request_timeout","message":"local-secret"}',
+        '请求超时',
+      ),
+      (
+        503,
+        '{"error":{"type":"overloaded_error","message":"timeout after 126s local-secret"}}',
+        '模型服务繁忙',
+      ),
+      (502, '{"error":{"message":"upstream_timeout local-secret"}}', '暂时不可用'),
+      (429, '{"error":{"type":"timeout","message":"local-secret"}}', '请求过于频繁'),
+    ]) {
+      final response = _Response(status)
+        ..chunk(status == 200 ? 'data: $body\n\n' : body);
+      unawaited(response.events.close());
+      await expectLater(
+        testAiConnection(_Client([response]), endpoint),
+        throwsA(
+          isA<AiEndpointException>()
+              .having((e) => e.statusCode, 'statusCode', status)
+              .having((e) => e.message, 'message', contains(reason))
+              .having(
+                (e) => e.message,
+                'message',
+                isNot(contains('local-secret')),
+              ),
+        ),
+        reason: '$status $reason',
+      );
+    }
+    final plain = _Response(504)..chunk('overloaded local-secret');
+    unawaited(plain.events.close());
+    await expectLater(
+      askAiEndpoint(_Client([plain]), endpoint, '测试'),
+      throwsA(
+        isA<AiEndpointException>()
+            .having((e) => e.statusCode, 'statusCode', 504)
+            .having((e) => e.message, 'message', contains('上游服务响应超时')),
+      ),
+    );
+  });
+
+  testWidgets('连接测试从建连到读完正文共用 5 秒，收到部分正文也不延长', (tester) async {
+    _seed();
+    final endpoint = (await AiProfiles.load()).endpoint!;
+    final response = _Response(200);
+    final client = _SlowClient([response]);
+    Object? failure;
+    final result = testAiConnection(client, endpoint).then<void>(
+      (_) {},
+      onError: (Object error) {
+        failure = error;
+      },
+    );
+    await tester.pump(const Duration(seconds: 3));
+    response.delta('收');
+    await tester.pump(const Duration(milliseconds: 1999));
+    expect(client.forcedClosed, isFalse);
+    expect(failure, isNull);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(
+      failure,
+      isA<AiEndpointException>().having(
+        (e) => e.message,
+        'message',
+        contains('超时'),
+      ),
+    );
+    expect(client.forcedClosed, isTrue);
+    await response.finish();
+    await result;
+  });
+
   test('五档实际发送各自的参数，接口拒绝 Ultra 时仅按原有兼容规则重试', () async {
     _seed(model: 'gpt-6.3-astra');
     final p = await AiProfiles.load();
@@ -806,6 +927,59 @@ void main() {
     expect(parseContextTokens('K'), isNull);
   });
 
+  testWidgets('连接测试期间可以编辑、保存和切换接口，改模型后忽略旧结果', (tester) async {
+    _size(tester, const Size(375, 824));
+    _seed();
+    final previous = HttpOverrides.current;
+    addTearDown(() => HttpOverrides.global = previous);
+    final old = _Response(200);
+    final client = _Client([old]);
+    HttpOverrides.global = _Overrides(client);
+    await tester.pumpWidget(_app(const AiSettingsPage()));
+    await tester.pumpAndSettle();
+
+    final test = find.text('测试连接');
+    await tester.tap(test);
+    await tester.pump();
+    await tester.tap(test);
+    expect(client.requests, hasLength(1));
+    for (final label in ['保存', '添加接口']) {
+      final button = find.ancestor(
+        of: find.text(label),
+        matching: find.bySubtype<TextButton>(),
+      );
+      expect(tester.widget<TextButton>(button).enabled, isTrue);
+    }
+    final picker = find.byWidgetPredicate(
+      (w) => w is IconButton && w.tooltip == '获取模型列表',
+    );
+    expect(tester.widget<IconButton>(picker).onPressed, isNotNull);
+    final model = find.widgetWithText(TextField, 'gpt-6.1-sol');
+    expect(tester.widget<TextField>(model).readOnly, isFalse);
+    await tester.enterText(model, 'new-model');
+    await tester.pump();
+
+    final next = _Response(200);
+    final nextClient = _Client([next]);
+    HttpOverrides.global = _Overrides(nextClient);
+    await tester.tap(test);
+    await tester.pump();
+    expect(nextClient.requests.single.body['model'], 'new-model');
+    old.delta('收到');
+    unawaited(old.finish());
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.textContaining('流式'), findsNothing);
+    next.chunk('{"choices":[{"message":{"content":"收到"}}]}');
+    unawaited(next.events.close());
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('整段'), findsOneWidget);
+  });
+
   testWidgets('接口页首屏只保留常用设置，手动模型、折叠高级与删除确认', (tester) async {
     if (!aiBuiltinEnabled) return;
     _size(tester, const Size(375, 824));
@@ -827,6 +1001,8 @@ void main() {
     await tester.tap(find.text('高级设置'));
     await tester.pumpAndSettle();
     expect(find.text('上下文窗口'), findsOneWidget);
+    expect(find.text('回答中的图解'), findsNothing);
+    expect(AiProfiles([{'ui_mode': 'basic'}]).uiMode, GugaUiMode.full);
     expect(
       find.byWidgetPredicate(
         (w) => w is TextField && w.controller?.text == '258K',
@@ -1808,6 +1984,11 @@ void main() {
     expect(find.text('竞赛官网'), findsOneWidget);
     expect(find.text('两轮课时'), findsOneWidget);
     expect(find.textContaining('按日期安排'), findsNothing);
+    expect(find.text('查看思考摘要'), findsOneWidget);
+    await tester.ensureVisible(find.text('查看思考摘要'));
+    await tester.tap(find.text('查看思考摘要'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('按日期安排'), findsOneWidget);
     expect(chat.saved!.messages.last['tools'], ['联网搜索', '计算空闲时间（08:00–22:00）']);
     expect(chat.saved!.messages.last['reasoning'], '核对公开日期\n\n按日期安排');
     expect(chat.saved!.context, isEmpty);

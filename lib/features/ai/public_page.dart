@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:html/dom.dart' show Text;
 import 'package:html/parser.dart' as html;
 
 import '../../ai_endpoint.dart';
@@ -31,11 +32,28 @@ String pageText(String input, {required bool isHtml}) {
     final root = html.parse(input).body;
     if (root == null) throw _unreadable;
     for (final node in root.querySelectorAll(
-      'script,style,iframe,form,svg,template,noscript,nav,footer,[hidden],[aria-hidden=true]',
+      'script,style,iframe,object,embed,form,svg,template,noscript,nav,footer,[hidden],[inert],[aria-hidden=true]',
     )) {
       node.remove();
     }
-    text = (root.querySelector('article,main') ?? root).text;
+    for (final node in root.querySelectorAll('[style]')) {
+      final style = node.attributes['style']!.toLowerCase().replaceAll(
+        RegExp(r'\s+'),
+        '',
+      );
+      if (style.contains('display:none') ||
+          style.contains('visibility:hidden')) {
+        node.remove();
+      }
+    }
+    // 单元格和段落不能直接相连，否则两个数字可能拼成一个错误日期。
+    final article = root.querySelector('article,main') ?? root;
+    for (final node in article.querySelectorAll(
+      'p,div,li,tr,td,th,h1,h2,h3,h4,h5,h6,br,section',
+    )) {
+      node.append(Text(' '));
+    }
+    text = article.text;
   }
   final cleaned = text
       .replaceAll(RegExp(r'[\s\x00-\x1f\u202a-\u202e\u2066-\u2069]+'), ' ')
@@ -45,11 +63,13 @@ String pageText(String input, {required bool isHtml}) {
 }
 
 /// 独立短连接。固定已检查的 IP，同时用原域名做 TLS 握手与证书校验。
-/// 不走模型连接、不带凭据、不执行脚本、不跟随重定向。
+/// 不走模型连接、不带凭据、不执行脚本。重定向一律先断开，再由调用方重新确认。
 class PublicPageReader {
   HttpClient? _client;
+  int _generation = 0;
 
   void close() {
+    _generation++;
     _client?.close(force: true);
     _client = null;
   }
@@ -58,11 +78,49 @@ class PublicPageReader {
     SearchSource source,
     bool Function() active, {
     void Function()? beforeSend,
+    Future<bool> Function(SearchSource target)? approveRedirect,
+    void Function(Uri)? onRead,
   }) async {
-    if (SearchSource.read(source.toJson()) == null || !active()) {
+    final generation = ++_generation;
+    bool live() => _generation == generation && active();
+    var target = source;
+    final seen = <Uri>{};
+    try {
+      while (live()) {
+        final uri = target.uri.removeFragment();
+        if (SearchSource.read(target.toJson()) == null || !seen.add(uri)) {
+          throw _unreadable;
+        }
+        if (seen.length > 1 &&
+            (seen.length > 2 ||
+                approveRedirect == null ||
+                !await approveRedirect(target) ||
+                !live())) {
+          throw _unreadable;
+        }
+        final result = await _readOne(
+          uri,
+          live,
+          beforeSend,
+        ).timeout(const Duration(seconds: 20));
+        if (!live()) throw _unreadable;
+        if (result.page case final String page) {
+          onRead?.call(uri);
+          return page;
+        }
+        target = SearchSource(source.title, result.redirect!);
+      }
       throw _unreadable;
+    } finally {
+      if (_generation == generation) close();
     }
-    final uri = source.uri.removeFragment();
+  }
+
+  Future<({String? page, Uri? redirect})> _readOne(
+    Uri uri,
+    bool Function() active,
+    void Function()? beforeSend,
+  ) async {
     final addresses = await InternetAddress.lookup(
       uri.host,
       type: InternetAddressType.IPv4,
@@ -71,6 +129,7 @@ class PublicPageReader {
       throw _unreadable;
     }
     final client = HttpClient()
+      ..autoUncompress = false
       ..connectionTimeout = const Duration(seconds: 8)
       ..findProxy = ((_) => 'DIRECT')
       ..connectionFactory = (url, proxy, port) async {
@@ -107,8 +166,29 @@ class PublicPageReader {
       final response = await request.close().timeout(
         const Duration(seconds: 10),
       );
-      final mime = response.headers.contentType?.mimeType;
+      if (!active()) throw _unreadable;
+      if (const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
+        final location = response.headers.value(HttpHeaders.locationHeader);
+        if (location == null ||
+            location.length > 2048 ||
+            location.contains('\\')) {
+          throw _unreadable;
+        }
+        return (page: null, redirect: uri.resolve(location).removeFragment());
+      }
+      final type = response.headers.contentType;
+      final mime = type?.mimeType;
+      final encoding = response.headers.value(
+        HttpHeaders.contentEncodingHeader,
+      );
       if (response.statusCode != 200 ||
+          (encoding != null && encoding.toLowerCase() != 'identity') ||
+          !const {
+            null,
+            'utf-8',
+            'utf8',
+            'us-ascii',
+          }.contains(type?.charset?.toLowerCase()) ||
           response.contentLength > _maxBytes ||
           (mime != 'text/html' && mime != 'text/plain')) {
         throw _unreadable;
@@ -120,9 +200,9 @@ class PublicPageReader {
         }
         bytes.addAll(part);
       }
-      return pageText(
-        utf8.decode(bytes, allowMalformed: true),
-        isHtml: mime == 'text/html',
+      return (
+        page: pageText(utf8.decode(bytes), isHtml: mime == 'text/html'),
+        redirect: null,
       );
     } finally {
       client.close(force: true);

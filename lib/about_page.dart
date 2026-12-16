@@ -242,6 +242,16 @@ class _AboutPageState extends State<AboutPage> {
           ),
           if (fullEdition && updateChecker.notice != null)
             ..._noticeGroups(updateChecker.notice!),
+          const IosGroup(
+            header: '2.0.0 更新',
+            children: [
+              if (fullEdition)
+                IosRow(title: '全新可交互图解', subtitle: '使用新版图解（v2），可以直接调节参数'),
+              IosRow(title: '底栏入口可选', subtitle: '可在 AI 和导入之间切换'),
+              if (fullEdition)
+                IosRow(title: '图解流式渐显', subtitle: '生成时逐步展示图解内容'),
+            ],
+          ),
           IosGroup(
             header: '软件信息',
             children: [

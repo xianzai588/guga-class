@@ -26,6 +26,7 @@ void main() {
           image: null,
           mime: null,
           content: '查一下我的课表，记住我的偏好，再联网搜索',
+          view: null,
         ),
       ],
       disabled: {},

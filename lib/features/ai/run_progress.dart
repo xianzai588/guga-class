@@ -6,7 +6,9 @@ import 'glass.dart';
 
 /// 同一轮里可多次思考、调用工具、继续回答。正文开始时收起，手动操作优先。
 class RunProgress extends StatefulWidget {
-  const RunProgress(this.progress, {super.key});
+  const RunProgress(this.progress, {super.key, this.open, this.onChanged});
+  final bool? open;
+  final ValueChanged<bool>? onChanged;
   final AgentRunView progress;
 
   @override
@@ -14,7 +16,7 @@ class RunProgress extends StatefulWidget {
 }
 
 class _RunProgressState extends State<RunProgress> {
-  bool? _open;
+  late bool? _open = widget.open;
 
   @override
   Widget build(BuildContext context) {
@@ -26,7 +28,7 @@ class _RunProgressState extends State<RunProgress> {
         details &&
         (_open ?? (v.thinking || (v.body.isEmpty && v.reasoning.isEmpty)));
     final label = [
-      v.stage,
+      v.awaitingApproval ? '等待确认' : v.stage,
       if (v.seconds >= 3) '${v.seconds} 秒',
       if (!expanded && v.tools.isNotEmpty) '${v.tools.length} 次调用',
       if (v.sources.isNotEmpty) '${v.sources.length} 个来源',
@@ -40,7 +42,12 @@ class _RunProgressState extends State<RunProgress> {
           child: InkWell(
             key: const ValueKey('agent-progress'),
             borderRadius: BorderRadius.circular(10),
-            onTap: details ? () => setState(() => _open = !expanded) : null,
+            onTap: details
+                ? () {
+                    setState(() => _open = !expanded);
+                    widget.onChanged?.call(!expanded);
+                  }
+                : null,
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 10),
               child: Row(
@@ -78,6 +85,11 @@ class _RunProgressState extends State<RunProgress> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (v.metrics['modelRequests'] case final int n when n > 0)
+                  Text('模型请求 $n 次', style: style),
+                if (v.metrics['reportedTokens'] case final int n)
+                  Text('已报告用量 $n Token', style: style),
+                if (v.figures > 0) Text('互动图解 ${v.figures} 张', style: style),
                 for (final activity in v.activities)
                   Text(activity, style: style),
                 if (v.reasoning.isNotEmpty) ...[

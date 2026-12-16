@@ -7,6 +7,7 @@ class _ChatFlow {
     List<_Response> responses, {
     this.chat,
     this.plans,
+    this.photos,
     List<String>? paths,
   }) : client = _Client(responses, paths: paths);
 
@@ -14,6 +15,7 @@ class _ChatFlow {
   final _Client client;
   final _Chat? chat;
   final StudyPlanStore? plans;
+  final FakePhotoLibrary? photos;
   final store = _Store();
 
   Future<void> mount({bool active = true}) => tester.pumpWidget(
@@ -23,6 +25,7 @@ class _ChatFlow {
         active: active,
         storage: chat,
         studyPlanStore: plans,
+        photoLibrary: photos,
       ),
     ),
   );
@@ -65,6 +68,19 @@ class _ChatFlow {
     response.delta(text);
     unawaited(response.finish());
     await flush(6);
+  }
+
+  Future<void> waitForFigure() async {
+    // 正式回复结束时会在后台 isolate 校验图解，等待历史记录真正写入。
+    for (var i = 0; i < 80; i++) {
+      final last = chat?.saved?.messages.lastOrNull;
+      if (last?['role'] == 'assistant' && last?['failed'] != true) return;
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await flush();
+    }
+    fail('未保存完成的图解回答');
   }
 
   Future<void> tap(String label) async {
@@ -147,6 +163,62 @@ void _editSearchTests() {
 }
 
 void _contextRequestTests() {
+  for (final allowed in [true, false]) {
+    testWidgets('正式入口回查只发送用户批准的同会话原话 · $allowed', (tester) async {
+      final chat = _Chat(), tool = _Response(200);
+      final flow = _ChatFlow(tester, [
+        _Response(200),
+        tool,
+        _Response(200),
+      ], chat: chat);
+      await flow.start();
+      await flow.send('我把样本铁杉叫作苔湾。');
+      await flow.reply(0, '了解。');
+      await flow.send('请解释断面抽样，并结合先前提到的铁杉举例。');
+      final payload = {
+        'choices': [
+          {
+            'delta': {
+              'tool_calls': [
+                {
+                  'index': 0,
+                  'id': 'history',
+                  'function': {
+                    'name': 'request_context',
+                    'arguments': jsonEncode({
+                      'source': 'history',
+                      'basis': '铁杉',
+                    }),
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      };
+      tool.chunk('data: ${jsonEncode(payload)}\n\n');
+      unawaited(tool.finish());
+      await flow.flush(8);
+      expect(flow.client.requests, hasLength(2));
+      expect(find.text('允许本次使用本会话历史？'), findsOneWidget);
+      await tester.tap(find.text(allowed ? '继续' : '取消').last);
+      await flow.flush(8);
+      final row = flow.client.requests.last.body['messages'].last;
+      expect(row['tool_call_id'], 'history');
+      final observed = jsonDecode(row['content']);
+      if (allowed) {
+        expect(observed['data']['priorUserStatements'], ['我把样本铁杉叫作苔湾。']);
+      } else {
+        expect(observed, contains('error'));
+        expect(row['content'], isNot(contains('苔湾')));
+      }
+      await flow.reply(2, '沿截线按固定间隔取样，以减小主观选择带来的偏差。');
+      expect(
+        chat.saved!.messages.last['tools'],
+        allowed ? hasLength(1) : isEmpty,
+      );
+    });
+  }
   for (final choice in ['继续', '取消', '依据不符', '离开']) {
     testWidgets('混合讲解中按本轮原话申请只读资料 · $choice', (tester) async {
       final chat = _Chat(), first = _Response(200);
@@ -1346,7 +1418,7 @@ void _lifecycleTests() {
     expect(flow.client.requests, isEmpty);
     expect(chat.saved, isNull);
   });
-  testWidgets('已经发出的请求退到后台再恢复，迟到的正文不能写入或污染下轮', (tester) async {
+  testWidgets('回复途中退到后台再回来，问题先落盘，回复照常完成并保存', (tester) async {
     final chat = _Chat();
     final flow = _ChatFlow(tester, [
       _Response(200),
@@ -1359,22 +1431,46 @@ void _lifecycleTests() {
       AppLifecycleState.inactive,
       AppLifecycleState.hidden,
       AppLifecycleState.paused,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
+    await tester.pump();
+    // 系统若此时回收进程，重开后能看到被中断的问题。
+    final snapshot = chat.saved!;
+    expect(snapshot.messages, hasLength(2));
+    expect(snapshot.messages.first['content'], '讲解轨道变化');
+    expect(snapshot.messages.first['failed'], isTrue);
+    expect(snapshot.messages.last['failed'], isTrue);
+    expect(snapshot.title, '讲解轨道变化');
+    for (final state in [
       AppLifecycleState.hidden,
       AppLifecycleState.inactive,
       AppLifecycleState.resumed,
     ]) {
       tester.binding.handleAppLifecycleStateChanged(state);
     }
-    await flow.reply(0, '迟到消息');
-    expect(chat.saved, isNull);
-    expect(find.textContaining('迟到消息'), findsNothing);
+    await flow.reply(0, '轨道在近地点最快。');
+    expect(find.textContaining('轨道在近地点最快'), findsWidgets);
+    expect(chat.saved!.messages, hasLength(2));
+    expect(chat.saved!.messages.first['failed'], isNot(true));
+    expect(chat.saved!.messages.last['content'], contains('轨道在近地点最快'));
     await flow.send('你好');
     expect(flow.client.requests, hasLength(2));
-    final body = jsonEncode(flow.client.requests.last.body);
-    expect(body, isNot(contains('讲解轨道变化')));
-    expect(body, isNot(contains('迟到消息')));
     await flow.reply(1, '您好。');
-    expect(chat.saved!.messages, hasLength(2));
+    expect(chat.saved!.messages, hasLength(4));
+  });
+  testWidgets('回复途中切到别的页面，问题保留在原处可重发', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
+    await flow.start();
+    await flow.send('讲解轨道变化');
+    expect(flow.client.requests, hasLength(1));
+    await flow.mount(active: false);
+    await flow.mount(active: true);
+    await flow.reply(0, '迟到消息');
+    expect(find.textContaining('迟到消息'), findsNothing);
+    expect(find.text('讲解轨道变化'), findsOneWidget);
+    expect(find.text('已停止'), findsOneWidget);
   });
 }
 
@@ -1601,6 +1697,437 @@ void _webEvidenceTests() {
 }
 
 void _chatFlowTests() {
+  testWidgets('新版图解：默认工作簿请求组件语言，流式回答可以步进并保存原文', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
+    flow.store.book = Workbook.initial();
+    expect(flow.store.book.uiLanguage, UiLanguage.v2);
+    await flow.start();
+    await flow.send('TCP 是什么？');
+    final messages = flow.client.requests.single.body['messages'];
+    expect(messages.first['content'], startsWith('# 咕嘎图解手册'));
+    const answer = '假设首个数据字节序号为 1，用 UTF-8 发送。\n```guga\n$tcpReassembly\n```\n';
+    await flow.reply(0, answer);
+    await flow.waitForFigure();
+    expect(find.byType(GugaLangView), findsOneWidget);
+    expect(chat.saved!.messages.last['content'], contains(tcpReassembly));
+    expect(find.text('两段数据依次发出'), findsOneWidget);
+    await flow.tap('下一步');
+    expect(find.text('后半段先到，暂存等待'), findsOneWidget);
+    await flow.tap('下一步');
+    expect(find.text('前半段补齐，按序交付'), findsOneWidget);
+    expect(flow.client.requests, hasLength(1));
+  });
+
+  testWidgets('新版图解：调整后追问只附带当前数字控件，历史原文保持不变', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(tester, [
+      _Response(200),
+      _Response(200),
+    ], chat: chat);
+    flow.store.book = Workbook.initial();
+    await flow.start();
+    await flow.send('演示角度变化');
+    const source = '''
+```guga
+{@state angle=45}{@state hidden=42}
+<stepper bind:value={angle} min={0} max={90}/>
+<text>角度 {angle}</text>
+```''';
+    await flow.reply(0, source);
+    await flow.waitForFigure();
+    final next = find.byKey(const ValueKey('guga-step-next-angle'));
+    await tester.ensureVisible(next);
+    await tester.tap(next);
+    await flow.flush();
+    expect(find.text('角度 46'), findsOneWidget);
+    await flow.send('刚才这个角度下的投影怎么求？');
+    final messages = flow.client.requests.last.body['messages'] as List;
+    final previous = messages.lastWhere((m) => m['role'] == 'assistant');
+    final lastLine = (previous['content'] as String).split('\n').last;
+    expect(jsonDecode(lastLine.substring(lastLine.indexOf('{'))), {
+      '图1': {'angle': 46},
+    });
+    expect(chat.saved!.messages[1]['content'], source);
+    await flow.reply(1, '把向量长度乘以 46 度的余弦。');
+  });
+
+  testWidgets('图片回归：长按粘贴图片，可预览，确认后只发一张', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
+    await flow.start();
+    const channel = MethodChannel('guga/images');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'clipboardHasImage':
+          return true;
+        case 'clipboardImage':
+          return 'paste';
+        case 'read':
+          expect(call.arguments['token'], 'paste');
+          return {'bytes': tinyPng, 'width': 1, 'height': 1};
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.longPress(find.byType(TextField));
+    await tester.pumpAndSettle();
+    await flow.tap('粘贴图片');
+    expect(find.text('1/10'), findsOneWidget);
+    await tester.tap(
+      find.descendant(
+        of: find.byType(ComposerAttachments),
+        matching: find.byType(Image),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(ImageViewer), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('发送'));
+    await flow.flush();
+    expect(flow.client.requests, isEmpty);
+    await flow.tap('继续');
+    final content =
+        flow.client.requests.single.body['messages'].last['content'] as List;
+    expect(content.where((c) => c['type'] == 'image_url'), hasLength(1));
+    await flow.reply(0, '已收到');
+    expect(chat.images, hasLength(1));
+  });
+
+  for (final count in [2, 1, 0]) {
+    testWidgets('图片回归：编辑历史消息时剩余 $count 张，提示、请求与保存的引用一致', (tester) async {
+      final chat = _SeedChat(
+        (term) => ChatSession(term)
+          ..title = '带图消息'
+          ..provider = 'https://example.org'
+          ..messages = [
+            {
+              'role': 'user',
+              'content': '原问题',
+              'hasImages': true,
+              'images': [
+                for (final id in ['first', 'last']) {'id': id, 'w': 1, 'h': 1},
+              ],
+            },
+            {'role': 'assistant', 'content': '原回复'},
+          ],
+      );
+      if (count == 2) chat.images['first'] = tinyPng;
+      if (count >= 1) chat.images['last'] = tinyPng;
+      final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
+      await flow.start();
+      await tester.tap(find.byTooltip('对话列表'));
+      await tester.pumpAndSettle();
+      await flow.tap('带图消息');
+      await tester.tap(find.byTooltip('编辑消息').first);
+      await tester.pumpAndSettle();
+      if (count > 0) {
+        expect(find.textContaining('$count 张图片会随消息一起重发'), findsOneWidget);
+      }
+      if (count < 2) expect(find.textContaining('不在本机'), findsOneWidget);
+      await tester.enterText(
+        find.descendant(
+          of: find.byType(Dialog),
+          matching: find.byType(TextField),
+        ),
+        '换个说法',
+      );
+      await tester.pump();
+      await flow.tap('重新发送');
+      if (count > 0) {
+        expect(flow.client.requests, isEmpty);
+        await flow.tap('继续');
+      }
+      final sent = flow.client.requests.single.body['messages'].last['content'];
+      expect('data:image/'.allMatches(jsonEncode(sent)), hasLength(count));
+      await flow.reply(0, '改写完成');
+      final saved = chat.saved!.messages.first;
+      expect(saved['content'], '换个说法');
+      expect(
+        (saved['images'] as List? ?? []).map((e) => e['id']),
+        chat.images.keys,
+      );
+    });
+  }
+
+  testWidgets('图片回归：重开纯图片中断的对话可以恢复原图，保留已有的草稿', (tester) async {
+    final chat = _SeedChat(
+      (term) => ChatSession(term)
+        ..title = '图片中断'
+        ..provider = 'https://example.org'
+        ..messages = [
+          {
+            'role': 'user',
+            'content': '',
+            'hasImages': true,
+            'images': [
+              {'id': 'kept', 'w': 1, 'h': 1},
+            ],
+          },
+          {'role': 'assistant', 'content': '上次回复已中断', 'failed': true},
+        ],
+    );
+    chat.images['kept'] = tinyPng;
+    final flow = _ChatFlow(tester, [], chat: chat);
+    await flow.start();
+    await tester.tap(find.byTooltip('对话列表'));
+    await tester.pumpAndSettle();
+    await flow.tap('图片中断');
+    await flow.tap('恢复输入');
+    expect(find.text('1/10'), findsOneWidget);
+    await tester.enterText(find.byType(TextField), '保留草稿');
+    await flow.tap('恢复输入');
+    expect(find.text('1/10'), findsOneWidget);
+    expect(find.text('保留草稿'), findsOneWidget);
+    expect(flow.client.requests, isEmpty);
+  });
+
+  for (final remaining in [2, 1, 0]) {
+    testWidgets('图片回归：输入法图片与贴纸停止后剩余 $remaining 张，后台快照与重发一致', (tester) async {
+      final chat = _Chat();
+      final flow = _ChatFlow(tester, [
+        _Response(200),
+        _Response(200),
+      ], chat: chat);
+      await flow.start();
+      const channel = MethodChannel('guga/images');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        if (call.method != 'read') return null;
+        expect(call.arguments['bytes'], tinyPng);
+        return {'bytes': tinyPng, 'width': 1, 'height': 1};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final insert = tester
+          .widget<TextField>(find.byType(TextField))
+          .contentInsertionConfiguration!;
+      for (final mime in ['image/png', 'image/webp']) {
+        insert.onContentInserted(
+          KeyboardInsertedContent(
+            mimeType: mime,
+            uri: 'content://test/sticker',
+            data: tinyPng,
+          ),
+        );
+      }
+      await flow.flush();
+      expect(find.text('2/10'), findsOneWidget);
+      await tester.tap(find.byTooltip('发送'));
+      await flow.flush();
+      await flow.tap('继续');
+      expect(flow.client.requests, hasLength(1));
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pump();
+      final sent = chat.saved!.messages.first['images'];
+      expect(sent, hasLength(2));
+      expect(chat.saved!.title, '图片');
+      for (final state in [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pump();
+      await tester.tap(find.byTooltip('停止'));
+      await flow.flush();
+      await flow.reply(0, '晚到回复');
+      for (final ref in sent.take(2 - remaining)) {
+        chat.images.remove(ref['id']);
+      }
+      await flow.tap('重新发送');
+      expect(flow.client.requests, hasLength(1));
+      if (remaining == 0) {
+        expect(find.textContaining('请重新添加图片'), findsOneWidget);
+        expect(find.text('发送本轮附件？'), findsNothing);
+        return;
+      }
+      expect(find.textContaining('发送 $remaining 张图片'), findsOneWidget);
+      await flow.tap('继续');
+      expect(flow.client.requests, hasLength(2));
+      for (final (i, request) in flow.client.requests.indexed) {
+        final content = request.body['messages'].last['content'] as List;
+        expect(
+          content.where((c) => c['type'] == 'image_url'),
+          hasLength(i == 0 ? 2 : remaining),
+        );
+      }
+      await flow.reply(1, '收到图片');
+      expect(
+        chat.saved!.messages.first['images'],
+        sent.skip(2 - remaining).toList(),
+      );
+      expect(chat.saved!.messages.last['content'], '收到图片');
+      expect(chat.images, hasLength(remaining));
+    });
+  }
+
+  testWidgets('图片回归：在半屏抽屉横扫四张后原路反选，不收起抽屉或唤起键盘', (tester) async {
+    final flow = _ChatFlow(
+      tester,
+      [],
+      chat: _Chat(),
+      photos: FakePhotoLibrary(),
+    );
+    await flow.start();
+    await tester.tap(find.byType(TextField));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 335);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('添加附件').first);
+    await tester.pumpAndSettle();
+    await flow.tap('照片');
+    await tester.pumpAndSettle();
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    final card = find.byKey(const ValueKey('guga-composer-region'));
+    expect(tester.getBottomLeft(card).dy, closeTo(940 - 335 - 8, 1));
+    final tiles = find.byType(PhotoTile);
+    final start = tester.getCenter(tiles.at(3));
+    final end = tester.getCenter(tiles.at(6));
+    Future<void> sweep(Offset a, Offset b) async {
+      final gesture = await tester.startGesture(a);
+      for (var i = 1; i <= 12; i++) {
+        await gesture.moveTo(Offset.lerp(a, b, i / 12)!);
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      await gesture.up();
+      await tester.pumpAndSettle();
+    }
+
+    await sweep(start, end);
+    expect(find.text('4/10'), findsOneWidget);
+    await sweep(end, start);
+    expect(find.byType(PhotoDrawer), findsOneWidget);
+    expect(find.byType(ComposerAttachments), findsNothing);
+    expect(tester.testTextInput.isVisible, isFalse);
+  });
+
+  testWidgets('相册抽屉选两张、长按调换顺序后发送：请求带两张图，气泡显示缩略图且正文没有文件名', (
+    tester,
+  ) async {
+    final chat = _Chat();
+    final photos = FakePhotoLibrary();
+    final flow = _ChatFlow(tester, [_Response(200)], chat: chat, photos: photos);
+    await flow.start();
+    await tester.tap(find.byTooltip('添加附件').first);
+    await tester.pumpAndSettle();
+    await flow.tap('照片');
+    await tester.pumpAndSettle();
+    expect(find.byType(PhotoDrawer), findsOneWidget);
+    await tester.tap(find.byType(PhotoTile).at(0));
+    await tester.pump();
+    await tester.tap(find.byType(PhotoTile).at(1));
+    await tester.pumpAndSettle();
+    await flow.flush();
+    List<String?> order() => [
+      for (final i in tester
+          .widget<ComposerAttachments>(find.byType(ComposerAttachments))
+          .items)
+        i.photo?.id,
+    ];
+    expect(order(), ['p0', 'p1']);
+    expect(find.text('2/10'), findsOneWidget);
+    // 长按第一张拖到第二张后面。
+    final first = find.descendant(
+      of: find.byType(ComposerAttachments),
+      matching: find.byType(Image),
+    );
+    final gesture = await tester.startGesture(tester.getCenter(first.first));
+    await tester.pump(const Duration(milliseconds: 700));
+    for (var i = 0; i < 8; i++) {
+      await gesture.moveBy(const Offset(14, 0));
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(order(), ['p1', 'p0']);
+    await tester.tap(find.byTooltip('发送'));
+    await flow.flush();
+    expect(find.text('发送本轮附件？'), findsOneWidget);
+    await flow.tap('继续');
+    expect(find.byType(PhotoDrawer), findsNothing);
+    expect(find.byType(ComposerAttachments), findsNothing);
+    final content = flow.client.requests.single.body['messages'].last['content'];
+    expect(content, isA<List>());
+    expect(
+      (content as List).where((p) => p['type'] == 'image_url'),
+      hasLength(2),
+    );
+    expect(find.byType(SentImages), findsOneWidget);
+    await flow.reply(0, '两张图都看到了。');
+    final question = chat.saved!.messages.first;
+    expect(question['content'], isEmpty);
+    expect(question['images'], hasLength(2));
+    expect(chat.images, hasLength(2));
+    expect(find.byType(SentImages), findsOneWidget);
+    expect(find.textContaining('[IMG_'), findsNothing);
+    expect(photos.encoded.map((e) => e.width), everyElement(2048));
+  });
+
+  testWidgets('图片还在处理时不能发送，读取失败可点缩略图重试', (tester) async {
+    final chat = _Chat();
+    final photos = FakePhotoLibrary(failing: {'p0'});
+    final flow = _ChatFlow(tester, [_Response(200)], chat: chat, photos: photos);
+    await flow.start();
+    await tester.tap(find.byTooltip('添加附件').first);
+    await tester.pumpAndSettle();
+    await flow.tap('照片');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(PhotoTile).at(0));
+    await tester.pumpAndSettle();
+    await flow.flush();
+    expect(find.text('重试'), findsOneWidget);
+    await tester.tap(find.byTooltip('发送'));
+    await flow.flush();
+    expect(flow.client.requests, isEmpty);
+    expect(find.textContaining('有图片读取失败'), findsOneWidget);
+    photos.failing.clear();
+    await tester.tap(find.text('重试'));
+    await tester.pumpAndSettle();
+    await flow.flush();
+    expect(find.text('重试'), findsNothing);
+    await tester.tap(find.byTooltip('发送'));
+    await flow.flush();
+    await flow.tap('继续');
+    expect(flow.client.requests, hasLength(1));
+    await flow.reply(0, '看到了。');
+  });
+
+  testWidgets('整轮禁用工具优先于联网命令，数学推导正常且下一轮重新授权', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(tester, [
+      _Response(200),
+      _Response(200),
+    ], chat: chat);
+    await flow.start();
+    await flow.send('联网查资料，但这轮不要调用任何工具。直接说明为何负数的平方非负。');
+    expect(find.text('搜索一次'), findsNothing);
+    expect(flow.client.requests, hasLength(1));
+    final sent = flow.client.requests.single.body;
+    expect(sent, isNot(contains('tools')));
+    expect(sent, isNot(contains('tool_choice')));
+    expect(sent['messages'].last['content'], contains('负数的平方'));
+    await flow.reply(0, '负数可以写成相反数 −a，两负数相乘得正数，因此 (−a)² = a² > 0。');
+    expect(chat.saved!.messages.first['excludeFromReview'], isTrue);
+    expect(chat.saved!.messages.last['content'], contains('相反数'));
+    expect(chat.saved!.messages.last['tools'], isEmpty);
+    await flow.send('查看本周课程安排');
+    expect(flow.client.requests, hasLength(2));
+    expect(
+      jsonEncode(flow.client.requests.last.body['tools']),
+      contains('get_schedule'),
+    );
+    await flow.reply(1, '暂无记录。');
+  });
   if (aiBuiltinEnabled) _contextRequestTests();
   if (aiBuiltinEnabled) _editSearchTests();
   if (aiBuiltinEnabled) _conversationScopeTests();

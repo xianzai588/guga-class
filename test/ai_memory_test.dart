@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -384,6 +385,82 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('memory-auto-switch')));
     await tester.pumpAndSettle();
     expect(auto, isTrue);
+  });
+
+  testWidgets('记忆空状态在窄屏深色大字下仍可新建', (tester) async {
+    tester.view.physicalSize = const Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(brightness: Brightness.dark),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.4)),
+          child: child!,
+        ),
+        home: MemoryPage(
+          store: _InMemoryMemories(),
+          memoryEnabled: false,
+          autoMemory: false,
+          onAutoMemoryChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('记忆已关闭，仍可手动管理。'), findsOneWidget);
+    await tester.tap(find.text('添加记忆'));
+    await tester.pumpAndSettle();
+    expect(find.text('新建记忆'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('记忆无匹配时可同时清除搜索和筛选', (tester) async {
+    final store = _InMemoryMemories();
+    await store.upsert(
+      const MemoryDraft(
+        category: MemoryCategory.preference,
+        text: '喜欢先看例子',
+        source: MemorySource.manual,
+      ),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MemoryPage(
+          store: store,
+          autoMemory: false,
+          onAutoMemoryChanged: (_) {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byTooltip('筛选记忆'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('自动'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(CupertinoSearchTextField), '不存在');
+    await tester.pumpAndSettle();
+    expect(find.text('没有找到匹配的记忆'), findsOneWidget);
+
+    await tester.tap(find.text('显示全部'));
+    await tester.pumpAndSettle();
+    expect(find.text('喜欢先看例子'), findsOneWidget);
+    expect(find.text('没有找到匹配的记忆'), findsNothing);
+    expect(find.text('自动'), findsNothing);
+    expect(
+      tester
+          .widget<CupertinoSearchTextField>(
+            find.byType(CupertinoSearchTextField),
+          )
+          .controller!
+          .text,
+      isEmpty,
+    );
+    expect(tester.takeException(), isNull);
   });
 
   if (!aiBuiltinEnabled) {

@@ -6,6 +6,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'ai_endpoint.dart';
 import 'features/ai/completion.dart';
+import 'features/ai/agent_budget.dart';
 import 'features/ai/generative_ui/prompt.dart';
 import 'features/ai/model_picker.dart';
 import 'features/ai/web_search.dart';
@@ -67,28 +68,61 @@ class AiProfiles {
 
   Map<String, dynamic> get active => items.firstOrNull ?? {};
   int get limit => _contextTokens(active);
-  GugaUiMode get uiMode => GugaUiMode.parse(active['ui_mode'] as String?);
+  TaskLimits get taskLimits {
+    final limits = active['taskLimits'];
+    return TaskLimits.read(limits is Map ? limits[active['model']] : null);
+  }
+
+  int get effectiveWindow {
+    final verified = taskLimits.window;
+    if (verified >= 1024) return verified.clamp(1024, limit);
+    // 未手动声明或验证过的接口从保守值开始，避免将 UI 默认预算当作供应商能力。
+    if (active['limit'] == null ||
+        active['limit'] == 32000 && active['customLimit'] != true) {
+      return limit.clamp(1024, 32000);
+    }
+    return limit;
+  }
+
+  Set<String> get reservedTokens => {
+    for (final p in items)
+      for (final key in ['key', 'tavily_key'])
+        if (p[key] case final String s when s.isNotEmpty) s,
+  };
+  // 旧配置可能仍保存 ui_mode，升级后统一提供完整图解。
+  GugaUiMode get uiMode => GugaUiMode.full;
   WebSearchMode get webMode => WebSearchMode.parse(active['web_mode']);
   String get tavilyKey => (active['tavily_key'] as String? ?? '').trim();
+  // 旧配置可能留有密钥。只有明确选择后才改用单独的接收方。
+  bool get useTavily => active['search_provider'] == 'tavily';
+  String get searchRecipient => _searchRecipient(useTavily, endpoint?.url);
+  bool get approvedSearch =>
+      webMode != WebSearchMode.off &&
+      searchRecipient.isNotEmpty &&
+      active['search_grant'] == searchRecipient;
   String searchHost({bool allowTavily = false}) =>
-      !allowTavily || tavilyKey.isEmpty
-      ? Uri.parse(endpoint!.url).host
+      !useTavily && (!allowTavily || tavilyKey.isEmpty)
+      ? Uri.parse(endpoint!.url).authority
       : 'api.tavily.com';
   SearchProvider searchProvider(
     HttpClient client, {
     bool allowTavily = false,
     void Function({required bool responses})? beforeSearch,
     void Function(String)? onSummary,
-  }) => !allowTavily || tavilyKey.isEmpty
+    void Function(int input, int output)? onSearchUsage,
+    int? maxSearchOutputTokens,
+  }) => !useTavily && (!allowTavily || tavilyKey.isEmpty)
       ? ResponsesWebSearchProvider(
           client,
           endpoint!,
           onSummary: onSummary,
+          onUsage: onSearchUsage,
+          maxOutputTokens: maxSearchOutputTokens,
           beforeSend: () => beforeSearch?.call(responses: true),
         )
       : TavilySearchProvider(
           client,
-          tavilyKey,
+          items.any((item) => item['key'] == tavilyKey) ? '' : tavilyKey,
           beforeSend: () => beforeSearch?.call(responses: false),
         );
   AiEndpoint? get endpoint {
@@ -132,6 +166,18 @@ class AiProfiles {
     for (final k in ['ai.url', 'ai.model', 'ai.key', 'ai.effort']) {
       await _vault.delete(key: k);
     }
+  }
+}
+
+String _searchRecipient(bool tavily, String? url) {
+  if (url == null || url.isEmpty) return '';
+  try {
+    final endpoint = searchResponsesUri(url);
+    return tavily
+        ? 'tavily:https://api.tavily.com/search'
+        : 'responses:$endpoint';
+  } on Exception {
+    return '';
   }
 }
 
@@ -268,23 +314,25 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   final model = TextEditingController(text: aiDefaultModel);
   final key = TextEditingController();
   final tavily = TextEditingController();
+  bool useTavily = false;
+  String? searchGrant;
+  String get recipient => _searchRecipient(useTavily, current.url);
+  bool get granted => recipient.isNotEmpty && searchGrant == recipient;
   WebSearchMode webMode = WebSearchMode.auto;
   final label = TextEditingController(), window = TextEditingController();
   String effort = 'low';
-  String uiMode = 'auto';
-  bool hidden = true,
-      testing = false,
-      fetching = false,
-      detectingWindow = false;
+  bool hidden = true, fetching = false, detectingWindow = false;
 
-  /// 测试连接的结果，显示在「测试连接」那一行右边；改了地址或 Key 就清掉。
+  // 连接测试独占客户端，超时或更换配置时不会中断模型列表等其他请求。
+  HttpClient? _testClient;
+  bool get testing => _testClient != null;
   String? tested;
   bool testedOk = false;
   HttpClient? http;
   AiProfiles? profiles;
   int selected = -1;
   bool advanced = false, saving = false, loadFailed = false;
-  bool get working => saving || fetching || detectingWindow || testing;
+  bool get working => saving || fetching || detectingWindow;
   late String _original;
   String get _snapshot => jsonEncode([
     label.text,
@@ -293,9 +341,10 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     model.text,
     window.text,
     effort,
-    uiMode,
     webMode.name,
     tavily.text,
+    useTavily,
+    searchGrant,
   ]);
   List<String> models = [];
   void select(int index) {
@@ -306,14 +355,15 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     model.text = m['model'] ?? aiDefaultModel;
     key.text = m['key'] ?? '';
     tavily.text = m['tavily_key'] ?? '';
+    useTavily = m['search_provider'] == 'tavily';
+    searchGrant = m['search_grant'] as String?;
     webMode = WebSearchMode.parse(m['web_mode']);
     window.text = _windowLabel(_contextTokens(m));
     effort = m['effort'] == 'auto' ? 'low' : m['effort'] ?? 'low';
-    uiMode = GugaUiMode.parse(m['ui_mode'] as String?).name;
     models = List<String>.from(m['models'] ?? []);
     hidden = true;
     advanced = false;
-    tested = null;
+    _resetTest();
     _original = _snapshot;
   }
 
@@ -339,6 +389,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
 
   @override
   void dispose() {
+    _resetTest();
     http?.close(force: true);
     label.dispose();
     window.dispose();
@@ -376,12 +427,12 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     if (problem case final p?) return showDockToast(context, p);
     final e = current;
     final limit = parseContextTokens(window.text);
-    if (tavily.text.trim().isNotEmpty &&
+    if (useTavily &&
         (!tavily.text.trim().startsWith('tvly-') ||
             tavily.text.trim() == e.key ||
             RegExp(r'\s').hasMatch(tavily.text.trim()))) {
       setState(() => advanced = true);
-      return showDockToast(context, '请填写独立的 Tavily 搜索密钥，或留空使用模型接口');
+      return showDockToast(context, '请填写独立的 Tavily 搜索密钥，或切换到模型接口');
     }
     if (limit == null || limit < 1024 || limit > 10000000) {
       setState(() => advanced = true);
@@ -392,14 +443,19 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     next.items.insert(0, {
       'url': e.url,
       'key': e.key,
+      if (selected >= 0 &&
+          profiles!.items[selected]['url'] == e.url &&
+          profiles!.items[selected]['taskLimits'] is Map)
+        'taskLimits': profiles!.items[selected]['taskLimits'],
       'name': label.text.trim().isEmpty
           ? Uri.parse(e.url).host
           : label.text.trim(),
       'model': e.model,
       'models': models,
       'effort': selectedEffort(e),
-      'ui_mode': uiMode,
       'web_mode': webMode.name,
+      if (useTavily) 'search_provider': 'tavily',
+      if (webMode != WebSearchMode.off && granted) 'search_grant': recipient,
       if (tavily.text.trim().isNotEmpty) 'tavily_key': tavily.text.trim(),
       'limit': limit,
       if (limit == 32000) 'customLimit': true,
@@ -478,35 +534,37 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     if (mounted && v != null) await switchTo(names.indexOf(v));
   }
 
+  void _resetTest() {
+    _testClient?.close(force: true);
+    _testClient = null;
+    tested = null;
+  }
+
   /// 用输入框里当前的值（不必先保存）发一句很短的话。
   Future<void> test() async {
+    if (working || testing) return;
     FocusScope.of(context).unfocus();
     if (problem case final p?) return showDockToast(context, p);
-    setState(() => testing = true);
+    final client = HttpClient();
+    setState(() => _testClient = client);
+    String? result, error;
     try {
-      final timing = await testAiConnection(
-        http ??= HttpClient()..connectionTimeout = const Duration(seconds: 15),
-        current,
-      );
-      if (!mounted) return;
-      setState(() {
-        final seconds = (timing.firstText.inMilliseconds / 1000)
-            .toStringAsFixed(1);
-        tested = timing.streamed ? '流式 · 首字 $seconds 秒' : '整段 · $seconds 秒';
-        testedOk = true;
-      });
+      final timing = await testAiConnection(client, current);
+      final ms = timing.firstText.inMilliseconds;
+      final seconds = (ms / 1000).toStringAsFixed(1);
+      result = timing.streamed ? '流式 · 首字 $seconds 秒' : '整段 · $seconds 秒';
     } on AiEndpointException catch (e) {
-      http?.close(force: true);
-      http = null;
-      if (mounted) {
-        setState(() {
-          tested = '连接失败';
-          testedOk = false;
-        });
-        showDockToast(context, e.message);
-      }
+      error = e.message;
     } finally {
-      if (mounted) setState(() => testing = false);
+      if (mounted && identical(_testClient, client)) {
+        client.close(force: true);
+        setState(() {
+          _testClient = null;
+          tested = result ?? '连接失败';
+          testedOk = result != null;
+        });
+        if (error != null) showDockToast(context, error);
+      }
     }
   }
 
@@ -543,7 +601,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       if (picked != null && mounted) {
         setState(() {
           model.text = picked;
-          tested = null;
+          _resetTest();
           effort = selectedEffort(current) ?? 'low';
         });
       }
@@ -606,6 +664,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
               onTapOutside: (_) => FocusScope.of(context).unfocus(),
               onChanged: (v) {
                 if (t == url) {
+                  searchGrant = null;
                   if (selected >= 0 &&
                       Uri.tryParse(v)?.authority !=
                           Uri.tryParse(
@@ -615,12 +674,11 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                   }
                   models = [];
                 }
-                if (t == url || t == key || t == model) tested = null;
                 if (t == key) models = [];
                 if (t == model && !effortOptions(current).contains(effort)) {
                   effort = 'low';
                 }
-                if (t == url || t == model || t == key) setState(() {});
+                if (t == url || t == model || t == key) setState(_resetTest);
               },
               obscureText: secret && (t == tavily || hidden),
               autocorrect: false,
@@ -654,7 +712,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     if (v != null && mounted) {
       setState(() {
         effort = v;
-        tested = null;
+        _resetTest();
       });
     }
   }
@@ -663,7 +721,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     final choice = await showIosActions(
       context,
       title: '联网搜索',
-      message: '当前仅使用模型接口的 Responses 搜索。每次检索前都需确认。停止后不再发出新请求，已经发送的请求可能计费。',
+      message: '检索公开资料默认逐次确认。访问来源网页另行确认。停止后不再发出新请求，已经发送的请求可能计费。',
       actions: [for (final mode in WebSearchMode.values) mode.label],
       selected: webMode.label,
       subtitles: const {
@@ -673,30 +731,46 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       },
     );
     if (mounted && choice != null) {
-      setState(
-        () =>
-            webMode = WebSearchMode.values.firstWhere((m) => m.label == choice),
-      );
+      setState(() {
+        webMode = WebSearchMode.values.firstWhere((m) => m.label == choice);
+        if (webMode == WebSearchMode.off) searchGrant = null;
+      });
     }
   }
 
-  Future<void> pickUiMode() async {
-    final v = await showIosActions(
+  Future<void> pickSearchProvider() async {
+    const choices = ['模型接口', 'Tavily'];
+    final choice = await showIosActions(
       context,
-      title: '回答中的图解',
-      actions: [for (final m in GugaUiMode.values) m.label],
-      selected: GugaUiMode.parse(uiMode).label,
+      title: '检索服务',
+      message: '只向选定服务发送合规公开关键词。搜索结果交给当前对话模型，可能另行计费。更换服务后需重新授权。',
+      actions: choices,
+      selected: choices[useTavily ? 1 : 0],
       subtitles: const {
-        '自动': '按问题选择合适的图解和交互',
-        '基础': '让模型优先生成简单组件，适合轻量模型',
-        '完整': '允许模型生成更复杂的联动演示',
+        '模型接口': '需要兼容 Responses 网页搜索',
+        'Tavily': '使用独立密钥请求 api.tavily.com',
       },
     );
-    if (v != null && mounted) {
-      setState(
-        () => uiMode = GugaUiMode.values.firstWhere((m) => m.label == v).name,
-      );
-    }
+    if (!mounted || choice == null || (choice == 'Tavily') == useTavily) return;
+    setState(() {
+      useTavily = choice == 'Tavily';
+      searchGrant = null;
+    });
+  }
+
+  Future<void> pickSearchGrant() async {
+    if (recipient.isEmpty) return showDockToast(context, '请先填写有效的接口地址');
+    final target = recipient;
+    final choice = await showIosActions(
+      context,
+      title: '公开检索授权',
+      message:
+          '接收方 ${target.substring(target.indexOf(':') + 1)}\n持续允许后，模型可在本轮公开主题范围内自动检索，每轮最多 3 次，可能额外计费。敏感信息仍拦截，超出范围的检索词及读取网页仍会询问。可随时改回每次确认并保存。',
+      actions: const ['每次确认', '持续允许'],
+      selected: granted ? '持续允许' : '每次确认',
+    );
+    if (!mounted || choice == null || recipient != target) return;
+    setState(() => searchGrant = choice == '持续允许' ? target : null);
   }
 
   @override
@@ -855,7 +929,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                         title: '测试连接',
                         titleColor: accent,
                         chevron: false,
-                        onTap: working ? null : test,
+                        onTap: working || testing ? null : test,
                         trailing: testing
                             ? spinner
                             : tested == null
@@ -914,15 +988,24 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                           onTap: working ? null : detectContextWindow,
                         ),
                         IosRow(
-                          title: '回答中的图解',
-                          value: GugaUiMode.parse(uiMode).label,
-                          onTap: pickUiMode,
-                        ),
-                        IosRow(
                           title: '联网搜索',
                           value: webMode.label,
                           onTap: working ? null : pickWebMode,
                         ),
+                        if (webMode != WebSearchMode.off) ...[
+                          IosRow(
+                            title: '检索服务',
+                            value: useTavily ? 'Tavily' : '模型接口',
+                            onTap: working ? null : pickSearchProvider,
+                          ),
+                          if (useTavily)
+                            field(tavily, '搜索密钥', hint: 'tvly-…', secret: true),
+                          IosRow(
+                            title: '公开检索授权',
+                            value: granted ? '持续允许' : '每次确认',
+                            onTap: working ? null : pickSearchGrant,
+                          ),
+                        ],
                       ],
                     ],
                   ),

@@ -144,7 +144,11 @@ class _VectorPainter extends CustomPainter {
     );
     canvas.scale(scale);
     canvas.clipRect(Offset.zero & _view);
-    for (final shape in scene.shapes) {
+    final occupied = <Rect>[];
+    for (final shape in [
+      ...scene.shapes.where((s) => s.kind != 'label'),
+      ...scene.shapes.where((s) => s.kind == 'label'),
+    ]) {
       final radians = shape.angle * math.pi / 180;
       final pivot = shape.pivot.offset;
       canvas.save();
@@ -152,7 +156,7 @@ class _VectorPainter extends CustomPainter {
       canvas.rotate(radians);
       canvas.translate(-pivot.dx, -pivot.dy);
       if (shape.kind == 'label') {
-        _label(canvas, shape, scale, radians);
+        _label(canvas, shape, scale, radians, occupied);
       } else {
         _drawShape(canvas, shape, scale);
       }
@@ -225,7 +229,13 @@ class _VectorPainter extends CustomPainter {
     return dashed;
   }
 
-  void _label(Canvas canvas, GugaVectorShape s, double scale, double angle) {
+  void _label(
+    Canvas canvas,
+    GugaVectorShape s,
+    double scale,
+    double angle,
+    List<Rect> occupied,
+  ) {
     final tp = TextPainter(
       text: TextSpan(
         text: s.text!,
@@ -250,9 +260,42 @@ class _VectorPainter extends CustomPainter {
     final w = tp.width + 6, h = tp.height + 3;
     final dx = math.min(_view.width / 2, (w * c.abs() + h * sn.abs()) / 2 + 4);
     final dy = math.min(_view.height / 2, (h * c.abs() + w * sn.abs()) / 2 + 4);
-    final x = center.dx.clamp(dx, _view.width - dx) - center.dx;
-    final y = center.dy.clamp(dy, _view.height - dy) - center.dy;
+    // 以实际排版、旋转后的包围盒避让。短引线保留标签所指位置。
+    Offset anchorAt(double x, double y) =>
+        Offset(x.clamp(dx, _view.width - dx), y.clamp(dy, _view.height - dy));
+    final base = anchorAt(center.dx, center.dy);
+    var position = base;
+    for (final candidate in [
+      base,
+      for (final i in [1, -1, 2, -2, 3, -3]) ...[
+        anchorAt(base.dx, base.dy + i * (dy * 2 + 1)),
+        anchorAt(base.dx + i * (dx * 2 + 1), base.dy),
+      ],
+    ]) {
+      final bounds = Rect.fromCenter(
+        center: candidate,
+        width: dx * 2,
+        height: dy * 2,
+      );
+      if (!occupied.any(bounds.overlaps)) {
+        position = candidate;
+        break;
+      }
+    }
+    occupied.add(
+      Rect.fromCenter(center: position, width: dx * 2, height: dy * 2),
+    );
+    final x = position.dx - center.dx, y = position.dy - center.dy;
     final at = anchor + Offset(c * x + sn * y, c * y - sn * x);
+    if (position != base) {
+      canvas.drawLine(
+        anchor,
+        at,
+        Paint()
+          ..color = ink.withValues(alpha: .4)
+          ..strokeWidth = 1 / scale,
+      );
+    }
     final box = Rect.fromCenter(center: at, width: w, height: h);
     canvas.drawRRect(
       RRect.fromRectAndRadius(box, const Radius.circular(4)),

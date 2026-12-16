@@ -5,6 +5,7 @@ import 'package:langchain/langchain.dart' as lc;
 
 import '../../ai_endpoint.dart';
 import 'agent_run.dart';
+import 'agent_budget.dart';
 import 'completion.dart';
 import 'session.dart' show Data;
 
@@ -22,6 +23,108 @@ class AgentTool {
   final FutureOr<String> Function(Data) execute;
   final bool textFallback;
   String get name => schema['function']['name'] as String;
+  Data get inputSchema => schema['function']['parameters'] as Data;
+
+  /// 每类工具的信任边界由宿主指定，远程描述不能自称本地工具。
+  ToolSource get source => switch (name) {
+    'calculate' ||
+    'lookup_trace' ||
+    'describe_numbers' => ToolSource.calculation,
+    'web_search' ||
+    'fetch_url' ||
+    'find_in_page' ||
+    'search_sources' => ToolSource.publicWeb,
+    'read_file' || 'search_file' || 'file_stats' => ToolSource.attachment,
+    'request_context' => ToolSource.oneShot,
+    _ when name.startsWith('mcp_') => ToolSource.remote,
+    _ when name.contains('memor') => ToolSource.memory,
+    _ => ToolSource.workspace,
+  };
+  bool get mayWrite =>
+      source == ToolSource.remote ||
+      name == 'update_memory' ||
+      name == 'forget_memory';
+  bool get external =>
+      source == ToolSource.remote ||
+      name == 'web_search' ||
+      name == 'fetch_url';
+  bool get needsApproval =>
+      external || mayWrite || source == ToolSource.oneShot;
+  String get risk => mayWrite
+      ? 'mutation'
+      : external
+      ? 'external'
+      : source == ToolSource.calculation
+      ? 'local'
+      : 'read';
+  Duration get timeout => Duration(seconds: needsApproval ? 150 : 30);
+  int get maximum => switch (name) {
+    'web_search' => AgentBudget.maxSearches,
+    'fetch_url' => AgentBudget.maxPages,
+    'request_context' => 1,
+    _ when source == ToolSource.remote => 3,
+    _ => 12,
+  };
+  Data get outputSchema => switch (name) {
+    'get_schedule' ||
+    'get_exams' ||
+    'check_conflicts' ||
+    'search_memories' ||
+    'read_memory_path' => {'type': 'array'},
+    'calculate' => {
+      'type': 'object',
+      'required': ['value'],
+    },
+    'describe_numbers' => {
+      'type': 'object',
+      'required': ['count', 'sum', 'mean'],
+    },
+    'lookup_trace' => {
+      'type': 'object',
+      'required': ['index', 'figure'],
+    },
+    _ => {'type': 'object'},
+  };
+  bool accepts(Object? result) {
+    if (outputSchema['type'] == 'array') return result is List;
+    if (result is! Map) return false;
+    if (name == 'calculate' &&
+        (result['value'] is! num || !(result['value'] as num).isFinite)) {
+      return false;
+    }
+    return (outputSchema['required'] as List? ?? const []).every(
+      result.containsKey,
+    );
+  }
+}
+
+enum ToolSource {
+  calculation,
+  workspace,
+  memory,
+  oneShot,
+  publicWeb,
+  remote,
+  attachment,
+}
+
+/// 仅持有本轮能力检查过的工具。名称冲突直接失败，避免后注册的服务遮蔽本机实现。
+class ToolRegistry {
+  ToolRegistry(Iterable<AgentTool> tools) {
+    for (final t in tools) {
+      if (!RegExp(r'^[a-zA-Z0-9_-]{1,64}$').hasMatch(t.name) ||
+          t.name.startsWith('_guga_') ||
+          _byName.containsKey(t.name) ||
+          t.inputSchema['type'] != 'object' ||
+          t.schema['function']['description'] is! String) {
+        throw ArgumentError('工具定义无效或名称重复');
+      }
+      _byName[t.name] = t;
+    }
+  }
+  final _byName = <String, AgentTool>{};
+  Iterable<AgentTool> get values => _byName.values;
+  AgentTool? operator [](String name) => _byName[name];
 }
 
 Data toolSchema(
@@ -73,9 +176,9 @@ class AgentRuntime {
     required this.validate,
     this.offered,
     this.run,
-  }) : _registry = {for (final tool in tools) tool.name: tool};
+  }) : _registry = ToolRegistry(tools);
 
-  final Map<String, AgentTool> _registry;
+  final ToolRegistry _registry;
   final int maxSteps;
   final bool Function() active;
   final void Function(String) onTool, onStage;
@@ -95,8 +198,21 @@ class AgentRuntime {
 
   Future<Completion> execute(List<Data> messages) async {
     final history = [...messages];
+    final limits = run?.budget ?? AgentBudget();
+    final mutations = <String>{};
     var processed = 0, round = 0, failedRounds = 0;
     var fallback = false, hasObservation = false;
+    // 参数对象的键顺序不影响操作身份，数组顺序则必须保留。
+    Object? canonical(Object? value) {
+      if (value is List) return value.map(canonical).toList();
+      if (value is Data) {
+        return {
+          for (final key in value.keys.toList()..sort())
+            key: canonical(value[key]),
+        };
+      }
+      return value;
+    }
 
     lc.Tool bind(AgentTool tool) {
       final spec = tool.schema['function'];
@@ -112,7 +228,23 @@ class AgentRuntime {
           onStage('正在${tool.label}');
           String? label;
           try {
-            final value = await tool.execute(args);
+            limits.tool(tool.name, tool.maximum);
+            if (tool.mayWrite &&
+                !mutations.add(jsonEncode([tool.name, canonical(args)]))) {
+              run?.toolError('duplicate');
+              run?.activity('已阻止重复操作');
+              return toolError('该操作已提交过，不能自动重复');
+            }
+            if (tool.external && !tool.mayWrite) {
+              await run?.suspendCheckpoint?.call();
+            } else {
+              await run?.beforeDispatch(unsafe: tool.mayWrite);
+            }
+            _checkActive();
+            // 超时中止整轮，不能让未完成的副作用与下一轮并发。
+            final value = await limits
+                .wait(Future.sync(() => tool.execute(args)))
+                .timeout(tool.timeout);
             _checkActive();
             final data = jsonDecode(value);
             if (data is Map && data['requires_confirmation'] == true) {
@@ -120,13 +252,29 @@ class AgentRuntime {
               run?.activity('${tool.label}等待确认');
             } else if (data is Map &&
                 (data.containsKey('error') || data['ok'] == false)) {
+              run?.toolError('rejected');
               run?.activity('${tool.label}未完成');
+            } else if (!tool.accepts(data)) {
+              run?.toolError('invalid_output');
+              run?.activity('${tool.label}返回格式无效');
+              return toolError('结果格式无效，不能据此声称已完成');
             } else {
               label = tool.label;
               hasObservation = true;
               onTool(label);
             }
             return value;
+          } on TimeoutException {
+            run?.toolError('timeout');
+            limits.cancel(reason: '工具等待超时，已停止');
+            throw const AiEndpointException('工具等待超时，已停止');
+          } on FormatException {
+            run?.toolError('invalid_output');
+            run?.activity('${tool.label}返回格式无效');
+            return toolError('结果格式无效');
+          } catch (_) {
+            run?.toolError(limits.active ? 'failed' : 'cancelled');
+            rethrow;
           } finally {
             run?.finishTool(label);
           }

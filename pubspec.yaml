@@ -1,7 +1,7 @@
 name: guga_schedule
 description: 咕嘎课程表 · 本机课表与学校导入
 publish_to: none
-version: 1.0.0+1
+version: 2.0.0+2012
 
 environment:
   sdk: '>=3.10.0 <4.0.0'
@@ -27,6 +27,12 @@ dependencies:
   flutter_math_fork: 0.7.4
   highlight: 0.7.0
   markdown: 7.3.1
+  archive: 4.7.1
+  csv: 8.1.0
+  pdf_document: 16.4.0
+  pdf_graphics: 16.4.0
+  xml: 7.0.1
+  photo_manager: ^3.12.0
 
 dev_dependencies:
   flutter_test:

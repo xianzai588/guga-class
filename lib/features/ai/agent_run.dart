@@ -19,9 +19,13 @@ class AgentRunView {
     this.reasoning = '',
     this.thinking = false,
     this.activities = const [],
+    this.metrics = const {},
+    this.awaitingApproval = false,
   });
 
   final String body, stage;
+  final Map<String, int> metrics;
+  final bool awaitingApproval;
   final List<String> tools;
   final int seconds, figures;
   final List<Map<String, dynamic>> sources;
@@ -43,6 +47,8 @@ class AgentRunState {
   bool _ended = false;
   String? _openText;
   String? _pendingTool;
+  final _approvals = <String>{};
+  bool get awaitingApproval => _approvals.isNotEmpty;
 
   bool get ended => _ended;
   String get stage => _stage;
@@ -88,6 +94,16 @@ class AgentRunState {
         _pendingTool = null;
       case ag.CustomEvent(name: 'guga.activity', value: final String label):
         _activities.add(label);
+      case ag.CustomEvent(
+        name: 'guga.approval_required',
+        value: final String operation,
+      ):
+        _approvals.add(operation);
+      case ag.CustomEvent(
+        name: 'guga.approval_resolved',
+        value: final Map result,
+      ):
+        _approvals.remove(result['operation']);
       case ag.CustomEvent(name: 'guga.reset'):
         _openText = null;
         _body.clear();
@@ -99,28 +115,34 @@ class AgentRunState {
         name: 'guga.source',
         value: final Map<String, dynamic> source,
       ):
-        if (_sources.length < 16 &&
-            !_sources.any((s) => s['url'] == source['url'])) {
+        final index = _sources.indexWhere((s) => s['url'] == source['url']);
+        if (index >= 0 && source['url'] != null) {
+          _sources[index] = Map.unmodifiable({..._sources[index], ...source});
+        } else if (_sources.length < 16 && index < 0) {
           _sources.add(Map.unmodifiable(source));
         }
       case ag.RunFinishedEvent() || ag.RunErrorEvent():
+        _approvals.clear();
         _ended = true;
       default:
         break;
     }
   }
 
-  AgentRunView snapshot(int seconds) => AgentRunView(
-    body: body,
-    stage: _stage,
-    tools: tools,
-    figures: _figures,
-    seconds: seconds,
-    sources: sources,
-    reasoning: reasoning,
-    thinking: _openReasoning != null,
-    activities: activities,
-  );
+  AgentRunView snapshot(int seconds, [Map<String, int> metrics = const {}]) =>
+      AgentRunView(
+        metrics: metrics,
+        awaitingApproval: awaitingApproval,
+        body: body,
+        stage: _stage,
+        tools: tools,
+        figures: _figures,
+        seconds: seconds,
+        sources: sources,
+        reasoning: reasoning,
+        thinking: _openReasoning != null,
+        activities: activities,
+      );
 }
 
 final _figure = RegExp(
@@ -144,10 +166,17 @@ class AgentRun {
   String? _textId, _step, _toolId;
   String? _reasoningId;
   String _publicThought = '';
-  int? _firstTextMs;
+  int? _firstTextMs, _firstFigureMs;
+  Future<void> Function({required bool unsafe})? checkpoint;
+  Future<void> Function()? suspendCheckpoint;
+  Future<void> beforeDispatch({bool unsafe = false}) async {
+    await checkpoint?.call(unsafe: unsafe);
+    budget.check();
+  }
+
   bool _started = false;
   Stream<ag.BaseEvent> get events => _events.stream;
-  AgentRunView get view => state.snapshot(_elapsed.elapsed.inSeconds);
+  AgentRunView get view => state.snapshot(_elapsed.elapsed.inSeconds, metrics);
 
   void _emit(ag.BaseEvent event) {
     if (state.ended) return;
@@ -213,6 +242,38 @@ class AgentRun {
     _emit(ag.CustomEvent(name: 'guga.approval_required', value: operation));
   }
 
+  void resolveApproval(String operation, bool approved) {
+    _emit(
+      ag.CustomEvent(
+        name: 'guga.approval_resolved',
+        value: {
+          'operation': operation,
+          'approved': approved,
+          if (_toolId != null) 'toolCallId': _toolId,
+        },
+      ),
+    );
+  }
+
+  void toolError(String reason) {
+    if (_toolId == null || state.ended) return;
+    _emit(
+      ag.CustomEvent(
+        name: 'guga.tool_error',
+        value: {'toolCallId': _toolId, 'reason': reason},
+      ),
+    );
+  }
+
+  void artifact(String type) {
+    _emit(
+      ag.CustomEvent(
+        name: 'guga.artifact_created',
+        value: {'type': type, 'runId': runId},
+      ),
+    );
+  }
+
   void _text(String delta) {
     if (delta.isEmpty) return;
     _firstTextMs ??= _elapsed.elapsedMilliseconds;
@@ -239,7 +300,12 @@ class AgentRun {
       for (final block in _figure.allMatches(next, offset)) {
         _text(next.substring(offset, block.start));
         _endText();
+        _firstFigureMs ??= _elapsed.elapsedMilliseconds;
+        final id = '$runId-f${_sequence++}';
+        _emit(ag.CustomEvent(name: 'guga.figure_start', value: id));
         _emit(ag.CustomEvent(name: 'guga.figure', value: block[0]!));
+        _emit(ag.CustomEvent(name: 'guga.figure_end', value: id));
+        artifact('guga-ui');
         offset = block.end;
       }
     }
@@ -286,6 +352,7 @@ class AgentRun {
   Map<String, int> get metrics => {
     ...budget.counts,
     'elapsedMs': _elapsed.elapsedMilliseconds,
+    if (_firstFigureMs != null) 'firstFigureMs': _firstFigureMs!,
     if (_firstTextMs != null) 'firstTextMs': _firstTextMs!,
     if (state.figures > 0) 'figures': state.figures,
     if (state.sources.isNotEmpty) 'sources': state.sources.length,
@@ -301,6 +368,9 @@ class AgentRun {
       _emit(ag.StepFinishedEvent(stepName: name));
     }
     _elapsed.stop();
+    if (stopped) {
+      _emit(const ag.CustomEvent(name: 'guga.cancelled', value: null));
+    }
     diagnostics?.finish(failed: failed, stopped: stopped);
     _emit(
       failed || stopped

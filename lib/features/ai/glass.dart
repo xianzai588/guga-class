@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
@@ -414,6 +415,7 @@ class AiRise extends StatefulWidget {
 }
 
 class _AiRiseState extends State<AiRise> with SingleTickerProviderStateMixin {
+  late final Timer _start;
   late final c = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 420),
@@ -422,13 +424,12 @@ class _AiRiseState extends State<AiRise> with SingleTickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
-    Future.delayed(widget.delay, () {
-      if (mounted) c.forward();
-    });
+    _start = Timer(widget.delay, () => c.forward());
   }
 
   @override
   void dispose() {
+    _start.cancel();
     c.dispose();
     super.dispose();
   }

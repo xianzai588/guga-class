@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- 只在应用商店版合并：商店版不能发图，剔除 photo_manager 自带的读存储权限。
+         INTERNET 由 main 清单声明，调试和正式包都在。 -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        tools:node="remove" />
+</manifest>

@@ -14,6 +14,7 @@ import 'tree_layout.dart';
 String figureContext(
   String text, {
   Map<String, num> Function(int index)? current,
+  num? Function(int index, GugaUiDocument doc, String id)? displayedMetric,
   List<String>? Function(int index, GugaUiDocument doc, String id)?
   vectorLabels,
   void Function(LookupAnchor)? onLookup,
@@ -35,7 +36,7 @@ String figureContext(
       };
       final snapshot = current?.call(block) ?? const <String, num>{};
       final numeric = values.keys.where((key) => values[key] is num).toSet();
-      final live = numeric.isNotEmpty && numeric.every(snapshot.containsKey);
+      var live = numeric.isNotEmpty && numeric.every(snapshot.containsKey);
       for (final entry in snapshot.entries) {
         if (values[entry.key] is! num) continue;
         values[entry.key] = doc.header.state[entry.key]!.validateValue(
@@ -125,7 +126,9 @@ String figureContext(
               details['当前说明'] = eval.evaluate(p['value']);
             }
           case 'metric':
-            details['读数 ${p['label']}'] = eval.evaluate(p['value']);
+            final visible = displayedMetric?.call(block, doc, n.id);
+            if (visible != null && numeric.isEmpty) live = true;
+            details['读数 ${p['label']}'] = visible ?? eval.evaluate(p['value']);
             if (p['unit'] case final String unit) {
               details['读数单位 ${p['label']}'] = unit;
             }

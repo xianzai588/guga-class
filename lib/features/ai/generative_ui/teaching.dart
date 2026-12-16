@@ -14,6 +14,7 @@ import 'lookup.dart';
 import 'tree_layout.dart';
 import 'protocol.dart';
 import 'registry.dart';
+import 'svg_diagram.dart' show parseSvgColor;
 import 'renderer.dart' show gugaSeriesColor, gugaTextColor;
 
 part 'tree_view.dart';
@@ -31,6 +32,8 @@ Color gugaTint(String? token, {required bool dark}) => switch (token) {
   'teal' => dark ? const Color(0xFF16332E) : const Color(0xFFDEF1ED),
   'orange' => dark ? const Color(0xFF3A2C1D) : const Color(0xFFFCEFE0),
   'red' => dark ? const Color(0xFF40201F) : const Color(0xFFFCE5E7),
+  _ when token?.startsWith('#') == true =>
+    (parseSvgColor(token) ?? Colors.grey).withValues(alpha: dark ? .24 : .12),
   _ => dark ? const Color(0xFF262A31) : const Color(0xFFF3F4F6),
 };
 
@@ -84,10 +87,12 @@ Widget buildGugaCells(
   final p = node.props;
   final c = render.controller;
   final items = [
-    for (final e in p['items'] as List) gugaDisplay(c.evaluate(e)),
+    for (final e in p['items'] as List)
+      gugaDisplay(c.evaluate(e), digits: render.v2 ? 4 : 2),
   ];
   List<String> strings(String key) => [
-    for (final e in (p[key] as List?) ?? const []) '${c.evaluate(e)}',
+    for (final e in (p[key] as List?) ?? const [])
+      render.v2 ? gugaDisplay(c.evaluate(e), digits: 4) : '${c.evaluate(e)}',
   ];
   final arcs = <_Arc>[];
   for (final a in (p['arcs'] as List?) ?? const []) {
@@ -143,7 +148,8 @@ Widget buildGugaCells(
       computedDefs: c.document.header.computed,
     );
     return _TreeView(tree, items, strings('captions'), strings('states'), [
-      for (final e in p['items'] as List) gugaDisplay(original.evaluate(e)),
+      for (final e in p['items'] as List)
+        gugaDisplay(original.evaluate(e), digits: render.v2 ? 4 : 2),
     ]);
   }
   final indexFrom = (p['indexFrom'] as int?) ?? 0;
@@ -820,10 +826,16 @@ class _StepperViewState extends State<_StepperView>
       widget.render.controller.document.header.state[_bind]!;
   int get _count =>
       widget.count ?? ((_def.max! - _def.min!) / _def.step!).round() + 1;
-  int get _index {
+  double get _index {
     final v = (widget.render.controller.get(_bind) as num).toDouble();
-    return ((v - _def.min!) / _def.step!).round().clamp(0, _count - 1);
+    final position = (v - _def.min!) / _def.step!;
+    final tick = position.roundToDouble();
+    return (position - tick).abs() <= 1e-7 ? tick : position;
   }
+
+  // 非整档初值向任一方向移动时，先到该方向的第一个刻度。
+  int get _next => _index.floor() + 1;
+  int get _previous => _index.ceil() - 1;
 
   void _goto(int i, {bool stopPlayback = true}) {
     if (stopPlayback) _pause();
@@ -854,7 +866,7 @@ class _StepperViewState extends State<_StepperView>
       _timer = Timer.periodic(const Duration(milliseconds: 900), (t) {
         if (!mounted) return t.cancel();
         if (!_isVisible()) return _pause();
-        _goto(_index + 1, stopPlayback: false);
+        _goto(_next, stopPlayback: false);
         if (_index >= _count - 1) _pause();
       });
     });
@@ -877,8 +889,12 @@ class _StepperViewState extends State<_StepperView>
     final unit = widget.node.props['unit'] as String?;
     final u = unit != null && unit.isNotEmpty ? ' $unit' : '';
     final value = (widget.render.controller.get(_bind) as num).toDouble();
+    final locked = widget.render.v2 && widget.render.streaming;
     final idx = _index, n = _count;
-    final shown = '${gugaDisplay(value)}$u';
+    final shown = '${gugaDisplay(value, digits: widget.render.v2 ? 4 : 2)}$u';
+    final caption = widget.node.props['labelIncludesValue'] == true
+        ? label
+        : '$label $shown';
     final tickStyle = TextStyle(
       fontSize: 12,
       color: ios.secondary,
@@ -896,13 +912,13 @@ class _StepperViewState extends State<_StepperView>
             if (mounted) setState(() {});
           },
           onKeyEvent: (node, event) {
-            if (event is! KeyDownEvent) return KeyEventResult.ignored;
+            if (locked || event is! KeyDownEvent) return KeyEventResult.ignored;
             if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-              _goto(_index + 1);
+              _goto(_next);
               return KeyEventResult.handled;
             }
             if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-              _goto(_index - 1);
+              _goto(_previous);
               return KeyEventResult.handled;
             }
             if (event.logicalKey == LogicalKeyboardKey.space &&
@@ -922,11 +938,14 @@ class _StepperViewState extends State<_StepperView>
             liveRegion: true,
             excludeSemantics: true,
             label: [
-              '$label $shown，第 ${idx + 1} 步，共 $n 步',
+              if (idx == idx.round() && idx >= 0 && idx < n)
+                '$caption，第 ${idx.round() + 1} 步，共 $n 步'
+              else
+                caption,
               ?(widget.explanation ?? widget.render.stepExplanation),
             ].join('。'),
-            onIncrease: idx < n - 1 ? () => _goto(_index + 1) : null,
-            onDecrease: idx > 0 ? () => _goto(_index - 1) : null,
+            onIncrease: !locked && idx < n - 1 ? () => _goto(_next) : null,
+            onDecrease: !locked && idx > 0 ? () => _goto(_previous) : null,
             child: DecoratedBox(
               decoration: BoxDecoration(
                 border: _trackFocus.hasPrimaryFocus
@@ -939,7 +958,7 @@ class _StepperViewState extends State<_StepperView>
               ),
               child: _StepTrack(
                 count: n,
-                index: idx,
+                index: idx.clamp(0.0, n - 1.0),
                 dark: dark,
                 onSelect: _goto,
               ),
@@ -949,11 +968,16 @@ class _StepperViewState extends State<_StepperView>
         ExcludeSemantics(
           child: Row(
             children: [
-              Expanded(child: Text(gugaDisplay(_def.min!), style: tickStyle)),
+              Expanded(
+                child: Text(
+                  gugaDisplay(_def.min!, digits: widget.render.v2 ? 4 : 2),
+                  style: tickStyle,
+                ),
+              ),
               Expanded(
                 flex: 3,
                 child: Text(
-                  '$label $shown',
+                  caption,
                   textAlign: TextAlign.center,
                   style: tickStyle.copyWith(
                     fontWeight: FontWeight.w600,
@@ -963,7 +987,10 @@ class _StepperViewState extends State<_StepperView>
               ),
               Expanded(
                 child: Text(
-                  gugaDisplay(_def.min! + (n - 1) * _def.step!),
+                  gugaDisplay(
+                    _def.min! + (n - 1) * _def.step!,
+                    digits: widget.render.v2 ? 4 : 2,
+                  ),
                   textAlign: TextAlign.right,
                   style: tickStyle,
                 ),
@@ -981,7 +1008,7 @@ class _StepperViewState extends State<_StepperView>
                 icon: Icons.chevron_left_rounded,
                 iconFirst: true,
                 dark: dark,
-                onTap: idx > 0 ? () => _goto(_index - 1) : null,
+                onTap: !locked && idx > 0 ? () => _goto(_previous) : null,
               ),
             ),
             const SizedBox(width: 8),
@@ -991,7 +1018,7 @@ class _StepperViewState extends State<_StepperView>
                 label: '下一步',
                 icon: Icons.chevron_right_rounded,
                 dark: dark,
-                onTap: idx < n - 1 ? () => _goto(_index + 1) : null,
+                onTap: !locked && idx < n - 1 ? () => _goto(_next) : null,
               ),
             ),
             const SizedBox(width: 8),
@@ -1007,7 +1034,7 @@ class _StepperViewState extends State<_StepperView>
                           : Icons.play_arrow_rounded),
                 iconOnly: true,
                 dark: dark,
-                onTap: _togglePlay,
+                onTap: locked ? null : _togglePlay,
               ),
             ),
           ],
@@ -1093,7 +1120,8 @@ class _StepTrack extends StatelessWidget {
     required this.onSelect,
   });
 
-  final int count, index;
+  final int count;
+  final double index;
   final bool dark;
   final ValueChanged<int> onSelect;
 
@@ -1141,7 +1169,8 @@ class _TrackPainter extends CustomPainter {
     required this.rail,
     required this.card,
   });
-  final int count, index;
+  final int count;
+  final double index;
   final bool dark;
   final double pad;
   final Color rail, card;
@@ -1151,7 +1180,7 @@ class _TrackPainter extends CustomPainter {
     // 灰色轨道 + 白色圆钮（带轻投影），与网页版一致。
     final y = size.height / 2;
     final w = size.width - pad * 2;
-    double x(int i) => pad + (count == 1 ? 0 : w * i / (count - 1));
+    double x(double i) => pad + (count == 1 ? 0 : w * i / (count - 1));
     canvas.drawRRect(
       RRect.fromLTRBR(0, y - 3, size.width, y + 3, const Radius.circular(3)),
       Paint()..color = rail,
@@ -1185,9 +1214,11 @@ String gugaTexSubstitute(
   Map<String, Object?> values, {
   required bool dark,
   Set<String> confirmed = const {},
+  int digits = 2,
 }) => tex.replaceAllMapped(_placeholder, (m) {
   final raw = gugaDisplay(
     values[m[1]],
+    digits: digits,
   ).replaceAll(RegExp(r'[\\{}$%&#^_~]'), '');
   if (m[2] == null) return '{$raw}';
   final color = m[2] != 'red' && confirmed.contains(m[1]) ? 'green' : m[2];
@@ -1213,6 +1244,7 @@ Widget buildGugaMath(
     p['tex'] as String,
     values,
     dark: dark,
+    digits: render.v2 ? 4 : 2,
     confirmed: {
       for (final e in ((p['vars'] as Map?) ?? const {}).entries)
         if (render.isConfirmed(e.value)) e.key as String,
@@ -1406,7 +1438,7 @@ Widget buildGugaDiagram(
       : count;
   final values = [
     for (final e in (p['values'] as List?) ?? const [])
-      gugaDisplay(c.evaluate(e)),
+      gugaDisplay(c.evaluate(e), digits: render.v2 ? 4 : 2),
   ];
   final arrows = <_StairArrow>[
     for (final a in (p['arrows'] as List?) ?? const [])

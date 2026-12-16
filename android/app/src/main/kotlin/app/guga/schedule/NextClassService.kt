@@ -253,11 +253,9 @@ object NextClass {
         val number = if (seconds) ((remaining + 999) / 1_000).toInt().toString()
             else (remaining / 60_000).coerceAtLeast(if (remaining > 0) 1 else 0).toString()
         val done = ((now - live.start).toFloat() / (live.end - live.start).coerceAtLeast(1)).coerceIn(0f, 1f)
-        // HyperOS 浅色模式下，锁屏/通知栏卡片是白底，超级岛展开态却是黑底，系统又只会把同一张 largeIcon
-        // 同时画在两处：用自带深色圆底的徽章配白字，无论落在白底还是黑底都清晰；深色模式与其他系统无须铺底。
+        // 小米的超级岛和通知卡片按深色玻璃画透明白字圆环，不再额外铺底；其他系统跟随深浅色。
         val night = (c.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
-        val darkBadge = hyperOs && !night
         val ink = if (hyperOs || night) Color.WHITE else Color.parseColor("#1C1C1E")
         val size = (48 * c.resources.displayMetrics.density).toInt().coerceAtLeast(96)
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
@@ -268,10 +266,6 @@ object NextClass {
         val d = size * 0.82f
         val cx = size / 2f
         val cy = size * 0.585f
-        if (darkBadge) {
-            val disc = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#EB1C1E26") }
-            canvas.drawCircle(cx, cy, d / 2f, disc)
-        }
         val box = RectF(cx - d / 2 + stroke / 2, cy - d / 2 + stroke / 2, cx + d / 2 - stroke / 2, cy + d / 2 - stroke / 2)
         val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = stroke; strokeCap = Paint.Cap.ROUND }
         canvas.drawArc(box, 0f, 360f, false, arc.apply { color = (ink and 0x00FFFFFF) or 0x2E000000 })
@@ -296,7 +290,7 @@ object NextClass {
     private fun smallIcon(c: Context): Icon =
         Icon.createWithResource(c, if (hyperOs) R.mipmap.ic_launcher_main else R.drawable.ic_stat_guga)
 
-    fun notification(c: Context, card: Card, progressStyle: Boolean = false): Notification {
+    fun notification(c: Context, card: Card): Notification {
         val builder = channelBuilder(c)
         builder.setSmallIcon(smallIcon(c))
             .setContentTitle(card.title)
@@ -319,17 +313,6 @@ object NextClass {
             // 不放副标题：HyperOS 会把副标题插到正文上面，顺序就反了。
             builder.setShortCriticalText(live.chip)
                 .addExtras(Bundle().apply { putBoolean(REQUEST_PROMOTED, true) })
-            if (progressStyle) {
-                val total = ((live.end - live.start) / 60_000).toInt().coerceAtLeast(1)
-                val done = ((System.currentTimeMillis() - live.start) / 60_000).toInt().coerceIn(0, total)
-                builder.setColor(live.color)
-                    .setStyle(
-                        Notification.ProgressStyle()
-                            .setStyledByProgress(true)
-                            .setProgressSegments(listOf(Notification.ProgressStyle.Segment(total).setColor(live.color)))
-                            .setProgress(done)
-                    )
-            }
         }
         if (live != null) builder.setLargeIcon(ring(c, live))
         return builder.build()

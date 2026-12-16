@@ -128,12 +128,19 @@ with ZipFile(apk) as z:
         present = any(update_marker in content for content in binaries)
         if present != full:
             raise SystemExit(f"Update capability edition mismatch: {update_marker!r}")
-    # 应用内安装更新的权限只进完整版；二进制清单的字符串池可能是 UTF-16 或 UTF-8。
+    # 更新和 AI 选图、接收分享只进完整版。匹配字符串结束符，区分单图和多图分享。
     manifest = z.read("AndroidManifest.xml")
-    installs = any(w.encode(enc) in manifest
-                   for w in ("android.permission.REQUEST_INSTALL_PACKAGES",) for enc in ("utf-16-le", "utf-8"))
-    if installs != full:
-        raise SystemExit(f"Install-packages permission edition mismatch: present={installs}")
+    for entry in (
+        "android.permission.REQUEST_INSTALL_PACKAGES",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "android.intent.action.SEND",
+        "android.intent.action.SEND_MULTIPLE",
+    ):
+        present = any((entry + "\0").encode(enc) in manifest for enc in ("utf-16-le", "utf-8"))
+        if present != full:
+            raise SystemExit(f"Manifest edition mismatch: {entry}, present={present}")
     embedded = {n for n in names if n.startswith(marker)}
     print("APK", apk, apk.stat().st_size, "bytes")
     print("Build", "GitHub full (built-in AI compiled in)" if full else "app store (no AI endpoint code)")

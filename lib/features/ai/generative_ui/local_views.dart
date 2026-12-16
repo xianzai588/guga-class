@@ -8,6 +8,7 @@ import '../../../ai_import.dart';
 import '../../../ios.dart';
 import '../../workspaces/transfer.dart';
 import '../../workspaces/workspace.dart';
+import '../security/capabilities.dart';
 import 'protocol.dart';
 import 'registry.dart';
 import 'renderer.dart' show gugaSeriesColor, gugaTextColor;
@@ -177,6 +178,9 @@ Widget buildGugaTimeline(
   GugaUiNodeRecord node,
   GugaRenderContext render,
 ) {
+  if (!render.capabilities.allows(AiCapability.readExams)) {
+    return const _LocalNotice('未授权读取考试');
+  }
   final term = render.term;
   if (term == null) return const _LocalNotice('需要本机课表才能显示考试时间线');
   final p = node.props;
@@ -589,6 +593,7 @@ GugaWeekModel buildWeekGrid(
   LocalTerm term, {
   DateTime? date,
   List<Object?> changes = const [],
+  bool includeExams = true,
   DateTime? today,
 }) {
   final base = _utc(date ?? today ?? schoolToday());
@@ -647,7 +652,7 @@ GugaWeekModel buildWeekGrid(
   }
 
   final sections = term.starts.length.clamp(1, 14);
-  for (final e in term.exams) {
+  for (final e in includeExams ? term.exams : const <LocalExam>[]) {
     final col = keys.indexOf(e.date);
     if (col < 0) continue;
     final periods = term.periodsOn(days[col]);
@@ -781,6 +786,9 @@ Widget buildGugaWeekGrid(
   GugaUiNodeRecord node,
   GugaRenderContext render,
 ) {
+  if (!render.capabilities.allows(AiCapability.readSchedule)) {
+    return const _LocalNotice('未授权读取课表');
+  }
   final term = render.term;
   if (term == null) return const _LocalNotice('需要本机课表才能显示周课表');
   final p = node.props;
@@ -788,6 +796,7 @@ Widget buildGugaWeekGrid(
     term,
     date: _parseDay(p['date'] as String?),
     changes: (p['changes'] as List?) ?? const [],
+    includeExams: render.capabilities.allows(AiCapability.readExams),
   );
   return _WeekGridView(model: model);
 }

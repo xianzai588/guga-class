@@ -58,13 +58,12 @@ final List<RegExp> _autoNoisePatterns = [
   ),
 ];
 
+bool containsSensitiveMemory(String text) =>
+    _forbiddenPatterns.any((pattern) => pattern.hasMatch(text));
+
 bool containsForbiddenMemory(String text) {
   final s = text.trim();
-  if (s.isEmpty || s.length > 240) return true;
-  for (final pattern in _forbiddenPatterns) {
-    if (pattern.hasMatch(s)) return true;
-  }
-  return false;
+  return s.isEmpty || s.length > 240 || containsSensitiveMemory(s);
 }
 
 /// 仅对自动/周期归纳记忆进行事实证据与质量过滤，防止把推测、假设或第三方信息当成用户事实。
@@ -372,6 +371,7 @@ MemoryConsolidationResult consolidateMemory(
   String? sessionId,
   DateTime? now,
   List<MemoryTombstone> tombstones = const [],
+  int reviewAfter = 0,
   bool allowOverwriteLocked = false,
 }) {
   final clock = now ?? DateTime.now();
@@ -380,7 +380,11 @@ MemoryConsolidationResult consolidateMemory(
       if (item.isActive && !item.isExpired(clock)) item,
   ];
   final cleanText = draft.text.trim();
-  if (containsForbiddenMemory(cleanText)) {
+  if (containsForbiddenMemory(cleanText) ||
+      [
+        draft.evidence?.quote,
+        draft.path,
+      ].whereType<String>().any(containsForbiddenMemory)) {
     return MemoryConsolidationResult(
       items: active,
       rejected: true,
@@ -400,6 +404,15 @@ MemoryConsolidationResult consolidateMemory(
   }
 
   // 删除后不得因自动/周期审查从旧历史自动恢复
+  final observed = draft.evidence?.timestamp;
+  if (isAutoLike && reviewAfter > 0 && (observed ?? 0) <= reviewAfter) {
+    return MemoryConsolidationResult(
+      items: active,
+      rejected: true,
+      blockedByTombstone: true,
+      rejectReason: '证据早于本机最近一次遗忘，不能自动恢复',
+    );
+  }
   if (isAutoLike && tombstones.isNotEmpty) {
     final fp = syncMemoryTextFingerprint(cleanText);
     if (tombstones.any((t) => t.textHash == fp)) {
@@ -474,6 +487,40 @@ MemoryConsolidationResult consolidateMemory(
       explicitQualifier: existing.qualifier,
     );
     if (existingSlots.subject != draftSlots.subject) continue;
+    // 同一句话可以给出两个条件下的不同偏好。先比较条件，再判定是否重复。
+    if (existingSlots.qualifier != null &&
+        draftSlots.qualifier != null &&
+        existingSlots.qualifier != draftSlots.qualifier) {
+      continue;
+    }
+    if (isAutoLike && observed != null) {
+      final sameFact =
+          normalizeMemoryText(existing.text) == normalizeMemoryText(cleanText);
+      final sameSlot =
+          existingSlots.semanticKey != null &&
+          existingSlots.semanticKey == draftSlots.semanticKey &&
+          existingSlots.qualifier == draftSlots.qualifier &&
+          existing.category == draft.category;
+      final older =
+          observed <= (existing.evidence?.timestamp ?? existing.updated);
+      final oldVersion = existing.history.any(
+        (revision) =>
+            normalizeMemoryText(revision.text) ==
+            normalizeMemoryText(cleanText),
+      );
+      if (sameFact ||
+          older &&
+              (sameSlot ||
+                  oldVersion ||
+                  memorySimilarity(existing.text, cleanText) >= 0.72)) {
+        return MemoryConsolidationResult(
+          items: active,
+          previous: existing,
+          rejected: true,
+          rejectReason: '重复或过时的证据，保持当前记录',
+        );
+      }
+    }
     if (existingSlots.semanticKey == 'algorithm_language' ||
         draftSlots.semanticKey == 'algorithm_language') {
       // 新旧语言可能出现在同一句纠正里，子串相似度会将“不再用”误认成重复。
@@ -484,12 +531,6 @@ MemoryConsolidationResult consolidateMemory(
               normalizeMemoryText(cleanText)) {
         continue;
       }
-    }
-    // 若限定条件明确不同（如工作日 vs 周末），绝不按相似文本合并
-    if (existingSlots.qualifier != null &&
-        draftSlots.qualifier != null &&
-        existingSlots.qualifier != draftSlots.qualifier) {
-      continue;
     }
     final sim = memorySimilarity(existing.text, cleanText);
     final threshold = existing.category == normalizedDraft.category
@@ -515,6 +556,7 @@ MemoryConsolidationResult consolidateMemory(
         normalizedDraft.source.priority >= prev.source.priority &&
             (normalizedDraft.source == MemorySource.manual ||
                 normalizedDraft.source == MemorySource.explicit ||
+                _hasExplicitCorrectionEvidence(cleanText, normalizedDraft) ||
                 cleanText.length >= prev.text.length)
         ? cleanText
         : prev.text;
@@ -524,12 +566,15 @@ MemoryConsolidationResult consolidateMemory(
           ? normalizedDraft.source
           : prev.source,
       updatedAt: ts,
-      sessionId: sessionId ?? prev.sessionId,
+      sessionId: nextText == prev.text ? prev.sessionId : sessionId,
       subject: draftSlots.subject,
       semanticKey: draftSlots.semanticKey ?? prev.semanticKey,
       semanticValue: normalizedDraft.semanticValue ?? prev.semanticValue,
       qualifier: draftSlots.qualifier ?? prev.qualifier,
-      evidence: normalizedDraft.evidence ?? prev.evidence,
+      evidence: nextText == prev.text
+          ? prev.evidence
+          : normalizedDraft.evidence ??
+                MemoryEvidence(sessionId: sessionId, timestamp: ts),
       confidence: normalizedDraft.confidence ?? prev.confidence,
       expires: expires ?? prev.expires,
       reason: normalizedDraft.reason ?? '合并相似记忆',

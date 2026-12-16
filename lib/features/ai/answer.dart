@@ -7,12 +7,19 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../about_page.dart';
+import 'security/capabilities.dart';
 import '../../glass_dock.dart';
 import '../../ios.dart';
 import 'answer_format.dart';
 import 'components/availability_binding.dart';
 import 'generative_ui/svg_diagram.dart';
 import 'generative_ui/svg_view.dart';
+import '../workspaces/workspace.dart' show UiLanguage, LocalTerm;
+import 'generative_ui/lang/lang_view.dart';
+import 'generative_ui/lang/guga_lang.dart'
+    show GugaLangException, GugaParser, gugaIsEmpty;
+import 'generative_ui/lang/reply_blocks.dart';
+import 'generative_ui/state.dart' show GugaUiStateRegistry;
 
 String previewDocument(String html) {
   const policy =
@@ -64,23 +71,54 @@ final _openComponent = RegExp(
   caseSensitive: false,
 );
 
+/// 早期记录没有版本标记，只兼容独立且完整的 guga 围栏。
+UiLanguage? savedUiLanguage(Object? version) => switch (version) {
+  null => null,
+  'v2' => UiLanguage.v2,
+  _ => UiLanguage.legacy,
+};
+
+bool isGugaFigure(ReplyBlock block, UiLanguage? language) =>
+    block.language == 'guga' &&
+    (language == UiLanguage.v2 ||
+        language == null && !block.raw && !block.incomplete);
+
 /// 复制人能阅读的回答。常规代码、公式和 HTML 原样保留。
-String copyableReply(String text) {
+String copyableReply(String text, {UiLanguage? uiLanguage = UiLanguage.v2}) {
+  if (RegExp(r'^\s*<(?:!doctype html|html)\b', caseSensitive: false)
+      .hasMatch(text)) {
+    return text.trim();
+  }
   if (_rawUi.hasMatch(text)) return '[互动图解]';
   final prose = withoutPayload(text);
   if (prose.isEmpty && text.isNotEmpty) return '[课表变更]';
-  String label(String kind) =>
-      kind.toLowerCase().endsWith('ui') ? '[互动图解]' : '[互动卡片]';
-  return prose
-      .replaceAllMapped(fences, (m) {
-        final lang = m[1]!.trim().toLowerCase();
-        if (lang == 'svg' && parseSafeSvg(m[2]!) != null) return '[示意图]';
-        return RegExp(r'^guga[-_](ui|card)$').hasMatch(lang)
-            ? label(lang)
-            : m[0]!;
-      })
-      .replaceFirstMapped(_openComponent, (m) => label(m[1]!))
-      .trim();
+  final out = StringBuffer();
+  var start = 0;
+  for (final block in replyBlocks(prose)) {
+    final label = switch (block.language) {
+      'guga' when isGugaFigure(block, uiLanguage) => '[互动图解]',
+      'guga-ui' || 'guga_ui' => '[互动图解]',
+      'guga-card' || 'guga_card' => '[互动卡片]',
+      'svg' when !block.incomplete && parseSafeSvg(block.source) != null =>
+        '[示意图]',
+      _ => null,
+    };
+    if (label == null) continue;
+    // 裸标签可能只是普通 HTML。与正文渲染保持一致，复制前仅解析，不执行。
+    if (block.raw) {
+      try {
+        GugaParser().parse(block.source);
+      } on GugaLangException {
+        continue;
+      }
+    }
+    out
+      ..write(prose.substring(start, block.start))
+      ..write(label);
+    start = block.end;
+  }
+  out.write(prose.substring(start));
+  return out.toString().trim();
 }
 
 /// HTML 里的标题：先找 <title>，再找第一个 <h1>。
@@ -289,7 +327,7 @@ Future<void> confirmAnswerLink(BuildContext context, String? url) async {
   if (open == true && context.mounted) openExternalLink(context, url);
 }
 
-/// 一条回复：Markdown 正文、浅色代码卡、原生业务卡（guga-card）、生成式交互组件（guga-ui）、HTML 交付卡。
+/// 一条回复：Markdown 正文、代码卡、原生业务卡、图解和 HTML 交付卡。
 class Answer extends StatelessWidget {
   const Answer(
     this.text, {
@@ -297,8 +335,19 @@ class Answer extends StatelessWidget {
     this.streaming = false,
     this.cardBuilder,
     this.uiBuilder,
+    this.uiLanguage = UiLanguage.legacy,
+    this.figureControls,
+    this.onRenderError,
+    this.term,
+    this.capabilities = AiCapabilityPolicy.allowAll,
     this.verifiedLinks,
   });
+
+  final UiLanguage? uiLanguage;
+  final ({GugaUiStateRegistry registry, String scope})? figureControls;
+  final void Function(String source, String message)? onRenderError;
+  final LocalTerm? term;
+  final AiCapabilityPolicy capabilities;
 
   /// 联网综合回答只允许打开本轮检索返回的结构化来源。
   final Set<String>? verifiedLinks;
@@ -430,10 +479,54 @@ class Answer extends StatelessWidget {
       code('html', text);
     } else {
       var start = 0;
-      for (final match in fences.allMatches(text)) {
-        markdown(text.substring(start, match.start));
-        code(match[1]!.trim().toLowerCase(), match[2]!);
-        start = match.end;
+      if (uiLanguage != UiLanguage.legacy) {
+        var figureIndex = 0;
+        for (final block in replyBlocks(text, streaming: streaming)) {
+          final figure = isGugaFigure(block, uiLanguage);
+          if (block.raw && !figure) continue;
+          if (block.incomplete && !figure) break;
+          markdown(text.substring(start, block.start));
+          if (figure) {
+            final controls = figureControls;
+            final scope = controls == null
+                ? ''
+                : '${controls.scope}/${figureIndex++}';
+            if (!streaming && !block.incomplete && gugaIsEmpty(block.source)) {
+              start = block.end;
+              continue;
+            }
+            children.add(
+              GugaLangView(
+                block.source,
+                key: controls == null ? null : ValueKey(scope),
+                initialControls:
+                    controls?.registry.controlValues(scope, block.source) ?? const {},
+                onControlsChanged: controls == null
+                    ? null
+                    : (values) => controls.registry.rememberControls(
+                        scope,
+                        block.source,
+                        values,
+                      ),
+                term: term,
+                capabilities: capabilities,
+                streaming: streaming,
+                incomplete: block.incomplete,
+                unfenced: block.raw,
+                onRenderError: onRenderError,
+              ),
+            );
+          } else {
+            code(block.language, block.source);
+          }
+          start = block.end;
+        }
+      } else {
+        for (final match in fences.allMatches(text)) {
+          markdown(text.substring(start, match.start));
+          code(match[1]!.trim().toLowerCase(), match[2]!);
+          start = match.end;
+        }
       }
       final tail = text.substring(start);
       final open = uiBuilder != null || cardBuilder != null

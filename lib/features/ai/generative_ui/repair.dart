@@ -12,6 +12,142 @@ import 'protocol.dart';
 
 const uiFallback = '交互组件生成失败，请尝试简化要求或改用文字说明。';
 
+/// 只重绘本轮已给出的单个、同单位的两列表。保留标签、行序和小数精度。
+/// 题面另有数据、单位不明确或正文同时讨论其他数值时，不合并猜测。
+class _ReadingTable {
+  _ReadingTable(this.title, this.unit, this.readings, this.digits);
+  final String title, unit;
+  final Map<String, num> readings;
+  final int digits;
+
+  static _ReadingTable? parse(String task, String prose) {
+    if (task.length > 12000 ||
+        prose.length > 12000 ||
+        (!task.contains('|') && !prose.contains('|'))) {
+      return null;
+    }
+    final text = '$task\n$prose';
+    if (RegExp(
+      r'\x60|@|https?://|错误示例|反例|错误数据|个人|隐私|姓名|学号|密码|附件|记忆|课表|guga-',
+      caseSensitive: false,
+    ).hasMatch(text)) {
+      return null;
+    }
+    final rows = <List<String>>[];
+    var ended = false;
+    for (final raw in text.split('\n')) {
+      final line = raw.trim();
+      if (!line.contains('|')) {
+        if (RegExp(r'\d').hasMatch(line)) return null;
+        if (rows.isNotEmpty) ended = true;
+        continue;
+      }
+      if (ended || rows.length >= 14) return null;
+      final row = line
+          .replaceAll(RegExp(r'^\||\|$'), '')
+          .split('|')
+          .map((v) => v.trim())
+          .toList();
+      if (row.length != 2) return null;
+      rows.add(row);
+    }
+    if (rows.length < 5 || !rows[1].every(RegExp(r'^:?-{2,}:?$').hasMatch)) {
+      return null;
+    }
+    final name = RegExp(r'^[\p{L}][\p{L}\p{N} ._-]{0,23}$', unicode: true);
+    final header = RegExp(
+      r'^([\p{L}][\p{L} ]{0,23}?)(?:\s*[（(]([\p{L}%°℃μΩ/·²³]{1,10})[)）])?$',
+      unicode: true,
+    ).firstMatch(rows.first.last);
+    if (header == null || !name.hasMatch(rows.first.first)) return null;
+    final reading = RegExp(
+      r'^(\d{1,7})(?:\.(\d{1,6}))?\s*([\p{L}%°℃μΩ/·²³]{0,10})$',
+      unicode: true,
+    );
+    final values = <String, num>{};
+    String? unit = header[2];
+    var digits = 0;
+    for (final row in rows.skip(2)) {
+      final label = row.first, match = reading.firstMatch(row.last);
+      if (match == null || !name.hasMatch(label) || values.containsKey(label)) {
+        return null;
+      }
+      final suffix = match[3]!;
+      unit ??= suffix;
+      if (unit.isEmpty || (suffix.isEmpty ? header[2] : suffix) != unit) {
+        return null;
+      }
+      final decimal = match[2] ?? '';
+      if (decimal.length > digits) digits = decimal.length;
+      values[label] = num.parse(
+        decimal.isEmpty ? match[1]! : '${match[1]}.$decimal',
+      );
+    }
+    if (values.values.toSet().length < 2 || unit == null) return null;
+    return _ReadingTable(header[1]!, unit, values, digits);
+  }
+
+  TeachingFigure get figure => (
+    kind: SupplementKind.localChart,
+    block: {
+      'kind': 'compose',
+      'title': title,
+      'children': [
+        {
+          'type': 'bar_chart',
+          'unit': unit,
+          'digits': digits,
+          'scale': 'relative',
+          'series': [
+            for (final entry in readings.entries)
+              {'label': entry.key, 'value': entry.value, 'color': 'blue'},
+          ],
+        },
+      ],
+    },
+  );
+
+  bool agrees(GugaUiDocument doc) {
+    final eval = GugaExprEvaluator(
+      stateValues: {
+        for (final e in doc.header.state.entries) e.key: e.value.initial,
+      },
+      computedDefs: doc.header.computed,
+    );
+    for (final node in doc.nodes.values) {
+      if (!const {
+        'bar_chart',
+        'line_chart',
+        'donut_chart',
+      }.contains(node.type)) {
+        continue;
+      }
+      final props = node.props;
+      final series =
+          props[node.type == 'line_chart' ? 'points' : 'series'] as List;
+      if (!series.any((entry) => readings.containsKey(entry['label']))) {
+        continue;
+      }
+      final labels = <String>{};
+      if (props['unit'] != unit || series.length != readings.length) {
+        return false;
+      }
+      for (final entry in series) {
+        final label = entry['label'];
+        final expected = readings[label];
+        if (expected == null ||
+            !labels.add(label) ||
+            eval.evaluate(entry['value']) != expected ||
+            num.parse(expected.toStringAsFixed(props['digits'] ?? 1)) !=
+                expected) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+}
+
 /// 题面只有一组明确的数字序列时，校对图表或第一帧显示的原始输入。
 /// 树的聚合节点、矩阵与算法的后续帧不适用这条规则。
 bool matchesFigureInput(
@@ -25,6 +161,7 @@ bool matchesFigureInput(
     return false;
   }
   if (!TeachingEvidence.agreesWithDocument(doc, question, prose)) return false;
+  if (_ReadingTable.parse(question, prose)?.agrees(doc) == false) return false;
   final requestedBase = LookupAnchor.requestedIndex(question);
   for (final node in doc.nodes.values.where(
     (n) => n.type == 'cells' && n.props['range'] != null,
@@ -113,7 +250,9 @@ final _fence = RegExp(
 );
 final _raw = RegExp(r'^(?:guga[-_]ui\s*)?\{[^\n]*"kind"\s*:\s*"start"');
 final _sensitiveBody = RegExp(
-  r'"(?:memory|memory_candidates|courses|exams|tool_calls)"\s*:',
+  r'"(?:memory|memory_candidates|courses|exams|tool_calls|password|api[_-]?key|access[_-]?token|authorization)"\s*:|'
+  r'密码|密钥|学号|身份证|住址|手机号|联系方式|邮箱|https?://|@|\b(?:sk-|pk-|tvly-|bearer\s+)\S+',
+  caseSensitive: false,
 );
 
 String? uiBody(String answer) {
@@ -702,6 +841,7 @@ bool _canAttemptModelRepair(String body, bool Function()? active) =>
     utf8.encode(body).length <= 16000 &&
     !body.contains('```') &&
     !_sensitiveBody.hasMatch(body) &&
+    !RegExp(r'\\u[0-9a-fA-F]{4}|\d{8}').hasMatch(body) &&
     body
         .split('\n')
         .every((l) => l.trim().isEmpty || l.trimLeft().startsWith('{'));
@@ -766,6 +906,8 @@ Future<String> normalizeUiAnswer(
   }
   final matches = _fence.allMatches(s).toList();
   var repairsUsed = 0;
+  final canShareTask =
+      userIntent == null || _sanitizeIntent(userIntent) != null;
 
   Future<String> processBlock(String rawBody) async {
     final pre = deterministicUiPreRepair(rawBody);
@@ -775,6 +917,7 @@ Future<String> normalizeUiAnswer(
       if (mismatchedInput(doc)) return '';
       final intent = userIntent;
       if (intent != null &&
+          canShareTask &&
           !stableBlocks.contains(pre) &&
           repair != null &&
           repairsUsed == 0 &&
@@ -834,6 +977,7 @@ Future<String> normalizeUiAnswer(
       return GugaUiPromptBuilder.wrap(pre);
     } on GugaUiProtocolException catch (e) {
       if (repair != null &&
+          canShareTask &&
           repairsUsed == 0 &&
           _canAttemptModelRepair(rawBody, active)) {
         repairsUsed++;
@@ -848,6 +992,7 @@ Future<String> normalizeUiAnswer(
           );
           final fixedRaw = uiBody(reply);
           if (fixedRaw != null &&
+              !_sensitiveBody.hasMatch(fixedRaw) &&
               !fixedRaw.contains('```') &&
               (active?.call() ?? true)) {
             final fixed = deterministicUiPreRepair(fixedRaw);
@@ -909,7 +1054,9 @@ Future<String> normalizeUiAnswer(
         return s.isEmpty ? block : '$s\n\n$block';
       }
 
+      final table = _ReadingTable.parse(task, prose);
       final structured =
+          table != null ||
           TeachingEvidence.hasStructure(prose) ||
           TeachingEvidence.hasStructure(task);
       if (!GugaUiPromptBuilder.shouldSupplement(
@@ -937,7 +1084,7 @@ Future<String> normalizeUiAnswer(
         return insert(fixed);
       }
       if (LookupAnchor.mentionsLookup(task)) return answer;
-      final grounded = TeachingEvidence.read(task, prose);
+      final grounded = table?.figure ?? TeachingEvidence.read(task, prose);
       if (grounded != null) {
         diagnostics?.supplement = grounded.kind;
         diagnostics?.skipped = SupplementReason.rejected;

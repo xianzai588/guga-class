@@ -1,0 +1,148 @@
+/// 只解释围栏内容。入口为 [GugaParser.parse] 和 [GugaTemplate.evaluate]。
+library;
+
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import '../schema.dart';
+
+part 'ast.dart';
+part 'parser.dart';
+part 'expressions.dart';
+part 'statements.dart';
+part 'runtime.dart';
+part 'builtins.dart';
+part 'values.dart';
+part 'components.dart';
+part 'inspection.dart';
+part 'prefix.dart';
+
+class GugaLangException implements Exception {
+  final int line;
+  final int column;
+  final String message;
+  const GugaLangException(this.line, this.column, this.message);
+
+  @override
+  String toString() => '第 $line 行第 $column 列：$message';
+}
+
+class GugaParser {
+  final Set<String> knownComponents;
+  GugaParser({Set<String>? knownComponents})
+    : knownComponents = knownComponents ?? gugaComponentNames;
+
+  /// 接受去掉 Markdown 标记的内容，也接受单个完整的 guga 围栏。
+  GugaTemplate parse(String source) => _Parser(source, knownComponents).parse();
+
+  /// 仅用于生成中的预览。完整的开标签及控制块可以隐式闭合，
+  /// 末尾尚未读完的语法单元不进入 AST。结束时必须重新调用 parse。
+  GugaTemplate parsePrefix(String source) =>
+      _Parser(source, knownComponents, prefix: true).parse();
+}
+
+class GugaTemplate {
+  final _Source _source;
+  final List<_Block> _body;
+  final Set<String> stateNames;
+  GugaTemplate._(this._source, this._body, this.stateNames);
+
+  /// 新建一次独立求值。快照中已有的 state 不再执行初始化表达式。
+  GugaResult evaluate([Map<String, Object?> state = const {}]) =>
+      _Runtime(this).render(state);
+}
+
+/// 已闭合模板没有展开出节点时，不占据回复版面。解析失败交给失败卡处理。
+bool gugaIsEmpty(String source) {
+  try {
+    // 根层标签一定产生节点。只对可能展开为空的模板额外求值。
+    if (source.trimLeft().startsWith('<')) return false;
+    final template = GugaParser().parse(source);
+    if (template._body.any((block) => block is _Element)) return false;
+    return template.evaluate().nodes.isEmpty;
+  } on GugaLangException {
+    return false;
+  }
+}
+
+/// 事件绑定当前快照，返回新结果，不修改旧树或调用方的 Map。
+typedef GugaEvent = GugaResult Function([Object? value]);
+
+class GugaNode {
+  final String type;
+  final int _offset;
+
+  /// 源码中的结构位置，循环每层另带迭代下标，不依赖展开后的兄弟数。
+  final String path;
+  final Map<String, Object?> props;
+  final List<GugaNode> children;
+
+  /// 纯文本内容直接合并。混排时在 children 中按原顺序保留 #text。
+  final String text;
+  final Map<String, GugaEvent> events;
+  final String? boundState;
+
+  /// 事件可写入的状态，供静态检查控件连线，不执行事件。
+  final Set<String> eventTargets;
+  final Map<String, Set<String>> propDependencies;
+  final Set<String> textDependencies;
+  final Set<String> structureDependencies;
+
+  GugaNode._(
+    this.type,
+    this._offset,
+    this.path,
+    this.props,
+    this.children,
+    this.text,
+    this.events,
+    this.boundState,
+    this.eventTargets,
+    this.propDependencies,
+    this.textDependencies,
+    this.structureDependencies,
+  );
+
+  /// 节点自身（含控制流和绑定）的读取，不包含子组件和未执行的事件。
+  late final Set<String> dependencies = Set.unmodifiable({
+    ...structureDependencies,
+    ...textDependencies,
+    for (final names in propDependencies.values) ...names,
+  });
+}
+
+class GugaResult {
+  final GugaTemplate _template;
+  final Map<_Declaration, _Binding> _cache;
+  final Map<String, Object?> state;
+  final List<GugaNode> nodes;
+
+  GugaResult._(this._template, this._cache, this.state, this.nodes);
+
+  /// 保留未变更的状态及其派生数据。显式传入的键视为已变更。
+  GugaResult update(Map<String, Object?> changes) =>
+      _Runtime(_template, previous: this).render(changes);
+
+  Iterable<GugaNode> get allNodes sync* {
+    Iterable<GugaNode> visit(List<GugaNode> nodes) sync* {
+      for (final node in nodes) {
+        yield node;
+        yield* visit(node.children);
+      }
+    }
+
+    yield* visit(nodes);
+  }
+
+  /// 仅统计当前展开的输出，排除控件自己的绑定回显和事件。
+  Iterable<GugaNode> affectedOutputs(String stateName) => allNodes.where(
+    (node) =>
+        node.dependencies.contains(stateName) &&
+        node.boundState == null &&
+        !node.events.containsKey('onChange'),
+  );
+
+  bool drivesOutput(GugaNode control) => control.eventTargets.any(
+    (key) => affectedOutputs(key).any((node) => !identical(node, control)),
+  );
+}

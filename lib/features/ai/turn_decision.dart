@@ -1,3 +1,4 @@
+import '../workspaces/workspace.dart' show UiLanguage;
 import 'generative_ui/prompt.dart';
 import 'security/capabilities.dart';
 import 'session.dart';
@@ -100,6 +101,7 @@ enum ReplyDepth { adaptive, concise, introduction, followUp, narrative }
 /// 是否安排图解留给同一轮模型判断，宿主只收窄可见数据和操作。
 class TurnDecision {
   const TurnDecision._({
+    required this.uiLanguage,
     required this.skill,
     required this.scene,
     required this.teaching,
@@ -109,14 +111,17 @@ class TurnDecision {
     required this.memory,
     required this.avoidSchedule,
     required this.avoidMemory,
+    required this.noTools,
     required this.readScopes,
     required this.readTools,
   });
 
+  final UiLanguage uiLanguage;
+  bool get v2 => uiLanguage == UiLanguage.v2;
   final AiSkill skill;
   final ConversationScene scene;
   final bool teaching, startsTopic, schedule, memory;
-  final bool avoidSchedule, avoidMemory;
+  final bool avoidSchedule, avoidMemory, noTools;
   final Set<AiSkill> readScopes;
   final Set<String> readTools;
   bool allowsQuery(String name, AiCapabilityPolicy capabilities) =>
@@ -126,6 +131,17 @@ class TurnDecision {
   final ReplyDepth depth;
   bool get explanationOnly => teaching && !schedule && !memory;
   bool get story => scene.story;
+
+  /// 只识别当前用户对全部工具的明确限制。拒绝某类工具仍交给对应权限处理。
+  static final _noTools = RegExp(
+    r'(?:禁止|不得|切勿|请勿|无需|不必|不用|不许|不要|不准|不允许|不需要|(?<![分特区类识鉴个])别|不(?=使用|借助|调用))'
+    r'\s*(?:再|去|主动|自动)?\s*(?:使用|调用|启用|借助|依赖|用)?\s*'
+    r'(?:任何|任意|一切|所有|全部)?\s*(?:的)?工具(?!箱|栏|书|包|变量|类|人)'
+    r'|(?:任何|全部|所有|一切)?工具(?:都|一律)?(?:不要|不许|禁止|不能|不用)(?:调用|使用|启用|用)'
+    r"|\b(?:do\s+not|don['’]t|never|without|no)\s+(?:(?:use|using|call|calling|invoke|invoking)\s+)?(?:any\s+)?tools?\b",
+    caseSensitive: false,
+  );
+  static bool declinesTools(String text) => _noTools.hasMatch(text);
 
   static final _memoryRequest = RegExp(
     r'记住|记下|长期记忆|我的(?:偏好|习惯|记忆)|记得我|忘掉|以前说过|remember|my (?:preferences|memories)',
@@ -183,11 +199,40 @@ class TurnDecision {
     required AiSkill skill,
     required ConversationScene scene,
     required bool followingLesson,
+    UiLanguage uiLanguage = UiLanguage.legacy,
     bool retry = false,
     bool contextualInput = false,
     Set<AiSkill> disabled = const {},
   }) {
     final story = scene.story;
+    final noTools = declinesTools(text);
+    if (uiLanguage == UiLanguage.v2) {
+      // 图解能力独立于工具授权，附件本身不能让本轮获得额外的读取权限。
+      final private = story ||
+          noTools ||
+          contextualInput &&
+              (text.trim().isEmpty ||
+                  skill == AiSkill.free && !_scheduleRequest.hasMatch(text));
+      final allowed = private
+          ? <String>{}
+          : _restrictedQueries(text) ?? AiSkill.free.allowed;
+      final noMemory = private || contextualInput || _declined(text, _personalMemory);
+      return TurnDecision._(
+        uiLanguage: uiLanguage,
+        noTools: noTools,
+        scene: scene,
+        skill: story ? AiSkill.free : skill,
+        teaching: false,
+        startsTopic: false,
+        depth: story ? ReplyDepth.narrative : ReplyDepth.adaptive,
+        schedule: allowed.isNotEmpty,
+        avoidSchedule: allowed.isEmpty,
+        readScopes: allowed.isEmpty ? const {} : const {AiSkill.free},
+        readTools: Set.unmodifiable(allowed),
+        memory: !noMemory,
+        avoidMemory: noMemory,
+      );
+    }
     final follow = followingLesson && TurnShape.refersBack(text);
     final local = skill != AiSkill.free || _scheduleRequest.hasMatch(text);
     final memory = _memoryRequest.hasMatch(text);
@@ -198,9 +243,12 @@ class TurnDecision {
         for (final tool in scope.allowed)
           if (restricted == null || restricted.contains(tool)) tool,
     };
-    final dataOnly = contextualInput && text.trim().isEmpty;
-    final avoidSchedule = story || dataOnly || reads.isEmpty;
-    final avoidMemory = story || dataOnly || _declined(text, _personalMemory);
+    final dataOnly =
+        contextualInput &&
+        (text.trim().isEmpty || skill == AiSkill.free && !local);
+    final avoidSchedule = noTools || story || dataOnly || reads.isEmpty;
+    final avoidMemory =
+        noTools || story || contextualInput || _declined(text, _personalMemory);
     final explanation =
         !contextualInput &&
         !story &&
@@ -224,6 +272,8 @@ class TurnDecision {
         !follow &&
         TurnShape.startsTopic(text);
     return TurnDecision._(
+      uiLanguage: uiLanguage,
+      noTools: noTools,
       scene: scene,
       skill: story ? AiSkill.free : skill,
       teaching: explanation,

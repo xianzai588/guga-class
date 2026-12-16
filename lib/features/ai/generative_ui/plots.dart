@@ -58,7 +58,7 @@ Widget buildGugaMatrix(
     _ => IosColors.of(context).separator,
   };
   String display(Object? value) => value is num
-      ? gugaDisplay(value, digits: 6).replaceFirst('-', '−')
+      ? gugaDisplay(value, digits: render.v2 ? 4 : 6).replaceFirst('-', '−')
       : '$value';
   final words = [
     for (var r = 0; r < rows.length; r++)

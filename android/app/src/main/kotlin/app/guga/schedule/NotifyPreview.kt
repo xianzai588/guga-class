@@ -47,7 +47,6 @@ object NotifyPreview {
                 manager.cancel(REMINDER_ID)
                 manager.cancel(CARD_ID)
             }
-            "soon_progress" -> manager.notify(CARD_ID, NextClass.notification(c, card(c, "soon", s), progressStyle = true))
             else -> manager.notify(CARD_ID, NextClass.notification(c, card(c, kind, s)))
         }
     }

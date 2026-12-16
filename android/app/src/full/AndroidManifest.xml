@@ -3,7 +3,24 @@
          商店版不带这个权限，也不声明提供安装包的 provider。 -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+    <!-- AI 页应用内选图：只读图片。Android 14 起允许用户只给部分照片。
+         Android 12 及以下的 READ_EXTERNAL_STORAGE 由 photo_manager 自带声明。 -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
     <application>
+        <!-- 从相册、聊天软件「分享到咕嘎」：图片进 AI 页输入框。商店版没有内置 AI，不接收分享。 -->
+        <activity android:name=".MainActivity">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+        </activity>
         <provider
             android:name=".UpdateApkProvider"
             android:authorities="${applicationId}.updates"

@@ -689,6 +689,8 @@ bool validPeriods(List<String> starts, List<String> ends) {
       ).every((ok) => ok);
 }
 
+enum UiLanguage { legacy, v2 }
+
 class Workbook {
   Workbook(this.activeId, this.tables);
   String activeId;
@@ -703,6 +705,8 @@ class Workbook {
 
   /// 设置页按住圆钮解锁的「开发者」分组。全局生效。
   bool developer = false;
+  String dockEntry = 'ai';
+  UiLanguage uiLanguage = UiLanguage.v2;
   final List<Json> customSchools = [];
   bool calendarEnabled = false;
   String? calendarId;
@@ -721,6 +725,8 @@ class Workbook {
     'theme': theme,
     'startupAnimation': startupAnimation,
     if (developer) 'developer': true,
+    if (dockEntry == 'import') 'dockEntry': dockEntry,
+    'uiLanguage': uiLanguage.name,
     if (customSchools.isNotEmpty) 'customSchools': customSchools,
     if (calendarEnabled) 'calendarEnabled': true,
     if (calendarId != null) 'calendarId': calendarId,
@@ -741,6 +747,10 @@ class Workbook {
               ? data['theme'] as String
               : 'system'
           ..developer = data['developer'] == true
+          ..dockEntry = data['dockEntry'] == 'import' ? 'import' : 'ai'
+          ..uiLanguage = data['uiLanguage'] == 'legacy'
+              ? UiLanguage.legacy
+              : UiLanguage.v2
           ..startupAnimation = data['startupAnimation'] != false
           ..calendarEnabled = data['calendarEnabled'] == true
           ..calendarId = data['calendarId'] as String?

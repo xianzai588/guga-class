@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'source_evidence.dart';
 import 'web_search.dart';
 
 /// 标题与摘要可用于排除明显不符的来源，不能证明站点身份。
@@ -9,6 +10,9 @@ class NoticeReview {
   final String question;
   final int year;
   final _candidates = <Uri>{};
+  final _originals = <Uri, String>{};
+  final _rejected = <Uri>{};
+  final _deadlines = <Uri, String>{};
   bool _suspect = false;
   static final _year = RegExp(r'(?:19|20)\d{2}');
   static final _edition = RegExp(r'第[一二三四五六七八九十百零〇两\d]+届');
@@ -30,8 +34,11 @@ class NoticeReview {
       (_primary.hasMatch(question) && _notice.hasMatch(question)) ||
       RegExp(r'(?:比赛|竞赛|大赛|赛事|赛区).{0,12}(?:日期|截止|时间|报名|赛程)').hasMatch(question);
   bool get needsReview => requested || (_suspect && _notice.hasMatch(question));
-  bool get missing => needsReview && _candidates.isEmpty;
-  bool accepts(Uri uri) => !needsReview || _candidates.contains(uri);
+  bool get conflicting =>
+      _candidates.map((s) => _deadlines[s]).nonNulls.toSet().length > 1;
+  bool get missing => needsReview && (_candidates.isEmpty || conflicting);
+  bool accepts(Uri uri) =>
+      !needsReview || (!missing && _candidates.contains(uri));
 
   static Iterable<String> _subjects(String value) sync* {
     final quoted = RegExp(r'[《“「]([^》”」]{2,60})[》”」]').allMatches(value);
@@ -89,6 +96,39 @@ class NoticeReview {
     _events = update(_events, _subjects(query).toList());
     if (before != jsonEncode([_expected, _editions, _regions, _events])) {
       _candidates.clear();
+      _rejected.clear();
+      _deadlines.clear();
+    }
+  }
+
+  void inspectPage(SearchSource source, String page, Uri? address) {
+    _originals[source.uri] = page;
+    final expected = _expected ?? '$year';
+    final years = _matches(_year, page);
+    final regions = _matches(_region, page, 1);
+    final editions = _matches(_edition, page);
+    if (_weak.hasMatch(page) ||
+        (address != null && address.host != source.uri.host) ||
+        (years.isNotEmpty && !years.contains(expected)) ||
+        (regions.isNotEmpty && !_regions.every(regions.contains)) ||
+        (editions.isNotEmpty && !_editions.every(editions.contains))) {
+      _suspect = true;
+      _candidates.remove(source.uri);
+      _rejected.add(source.uri);
+      return;
+    }
+    // 仅对明确的报名截止日期作矛盾检测，不将网页中的其他时间误用为截止日。
+    final deadline = RegExp(
+      r'(?:报名截止(?:日期|时间)?|registration deadline)\s*[:：为]?\s*(.{1,16})',
+      caseSensitive: false,
+    ).firstMatch(page);
+    if (deadline != null) {
+      final date = SourceEvidence.datesIn(deadline[1]!).firstOrNull;
+      if (date != null) {
+        _deadlines[source.uri] = RegExp(
+          r'\d+',
+        ).allMatches(date).map((n) => int.parse(n[0]!)).join('-');
+      }
     }
   }
 
@@ -96,7 +136,10 @@ class NoticeReview {
     if (result.text.trim().isEmpty) return;
     final expected = _expected ?? '$year';
     for (final source in result.sources) {
-      if (SearchSource.read(source.toJson()) == null) continue;
+      if (SearchSource.read(source.toJson()) == null ||
+          _rejected.contains(source.uri)) {
+        continue;
+      }
       final title = source.title;
       final summary = result.excerpts.isEmpty
           ? result.text
@@ -120,17 +163,30 @@ class NoticeReview {
           (actual.contains(expected) ||
               (actual.isEmpty && _editions.isNotEmpty))) {
         _candidates.add(source.uri);
+        if (_originals[source.uri] case final String page) {
+          inspectPage(source, page, null);
+        }
       }
     }
   }
 
   static const insufficient = '未取得能对应本次要求的主办方通知，赛事日期和截止时间仍未知。未用这些日期安排计划。';
   String summary(List<SearchSource> sources) {
+    if (conflicting) return '本轮来源的报名截止日期互相矛盾，未采用这些日期安排计划。请打开来源核对适用范围。';
     final ids = [
       for (final (i, source) in sources.indexed)
         if (_candidates.contains(source.uri)) '[${i + 1}]',
     ];
     if (ids.isEmpty) return insufficient;
+    final read = [
+      for (final (i, source) in sources.indexed)
+        if (_candidates.contains(source.uri) &&
+            _originals.containsKey(source.uri))
+          '[${i + 1}]',
+    ];
+    if (read.isNotEmpty) {
+      return '已读取候选通知 ${read.join(' ')} 的正文。请核对发布者身份、适用地区和日期。';
+    }
     return '检索到可能相关的通知 ${ids.join(' ')}。请打开来源确认主办方、适用地区和日期。当前未核验原文。';
   }
 }

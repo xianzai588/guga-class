@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../ios.dart';
+import '../security/capabilities.dart';
 import '../../workspaces/workspace.dart';
 import 'actions.dart';
 import 'expression.dart';
@@ -14,6 +15,7 @@ import 'plots.dart';
 import 'protocol.dart';
 import 'registry.dart';
 import 'state.dart';
+import 'svg_diagram.dart' show parseSvgColor;
 import 'teaching.dart';
 import 'vector_view.dart';
 
@@ -25,7 +27,9 @@ Color gugaSeriesColor(String? token, {required bool dark}) => switch (token) {
   'orange' => dark ? const Color(0xFFF0A35A) : const Color(0xFFC9731E),
   'green' => dark ? const Color(0xFF4CC4AC) : const Color(0xFF149478),
   'red' => dark ? const Color(0xFFFF8995) : const Color(0xFFBB3444),
-  _ => dark ? const Color(0xFFA7ADBA) : const Color(0xFF9299A6),
+  _ =>
+    (token?.startsWith('#') == true ? parseSvgColor(token) : null) ??
+        (dark ? const Color(0xFFA7ADBA) : const Color(0xFF9299A6)),
 };
 
 /// 数据色的可读文字版：用于指针、读数、坐标和公式里的彩色数字，
@@ -37,7 +41,9 @@ Color gugaTextColor(String? token, {required bool dark}) => switch (token) {
   'orange' => dark ? const Color(0xFFFFC58B) : const Color(0xFF914408),
   'green' => dark ? const Color(0xFF81E2CE) : const Color(0xFF08614E),
   'red' => dark ? const Color(0xFFFFADB5) : const Color(0xFF982031),
-  _ => dark ? const Color(0xFFC3C8D0) : const Color(0xFF4B5363),
+  _ =>
+    (token?.startsWith('#') == true ? parseSvgColor(token) : null) ??
+        (dark ? const Color(0xFFC3C8D0) : const Color(0xFF4B5363)),
 };
 
 const _tabularFigures = [FontFeature.tabularFigures()];
@@ -97,6 +103,7 @@ class GugaUiRenderer extends StatefulWidget {
     required this.fallback,
     this.streaming = false,
     this.term,
+    this.capabilities = AiCapabilityPolicy.allowAll,
   });
 
   final String raw;
@@ -109,6 +116,7 @@ class GugaUiRenderer extends StatefulWidget {
 
   /// 本机课表，供 timeline / week_grid 取日期与课程。
   final LocalTerm? term;
+  final AiCapabilityPolicy capabilities;
 
   @override
   State<GugaUiRenderer> createState() => _GugaUiRendererState();
@@ -189,6 +197,7 @@ class _GugaUiRendererState extends State<GugaUiRenderer> {
       streaming: widget.streaming,
       bannerNotice: _parseError,
       term: widget.term,
+      capabilities: widget.capabilities,
     );
   }
 }
@@ -203,9 +212,11 @@ class GugaUiDocumentView extends StatelessWidget {
     this.streaming = false,
     this.bannerNotice,
     this.term,
+    this.capabilities = AiCapabilityPolicy.allowAll,
   });
 
   final LocalTerm? term;
+  final AiCapabilityPolicy capabilities;
   final GugaUiController controller;
   final GugaComponentRegistry? registry;
   final GugaActionDispatcher dispatcher;
@@ -278,7 +289,10 @@ class GugaUiDocumentView extends StatelessWidget {
                       ? null
                       : gugaDisplay(controller.evaluate(stepExplanation)),
                   streaming: streaming || !doc.ended,
-                  term: term,
+                  capabilities: capabilities,
+                  term: const {'timeline', 'week_grid'}.contains(node.type)
+                      ? term
+                      : null,
                 ),
               );
             } catch (e) {
@@ -666,6 +680,18 @@ Widget _buildText(
   return Text(text, style: const TextStyle(fontSize: 15, height: 1.5));
 }
 
+String _numberLabel(
+  GugaRenderContext render,
+  GugaUiNodeRecord node,
+  num value,
+  int digits,
+) {
+  if (render.v2 && !node.props.containsKey('digits')) {
+    return gugaDisplay(value, digits: 4);
+  }
+  return formatGugaNumber(value.toDouble(), digits: digits);
+}
+
 Widget _buildMetric(
   BuildContext context,
   GugaUiNodeRecord node,
@@ -685,9 +711,10 @@ Widget _buildMetric(
   final val = render.controller.evaluate(node.props['value']);
   final formatted = val is! num
       ? '$val'
-      : node.props['trimZeros'] == true
+      : node.props['trimZeros'] == true &&
+            (!render.v2 || node.props.containsKey('digits'))
       ? gugaDisplay(val, digits: digits)
-      : formatGugaNumber(val.toDouble(), digits: digits);
+      : _numberLabel(render, node, val.toDouble(), digits);
   // 数值是数据：可按含义着色（color），accent 等同蓝色；否则普通文字色。
   final valueColor = color != null
       ? gugaTextColor(color, dark: dark)
@@ -770,7 +797,7 @@ Widget _buildProgress(
             ),
           ),
           Text(
-            '${formatGugaNumber(val, digits: digits)}${unit.isEmpty ? '' : ' $unit'} / ${formatGugaNumber(maxV, digits: digits)}${unit.isEmpty ? '' : ' $unit'}',
+            '${_numberLabel(render, node, val, digits)}${unit.isEmpty ? '' : ' $unit'} / ${_numberLabel(render, node, maxV, digits)}${unit.isEmpty ? '' : ' $unit'}',
             style: TextStyle(
               fontSize: 13.5,
               color: ios.secondary,
@@ -803,7 +830,46 @@ Widget _buildCallout(
   final secondary = Theme.of(context).colorScheme.onSurfaceVariant;
   final tone = node.props['tone'] as String? ?? 'info';
   final title = node.props['title'] as String?;
-  final val = '${render.controller.evaluate(node.props['value'])}';
+  final value = render.controller.evaluate(node.props['value']);
+  final val = render.v2 ? gugaDisplay(value, digits: 4) : '$value';
+  if (render.v2) {
+    final role = switch (tone) {
+      'success' => 'green',
+      'danger' => 'red',
+      'warning' => 'orange',
+      _ => 'blue',
+    };
+    final accent = gugaTextColor(role, dark: dark);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+      decoration: BoxDecoration(
+        color: gugaTint(role, dark: dark),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (title != null && title.isNotEmpty)
+            Text(
+              title,
+              style: TextStyle(
+                color: accent,
+                fontWeight: FontWeight.w700,
+                height: 1.6,
+              ),
+            ),
+          Text(
+            val,
+            style: TextStyle(
+              color: title == null || title.isEmpty ? accent : ink,
+              height: 1.6,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
   // 不加彩色底框：一句粗体结论 + 一行灰色说明；只有警告类结论文字带语义色。
   final titleColor = switch (tone) {
     'warning' => gugaSeriesColor('orange', dark: dark),
@@ -849,6 +915,7 @@ Widget _buildTable(
 
   String formatCell(Object? expr) {
     final v = render.controller.evaluate(expr);
+    if (render.v2 && v is num) return gugaDisplay(v, digits: 4);
     if (v is double) {
       return v == v.truncateToDouble()
           ? '${v.toInt()}'
@@ -858,8 +925,7 @@ Widget _buildTable(
   }
 
   final formattedRows = [
-    for (final row in rows)
-      [for (final cell in row as List) formatCell(cell)],
+    for (final row in rows) [for (final cell in row as List) formatCell(cell)],
   ];
 
   // 4 列以内自适应屏宽并自动换行，避免手机竖屏右侧列被裁切。
@@ -1024,9 +1090,13 @@ Widget _buildSlider(
   final step = def.step!;
   final divisions = ((maxV - minV) / step).round();
   final current = (render.controller.get(bind) as num).toDouble();
+  // Flutter 的离散滑轨会把滑块位置也吸到最近的刻度。仅在显示非刻度值时
+  // 改用连续滑轨，拖动仍由 change 按声明的步长取值。
+  final position = (current - minV) / step;
+  final onTick = (position - position.round()).abs() <= 1e-7;
 
   String displayVal(double v) {
-    final s = gugaDisplay(v, digits: 6);
+    final s = gugaDisplay(v, digits: render.v2 ? 4 : 6);
     return unit != null && unit.isNotEmpty ? '$s $unit' : s;
   }
 
@@ -1045,7 +1115,8 @@ Widget _buildSlider(
 
   final secondary = Theme.of(context).colorScheme.onSurfaceVariant;
   // 离散参数提供无需拖动的 ± 调节（中性描边，不用主色）。
-  final discrete = divisions >= 2 && divisions <= 30;
+  final plain = node.props['plainTrack'] == true;
+  final discrete = !plain && divisions >= 2 && divisions <= 30;
   Widget stepButton(bool up) {
     final enabled = up ? current < maxV : current > minV;
     return IconButton(
@@ -1071,19 +1142,20 @@ Widget _buildSlider(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
     children: [
-      Row(
-        children: [
-          Expanded(child: Text(label, style: const TextStyle(fontSize: 14))),
-          Text(
-            displayVal(current),
-            style: const TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w600,
-              fontFeatures: _tabularFigures,
+      if (!plain || label.isNotEmpty)
+        Row(
+          children: [
+            Expanded(child: Text(label, style: const TextStyle(fontSize: 14))),
+            Text(
+              displayVal(current),
+              style: const TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                fontFeatures: _tabularFigures,
+              ),
             ),
-          ),
-        ],
-      ),
+          ],
+        ),
       Semantics(
         slider: true,
         label: label,
@@ -1101,10 +1173,10 @@ Widget _buildSlider(
                     value: current.clamp(minV, maxV),
                     min: minV,
                     max: maxV,
-                    divisions: divisions > 0 && divisions <= 500
+                    divisions: onTick && divisions > 0 && divisions <= 500
                         ? divisions
                         : null,
-                    onChanged: change,
+                    onChanged: render.v2 && render.streaming ? null : change,
                   ),
                 ),
               ),
@@ -1153,7 +1225,7 @@ Widget _buildSegmented(
                   child: InkWell(
                     key: ValueKey('guga-seg-$bind-$optValue'),
                     borderRadius: BorderRadius.circular(20),
-                    onTap: () {
+                    onTap: render.v2 && render.streaming ? null : () {
                       if (!selected) {
                         HapticFeedback.selectionClick();
                         try {
@@ -1229,7 +1301,7 @@ Widget _buildSelect(
                   child: Text(raw['label'] as String),
                 ),
             ],
-            onChanged: (v) {
+            onChanged: render.v2 && render.streaming ? null : (v) {
               if (v != null) {
                 HapticFeedback.selectionClick();
                 try {
@@ -1262,7 +1334,7 @@ Widget _buildCheckbox(
     child: InkWell(
       key: ValueKey('guga-checkbox-$bind'),
       borderRadius: BorderRadius.circular(12),
-      onTap: () {
+      onTap: render.v2 && render.streaming ? null : () {
         HapticFeedback.selectionClick();
         try {
           render.controller.set(bind, !checked);
@@ -1319,7 +1391,7 @@ Widget _buildDonutChart(
   if (centerRaw is! num || !centerRaw.isFinite) {
     throw const GugaUiProtocolException('donut_chart 中心值必须为有限数字');
   }
-  final centerText = formatGugaNumber(centerRaw.toDouble(), digits: digits);
+  final centerText = _numberLabel(render, node, centerRaw.toDouble(), digits);
 
   final series = <({String label, double value, Color color})>[];
   for (final raw in node.props['series'] as List) {
@@ -1406,7 +1478,7 @@ Widget _buildDonutChart(
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      '${formatGugaNumber(s.value, digits: digits)}${unit != null && unit.isNotEmpty ? ' $unit' : ''}',
+                      '${_numberLabel(render, node, s.value, digits)}${unit != null && unit.isNotEmpty ? ' $unit' : ''}',
                       style: const TextStyle(
                         fontSize: 14.5,
                         fontFeatures: _tabularFigures,
@@ -1522,7 +1594,7 @@ Widget _buildBarChart(
         if (i > 0) const SizedBox(height: 10),
         Semantics(
           label:
-              '${r.label} ${formatGugaNumber(r.value, digits: digits)} $unit，量程 $maxVal',
+              '${r.label} ${_numberLabel(render, node, r.value, digits)} $unit，量程 ${render.v2 ? gugaDisplay(maxVal,digits: 4) : maxVal}',
           excludeSemantics: true,
           child: Row(
             children: [
@@ -1563,7 +1635,7 @@ Widget _buildBarChart(
                   fit: BoxFit.scaleDown,
                   alignment: Alignment.centerRight,
                   child: Text(
-                    '${formatGugaNumber(r.value, digits: digits)}${unit.isEmpty ? '' : ' $unit'}',
+                    '${_numberLabel(render, node, r.value, digits)}${unit.isEmpty ? '' : ' $unit'}',
                     style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
@@ -1617,34 +1689,79 @@ Widget _buildLineChart(
             style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
           ),
         ),
-      SizedBox(
-        height: 110,
-        child: CustomPaint(
-          painter: _LineChartPainter(
-            values: [for (final p in points) p.value],
-            lineColor: color,
-            gridColor: ios.separator,
-          ),
-        ),
-      ),
-      const SizedBox(height: 6),
-      Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          for (final p in points)
-            Flexible(
-              child: Text(
-                '${p.label}\n${formatGugaNumber(p.value, digits: digits)}$unit',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: ios.secondary,
-                  fontFeatures: _tabularFigures,
-                ),
+      // 始终显示整条曲线。按实际文字宽度稀疏刻度，保留首尾和全部读屏值。
+      if (points.isNotEmpty)
+        LayoutBuilder(
+          builder: (context, bounds) {
+            final labels = [
+              for (final p in points)
+                '${p.label}\n${_numberLabel(render, node, p.value, digits)}$unit',
+            ];
+            final style = DefaultTextStyle.of(context).style.copyWith(
+              fontSize: 11.5,
+              color: ios.secondary,
+              fontFeatures: _tabularFigures,
+            );
+            final measure = TextPainter(
+              text: TextSpan(text: labels.join('\n'), style: style),
+              textDirection: Directionality.of(context),
+              textScaler: MediaQuery.textScalerOf(context),
+            )..layout();
+            final width = measure.width.ceilToDouble() + 6;
+            measure.dispose();
+            final last = labels.length - 1;
+            final count = math.min(
+              labels.length,
+              bounds.hasBoundedWidth
+                  ? math.max(2, (bounds.maxWidth / width).floor())
+                  : labels.length,
+            );
+            final stride = count == 1 ? 1 : (last / (count - 1)).ceil();
+            final cell = math.min(width, bounds.maxWidth / math.min(2, count));
+            return Semantics(
+              label: labels.join('，'),
+              excludeSemantics: true,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SizedBox(
+                    height: 110,
+                    child: CustomPaint(
+                      painter: _LineChartPainter(
+                        values: [for (final p in points) p.value],
+                        lineColor: color,
+                        gridColor: ios.separator,
+                        inset: cell / 2,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Stack(
+                    children: [
+                      for (var i = 0; i <= last; i++)
+                        if (i == last || i % stride == 0 && i + stride <= last)
+                          Align(
+                            alignment: Alignment(
+                              last == 0 ? 0 : 2 * i / last - 1,
+                              0,
+                            ),
+                            child: SizedBox(
+                              width: cell,
+                              child: Text(
+                                labels[i],
+                                textAlign: TextAlign.center,
+                                style: style,
+                              ),
+                            ),
+                          ),
+                    ],
+                  ),
+                ],
               ),
-            ),
-        ],
-      ),
+            );
+          },
+        ),
     ],
   );
 }
@@ -1654,11 +1771,13 @@ class _LineChartPainter extends CustomPainter {
     required this.values,
     required this.lineColor,
     required this.gridColor,
+    required this.inset,
   });
 
   final List<double> values;
   final Color lineColor;
   final Color gridColor;
+  final double inset;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1681,7 +1800,7 @@ class _LineChartPainter extends CustomPainter {
     for (var i = 0; i < values.length; i++) {
       final x = values.length == 1
           ? size.width / 2
-          : (size.width - 16) * i / (values.length - 1) + 8;
+          : (size.width - inset * 2) * i / (values.length - 1) + inset;
       final norm = (values[i] - minV) / span;
       final y = size.height - padY - norm * usableH;
       pts.add(Offset(x, y));
@@ -1708,7 +1827,10 @@ class _LineChartPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_LineChartPainter old) =>
-      old.values != values || old.lineColor != lineColor;
+      old.values != values ||
+      old.lineColor != lineColor ||
+      old.gridColor != gridColor ||
+      old.inset != inset;
 }
 
 // ───────────────────────── 动作按钮 ─────────────────────────

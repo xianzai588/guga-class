@@ -11,12 +11,15 @@ import 'package:guga_schedule/about_page.dart';
 import 'package:guga_schedule/accent.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/ai_import.dart';
+import 'package:guga_schedule/features/ai/assistant.dart';
 import 'package:guga_schedule/appearance_page.dart';
 import 'package:guga_schedule/features/school_import/import_draft.dart';
+import 'package:guga_schedule/features/school_import/import_page.dart';
 import 'package:guga_schedule/features/school_import/preview.dart';
 import 'package:guga_schedule/features/school_import/school_import.dart';
 import 'package:guga_schedule/features/workspaces/transfer.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
+import 'package:guga_schedule/glass_dock.dart';
 import 'package:guga_schedule/ios.dart';
 import 'package:guga_schedule/main.dart';
 import 'package:guga_schedule/oklch.dart';
@@ -600,6 +603,168 @@ void main() {
     await reopened.load();
     expect(reopened.book.active.colors, term().colors);
   });
+  testWidgets('底栏交互：切到 AI 保留标签，铅笔或再次点标签展开，加号直接展开', (t) async {
+    t.view.physicalSize = const Size(440, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(GugaApp(store: store));
+    await t.pumpAndSettle();
+    final field = find.byKey(const ValueKey('guga-ai-input'));
+    Future<void> tap(String key) async {
+      await t.tap(find.byKey(ValueKey('guga-dock-$key')));
+      await t.pumpAndSettle();
+    }
+
+    await tap('ai');
+    expect(find.byType(AssistantPage), findsOneWidget);
+    expect(field, findsNothing);
+    expect(find.bySemanticsLabel('输入消息'), findsOneWidget);
+    await tap('action');
+    expect(field, findsOneWidget);
+    await tap('field-exit');
+    expect(field, findsNothing);
+    await tap('ai');
+    expect(field, findsOneWidget);
+    await tap('field-exit');
+    await tap('today');
+    await tap('action');
+    await t.tap(find.text('咕嘎 AI'));
+    await t.pumpAndSettle();
+    expect(field, findsOneWidget);
+    expect(t.widget<GugaDock>(find.byType(GugaDock)).tab, 2);
+  });
+
+  testWidgets('底栏交互：导入模式加号推入对话并聚焦，返回保留原标签和同一会话', (t) async {
+    store.book.dockEntry = 'import';
+    t.view.physicalSize = const Size(440, 900);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(GugaApp(store: store));
+    await t.pumpAndSettle();
+    final dock = find.byType(GugaDock, skipOffstage: false);
+    final page = find.byType(AssistantPage);
+    await t.tap(find.byKey(const ValueKey('guga-dock-action')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('咕嘎 AI'));
+    await t.pumpAndSettle();
+    expect(t.widget<GugaDock>(dock).tab, 0);
+    expect(find.byType(BackButton), findsOneWidget);
+    expect(
+      t.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+      isTrue,
+    );
+    final state = t.state(page);
+    await t.enterText(find.byType(TextField), '保留草稿');
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.byType(TodayPage), findsOneWidget);
+    expect(t.widget<GugaDock>(dock).tab, 0);
+    expect(find.byKey(const ValueKey('guga-dock-import')), findsOneWidget);
+    await t.tap(find.byKey(const ValueKey('guga-dock-schedule')));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('guga-dock-action')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('咕嘎 AI'));
+    await t.pumpAndSettle();
+    expect(t.state(page), same(state));
+    expect(t.widget<GugaDock>(dock).tab, 1);
+    expect(
+      t.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+      isTrue,
+    );
+    await t.tap(find.byType(BackButton));
+    await t.pumpAndSettle();
+    expect(t.widget<GugaDock>(dock).tab, 1);
+    await t.runAsync(() => store.change((b) => b.dockEntry = 'ai'));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('guga-dock-ai')));
+    await t.pumpAndSettle();
+    expect(t.state(page), same(state));
+    await t.tap(find.byKey(const ValueKey('guga-dock-action')));
+    await t.pumpAndSettle();
+    expect(find.text('保留草稿'), findsOneWidget);
+  });
+
+  testWidgets('底栏入口可切换并持久化，AI 页面仍可访问', (tester) async {
+    tester.view.physicalSize = const Size(440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(GugaApp(store: store));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('guga-dock-ai')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('guga-dock-settings')));
+    await tester.pumpAndSettle();
+    await Scrollable.ensureVisible(
+      tester.element(find.byKey(const ValueKey('guga-dock-entry-setting'))),
+      alignment: .4,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('guga-dock-entry-setting')));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(
+        find.descendant(
+          of: find.byType(CupertinoActionSheet),
+          matching: find.text('导入'),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+    });
+    for (var i = 0; i < 40 && store.book.dockEntry != 'import'; i++) {
+      await tester.pump(const Duration(milliseconds: 10));
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 25)),
+      );
+    }
+    await tester.pumpAndSettle();
+    expect(store.book.dockEntry, 'import');
+    expect(find.byKey(const ValueKey('guga-dock-import')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('guga-dock-import')));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byType(ImportPage), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await Scrollable.ensureVisible(
+      tester.element(find.byKey(const ValueKey('guga-settings-open-ai'))),
+      alignment: .4,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('guga-settings-open-ai')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AssistantPage), findsOneWidget);
+    expect(find.byKey(const ValueKey('guga-ai-input')), findsOneWidget);
+    expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('guga-ai-input')));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+      isTrue,
+    );
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.byType(SettingsTab), findsOneWidget);
+    await tester.runAsync(() => store.change((b) => b.dockEntry = 'ai'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('guga-dock-ai')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.byKey(const ValueKey('guga-dock-ai')));
+    await tester.pumpAndSettle();
+    expect(find.byType(AssistantPage), findsOneWidget);
+    await tester.runAsync(() => store.change((b) => b.dockEntry = 'import'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TodayPage), findsOneWidget);
+    expect(find.byKey(const ValueKey('guga-dock-import')), findsOneWidget);
+    final reopened = WorkspaceStore(store.file);
+    await tester.runAsync(reopened.load);
+    expect(reopened.book.dockEntry, 'import');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(GugaApp(store: reopened));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('guga-dock-import')), findsOneWidget);
+  });
+
   testWidgets('免注册进入周表与设置，取消空表预览保留来源', (tester) async {
     tester.view.physicalSize = const Size(440, 900);
     tester.view.devicePixelRatio = 1;
@@ -1557,6 +1722,45 @@ void main() {
     expect(find.byKey(const ValueKey('guga-today-back')), findsNothing);
     final today = schoolToday();
     expect(find.textContaining('${today.month}月${today.day}日'), findsOneWidget);
+  });
+
+  testWidgets('上滑考试日历时顶部日期和周历一起滚动，下拉可以回到原位', (tester) async {
+    tester.view.physicalSize = const Size(393, 850);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final today = schoolToday();
+    for (var i = 1; i <= 5; i++) {
+      store.book.active.saveExam(
+        LocalExam(
+          id: 'exam-$i',
+          name: '考试 $i',
+          date: calendarDate(today.add(Duration(days: i))),
+          start: '09:00',
+          end: '11:00',
+        ),
+      );
+    }
+    await tester.pumpWidget(GugaApp(store: store));
+    await tester.pumpAndSettle();
+    final page = find.byType(TodayPage);
+    final title = find.descendant(of: page, matching: find.text('今天')).first;
+    final week = find.descendant(of: page, matching: find.text('三')).first;
+    final exams = find.text('考试日历');
+    double y(Finder f) => tester.getTopLeft(f).dy;
+    final start = [y(title), y(week), y(exams)];
+    await tester.drag(exams, const Offset(0, -50));
+    await tester.pumpAndSettle();
+    final moved = start[2] - y(exams);
+    expect(moved, greaterThan(20));
+    expect(start[0] - y(title), closeTo(moved, 1));
+    expect(start[1] - y(week), closeTo(moved, 1));
+    await tester.drag(exams, const Offset(0, -190));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: page, matching: find.text('今天')), findsNothing);
+    expect(y(exams), lessThan(start[2] - 180));
+    await tester.dragFrom(const Offset(200, 180), const Offset(0, 350));
+    await tester.pumpAndSettle();
+    expect(y(week), closeTo(start[1], 1));
   });
 
   testWidgets('今天页滑出学期后显示非教学周', (tester) async {

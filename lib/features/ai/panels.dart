@@ -339,6 +339,7 @@ extension _Panels on _AssistantState {
       identical(session.messages.elementAtOrNull(index), message) &&
       message['role'] == 'assistant' &&
       message['failed'] != true &&
+      message['externalTool'] != true &&
       message['insufficientEvidence'] != true;
 
   Future<bool> _previewPlan(
@@ -478,7 +479,10 @@ extension _Panels on _AssistantState {
       onDraftPrompt: researched
           ? null
           : (question) {
-              if (!enabled() || external || input.text.isNotEmpty || files.isNotEmpty) {
+              if (!enabled() ||
+                  external ||
+                  input.text.isNotEmpty ||
+                  _items.isNotEmpty) {
                 return false;
               }
               input.value = TextEditingValue(
@@ -494,7 +498,7 @@ extension _Panels on _AssistantState {
               if (!enabled() ||
                   external ||
                   input.text.isNotEmpty ||
-                  files.isNotEmpty) {
+                  _items.isNotEmpty) {
                 return false;
               }
               input.text = promptText;
@@ -713,6 +717,44 @@ extension _Panels on _AssistantState {
               title: '管理接口与 API Key',
               onTap: () => open(settings),
             ),
+            if (e != null)
+              IosRow(
+                icon: Icons.speed_rounded,
+                title: '任务预算与恢复',
+                onTap: () async {
+                  final limits = await Navigator.push<TaskLimits>(
+                    ctx,
+                    CupertinoPageRoute(
+                      builder: (_) => TaskSettingsPage(
+                        initial: profiles.taskLimits,
+                        model: e.model,
+                        window: profiles.limit,
+                      ),
+                    ),
+                  );
+                  if (limits != null && ctx.mounted && endpoint == e) {
+                    await change(ctx, update, () {
+                      profiles.active['taskLimits'] = {
+                        ...?profiles.active['taskLimits'] as Map?,
+                        e.model: limits.toJson(),
+                      };
+                    });
+                  }
+                },
+              ),
+            IosRow(
+              icon: Icons.extension_outlined,
+              title: '远程工具 · MCP',
+              onTap: () => Navigator.push(
+                ctx,
+                CupertinoPageRoute<void>(
+                  builder: (_) => McpSettingsPage(
+                    modelHost: e == null ? '' : Uri.parse(e.url).origin,
+                    reservedTokens: profiles.reservedTokens,
+                  ),
+                ),
+              ),
+            ),
           ],
         ),
         IosGroup(
@@ -790,7 +832,7 @@ extension _Panels on _AssistantState {
     final action = await frosted<String>((ctx, update) {
       final ios = IosColors.of(ctx);
       final scheme = Theme.of(ctx).colorScheme;
-      final ratio = (tokens / profiles.limit).clamp(0.0, 1.0);
+      final ratio = (tokens / profiles.effectiveWindow).clamp(0.0, 1.0);
       return [
         sheetTitle('上下文'),
         Padding(
@@ -810,7 +852,7 @@ extension _Panels on _AssistantState {
                       ),
                     ),
                     TextSpan(
-                      text: ' / ${kilo(profiles.limit)} Token',
+                      text: ' / ${kilo(profiles.effectiveWindow)} Token',
                       style: TextStyle(fontSize: 15, color: ios.secondary),
                     ),
                   ],
@@ -992,6 +1034,7 @@ extension _Panels on _AssistantState {
     if (s.id == session.id) _abortTurn(rebuild: true);
     try {
       await storage.save(s, delete: true);
+      unawaited(storage.pruneImages().catchError((Object _) => 0));
       if (deleteDerivedMemories) {
         await memory!.removeBySession(s.id);
         await _refreshMemoryCache();
@@ -1007,7 +1050,7 @@ extension _Panels on _AssistantState {
   /// 右上角 ···（设计稿 7）：顶部写对话名，对话操作、上下文、外部 AI 各一组，删除标红放最后。
   Future<void> more() async {
     final has = session.messages.isNotEmpty;
-    final pct = (tokens / profiles.limit * 100).clamp(0, 100);
+    final pct = (tokens / profiles.effectiveWindow * 100).clamp(0, 100);
     final v = await showAiMenu<String>(
       context,
       top: MediaQuery.paddingOf(context).top + 56,
@@ -1334,7 +1377,9 @@ extension _Panels on _AssistantState {
                                         children: [
                                           Expanded(
                                             child: Text(
-                                              s.title.isEmpty
+                                              s.pendingTask != null
+                                                  ? '待继续 · ${s.title}'
+                                                  : s.title.isEmpty
                                                   ? '未命名对话'
                                                   : s.title,
                                               maxLines: 1,
@@ -1471,7 +1516,10 @@ extension _Panels on _AssistantState {
     );
     drawerC.value = 0;
     if (!mounted) return;
-    if (next != null && next.id != session.id) switchSession(next);
+    if (next != null) {
+      if (next.id != session.id) switchSession(next);
+      if (session.pendingTask != null) await resumeTask();
+    }
     after?.call();
   }
 }

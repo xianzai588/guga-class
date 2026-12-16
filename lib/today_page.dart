@@ -465,199 +465,201 @@ class _TodayPageState extends State<TodayPage> {
                   Colors.black.withValues(alpha: .04),
                   Color.lerp(tone.color, Colors.white, .4)!,
                 ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 16, 0),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text.rich(
-                            TextSpan(
-                              children: [
-                                TextSpan(
-                                  text: week == null ? '不在教学周内' : '第 $week 周',
-                                  style: TextStyle(color: scheme.primary),
-                                ),
-                                TextSpan(
-                                  text: offset.abs() <= 1
-                                      ? ' · ${day.month}月${day.day}日 ${_weekday(day)}'
-                                      : ' · ${day.month}月${day.day}日',
-                                ),
-                              ],
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: FontWeight.w600,
-                              color: inkSoft,
-                              shadows: glow,
-                            ),
-                          ),
-                          Text(
-                            title,
-                            style: TextStyle(
-                              fontSize: 32,
-                              fontWeight: FontWeight.w800,
-                              height: 1.2,
-                              color: ink,
-                              shadows: glow,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (showExamHistory)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8, bottom: 6),
-                        child: IosPressable(
-                          pressedScale: .92,
-                          onTap: widget.onExamHistory,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 11,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: ios.cell,
-                              borderRadius: BorderRadius.circular(99),
-                            ),
-                            child: Text(
-                              '考试记录',
+          // 日期栏与每天的纵向列表联动，横向翻页时仍共用同一条周历。
+          child: NestedScrollView(
+            headerSliverBuilder: (context, _) => [
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 12, 16, 0),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text.rich(
+                              TextSpan(
+                                children: [
+                                  TextSpan(
+                                    text: week == null ? '不在教学周内' : '第 $week 周',
+                                    style: TextStyle(color: scheme.primary),
+                                  ),
+                                  TextSpan(
+                                    text: offset.abs() <= 1
+                                        ? ' · ${day.month}月${day.day}日 ${_weekday(day)}'
+                                        : ' · ${day.month}月${day.day}日',
+                                  ),
+                                ],
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 13.5,
+                                fontSize: 13,
                                 fontWeight: FontWeight.w600,
-                                color: ios.secondary,
+                                color: inkSoft,
+                                shadows: glow,
                               ),
                             ),
-                          ),
-                        ),
-                      ),
-                    if (offset == 0)
-                      Material(
-                        color: ios.cell,
-                        shape: const CircleBorder(),
-                        elevation: 2,
-                        shadowColor: const Color(0x33305298),
-                        child: IconButton(
-                          tooltip: '选择日期',
-                          icon: Icon(
-                            Icons.calendar_month_outlined,
-                            color: scheme.primary,
-                            size: 21,
-                          ),
-                          onPressed: () async {
-                            final picked = await showDatePicker(
-                              context: context,
-                              initialDate: dayAt(pageOf(day)),
-                              firstDate: dayAt(0),
-                              lastDate: dayAt(
-                                term.weeks * 7 + 2 * _adjacentDays - 1,
-                              ),
-                              currentDate: today,
-                              locale: const Locale('zh', 'CN'),
-                            );
-                            if (mounted && picked != null) {
-                              widget.day.value = _dayOnly(picked);
-                            }
-                          },
-                        ),
-                      )
-                    else
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 6),
-                        child: IosPressable(
-                          key: const ValueKey('guga-today-back'),
-                          pressedScale: .92,
-                          onTap: () => widget.day.value = today,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
-                              color: scheme.primary.withValues(alpha: .12),
-                              borderRadius: BorderRadius.circular(99),
-                            ),
-                            child: Text(
-                              '回到今天',
+                            Text(
+                              title,
                               style: TextStyle(
-                                fontSize: 14,
-                                fontWeight: FontWeight.w600,
-                                color: scheme.primary,
+                                fontSize: 32,
+                                fontWeight: FontWeight.w800,
+                                height: 1.2,
+                                color: ink,
+                                shadows: glow,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (showExamHistory)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 8, bottom: 6),
+                          child: IosPressable(
+                            pressedScale: .92,
+                            onTap: widget.onExamHistory,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 11,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: ios.cell,
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                              child: Text(
+                                '考试记录',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: ios.secondary,
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                  ],
+                      if (offset == 0)
+                        Material(
+                          color: ios.cell,
+                          shape: const CircleBorder(),
+                          elevation: 2,
+                          shadowColor: const Color(0x33305298),
+                          child: IconButton(
+                            tooltip: '选择日期',
+                            icon: Icon(
+                              Icons.calendar_month_outlined,
+                              color: scheme.primary,
+                              size: 21,
+                            ),
+                            onPressed: () async {
+                              final picked = await showDatePicker(
+                                context: context,
+                                initialDate: dayAt(pageOf(day)),
+                                firstDate: dayAt(0),
+                                lastDate: dayAt(
+                                  term.weeks * 7 + 2 * _adjacentDays - 1,
+                                ),
+                                currentDate: today,
+                                locale: const Locale('zh', 'CN'),
+                              );
+                              if (mounted && picked != null) {
+                                widget.day.value = _dayOnly(picked);
+                              }
+                            },
+                          ),
+                        )
+                      else
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: IosPressable(
+                            key: const ValueKey('guga-today-back'),
+                            pressedScale: .92,
+                            onTap: () => widget.day.value = today,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 6,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.primary.withValues(alpha: .12),
+                                borderRadius: BorderRadius.circular(99),
+                              ),
+                              child: Text(
+                                '回到今天',
+                                style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w600,
+                                  color: scheme.primary,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
-              _WeekStrip(
-                controller: controller,
-                selectedPage: pageOf(day),
-                term: term,
-                selected: day,
-                today: today,
-                onSelect: (d) => widget.day.value = d,
-              ),
-              Expanded(
-                child: PageView.builder(
-                  key: ValueKey(controllerTerm),
+              SliverToBoxAdapter(
+                child: _WeekStrip(
                   controller: controller,
-                  itemCount: term.weeks * 7 + 2 * _adjacentDays,
-                  onPageChanged: (page) => widget.day.value = dayAt(page),
-                  itemBuilder: (context, page) {
-                    // 内容单独成层：滑动时只缩放已画好的层，不再逐帧重画卡片、阴影和插画。
-                    Widget body = _pageCache[page] ??= RepaintBoundary(
-                      child: _dayBody(context, dayAt(page), now),
-                    );
-                    if (MediaQuery.disableAnimationsOf(context)) return body;
-                    if (page == _jumpPage) {
-                      final dir = _jumpDir;
-                      body = TweenAnimationBuilder<double>(
-                        key: ValueKey(_jumpTick),
-                        duration: const Duration(milliseconds: 220),
-                        curve: Curves.easeOutCubic,
-                        tween: Tween(begin: 0, end: 1),
-                        child: body,
-                        builder: (_, t, child) => Opacity(
-                          opacity: t,
-                          child: Transform.translate(
-                            offset: Offset(16 * dir * (1 - t), 0),
-                            child: child,
-                          ),
-                        ),
-                      );
-                    }
-                    return AnimatedBuilder(
-                      animation: controller,
-                      child: body,
-                      builder: (_, child) {
-                        final distance =
-                            controller.hasClients &&
-                                controller.position.hasContentDimensions
-                            ? ((controller.page ?? page.toDouble()) - page)
-                                  .abs()
-                                  .clamp(0.0, 1.0)
-                            : 0.0;
-                        return Transform.scale(
-                          scale: 1 - distance * .05,
-                          alignment: Alignment.topCenter,
-                          child: child,
-                        );
-                      },
-                    );
-                  },
+                  selectedPage: pageOf(day),
+                  term: term,
+                  selected: day,
+                  today: today,
+                  onSelect: (d) => widget.day.value = d,
                 ),
               ),
             ],
+            body: PageView.builder(
+              key: ValueKey(controllerTerm),
+              controller: controller,
+              itemCount: term.weeks * 7 + 2 * _adjacentDays,
+              onPageChanged: (page) => widget.day.value = dayAt(page),
+              itemBuilder: (context, page) {
+                // 内容单独成层：滑动时只缩放已画好的层，不再逐帧重画卡片、阴影和插画。
+                Widget body = _pageCache[page] ??= RepaintBoundary(
+                  child: _dayBody(context, dayAt(page), now),
+                );
+                if (MediaQuery.disableAnimationsOf(context)) return body;
+                if (page == _jumpPage) {
+                  final dir = _jumpDir;
+                  body = TweenAnimationBuilder<double>(
+                    key: ValueKey(_jumpTick),
+                    duration: const Duration(milliseconds: 220),
+                    curve: Curves.easeOutCubic,
+                    tween: Tween(begin: 0, end: 1),
+                    child: body,
+                    builder: (_, t, child) => Opacity(
+                      opacity: t,
+                      child: Transform.translate(
+                        offset: Offset(16 * dir * (1 - t), 0),
+                        child: child,
+                      ),
+                    ),
+                  );
+                }
+                return AnimatedBuilder(
+                  animation: controller,
+                  child: body,
+                  builder: (_, child) {
+                    final distance =
+                        controller.hasClients &&
+                            controller.position.hasContentDimensions
+                        ? ((controller.page ?? page.toDouble()) - page)
+                              .abs()
+                              .clamp(0.0, 1.0)
+                        : 0.0;
+                    return Transform.scale(
+                      scale: 1 - distance * .05,
+                      alignment: Alignment.topCenter,
+                      child: child,
+                    );
+                  },
+                );
+              },
+            ),
           ),
         );
       },
@@ -712,7 +714,7 @@ class _TodayPageState extends State<TodayPage> {
           _Calm(
             compact: upcomingExams.isNotEmpty,
             title: '还没有课程',
-            subtitle: '到「导入」选择学校或文件，或点右下角 ＋ 手动添加',
+            subtitle: '点「去导入」选择学校或文件，或点右下角 ＋ 手动添加',
             child: Align(
               alignment: Alignment.centerLeft,
               child: FilledButton.tonal(
@@ -955,6 +957,7 @@ class _TodayPageState extends State<TodayPage> {
       );
     }
     return ListView(
+      primary: true,
       padding: EdgeInsets.only(top: 4, bottom: widget.bottomInset + 24),
       children: children,
     );

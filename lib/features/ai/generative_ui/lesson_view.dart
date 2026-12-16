@@ -2,12 +2,17 @@ import 'package:flutter/cupertino.dart' show CupertinoSlidingSegmentedControl;
 import 'package:flutter/material.dart';
 
 import '../../../ios.dart';
+import '../../workspaces/workspace.dart' show UiLanguage;
+import 'lang/lang_view.dart';
 import 'lesson.dart';
 import 'registry.dart';
 import 'renderer.dart';
 
 /// 仅用户主动打开的本机示例。独立于聊天记录，关闭即释放状态。
-Future<void> showLessonPreview(BuildContext context) {
+Future<void> showLessonPreview(
+  BuildContext context, {
+  UiLanguage uiLanguage = UiLanguage.legacy,
+}) {
   var selected = LearningExample.stairs;
   const examples = {
     LearningExample.stairs: '动态规划',
@@ -81,11 +86,13 @@ Future<void> showLessonPreview(BuildContext context) {
                   Flexible(
                     child: SingleChildScrollView(
                       key: ValueKey(selected),
-                      child: GugaUiRenderer(
-                        raw: selected.document,
-                        scopeKey: 'preview-${selected.name}',
-                        fallback: (_) => const Text('示例暂时无法显示'),
-                      ),
+                      child: uiLanguage == UiLanguage.v2
+                          ? GugaLangView(_previewSources[selected]!)
+                          : GugaUiRenderer(
+                              raw: selected.document,
+                              scopeKey: 'preview-${selected.name}',
+                              fallback: (_) => const Text('示例暂时无法显示'),
+                            ),
                     ),
                   ),
                   const SizedBox(height: 12),
@@ -103,6 +110,51 @@ Future<void> showLessonPreview(BuildContext context) {
     ),
   );
 }
+
+// 仅供体验页使用，和在线回复走同一个 v2 渲染器。
+const _previewSources = {
+  LearningExample.stairs: r'''
+{@state n = 5}
+{@const ways = [1,1,2,3,5,8,13,21]}
+<card title="爬楼梯有几种走法？" subtitle="每次走 1 级或 2 级。方块里的数字是到达每一级的走法数。">
+  <svg viewBox="0 0 340 100">
+    {#each ways.slice(1) as count,i}
+      <rect x={5+48*i} y={40-6*i} width="42" height="32" rx="6"
+        fill={i+1==n?"green":i+1<n && i+3>=n?"blue":"gray"} opacity={0.22}/>
+      <text x={26+48*i} y={62-6*i} fontSize={17} textAnchor="middle">{count}</text>
+      <text x={26+48*i} y="94" textAnchor="middle">{i+1} 级</text>
+    {/each}
+  </svg>
+  <slider label="台阶数" min={3} max={7} step={1} bind:value={n}/>
+  <text>最后一步从第 {n-1} 级或第 {n-2} 级出发，共 {ways[n-1]} + {ways[n-2]} = {ways[n]} 种走法。</text>
+</card>
+''',
+  LearningExample.binary: r'''
+<card title="在有序数组中找数" subtitle="每次比较中间的数，排除一半不可能的位置。">
+  <lookup method="binary" items={[2,6,9,13,21,35]} target={13}/>
+</card>
+''',
+  LearningExample.quadratic: r'''
+{@state x = 2}
+{@const y = x*x}
+<card title="抛物线 y = x²" subtitle="拖动滑块，比较 x 互为相反数时的高度。">
+  <svg viewBox="0 0 340 198">
+    <line x1="8" y1="168" x2="332" y2="168" stroke="gray"/>
+    <line x1="170" y1="8" x2="170" y2="178" stroke="gray"/>
+    {#each [-3,-2,-1,0,1,2,3] as v}
+      <text x={170+50*v} y="189" textAnchor="middle">{v}</text>
+    {/each}
+    <polyline points={Array.from({length:61},(_,i)=>[20+i*5,168-16*(i/10-3)*(i/10-3)])}
+      stroke="blue" strokeWidth={3} fill="none"/>
+    <line x1={170+50*x} x2={170+50*x} y1="168" y2={168-16*y}
+      stroke="green" strokeDasharray="4 3"/>
+    <circle cx={170+50*x} cy={168-16*y} r="6" fill="green"/>
+  </svg>
+  <slider label="横坐标 x" min={-3} max={3} step={1} bind:value={x}/>
+  <text>当 x = {x} 时，y = {y}。</text>
+</card>
+''',
+};
 
 /// 仅替换内置走法枚举的呈现。模型文档沿用通用注册表，不能指定这个视图。
 final pathLessonRegistry = createDefaultGugaComponentRegistry()

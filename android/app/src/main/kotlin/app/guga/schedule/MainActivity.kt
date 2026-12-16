@@ -22,6 +22,7 @@ class MainActivity : FlutterActivity() {
     private var archive: MethodChannel.Result? = null
     private var calendarPermission: MethodChannel.Result? = null
     private var installRequest: Pair<MethodChannel.Result, java.io.File>? = null
+    private var images: ImageImport? = null
     private val pendingProfilePrefs by lazy {
         getSharedPreferences("guga_pending_profiles", Context.MODE_PRIVATE)
     }
@@ -32,6 +33,8 @@ class MainActivity : FlutterActivity() {
         val messenger = engine.dartExecutor.binaryMessenger
         engine.platformViewsController.registry.registerViewFactory("guga/school", SchoolViewFactory(messenger))
         engine.platformViewsController.registry.registerViewFactory("guga/html_preview", HtmlPreviewFactory())
+        // 冷启动带进来的分享先存着，Dart 挂好后自己来取。
+        images = ImageImport(this, messenger).also { it.accept(intent) }
         MethodChannel(messenger, "guga/platform").setMethodCallHandler { call, result ->
             try {
                 when (call.method) {
@@ -170,6 +173,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        images?.let { if (it.accept(intent)) it.notifyShared() }
         if (intent.action == "app.guga.schedule.OPEN_TIMETABLE") {
             flutterEngine?.dartExecutor?.binaryMessenger?.let {
                 MethodChannel(it, "guga/navigation").invokeMethod("timetable", null)

@@ -206,7 +206,7 @@ const gugaSchemas = <String, GugaSchema>{
   'vector': GugaSchema({
     'description': 'str',
     'shapes':
-        '[{kind:vectorKind,points:[[expr,expr]],angle?:expr,pivot?:[expr,expr],visible?:expr,radius?:expr,text?:str,color?:color,fill?:bool,dashed?:bool}]',
+        '[{kind:vectorKind,points:[[expr,expr]],angle?:expr,pivot?:[expr,expr],translate?:[expr,expr],scale?:expr,visible?:expr,radius?:expr,text?:str,color?:color,fill?:bool,dashed?:bool}]',
   }),
   'geometry': GugaSchema({
     'points': '{name:[expr,expr]}',

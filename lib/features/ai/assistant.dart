@@ -1,14 +1,20 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
-import 'package:file_picker/file_picker.dart';
+import 'files/composer_attachments.dart';
+import 'files/image_import.dart';
+import 'files/photo_drawer.dart';
+import 'files/photo_library.dart';
+import 'files/picker.dart';
+import 'mcp/mcp.dart';
+import 'task_settings.dart';
+import 'task_recovery.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:uuid/uuid.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart'
     show RenderAbstractViewport, ScrollDirection;
@@ -37,6 +43,7 @@ import 'generative_ui/actions.dart';
 import 'generative_ui/inline_reply.dart';
 import 'generative_ui/lesson.dart';
 import 'generative_ui/lesson_view.dart';
+import 'generative_ui/lang/render_probe.dart';
 import 'generative_ui/prompt.dart';
 import 'generative_ui/renderer.dart';
 import 'generative_ui/state.dart';
@@ -62,13 +69,14 @@ import 'skill_manager.dart';
 import 'skills.dart';
 import 'tools.dart';
 import 'turn_input.dart';
+import 'turn_decision.dart';
 import 'user_message.dart';
 
 part 'panels.dart';
 
 enum _ComposerMenu { attachments, effort }
 
-enum _AttachmentSource { camera, photos, files, search }
+enum _AttachmentSource { camera, photos, files }
 
 /// 课表页底栏和 AI 页之间的桥：底栏拉长时铺 AI 页给的一行输入框；
 /// AI 页开始打字时 [typing] 变真，课表页把底栏沉下去，输入框改由 AI 页贴在键盘上方。
@@ -173,18 +181,24 @@ class AssistantPage extends StatefulWidget {
     this.memoryStore,
     this.cardStateStore,
     this.studyPlanStore,
+    this.photoLibrary,
     this.allowTavily = false,
     this.onOpenSchedule,
     this.onOpenExam,
     this.dock,
     this.active = true,
     this.fieldShown = true,
+    this.showBack = false,
+    this.autofocus = false,
     this.bottomInset = 0,
   });
   final ChatStorage? storage;
   final MemoryStore? memoryStore;
   final CardStateStore? cardStateStore;
   final StudyPlanStore? studyPlanStore;
+
+  /// 选图抽屉读取的相册，测试时换成内存相册。
+  final PhotoLibrary? photoLibrary;
 
   /// 可选供应商需由宿主显式开放。正式入口仅使用 Responses，旧配置不能启用它。
   final bool allowTavily;
@@ -196,6 +210,7 @@ class AssistantPage extends StatefulWidget {
   /// 不给时（单独打开）本页底部常驻一张输入卡。
   final AiDock? dock;
   final bool active;
+  final bool showBack, autofocus;
 
   /// 底栏此刻铺的是输入框（而不是收回成标签栏）。小咕嘎坐在输入框上，收回时跟着藏起来。
   final bool fieldShown;
@@ -266,8 +281,34 @@ class _AssistantState extends State<AssistantPage>
   double? _figureOffset;
   final live = ValueNotifier(const AgentRunView());
   static const _attachmentLimit = 10;
-  final files = <ChatAttachment>[];
-  int get _remainingAttachments => _attachmentLimit - files.length;
+  final _items = <ComposerItem>[];
+
+  /// 已就绪的附件，按输入框里的顺序。处理中或失败的不发送。
+  List<ChatAttachment> get files => [
+    for (final i in _items)
+      if (i.ready && !i.leaving) i.data!,
+  ];
+  List<ComposerItem> get _shown => [
+    for (final i in _items)
+      if (!i.leaving) i,
+  ];
+  bool get _attachmentsPending => _shown.any((i) => !i.ready);
+  int get _remainingAttachments => _attachmentLimit - _shown.length;
+
+  // 选图抽屉：占键盘的位置，上滑全屏。
+  late final PhotoLibrary _photoLibrary =
+      widget.photoLibrary ?? SystemPhotoLibrary();
+  late final _thumbs = PhotoThumbs(_photoLibrary);
+  final _sheet = DraggableScrollableController();
+  final _drawerKey = GlobalKey<PhotoDrawerState>();
+  bool _photosOpen = false, _photosInstant = false, _photosYield = false;
+  bool _originalImages = false;
+  double _keyboardMemory = 0;
+  double _sheetSpace = 1;
+  final _sheetPx = ValueNotifier(0.0);
+  // 已发图片：本机加密保存，临时对话只放内存。
+  final _imageCache = <String, Future<Uint8List?>>{};
+  final _volatileImages = <String, Uint8List>{};
   WorkspaceStore get store => widget.store;
   LocalTerm get term => store.book.active;
   late final termId = term.id;
@@ -275,6 +316,7 @@ class _AssistantState extends State<AssistantPage>
   AiProfiles profiles = AiProfiles([]);
   AiEndpoint? get endpoint => aiBuiltinEnabled ? profiles.endpoint : null;
   ChatTurn? _turn;
+  TaskRecovery? _recovery;
   StoppedTurn? _stopped;
   bool saving = false;
   bool get busy => _turn != null || saving;
@@ -287,6 +329,8 @@ class _AssistantState extends State<AssistantPage>
   final checked = <Data, Set<AiChange>>{};
   final stamps = <Data, int>{};
   final opened = <Data>{};
+  bool? _runOpen;
+  final _foldedSummaries = <Data>{};
   final _answers = <Data, int>{};
   final savedMemories = <Data, List<SavedMemoryNotice>>{};
   ({Data message, LocalTerm before, int revision})? undo;
@@ -313,7 +357,9 @@ class _AssistantState extends State<AssistantPage>
   bool memoryEnabled = true;
   bool autoMemory = false;
   int periodicReviewTurns = 0;
-  AiCapabilityPolicy capabilityPolicy = AiCapabilityPolicy.allowAll;
+  AiCapabilityPolicy capabilityPolicy = AiCapabilityPolicy(
+    disabled: AiCapability.values.toSet(),
+  );
   ProviderConsentStore providerConsents = ProviderConsentStore();
   final Map<String, MemoryItem> _memoryById = {};
   int _memoryEpoch = 0;
@@ -331,6 +377,15 @@ class _AssistantState extends State<AssistantPage>
     final running = _turn;
     if (running == null) return;
     _turn = null;
+    final recovery = _recovery;
+    _recovery = null;
+    if (recovery != null) {
+      unawaited(
+        recovery.discard().catchError((Object _) {
+          if (mounted) notice('未能清除本次恢复点');
+        }),
+      );
+    }
     running.finish(success: false);
     if (rebuild && mounted) setState(() {});
   }
@@ -339,6 +394,28 @@ class _AssistantState extends State<AssistantPage>
     _memoryEpoch++;
     _abortTurn(cancelBudget: cancelBudget, rebuild: rebuild);
     providerConsents.clearOnce();
+    _rejectConfirmations();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused && _turn != null) {
+      // 已发出的一轮在后台继续，回到前台照常显示。只撤销待确认的记忆写入，
+      // 并先把问题落盘，系统在后台回收进程时不会连问题带会话一起丢掉。
+      _periodicReviewer?.cancel();
+      _rejectConfirmations();
+      _saveInterrupted(_turn!);
+    } else if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      final kept = _captureRunning();
+      _invalidateMemory(rebuild: true);
+      if (kept != null && mounted) setState(() => _stopped = kept);
+    } else if (state != AppLifecycleState.resumed) {
+      _periodicReviewer?.cancel();
+    }
+  }
+
+  void _rejectConfirmations() {
     for (final entry in _expiry.entries) {
       entry.key.reject();
       entry.value.cancel();
@@ -347,14 +424,25 @@ class _AssistantState extends State<AssistantPage>
     _confirmations.clear();
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
-      _invalidateMemory(rebuild: true);
-    } else if (state != AppLifecycleState.resumed) {
-      _periodicReviewer?.cancel();
+  /// 只在会话落盘的模式下保存。恢复点已接管时不覆盖它写下的继续入口。
+  void _saveInterrupted(ChatTurn running) {
+    if (incognito || _recovery != null || !identical(running.target, session)) {
+      return;
     }
+    final copy = running.interruptedCopy();
+    if (copy == null) return;
+    copy.sanitize(
+      stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
+    );
+    unawaited(storage.save(copy).catchError((Object _) {}));
+  }
+
+  /// 本轮被打断时保留问题，和手动停止一样可以重发或修改。
+  StoppedTurn? _captureRunning() {
+    final running = _turn;
+    return identical(running?.target, session)
+        ? running?.captureStopped()
+        : null;
   }
 
   void _workspaceChanged() {
@@ -424,7 +512,7 @@ class _AssistantState extends State<AssistantPage>
     widget.dock?._bar = compactBar;
     if (aiBuiltinEnabled) widget.dock?._settings = _openSettings;
     focus.addListener(() {
-      if (!focus.hasFocus && typing && docked && !menuOpen) {
+      if (!focus.hasFocus && typing && docked && !menuOpen && !_photosOpen) {
         sawKeyboard = false;
         setState(() => typing = false);
       } else if (mounted) {
@@ -432,6 +520,11 @@ class _AssistantState extends State<AssistantPage>
       }
     });
     input.addListener(() => widget.dock?.refresh());
+    _sheet.addListener(_onSheet);
+    if (aiBuiltinEnabled) {
+      ImageImport.shared.addListener(_takeShared);
+      WidgetsBinding.instance.addPostFrameCallback((_) => _takeShared());
+    }
     _profilesReady = aiBuiltinEnabled
         ? loadSettings(initial: true)
         : Future.value();
@@ -456,6 +549,9 @@ class _AssistantState extends State<AssistantPage>
         throw const FormatException('偏好数据无效');
       }
       setState(() {
+        capabilityPolicy = AiCapabilityPolicy(
+          disabled: AiCapability.parseDisabled(p['disabled_capabilities']),
+        );
         if (p['pet'] is String) pet = p['pet'];
         if (aiBuiltinEnabled) {
           disabledSkills = AiSkill.parseDisabled(p['disabled_skills']);
@@ -463,9 +559,6 @@ class _AssistantState extends State<AssistantPage>
           autoMemory = p['auto_memory'] == true;
           periodicReviewTurns =
               (p['periodic_review_turns'] as num?)?.toInt() ?? 0;
-          capabilityPolicy = AiCapabilityPolicy(
-            disabled: AiCapability.parseDisabled(p['disabled_capabilities']),
-          );
           providerConsents = ProviderConsentStore.fromJson(
             p['provider_consents'],
           );
@@ -539,6 +632,9 @@ class _AssistantState extends State<AssistantPage>
   @override
   void didUpdateWidget(AssistantPage old) {
     super.didUpdateWidget(old);
+    if (!old.active && widget.active && aiBuiltinEnabled) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _takeShared());
+    }
     if (old.dock != widget.dock) {
       old.dock?._bar = null;
       old.dock?._settings = null;
@@ -551,7 +647,9 @@ class _AssistantState extends State<AssistantPage>
       _invalidateMemory();
     }
     if (old.active && !widget.active) {
+      final kept = _captureRunning();
       _invalidateMemory();
+      if (kept != null) _stopped = kept;
       focus.unfocus();
       typing = false;
       _menu = null;
@@ -569,6 +667,8 @@ class _AssistantState extends State<AssistantPage>
           if (!initial &&
               (endpoint != p.endpoint ||
                   profiles.webMode != p.webMode ||
+                  profiles.searchRecipient != p.searchRecipient ||
+                  profiles.approvedSearch != p.approvedSearch ||
                   profiles.tavilyKey != p.tavilyKey)) {
             _invalidateMemory();
           }
@@ -608,6 +708,9 @@ class _AssistantState extends State<AssistantPage>
     _uiRegistry.disposeAll();
     _incognitoUiRegistry?.disposeAll();
     live.dispose();
+    ImageImport.shared.removeListener(_takeShared);
+    _sheet.dispose();
+    _sheetPx.dispose();
     input.dispose();
     focus.dispose();
     _showLatest.dispose();
@@ -833,6 +936,10 @@ class _AssistantState extends State<AssistantPage>
     if (saving) return;
     final leavingIncognito = incognito && !(aiBuiltinEnabled && temporary);
     if (leavingIncognito) {
+      for (final id in _volatileImages.keys) {
+        _imageCache.remove(id);
+      }
+      _volatileImages.clear();
       _incognitoCardState?.clearEphemeral();
       _incognitoCardState?.dispose();
       _incognitoCardState = null;
@@ -853,13 +960,15 @@ class _AssistantState extends State<AssistantPage>
       usage = null;
       if (!keepDraft) {
         input.clear();
-        files.clear();
+        _items.clear();
+        _photosOpen = false;
       }
       undo = null;
       pending.clear();
       checked.clear();
       stamps.clear();
       opened.clear();
+      _foldedSummaries.clear();
       _answers.clear();
       savedMemories.clear();
     });
@@ -871,15 +980,14 @@ class _AssistantState extends State<AssistantPage>
     dismissPetSpeech();
     sawKeyboard = false;
     setState(() => typing = true);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && typing) focus.requestFocus();
-    });
+    // 输入框尚未挂载时，FocusNode 会在挂载时兑现这次请求。
+    focus.requestFocus();
   }
 
   void endTyping() {
     sawKeyboard = false;
     if (focus.hasFocus) focus.unfocus();
-    if (typing && docked && !menuOpen) {
+    if (typing && docked && !menuOpen && !_photosOpen) {
       setState(() => typing = false);
     }
   }
@@ -904,7 +1012,8 @@ class _AssistantState extends State<AssistantPage>
   }
 
   void parse(Data m, int revision) {
-    if (m['webSources'] != null ||
+    if (m['externalTool'] == true ||
+        m['webSources'] != null ||
         m['explanation'] == true ||
         m['story'] == true) {
       return;
@@ -994,14 +1103,19 @@ class _AssistantState extends State<AssistantPage>
   }
 
   void attach() {
+    if (_photosOpen) {
+      final drawer = _drawerKey.currentState;
+      drawer == null ? _closePhotos() : drawer.close();
+      return;
+    }
     if (_canAddAttachment()) toggleMenu(_ComposerMenu.attachments);
   }
 
   Widget attachmentMenu() => AiMenuPanel<_AttachmentSource>(
     key: const ValueKey('guga-attachment-menu'),
-    title: !external && files.isEmpty
+    title: !external && _shown.isEmpty
         ? '工具与附件'
-        : files.isEmpty
+        : _shown.isEmpty
         ? '最多 $_attachmentLimit 个附件'
         : '还可添加 $_remainingAttachments 个附件',
     onSelected: pickAttachment,
@@ -1024,34 +1138,30 @@ class _AssistantState extends State<AssistantPage>
         _AttachmentSource.files,
         '文件',
         Icons.insert_drive_file_outlined,
-        trailing: external ? '仅限文本' : '文本限 64 KB',
+        trailing: external ? '仅限文本' : '文档 8 MB · 图片 4 MB',
       ),
-      if (aiBuiltinEnabled &&
-          !external &&
-          files.isEmpty &&
-          profiles.webMode != WebSearchMode.off) ...[
-        null,
-        const AiMenuEntry(
-          _AttachmentSource.search,
-          '联网搜索',
-          Icons.language_rounded,
-          trailing: '仅本次',
-        ),
-      ],
     ],
   );
 
   Future<void> pickAttachment(_AttachmentSource source) async {
     closeMenu();
     if (!_canAddAttachment()) return;
-    if (source == _AttachmentSource.search && aiBuiltinEnabled) {
-      if (files.isEmpty) await request(singleSearch: true);
-      return;
-    }
     try {
       if (source == _AttachmentSource.files) return await attachFiles();
+      if (source == _AttachmentSource.photos && aiBuiltinEnabled) {
+        return _openPhotos();
+      }
+      await _pickSystemImages(source == _AttachmentSource.camera);
+    } catch (_) {
+      notice('无法读取图片');
+    }
+  }
+
+  /// 系统相机或系统选图器。抽屉里的「拍照」和无相册权限时走这里。
+  Future<void> _pickSystemImages(bool camera) async {
+    try {
       final picker = ImagePicker();
-      final shots = source == _AttachmentSource.camera
+      final shots = camera
           ? [
               ?await picker.pickImage(
                 source: ImageSource.camera,
@@ -1080,19 +1190,18 @@ class _AssistantState extends State<AssistantPage>
           notice('单张图片不能超过 4 MB');
           break;
         }
-        setState(
-          () => files.add((
-            name: x.name,
-            image: bytes,
-            mime: mime,
-            content: null,
-          )),
-        );
+        await _addReady((
+          name: x.name,
+          image: bytes,
+          mime: mime,
+          content: null,
+          view: null,
+        ));
       }
     } on PlatformException catch (e) {
       notice(
         e.code.contains('access_denied')
-            ? '没有${source == _AttachmentSource.camera ? '相机' : '照片'}权限，请到系统设置里允许'
+            ? '没有${camera ? '相机' : '照片'}权限，请到系统设置里允许'
             : '无法读取图片',
       );
     } catch (_) {
@@ -1100,53 +1209,438 @@ class _AssistantState extends State<AssistantPage>
     }
   }
 
-  Future<void> attachFiles() async {
-    try {
-      const images = {
-        'png': 'png',
-        'jpeg': 'jpeg',
-        'jpg': 'jpeg',
-        'webp': 'webp',
-      };
-      final result = await FilePicker.platform.pickFiles(
-        allowMultiple: _remainingAttachments > 1,
-        type: FileType.custom,
-        allowedExtensions: [
-          if (!external) ...images.keys,
-          'md',
-          'txt',
-          'csv',
-          'ics',
-          'json',
-          'html',
-        ],
+  /// 粘贴或分享进来的图：先占位转圈，原生端压缩好再就绪。
+  void _importImages({List<String> tokens = const [], Uint8List? raw}) {
+    if (!mounted) return;
+    if (external || endpoint == null) {
+      notice('内置 AI 可用时才能发送图片');
+      return;
+    }
+    final count = raw != null ? 1 : tokens.length;
+    final room = _remainingAttachments;
+    if (room <= 0) {
+      notice('最多添加 $_attachmentLimit 个附件，请先移除一个');
+      return;
+    }
+    if (count > room) notice('最多添加 $_attachmentLimit 个附件，只加入前 $room 张');
+    final added = [
+      if (raw != null)
+        ComposerItem(
+          key: const Uuid().v4(),
+          raw: raw,
+          state: AttachmentState.working,
+        )
+      else
+        for (final t in tokens.take(room))
+          ComposerItem(
+            key: const Uuid().v4(),
+            source: t,
+            state: AttachmentState.working,
+          ),
+    ];
+    if (added.isEmpty) return;
+    setState(() {
+      _items.addAll(added);
+      typing = true;
+    });
+    for (final item in added) {
+      _process(item);
+    }
+  }
+
+  Future<void> _pasteImage() async {
+    if (!_canAddAttachment()) return;
+    final token = await ImageImport.clipboardImage();
+    if (!mounted) return;
+    if (token == null) {
+      notice('剪贴板里没有图片');
+      return;
+    }
+    _importImages(tokens: [token]);
+  }
+
+  Future<void> _takeShared() async {
+    if (!mounted || !widget.active || !aiBuiltinEnabled) return;
+    // 收图只需知道是否有可用接口。会话偏好在发送时再等，避免阻塞冷启动预览。
+    await _profilesReady;
+    if (!mounted || !widget.active) return;
+    final tokens = ImageImport.take();
+    if (tokens.isEmpty) return;
+    if (_turn != null || saving) {
+      notice('等这轮回复结束后再发送分享的图片');
+    }
+    _importImages(tokens: tokens);
+  }
+
+  /// 读出图片尺寸并分配本机编号，发送后按编号加密保存。
+  Future<void> _addReady(ChatAttachment file) async {
+    var value = file;
+    if (file.image case final bytes?) {
+      var w = 0, h = 0;
+      try {
+        final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
+        final d = await ui.ImageDescriptor.encoded(buffer);
+        w = d.width;
+        h = d.height;
+        d.dispose();
+        buffer.dispose();
+      } catch (_) {}
+      value = (
+        name: file.name,
+        image: bytes,
+        mime: file.mime,
+        content: file.content,
+        view: w > 0 && h > 0
+            ? (id: const Uuid().v4(), width: w, height: h)
+            : null,
       );
-      if (result == null || !mounted || busy) return;
-      for (final f in result.files) {
-        if (!_canAddAttachment()) return;
-        final mime = images[f.extension?.toLowerCase()];
-        if (f.path == null || (external && mime != null)) {
-          notice(external ? '仅支持文本文件' : '无法读取附件');
-          break;
-        }
-        if (f.size > (mime == null ? 65536 : 4 * 1024 * 1024)) {
-          notice(mime == null ? '单个文本文件不能超过 64 KB' : '单张图片不能超过 4 MB');
-          break;
-        }
-        final bytes = await File(f.path!).readAsBytes();
-        if (!_canAddAttachment()) return;
-        setState(
-          () => files.add((
-            name: f.name,
-            image: mime == null ? null : bytes,
-            mime: mime,
-            content: mime == null ? utf8.decode(bytes) : null,
-          )),
+    }
+    if (!mounted || _remainingAttachments <= 0) return;
+    setState(
+      () => _items.add(ComposerItem.ready(value, key: const Uuid().v4())),
+    );
+  }
+
+  // ───────────────────────── 选图抽屉 ─────────────────────────
+
+  double _drawerHeight(double height, double safeBottom) {
+    final fallback = 280 + safeBottom;
+    final h = _keyboardMemory > 120 ? _keyboardMemory : fallback;
+    return h.clamp(240.0, math.max(240.0, height * .55));
+  }
+
+  void _openPhotos() {
+    if (_photosOpen || !mounted) return;
+    final view = View.of(context);
+    final keyboard = view.viewInsets.bottom / view.devicePixelRatio;
+    dismissPetSpeech();
+    sawKeyboard = false;
+    setState(() {
+      _photosOpen = true;
+      _photosYield = false;
+      _photosInstant = keyboard > 120;
+      typing = true;
+      _menu = null;
+    });
+    if (focus.hasFocus) focus.unfocus();
+    // 有键盘时抽屉直接挂载到半屏位置，不经过动画，控制器不会发出首个高度通知。
+    if (_photosInstant) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _photosOpen) _onSheet();
+      });
+    }
+  }
+
+  void _closePhotos() {
+    if (!_photosOpen || !mounted) return;
+    final yielded = _photosYield;
+    setState(() {
+      _photosOpen = false;
+      _photosYield = false;
+      // 换成键盘时留在输入状态；直接关掉抽屉则回到底栏。
+      if (docked && !yielded && !focus.hasFocus && input.text.isEmpty) {
+        typing = _items.isNotEmpty;
+      }
+    });
+    _sheetPx.value = 0;
+  }
+
+  /// 点输入框换成键盘：抽屉先留着垫底，键盘升到同样高度再撤，输入框不跳。
+  void _yieldPhotos() {
+    if (!_photosOpen || _photosYield) return;
+    setState(() => _photosYield = true);
+    Timer(const Duration(milliseconds: 700), () {
+      if (mounted && _photosYield) _closePhotos();
+    });
+  }
+
+  void _onSheet() {
+    if (!_sheet.isAttached) return;
+    _sheetPx.value = _sheet.size * _sheetSpace;
+  }
+
+  bool _togglePhoto(PhotoItem photo, Uint8List? thumb, Rect? from) {
+    final existing = _items
+        .where((i) => !i.leaving && i.photo?.id == photo.id)
+        .firstOrNull;
+    if (existing != null) {
+      _removeItem(existing);
+      return true;
+    }
+    if (_remainingAttachments <= 0) return false;
+    final item = ComposerItem(
+      key: const Uuid().v4(),
+      photo: photo,
+      thumb: thumb,
+      state: AttachmentState.working,
+    );
+    setState(() => _items.add(item));
+    if (from != null) _fly(item, from);
+    _process(item);
+    return true;
+  }
+
+  Future<void> _process(ComposerItem item) async {
+    if (!item.encoded) return;
+    final photo = item.photo;
+    final generation = ++item.generation;
+    final original = _originalImages;
+    if (item.state != AttachmentState.working) {
+      setState(() => item.state = AttachmentState.working);
+    }
+    if (photo != null) item.thumb ??= await _thumbs.of(photo);
+    ({Uint8List bytes, int width, int height})? out;
+    try {
+      out = photo != null
+          ? await exportPhoto(_photoLibrary, photo, original: original)
+          : await ImageImport.read(
+              token: item.source,
+              bytes: item.raw,
+              original: original,
+            );
+    } catch (_) {
+      out = null;
+    }
+    if (!mounted ||
+        generation != item.generation ||
+        item.leaving ||
+        !_items.contains(item)) {
+      return;
+    }
+    setState(() {
+      if (out == null) {
+        item.state = AttachmentState.failed;
+        return;
+      }
+      item.thumb ??= out.bytes;
+      item.data = (
+        name: 'IMG_${item.key.substring(0, 8)}.jpg',
+        image: out.bytes,
+        mime: 'jpeg',
+        content: null,
+        view: (id: const Uuid().v4(), width: out.width, height: out.height),
+      );
+      item.state = AttachmentState.ready;
+    });
+  }
+
+  void _setOriginal(bool value) {
+    setState(() => _originalImages = value);
+    for (final item in _shown) {
+      if (item.encoded) {
+        item.data = null;
+        item.state = AttachmentState.working;
+        _process(item);
+      }
+    }
+    notice(value ? '原图：长边最大 4096，体积更大' : '已改回压缩发送');
+  }
+
+  void _removeItem(ComposerItem item) {
+    if (item.leaving) return;
+    HapticFeedback.selectionClick();
+    setState(() => item.leaving = true);
+    final calm = MediaQuery.disableAnimationsOf(context);
+    Timer(Duration(milliseconds: calm ? 0 : 170), () {
+      if (mounted) setState(() => _items.remove(item));
+    });
+  }
+
+  void _reorderItems(int from, int to) {
+    final shown = _shown;
+    if (from < 0 || from >= shown.length || to < 0 || to >= shown.length) {
+      return;
+    }
+    setState(() {
+      final moved = shown.removeAt(from);
+      shown.insert(to, moved);
+      _items
+        ..removeWhere((i) => !i.leaving)
+        ..addAll(shown);
+    });
+  }
+
+  void _openItem(ComposerItem item) {
+    final images = [
+      for (final i in _shown)
+        if (i.image) i,
+    ];
+    final start = images.indexOf(item);
+    if (start < 0) return;
+    ImageViewer.show(
+      context,
+      images: [for (final i in images) Future.value(i.data?.image ?? i.thumb)],
+      start: start,
+      onRemove: (index) {
+        if (index < images.length) _removeItem(images[index]);
+      },
+    );
+  }
+
+  /// 选中的图从格子飞进输入框，落地前目标位置先隐藏。
+  void _fly(ComposerItem item, Rect from) {
+    final thumb = item.thumb;
+    final overlay = Overlay.maybeOf(context);
+    if (thumb == null || overlay == null) return;
+    setState(() => item.flying = true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final box = item.anchor.currentContext?.findRenderObject() as RenderBox?;
+      if (!mounted || box == null || !box.attached) {
+        if (mounted) setState(() => item.flying = false);
+        return;
+      }
+      final to = box.localToGlobal(Offset.zero) & box.size;
+      final c = AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 300),
+      );
+      final curve = CurvedAnimation(
+        parent: c,
+        curve: const Cubic(.3, .8, .3, 1),
+      );
+      late final OverlayEntry entry;
+      entry = OverlayEntry(
+        builder: (_) => AnimatedBuilder(
+          animation: curve,
+          builder: (_, _) {
+            final r = Rect.lerp(from, to, curve.value)!;
+            return Positioned.fromRect(
+              rect: r,
+              child: IgnorePointer(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(4 + 11 * curve.value),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x40000000),
+                        blurRadius: 22,
+                        offset: Offset(0, 8),
+                      ),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(4 + 11 * curve.value),
+                    child: Image.memory(thumb, fit: BoxFit.cover),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      );
+      overlay.insert(entry);
+      c.forward().whenComplete(() {
+        entry.remove();
+        c.dispose();
+        if (mounted) setState(() => item.flying = false);
+      });
+    });
+  }
+
+  /// 发出时把图片按编号存下，气泡和查看器随后按编号读取。
+  void _keepImages(List<ChatAttachment> sent) {
+    for (final f in sent) {
+      final view = f.view, bytes = f.image;
+      if (view == null || bytes == null) continue;
+      // 重发沿用原编号，本机已有就不再写一遍。
+      if (_imageCache.containsKey(view.id)) continue;
+      _imageCache[view.id] = Future.value(bytes);
+      if (incognito) {
+        _volatileImages[view.id] = bytes;
+      } else {
+        unawaited(
+          storage.saveImage(view.id, bytes).catchError((Object _) {
+            if (mounted) notice('图片未能保存到本机');
+          }),
         );
       }
-    } catch (_) {
-      notice('无法读取附件，请选择图片或 UTF-8 文本');
     }
+  }
+
+  /// 编辑或重发时读回原图，沿用原编号，不重复保存。读不到的跳过。
+  Future<List<ChatAttachment>> _restoreImages(List<ChatImageRef> refs) async {
+    final out = <ChatAttachment>[];
+    final temporary = incognito;
+    for (final ref in refs) {
+      // 气泡的显示缓存可能比本机文件活得更久，重发前重新核对。
+      final bytes = temporary
+          ? _volatileImages[ref.id]
+          : await storage.readImage(ref.id);
+      if (bytes == null || bytes.isEmpty) continue;
+      out.add((
+        name: 'IMG_${out.length + 1}.jpg',
+        image: bytes,
+        mime: _sniffMime(bytes),
+        content: null,
+        view: ref,
+      ));
+    }
+    return out;
+  }
+
+  static String _sniffMime(Uint8List b) {
+    if (b.length > 8 && b[0] == 0x89 && b[1] == 0x50) return 'png';
+    if (b.length > 12 && b[8] == 0x57 && b[9] == 0x45 && b[10] == 0x42) {
+      return 'webp';
+    }
+    return 'jpeg';
+  }
+
+  Future<Uint8List?> _image(String id) => _imageCache.putIfAbsent(
+    id,
+    () => _volatileImages.containsKey(id)
+        ? Future.value(_volatileImages[id])
+        : storage.readImage(id),
+  );
+
+  Future<void> attachFiles() async {
+    final before = session;
+    final provider = endpoint;
+    try {
+      await pickChatFiles(
+        external: external,
+        remaining: _remainingAttachments,
+        active: () =>
+            _canAddAttachment() &&
+            identical(session, before) &&
+            widget.active &&
+            endpoint == provider,
+        onFile: (file) => unawaited(_addReady(file)),
+        notice: notice,
+      );
+    } catch (_) {
+      if (mounted && identical(session, before)) notice('无法读取附件，请检查文件和权限');
+    }
+  }
+
+  Future<void> _restoreInput(Data source) async {
+    if (source['role'] != 'user' || busy || _preparing) return;
+    if (input.text.isNotEmpty || _items.isNotEmpty) {
+      return notice('请先处理输入框里的草稿');
+    }
+    final owner = _memoryEpoch;
+    final refs = messageImages(source);
+    final images = await _restoreImages(refs.take(_attachmentLimit).toList());
+    if (!mounted ||
+        !widget.active ||
+        owner != _memoryEpoch ||
+        busy ||
+        _preparing ||
+        input.text.isNotEmpty ||
+        _items.isNotEmpty) {
+      return;
+    }
+    final text = source['content'] as String;
+    if (source['hasImages'] == true && images.isEmpty) {
+      notice('原图已不在本机，请重新添加图片');
+    } else if (images.length < refs.length) {
+      notice('部分原图无法恢复，已添加 ${images.length} 张图片');
+    }
+    input.text = text;
+    _items.addAll(
+      images.map((f) => ComposerItem.ready(f, key: const Uuid().v4())),
+    );
+    beginTyping();
   }
 
   Future<void> editMessage(int index) async {
@@ -1167,11 +1661,21 @@ class _AssistantState extends State<AssistantPage>
     final before = session;
     final source = before.messages[index];
     final current = endpoint;
+    final refs = messageImages(source);
+    final images = await _restoreImages(refs);
+    if (!mounted ||
+        !widget.active ||
+        owner != _memoryEpoch ||
+        session != before) {
+      return;
+    }
     final text = await editMessageDialog(
       context,
       original: source['content'] as String,
       temporary: incognito,
       hasImages: source['hasImages'] == true,
+      images: images.length,
+      missingImages: refs.length - images.length,
     );
     if (!mounted ||
         !widget.active ||
@@ -1196,16 +1700,13 @@ class _AssistantState extends State<AssistantPage>
           reply?['agentSearch'] != true &&
           reply?['webQuery'] != true &&
           reply?['webSources'] is List,
-    );
+    ).withImages(images);
     if (_turn != null) _abortTurn(rebuild: true);
     await request(edit: edit);
   }
 
   void stop() {
-    final running = _turn;
-    final captured = identical(running?.target, session)
-        ? running?.captureStopped()
-        : null;
+    final captured = _captureRunning();
     _abortTurn();
     if (mounted) setState(() => _stopped = captured);
   }
@@ -1220,8 +1721,21 @@ class _AssistantState extends State<AssistantPage>
         stopped.sessionId != session.id) {
       return;
     }
-    if (stopped.hasImages) notice('原图未保留，已仅重发文字');
-    await request(edit: stopped.edit);
+    final owner = _memoryEpoch;
+    final images = await _restoreImages(stopped.images);
+    if (!mounted ||
+        !widget.active ||
+        owner != _memoryEpoch ||
+        _stopped != stopped) {
+      return;
+    }
+    if (stopped.hasImages && images.isEmpty) {
+      if (stopped.text.trim().isEmpty) return notice('原图已不在本机，请重新添加图片');
+      notice('原图已不在本机，仅重发文字');
+    } else if (images.length < stopped.images.length) {
+      notice('部分原图已不在本机，将重发剩余 ${images.length} 张图片');
+    }
+    await request(edit: stopped.edit.withImages(images));
   }
 
   Future<void> _editStopped(StoppedTurn stopped) async {
@@ -1241,11 +1755,20 @@ class _AssistantState extends State<AssistantPage>
     endTyping();
     final before = session;
     final current = endpoint;
+    final images = await _restoreImages(stopped.images);
+    if (!mounted ||
+        !widget.active ||
+        owner != _memoryEpoch ||
+        _stopped != stopped) {
+      return;
+    }
     final text = await editMessageDialog(
       context,
       original: stopped.text,
       temporary: incognito,
       hasImages: stopped.hasImages,
+      images: images.length,
+      missingImages: stopped.images.length - images.length,
       inPlace: true,
     );
     if (!mounted ||
@@ -1259,10 +1782,88 @@ class _AssistantState extends State<AssistantPage>
         _stopped != stopped) {
       return;
     }
-    await request(edit: stopped.edit.withText(text));
+    await request(edit: stopped.edit.withText(text).withImages(images));
+  }
+
+  Future<void> resumeTask() async {
+    final target = session, e = endpoint;
+    final checkpoint = target.pendingTask;
+    if (!aiBuiltinEnabled ||
+        busy ||
+        _preparing ||
+        incognito ||
+        checkpoint == null ||
+        e == null) {
+      return;
+    }
+    try {
+      final originalStore = store;
+      final revision = originalStore.revision;
+      final originalSettings = profiles;
+      final recovery = await TaskRecovery.inspect(
+        target,
+        term,
+        e,
+        profiles.taskLimits,
+      );
+      bool current() =>
+          mounted &&
+          widget.active &&
+          session == target &&
+          target.pendingTask == checkpoint &&
+          identical(store, originalStore) &&
+          store.revision == revision &&
+          identical(originalSettings, profiles) &&
+          !incognito &&
+          endpoint == e &&
+          !busy &&
+          !_preparing;
+      if (!current()) return;
+      final used = recovery.budget.counts['modelRequests'];
+      final steps = recovery.steps.isEmpty ? '无' : recovery.steps.join('、');
+      if (!await confirm(
+            '继续未完成的任务？',
+            '${recovery.question}\n\n已用 $used 次模型请求。已完成的工具调用有 $steps。将按当前授权重新取数，沿用剩余预算，可能再次计费。',
+          ) ||
+          !current()) {
+        return;
+      }
+      if (input.text.isNotEmpty || _items.isNotEmpty) {
+        notice('请先处理输入框里的草稿');
+        return;
+      }
+      target.pendingTask = null;
+      try {
+        await storage.save(target);
+      } catch (_) {
+        target.pendingTask = checkpoint;
+        rethrow;
+      }
+      if (!mounted ||
+          !identical(store, originalStore) ||
+          store.revision != revision ||
+          !identical(originalSettings, profiles) ||
+          session != target ||
+          endpoint != e ||
+          busy ||
+          _preparing ||
+          incognito ||
+          !widget.active) {
+        return;
+      }
+      await request(
+        edit: MessageEdit.fromMessage(target, {'content': recovery.question}),
+        continued: recovery.budget,
+      );
+    } on AiEndpointException catch (error) {
+      notice(error.message);
+    } catch (_) {
+      notice('无法继续此任务，请重新提问');
+    }
   }
 
   Future<bool> request({
+    AgentBudget? continued,
     bool compress = false,
     bool fromCard = false,
     Data? retryExplanation,
@@ -1270,7 +1871,8 @@ class _AssistantState extends State<AssistantPage>
     MessageEdit? edit,
   }) async {
     if (busy || _preparing || !widget.active) return false;
-    final budget = AgentBudget();
+    var budget = continued ?? AgentBudget(policy: profiles.taskLimits);
+    final requestProfile = profiles;
     _activeBudget = budget;
     final epoch = _memoryEpoch;
     final initial = session;
@@ -1289,12 +1891,21 @@ class _AssistantState extends State<AssistantPage>
     try {
       await Future.wait([_preferencesReady, _profilesReady]);
       if (!mounted || !currentDraft() || busy) return false;
+      if (!identical(requestProfile, profiles)) {
+        if (continued != null) return false;
+        budget.cancel();
+        _activeBudget = budget = AgentBudget(policy: profiles.taskLimits);
+      }
       // 纯检索命令走独立查询。涉及本机技能的复合问题由运行时先提取公开关键词。
       final current = endpoint;
       final question = edit?.text ?? input.text;
       final search = singleSearch || edit?.searchOnly == true;
       if (search &&
-          (profiles.webMode == WebSearchMode.off || declinesWeb(question))) {
+          (TurnDecision.declinesTools(question) || declinesWeb(question))) {
+        notice('本轮已要求不使用工具或联网，未发出查询');
+        return false;
+      }
+      if (search && profiles.webMode == WebSearchMode.off) {
         notice('请先在 AI 设置中开启联网搜索');
         return false;
       }
@@ -1306,11 +1917,12 @@ class _AssistantState extends State<AssistantPage>
           edit?.attached != true &&
           (edit != null || files.isEmpty) &&
           (search ||
-              TurnInput.directSearch(
-                edit?.target ?? session,
-                question,
-                profiles.webMode,
-              ))) {
+              store.book.uiLanguage == UiLanguage.legacy &&
+                  TurnInput.directSearch(
+                    edit?.target ?? session,
+                    question,
+                    profiles.webMode,
+                  ))) {
         final before = session;
         final policy = profiles;
         webQuery = await askWebQuery(
@@ -1328,6 +1940,7 @@ class _AssistantState extends State<AssistantPage>
       }
       if (search && webQuery == null) return false;
       final prepared = TurnInput.prepare(
+        uiLanguage: store.book.uiLanguage,
         session: session,
         input: original,
         files: attachments,
@@ -1377,7 +1990,7 @@ class _AssistantState extends State<AssistantPage>
       setState(() {
         _stopped = null;
         input.clear();
-        files.clear();
+        _items.clear();
         _menu = null;
       });
       bottom(force: true);
@@ -1389,8 +2002,7 @@ class _AssistantState extends State<AssistantPage>
     final requestSettings = profiles;
     final originalInput = input.text;
     final originalFiles = [...files];
-    bool active() =>
-        budget.active &&
+    bool stillHere() =>
         mounted &&
         widget.active &&
         epoch == _memoryEpoch &&
@@ -1401,6 +2013,21 @@ class _AssistantState extends State<AssistantPage>
                 listEquals(originalFiles, files) &&
                 store.revision == revision)) &&
         endpoint == e;
+    bool active() => budget.active && stillHere();
+    if (prepared.attachments.isNotEmpty) {
+      final images = prepared.attachments.where((f) => f.image != null).length;
+      final hasFiles = images < prepared.attachments.length;
+      final contents = [
+        if (images > 0) '$images 张图片',
+        if (hasFiles) '文件名及回答所需的文档片段',
+      ].join('、');
+      final approved = await confirm(
+        '发送本轮附件？',
+        '将向 ${Uri.parse(e.url).authority} 发送 $contents。'
+            '${hasFiles ? '文件仅本轮可读，回答中的引文可能保存在会话里。' : ''}',
+      );
+      if (!approved || !active()) return;
+    }
     final normalizedOrigin = normalizeApiOrigin(e.url);
     if (webQuery == null &&
         target.provider != normalizedOrigin &&
@@ -1427,6 +2054,7 @@ class _AssistantState extends State<AssistantPage>
     // 独立的服务商长期记忆发送授权（与历史对话切换授权分开处理）
     if (!compress &&
         webQuery == null &&
+        !prepared.hasAttachments &&
         decision.memory &&
         !incognito &&
         memoryEnabled &&
@@ -1457,16 +2085,22 @@ class _AssistantState extends State<AssistantPage>
         }
       }
     }
-    if (!active()) return;
+    if (!mounted || !active()) return;
 
     var ok = false;
     late final ChatTurn turn;
     turn = ChatTurn(
       target: target,
       budget: budget,
-      isCurrent: () => active() && identical(_turn, turn) && session == target,
+      isCurrent: () =>
+          stillHere() && identical(_turn, turn) && session == target,
       onTimeout: () {
         _periodicReviewer?.cancel();
+        // 超时同样保留问题和已收到的部分，不随回滚一起消失。
+        if (mounted && identical(_turn, turn) && identical(session, target)) {
+          final kept = turn.captureStopped();
+          if (kept != null) setState(() => _stopped = kept);
+        }
         notice('任务超过 3 分钟，已停止后续请求');
       },
       publish: (view) {
@@ -1485,12 +2119,36 @@ class _AssistantState extends State<AssistantPage>
         }
       },
     );
+    if (decision.v2) {
+      final media = MediaQuery.of(context);
+      turn.reply.renderCheck = GugaRenderProbe(
+        view: View.of(context),
+        width: math.max(1, (context.size?.width ?? media.size.width) - 36),
+        theme: Theme.of(context),
+        media: media,
+        term: term,
+        capabilities: capabilityPolicy,
+      ).check;
+    }
     setState(() {
       _turn = turn;
+      _runOpen = null;
       _stopped = null;
       _menu = null;
       cheering = false;
     });
+    target.pendingTask = null;
+    if (budget.policy.recovery &&
+        !incognito &&
+        !compress &&
+        webQuery == null &&
+        !prepared.contextual &&
+        prepared.retry == null &&
+        prepared.question.isNotEmpty &&
+        !TurnInput.containsCredential(profiles, prepared.question)) {
+      _recovery = TaskRecovery(storage, turn, e, prepared.question, term)
+        ..install();
+    }
     final dispatch = ChatDispatch(
       turn: turn,
       input: prepared,
@@ -1507,18 +2165,25 @@ class _AssistantState extends State<AssistantPage>
         allowTavily: widget.allowTavily,
         autoCompact:
             autoCompact &&
-            tokens > profiles.limit * autoCompactThreshold / 100 &&
+            tokens > profiles.effectiveWindow * autoCompactThreshold / 100 &&
             session.split > session.boundary,
-        approveQuery: (host, draft) =>
-            askWebQuery(context, host, draft, agent: true),
+        approveQuery: (host, draft) => askWebQuery(
+          context,
+          host,
+          draft,
+          agent: true,
+          onTaskConsent: turn.research?.allowForTask,
+        ),
+        approveMcp: (request) => askMcp(context, request),
         approveContext: (access) =>
             confirm(access.title, access.description(Uri.parse(e.url).host)),
         approvePage: (source) => confirm(
           '读取这个来源？',
-          '${source.uri}\n\n将直接访问该网页并把正文片段交给当前模型。不会发送聊天记录、课表或密钥。',
+          '${source.uri}\n\n将直接访问该网址，网站可见你的网络地址。仅提取公开文字片段交给当前模型。遇到重定向会重新确认，不附带聊天记录、课表或密钥。',
         ),
         onSent: () {
           sent = true;
+          _keepImages(prepared.attachments);
           setState(() {
             _figureOffset = null;
             _pausedFollow = false;
@@ -1527,7 +2192,10 @@ class _AssistantState extends State<AssistantPage>
             if (!prepared.keepDraft &&
                 (webQuery == null || input.text.trim() == webQuery)) {
               input.clear();
-              if (webQuery == null && !prepared.fromCard) files.clear();
+              if (webQuery == null && !prepared.fromCard) {
+                _items.clear();
+                _photosOpen = false;
+              }
             }
           });
           bottom(force: true);
@@ -1544,6 +2212,11 @@ class _AssistantState extends State<AssistantPage>
       final answer = dispatch.answer;
       final message = dispatch.message;
       if (answer != null && message != null) {
+        if (_runOpen == true) {
+          opened.add(message);
+          // 保留展开的执行记录，任务结束后将流式思考折入可单独打开的摘要。
+          if (message['reasoning'] != null) _foldedSummaries.add(message);
+        }
         _memoryById.addAll(answer.cache);
         if (answer.saved.isNotEmpty) {
           savedMemories[message] = [
@@ -1567,7 +2240,21 @@ class _AssistantState extends State<AssistantPage>
     } catch (error) {
       dispatch.fail(error, notice);
     } finally {
+      if (identical(turn, _turn) && stillHere() && budget.stopReason != null) {
+        notice(budget.stopReason!);
+      }
       final accepted = turn.finish(success: ok);
+      if (identical(turn, _turn)) {
+        final recovery = _recovery;
+        _recovery = null;
+        if (!accepted && recovery != null) {
+          try {
+            await recovery.discard();
+          } catch (_) {
+            if (mounted) notice('未能清除本次恢复点');
+          }
+        }
+      }
       final answer = dispatch.answer;
       if ((!accepted || !ok) && answer != null) {
         for (final action in answer.proposed) {
@@ -1773,8 +2460,9 @@ class _AssistantState extends State<AssistantPage>
     builder: (context, _) {
       final ios = IosColors.of(context);
       final running = _turn != null;
-      final empty = input.text.trim().isEmpty && files.isEmpty;
-      final live = running || !empty;
+      final empty = input.text.trim().isEmpty && _shown.isEmpty;
+      final waiting = !running && !empty && _attachmentsPending;
+      final live = running || (!empty && !waiting);
       final still = MediaQuery.disableAnimationsOf(context);
       return AiPressable(
         tooltip: running
@@ -1786,6 +2474,12 @@ class _AssistantState extends State<AssistantPage>
             ? stop
             : saving || empty
             ? null
+            : waiting
+            ? () => notice(
+                _shown.any((i) => i.state == AttachmentState.failed)
+                    ? '有图片读取失败，点缩略图重试或移除后再发送'
+                    : '图片还在处理，马上就好',
+              )
             : () => request(),
         child: TweenAnimationBuilder<double>(
           key: ValueKey(live),
@@ -1922,34 +2616,12 @@ class _AssistantState extends State<AssistantPage>
     );
   }
 
-  Widget attachments() => SingleChildScrollView(
-    scrollDirection: Axis.horizontal,
-    padding: const EdgeInsets.fromLTRB(10, 10, 10, 0),
-    child: Row(
-      children: [
-        for (final f in files)
-          Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: InputChip(
-              avatar: f.image == null
-                  ? const Icon(Icons.description_outlined, size: 18)
-                  : ClipRRect(
-                      borderRadius: BorderRadius.circular(5),
-                      child: Image.memory(
-                        f.image!,
-                        cacheWidth: 80,
-                        fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) =>
-                            const Icon(Icons.image_not_supported_outlined),
-                      ),
-                    ),
-              label: Text(f.name),
-              shape: const StadiumBorder(),
-              onDeleted: () => setState(() => files.remove(f)),
-            ),
-          ),
-      ],
-    ),
+  Widget attachments() => ComposerAttachments(
+    items: _items,
+    onRemove: _removeItem,
+    onOpen: _openItem,
+    onRetry: _process,
+    onReorder: _reorderItems,
   );
 
   /// 底栏拉长后的一行：＋、草稿或提示、强度、发送。点文字开始打字。
@@ -1970,8 +2642,8 @@ class _AssistantState extends State<AssistantPage>
                 dimension: 44,
                 child: Center(
                   child: Badge(
-                    isLabelVisible: files.isNotEmpty,
-                    label: Text('${files.length}'),
+                    isLabelVisible: _shown.isNotEmpty,
+                    label: Text('${_shown.length}'),
                     child: AiIcon(AiIcons.plus, size: 22, color: ink),
                   ),
                 ),
@@ -1984,19 +2656,22 @@ class _AssistantState extends State<AssistantPage>
               key: const ValueKey('guga-ai-input'),
               behavior: HitTestBehavior.opaque,
               onTap: beginTyping,
-              child: Text(
-                draft.isNotEmpty
-                    ? draft
-                    : external
-                    ? '粘贴 AI 回复…'
-                    : session.messages.isEmpty
-                    ? '问问课表'
-                    : '继续提问',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 16,
-                  color: draft.isEmpty ? ios.secondary : ink,
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  draft.isNotEmpty
+                      ? draft
+                      : external
+                      ? '粘贴 AI 回复…'
+                      : session.messages.isEmpty
+                      ? '问问课表'
+                      : '继续提问',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 16,
+                    color: draft.isEmpty ? ios.secondary : ink,
+                  ),
                 ),
               ),
             ),
@@ -2017,12 +2692,8 @@ class _AssistantState extends State<AssistantPage>
   }
 
   /// 打字时（或单独打开时）的输入卡。
-  Widget composer() {
+  Widget composer({required bool small}) {
     final ios = IosColors.of(context);
-    final small =
-        MediaQuery.sizeOf(context).height -
-            MediaQuery.viewInsetsOf(context).bottom <
-        450;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: paper,
@@ -2041,18 +2712,50 @@ class _AssistantState extends State<AssistantPage>
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (files.isNotEmpty) attachments(),
+            if (_items.isNotEmpty) attachments(),
             Padding(
               padding: const EdgeInsets.fromLTRB(18, 14, 18, 0),
               child: TextField(
                 controller: input,
                 focusNode: focus,
+                autofocus: widget.autofocus,
                 minLines: 1,
                 maxLines: small ? 2 : 5,
-                onTap: closeMenu,
-                onTapOutside: (_) {
-                  if (!menuOpen) endTyping();
+                onTap: () {
+                  closeMenu();
+                  _yieldPhotos();
                 },
+                onTapOutside: (_) {
+                  if (!menuOpen && !_photosOpen) endTyping();
+                },
+                // 输入法里的剪贴板图片、表情图直接作为图片附件。
+                contentInsertionConfiguration: aiBuiltinEnabled && !external
+                    ? ContentInsertionConfiguration(
+                        allowedMimeTypes: const [
+                          'image/png',
+                          'image/jpeg',
+                          'image/webp',
+                          'image/gif',
+                        ],
+                        onContentInserted: (content) {
+                          final data = content.data;
+                          if (data == null || data.isEmpty) {
+                            notice('无法读取这张图片');
+                          } else if (_canAddAttachment()) {
+                            _importImages(raw: data);
+                          }
+                        },
+                      )
+                    : null,
+                contextMenuBuilder: aiBuiltinEnabled && !external
+                    ? (context, editable) => _PasteImageToolbar(
+                        editable: editable,
+                        onPasteImage: () {
+                          editable.hideToolbar();
+                          _pasteImage();
+                        },
+                      )
+                    : null,
                 style: TextStyle(fontSize: 16, color: ink),
                 decoration: InputDecoration.collapsed(
                   hintText: external ? '粘贴 AI 回复…' : '问问课表，或粘贴一条通知…',
@@ -2077,12 +2780,29 @@ class _AssistantState extends State<AssistantPage>
                           shape: BoxShape.circle,
                         ),
                         child: Center(
-                          child: AiIcon(AiIcons.plus, size: 21, color: ink),
+                          child: AnimatedRotation(
+                            turns: _photosOpen ? .125 : 0,
+                            duration: const Duration(milliseconds: 220),
+                            curve: Curves.easeOutBack,
+                            child: AiIcon(AiIcons.plus, size: 21, color: ink),
+                          ),
                         ),
                       ),
                     ),
                   ),
                   const SizedBox(width: 6),
+                  if (_shown.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(left: 2),
+                      child: Text(
+                        '${_shown.length}/$_attachmentLimit',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          color: ios.secondary,
+                          fontFeatures: const [ui.FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
                   if (endpoint != null)
                     Expanded(
                       child: Align(
@@ -2426,6 +3146,22 @@ class _AssistantState extends State<AssistantPage>
                     '首次显示正文 · ${(first / 1000).toStringAsFixed(1)} 秒',
                     style: style,
                   ),
+                if (metrics is Map) ...[
+                  if (metrics['modelRequests'] case final int n when n > 0)
+                    Text('模型请求 $n 次', style: style),
+                  if (metrics['reportedTokens'] case final int n)
+                    Text('供应商已报告 $n Token', style: style),
+                  if (metrics['estimatedMicros'] case final int cost)
+                    Text(
+                      '模型费用估计 ${(cost / 1000000).toStringAsFixed(5)}',
+                      style: style,
+                    ),
+                  if (metrics['firstFigureMs'] case final int t)
+                    Text(
+                      '首张图解就绪 · ${(t / 1000).toStringAsFixed(1)} 秒',
+                      style: style,
+                    ),
+                ],
                 if (count is int && count > 0)
                   Text('互动图解 · $count 张', style: style),
                 for (final t in activities) Text('$t', style: style),
@@ -2459,7 +3195,16 @@ class _AssistantState extends State<AssistantPage>
                         return Text('记忆 · [$cat] $body', style: style);
                       },
                     ),
-                if (thought != null) SelectableText(thought, style: style),
+                if (thought != null)
+                  if (_foldedSummaries.contains(m))
+                    TextButton.icon(
+                      onPressed: () =>
+                          setState(() => _foldedSummaries.remove(m)),
+                      icon: const Icon(Icons.expand_more_rounded, size: 16),
+                      label: const Text('查看思考摘要'),
+                    )
+                  else
+                    SelectableText(thought, style: style),
               ],
             ),
           ),
@@ -2517,10 +3262,20 @@ class _AssistantState extends State<AssistantPage>
           key: ObjectKey(stopped),
           text: stopped.text,
           sentAt: stopped.sentAt,
+          images: stopped.images,
+          loadImage: _image,
           onEdit: saving || external ? null : () => _editStopped(stopped),
         ),
         const SizedBox(height: 6),
-        if (partial.isNotEmpty) ...[Answer(partial), const SizedBox(height: 6)],
+        if (partial.isNotEmpty) ...[
+          Answer(
+            partial,
+            uiLanguage: stopped.uiLanguage,
+            term: term,
+            capabilities: capabilityPolicy,
+          ),
+          const SizedBox(height: 6),
+        ],
         Row(
           children: [
             Icon(Icons.stop_circle_outlined, size: 15, color: ios.secondary),
@@ -2533,7 +3288,9 @@ class _AssistantState extends State<AssistantPage>
                 icon: Icon(Icons.copy_rounded, size: 17, color: ios.secondary),
                 onPressed: () => Clipboard.setData(
                   ClipboardData(
-                    text: aiBuiltinEnabled ? copyableReply(partial) : partial,
+                    text: aiBuiltinEnabled
+                        ? copyableReply(partial, uiLanguage: stopped.uiLanguage)
+                        : partial,
                   ),
                 ),
               ),
@@ -2553,8 +3310,28 @@ class _AssistantState extends State<AssistantPage>
     );
   }
 
+  // 围栏先闭合时即可交互。流式内容和最终气泡共用本轮的控件读数。
+  ({GugaUiStateRegistry registry, String scope})? _figureControls(
+    String? messageId,
+    UiLanguage? language,
+  ) {
+    if (!aiBuiltinEnabled || messageId == null || language == UiLanguage.legacy) {
+      return null;
+    }
+    return (
+      registry: activeUiRegistry,
+      scope: GugaUiStateRegistry.scopeKey(
+        workspaceId: termId,
+        sessionId: session.id,
+        messageId: messageId,
+        cardId: 'guga',
+      ),
+    );
+  }
+
   Widget message(int i) {
     final m = session.messages[i];
+    final language = savedUiLanguage(m['uiLanguage']);
     final user = m['role'] == 'user';
     final researched = m['agentSearch'] == true && m['webSources'] is List;
     final String text = m['content'];
@@ -2569,6 +3346,8 @@ class _AssistantState extends State<AssistantPage>
             key: ObjectKey(m),
             text: text,
             sentAt: m['sentAt'] is int ? m['sentAt'] as int : null,
+            images: messageImages(m),
+            loadImage: _image,
             onEdit: saving || external ? null : () => editMessage(i),
           )
         else ...[
@@ -2583,6 +3362,13 @@ class _AssistantState extends State<AssistantPage>
               aiBuiltinEnabled
                   ? _displayReply(i, m, text)
                   : withoutPayload(text),
+              uiLanguage: language,
+              figureControls: _figureControls(
+                m['runId'] as String? ?? 'm$i',
+                language,
+              ),
+              term: term,
+              capabilities: capabilityPolicy,
               verifiedLinks: researched
                   ? _verifiedLinks(m['webSources'])
                   : null,
@@ -2615,6 +3401,7 @@ class _AssistantState extends State<AssistantPage>
                           ),
                           fallback: fallback,
                           term: term,
+                          capabilities: capabilityPolicy,
                           streaming: blockStreaming,
                         )
                   : null,
@@ -2716,7 +3503,7 @@ class _AssistantState extends State<AssistantPage>
                 onPressed: () => Clipboard.setData(
                   ClipboardData(
                     text: aiBuiltinEnabled
-                        ? copyableReply(visibleReply(text))
+                        ? copyableReply(visibleReply(text), uiLanguage: language)
                         : text,
                   ),
                 ),
@@ -2742,10 +3529,11 @@ class _AssistantState extends State<AssistantPage>
                   onPressed: busy
                       ? null
                       : () {
-                          input.text = m['failed'] == true && i > 0
-                              ? session.messages[i - 1]['content']
-                              : '请修正 JSON：${m["error"]}';
-                          if (m['failed'] == true) notice('已恢复文字，请按需重新添加图片');
+                          if (m['failed'] == true && i > 0) {
+                            _restoreInput(session.messages[i - 1]);
+                          } else {
+                            input.text = '请修正 JSON：${m["error"]}';
+                          }
                         },
                   child: Text(m['failed'] == true ? '恢复输入' : '修正格式'),
                 ),
@@ -2771,6 +3559,10 @@ class _AssistantState extends State<AssistantPage>
     required int index,
   }) {
     if (message?['failed'] == true ||
+        message?['externalTool'] == true ||
+        (message == null &&
+            _turn?.run.state.toolNames.any((n) => n.startsWith('mcp_')) ==
+                true) ||
         message?['insufficientEvidence'] == true) {
       return const SizedBox.shrink();
     }
@@ -2798,6 +3590,7 @@ class _AssistantState extends State<AssistantPage>
       return GugaCardRenderer(
         raw: body,
         term: term,
+        capabilities: capabilityPolicy,
         state: cardState!,
         workspaceId: termId,
         sessionId: session.id,
@@ -2825,14 +3618,21 @@ class _AssistantState extends State<AssistantPage>
     valueListenable: live,
     builder: (_, progress, _) {
       final researched = progress.sources.isNotEmpty;
+      final language = _turn?.reply.uiLanguage ?? store.book.uiLanguage;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          RunProgress(progress),
+          RunProgress(
+            progress,
+            key: ValueKey(_turn?.run.runId),
+            open: _runOpen,
+            onChanged: (open) => _runOpen = open,
+          ),
           if (progress.body.isNotEmpty)
             Answer(
               progress.body,
               streaming: true,
+              onRenderError: _turn?.reply.recordRenderError,
               cardBuilder: aiBuiltinEnabled
                   ? (body, fallback) => _nativeCard(
                       body,
@@ -2840,6 +3640,10 @@ class _AssistantState extends State<AssistantPage>
                       index: session.messages.length,
                     )
                   : null,
+              uiLanguage: language,
+              figureControls: _figureControls(_turn?.run.runId, language),
+              term: term,
+              capabilities: capabilityPolicy,
               verifiedLinks: researched
                   ? _verifiedLinks(progress.sources)
                   : null,
@@ -2858,6 +3662,7 @@ class _AssistantState extends State<AssistantPage>
                           actionCallbacks: const GugaActionCallbacks(),
                           fallback: fallback,
                           term: term,
+                          capabilities: capabilityPolicy,
                           streaming: true,
                         )
                   : null,
@@ -2955,7 +3760,11 @@ class _AssistantState extends State<AssistantPage>
     final ios = IosColors.of(context);
     final next = nextClass();
     final exam = next == null ? examLine() : null;
-    final preview = (AiIcons.book, '体验互动图解', () => showLessonPreview(context));
+    final preview = (
+      AiIcons.book,
+      '体验互动图解',
+      () => showLessonPreview(context, uiLanguage: store.book.uiLanguage),
+    );
     final suggestions = external
         ? [
             (AiIcons.edit, '复制课表提示词', copyPrompt),
@@ -2999,14 +3808,13 @@ class _AssistantState extends State<AssistantPage>
                 },
               ),
           ];
-    return LayoutBuilder(
-      builder: (context, box) => SingleChildScrollView(
-        padding: pad,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            minHeight: math.max(0, box.maxHeight - pad.vertical),
-          ),
-          child: IntrinsicHeight(
+    // 让视口在布局阶段分配空白，避免随键盘高度逐帧重建问候语和建议项。
+    return CustomScrollView(
+      slivers: [
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: Padding(
+            padding: pad,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -3100,7 +3908,7 @@ class _AssistantState extends State<AssistantPage>
             ),
           ),
         ),
-      ),
+      ],
     );
   }
 
@@ -3115,22 +3923,41 @@ class _AssistantState extends State<AssistantPage>
           child: Builder(builder: page),
         );
 
-  Widget page(BuildContext context) {
-    final ios = IosColors.of(context);
-    final media = MediaQuery.of(context);
-    final top = media.padding.top;
-    final keyboard = media.viewInsets.bottom;
-    // 系统返回键收起了键盘但输入框还聚焦着（或已失焦）：一律收起输入卡回底栏。
-    if (typing && keyboard > 0) sawKeyboard = true;
-    if (typing && sawKeyboard && keyboard == 0 && docked && !menuOpen) {
-      sawKeyboard = false;
+  void _trackKeyboard(double keyboard, double drawerHeight) {
+    if (typing && keyboard > 0 && (!_photosOpen || _photosYield)) {
+      sawKeyboard = true;
+    }
+    // 记住键盘高度，选图抽屉照这个高度出现，切换时输入框不跳。
+    if (keyboard > _keyboardMemory && keyboard > 120) {
+      _keyboardMemory = keyboard;
+    }
+    if (_photosYield && keyboard >= drawerHeight - 2) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) endTyping();
+        if (_photosYield) _closePhotos();
       });
     }
+    if (typing &&
+        sawKeyboard &&
+        keyboard == 0 &&
+        docked &&
+        !menuOpen &&
+        !_photosOpen) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && sawKeyboard && !menuOpen && !_photosOpen) endTyping();
+      });
+    }
+  }
+
+  Widget page(BuildContext context) {
+    final ios = IosColors.of(context);
+    final safe = MediaQuery.viewPaddingOf(context);
+    final top = safe.top;
+    final height = MediaQuery.sizeOf(context).height;
+    final drawerHeight = _drawerHeight(height, safe.bottom);
+    _sheetSpace = height - top;
     final withComposer = !docked || typing;
-    final base = docked ? widget.bottomInset : media.padding.bottom;
-    final lift = (withComposer && keyboard > 0 ? keyboard : base) + 8;
+    final base = docked ? widget.bottomInset : safe.bottom;
+    final lift = base + 8;
     final hasStopped = _stopped != null && _stopped!.sessionId == session.id;
     final empty = session.messages.isEmpty && _turn == null && !hasStopped;
     final showPet =
@@ -3149,26 +3976,67 @@ class _AssistantState extends State<AssistantPage>
           )
         : EdgeInsets.fromLTRB(18, 12, 18, withComposer ? 2 : lift);
 
-    // 输入卡只占实际高度，正文延伸到输入卡上沿。
+    // 只让输入卡外的留白跟随键盘。当前页面内容变化时这两个局部缓存也会更新。
+    final showBar = widget.showBack && !widget.fieldShown && !typing;
+    late final bar = AiGlass(
+      radius: 24,
+      raised: true,
+      child: SizedBox(height: 48, child: compactBar(context)),
+    );
+    late final regular = composer(small: false);
+    late final compact = composer(small: true);
     Widget chatLayout({required List<Widget> children}) => Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Expanded(child: Stack(children: children)),
-        if (withComposer)
-          Padding(
-            padding: EdgeInsets.fromLTRB(inset, 0, inset, lift),
-            child: TextFieldTapRegion(
-              key: const ValueKey('guga-composer-region'),
-              child: composer(),
+        // 有附件时保留缩略图和滚动位置，重新弹出键盘的首帧无需再创建整条图片列表。
+        if (withComposer || _items.isNotEmpty)
+          Offstage(
+            offstage: !withComposer,
+            child: TickerMode(
+              enabled: withComposer,
+              child: ExcludeFocusTraversal(
+                excluding: !withComposer,
+                child: ValueListenableBuilder<double>(
+                  valueListenable: _sheetPx,
+                  builder: (context, sheet, _) {
+                    final keyboard = withComposer
+                        ? MediaQuery.viewInsetsOf(context).bottom
+                        : 0.0;
+                    if (withComposer) _trackKeyboard(keyboard, drawerHeight);
+                    final bottom = _photosOpen
+                        ? math.max(keyboard, math.min(sheet, drawerHeight))
+                        : keyboard > 0
+                        ? keyboard
+                        : base;
+                    return Padding(
+                      padding: EdgeInsets.fromLTRB(inset, 0, inset, bottom + 8),
+                      child: TextFieldTapRegion(
+                        key: const ValueKey('guga-composer-region'),
+                        child: RepaintBoundary(
+                          child: showBar
+                              ? bar
+                              : height - keyboard < 450
+                              ? compact
+                              : regular,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
             ),
           ),
       ],
     );
     return PopScope(
-      canPop: !saving && !menuOpen && !(docked && typing),
+      canPop: !saving && !menuOpen && !_photosOpen && !(docked && typing),
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
-        if (menuOpen) {
+        if (_photosOpen) {
+          final drawer = _drawerKey.currentState;
+          drawer == null ? _closePhotos() : drawer.collapseOrClose();
+        } else if (menuOpen) {
           closeMenu();
         } else if (docked && typing) {
           endTyping();
@@ -3177,248 +4045,317 @@ class _AssistantState extends State<AssistantPage>
       child: Scaffold(
         resizeToAvoidBottomInset: false,
         backgroundColor: paper,
-        body: chatLayout(
+        body: Stack(
           children: [
             Positioned.fill(
-              top: empty ? 0 : top + 56,
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onTap: () {
-                  if ((typing || focus.hasFocus) && !menuOpen) endTyping();
-                },
-                child: empty
-                    ? welcome(pad)
-                    : Listener(
-                        onPointerDown: (_) => _pointerDown = true,
-                        onPointerUp: (_) => _releasePointer(),
-                        onPointerCancel: (_) => _releasePointer(),
-                        child: NotificationListener<ScrollMetricsNotification>(
-                          onNotification: (event) =>
-                              event.depth == 0 &&
-                              _onScrollMetrics(event.metrics),
-                          child: NotificationListener<ScrollNotification>(
-                            onNotification: (event) =>
-                                event.depth == 0 &&
-                                _onScrollNotification(event),
-                            child: ChatTimeline(
-                              key: ValueKey(session.id),
-                              controller: scroll,
-                              padding: pad,
-                              count:
-                                  session.messages.length +
-                                  (_turn != null ? 1 : (hasStopped ? 1 : 0)),
-                              buildEntry: (_, i) => i < session.messages.length
-                                  ? message(i)
-                                  : (_turn != null
-                                        ? streaming()
-                                        : _stoppedEntry(_stopped!)),
+              child: chatLayout(
+                children: [
+                  Positioned.fill(
+                    top: empty ? 0 : top + 56,
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: () {
+                        if (_photosOpen) {
+                          final drawer = _drawerKey.currentState;
+                          drawer == null ? _closePhotos() : drawer.close();
+                          return;
+                        }
+                        if ((typing || focus.hasFocus) && !menuOpen) {
+                          endTyping();
+                        }
+                      },
+                      child: empty
+                          ? welcome(pad)
+                          : Listener(
+                              onPointerDown: (_) => _pointerDown = true,
+                              onPointerUp: (_) => _releasePointer(),
+                              onPointerCancel: (_) => _releasePointer(),
+                              child:
+                                  NotificationListener<
+                                    ScrollMetricsNotification
+                                  >(
+                                    onNotification: (event) =>
+                                        event.depth == 0 &&
+                                        _onScrollMetrics(event.metrics),
+                                    child:
+                                        NotificationListener<
+                                          ScrollNotification
+                                        >(
+                                          onNotification: (event) =>
+                                              event.depth == 0 &&
+                                              _onScrollNotification(event),
+                                          child: ChatTimeline(
+                                            key: ValueKey(session.id),
+                                            controller: scroll,
+                                            padding: pad,
+                                            count:
+                                                session.messages.length +
+                                                (_turn != null
+                                                    ? 1
+                                                    : (hasStopped ? 1 : 0)),
+                                            buildEntry: (_, i) =>
+                                                i < session.messages.length
+                                                ? message(i)
+                                                : (_turn != null
+                                                      ? streaming()
+                                                      : _stoppedEntry(
+                                                          _stopped!,
+                                                        )),
+                                          ),
+                                        ),
+                                  ),
+                            ),
+                    ),
+                  ),
+                  // 正文可以从悬浮底栏下方滚过，仅在列表末尾为最后一条消息留出空间。
+                  if (!empty && !withComposer)
+                    Positioned(
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: lift,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                paper.withValues(alpha: 0),
+                                paper.withValues(alpha: .72),
+                                paper,
+                              ],
+                              stops: const [0, .42, .72],
                             ),
                           ),
                         ),
                       ),
-              ),
-            ),
-            // 正文可以从悬浮底栏下方滚过，仅在列表末尾为最后一条消息留出空间。
-            if (!empty && !withComposer)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                height: lift,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [
-                          paper.withValues(alpha: 0),
-                          paper.withValues(alpha: .72),
-                          paper,
-                        ],
-                        stops: const [0, .42, .72],
-                      ),
                     ),
-                  ),
-                ),
-              ),
-            if (!empty && !typing && !menuOpen)
-              Positioned(
-                bottom: withComposer ? 4 : lift + 4,
-                left: 0,
-                right: 0,
-                child: Center(
-                  child: ValueListenableBuilder(
-                    valueListenable: _showLatest,
-                    builder: (context, show, _) => !show
-                        ? const SizedBox.shrink()
-                        : AiGlass(
-                            radius: 24,
-                            menu: true,
-                            child: Material(
-                              type: MaterialType.transparency,
-                              child: IconButton(
-                                tooltip: '跳到最新回复',
-                                icon: const Icon(
-                                  Icons.arrow_downward_rounded,
-                                  size: 20,
+                  if (!empty && !typing && !menuOpen)
+                    Positioned(
+                      bottom: withComposer ? 4 : lift + 4,
+                      left: 0,
+                      right: 0,
+                      child: Center(
+                        child: ValueListenableBuilder(
+                          valueListenable: _showLatest,
+                          builder: (context, show, _) => !show
+                              ? const SizedBox.shrink()
+                              : AiGlass(
+                                  radius: 24,
+                                  menu: true,
+                                  child: Material(
+                                    type: MaterialType.transparency,
+                                    child: IconButton(
+                                      tooltip: '跳到最新回复',
+                                      icon: const Icon(
+                                        Icons.arrow_downward_rounded,
+                                        size: 20,
+                                      ),
+                                      onPressed: () {
+                                        _pausedFollow = false;
+                                        _preferBottom = true;
+                                        bottom(force: true);
+                                      },
+                                    ),
+                                  ),
                                 ),
-                                onPressed: () {
-                                  _pausedFollow = false;
-                                  _preferBottom = true;
-                                  bottom(force: true);
-                                },
-                              ),
-                            ),
-                          ),
-                  ),
-                ),
-              ),
-            if (empty)
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                height: top + 62,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        colors: [paper, paper.withValues(alpha: 0)],
-                        stops: const [.55, 1],
+                        ),
                       ),
                     ),
-                  ),
-                ),
-              ),
-            Positioned(
-              top: top + 6,
-              left: 14,
-              right: 14,
-              child: Row(
-                children: [
-                  glassButton(
-                    AiIcons.menu,
-                    '对话列表',
-                    saving ? null : sidebar,
-                    key: const ValueKey('guga-ai-sidebar'),
-                  ),
-                  Expanded(child: Center(child: titlePill())),
-                  SizedBox(
-                    height: 44,
-                    child: AiGlass(
-                      radius: 22,
-                      // 成对按钮按下只压暗，不缩放。
-                      child: Row(
-                        children: [
-                          AiPressable(
-                            scale: 1,
-                            radius: 22,
-                            tooltip: '新对话',
-                            onTap: saving
-                                ? null
-                                : () => switchSession(ChatSession(termId)),
-                            child: SizedBox(
-                              width: 46,
-                              height: 44,
-                              child: Center(
-                                child: AiIcon(AiIcons.edit, color: ink),
-                              ),
+                  if (empty)
+                    Positioned(
+                      top: 0,
+                      left: 0,
+                      right: 0,
+                      height: top + 62,
+                      child: IgnorePointer(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [paper, paper.withValues(alpha: 0)],
+                              stops: const [.55, 1],
                             ),
                           ),
-                          AiPressable(
-                            scale: 1,
-                            radius: 22,
-                            tooltip: '更多',
-                            onTap: saving ? null : more,
-                            child: SizedBox(
-                              width: 46,
-                              height: 44,
-                              child: Center(
-                                child: AiIcon(AiIcons.more, color: ink),
-                              ),
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
                     ),
-                  ),
-                ],
-              ),
-            ),
-            if (menuOpen)
-              Positioned.fill(
-                child: Listener(
-                  behavior: HitTestBehavior.opaque,
-                  child: _menu == _ComposerMenu.effort
-                      ? BackdropFilter(
-                          filter: ui.ImageFilter.blur(sigmaX: 3, sigmaY: 3),
-                          child: ColoredBox(color: paper.withValues(alpha: .2)),
-                        )
-                      : null,
-                ),
-              ),
-            // 小咕嘎悬在输入框上沿，轨道不为正文留空，只有角色和气泡响应触摸。
-            Positioned(
-              left: withComposer ? inset + 18 : 16 + GugaDock.height + 8 + 14,
-              right: withComposer ? inset + 18 : 16 + 14,
-              bottom: withComposer ? -3 : base - 3,
-              child: TextFieldTapRegion(child: buildPetRail(visible: showPet)),
-            ),
-            Positioned(
-              key: const ValueKey('guga-composer-stack'),
-              top: menuOpen ? top + 4 : null,
-              left: inset,
-              right: inset,
-              bottom: withComposer ? 0 : (showPet ? base + 56 : lift),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                mainAxisAlignment: MainAxisAlignment.end,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (!external &&
-                      !busy &&
-                      !menuOpen &&
-                      tokens > profiles.limit * .75)
-                    Center(
-                      child: Padding(
-                        padding: const EdgeInsets.only(bottom: 6),
-                        child: AiGlass(
-                          radius: 16,
-                          child: Material(
-                            type: MaterialType.transparency,
-                            child: InkWell(
-                              onTap: contextPanel,
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 7,
+                  Positioned(
+                    top: top + 6,
+                    left: 14,
+                    right: 14,
+                    child: Row(
+                      children: [
+                        if (widget.showBack)
+                          const AiGlass(radius: 22, child: BackButton()),
+                        glassButton(
+                          AiIcons.menu,
+                          '对话列表',
+                          saving ? null : sidebar,
+                          key: const ValueKey('guga-ai-sidebar'),
+                        ),
+                        Expanded(child: Center(child: titlePill())),
+                        SizedBox(
+                          height: 44,
+                          child: AiGlass(
+                            radius: 22,
+                            // 成对按钮按下只压暗，不缩放。
+                            child: Row(
+                              children: [
+                                AiPressable(
+                                  scale: 1,
+                                  radius: 22,
+                                  tooltip: '新对话',
+                                  onTap: saving
+                                      ? null
+                                      : () =>
+                                            switchSession(ChatSession(termId)),
+                                  child: SizedBox(
+                                    width: 46,
+                                    height: 44,
+                                    child: Center(
+                                      child: AiIcon(AiIcons.edit, color: ink),
+                                    ),
+                                  ),
                                 ),
-                                child: Text(
-                                  '上下文较长 · 查看压缩选项',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: ios.secondary,
+                                AiPressable(
+                                  scale: 1,
+                                  radius: 22,
+                                  tooltip: '更多',
+                                  onTap: saving ? null : more,
+                                  child: SizedBox(
+                                    width: 46,
+                                    height: 44,
+                                    child: Center(
+                                      child: AiIcon(AiIcons.more, color: ink),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  if (menuOpen)
+                    Positioned.fill(
+                      child: Listener(
+                        behavior: HitTestBehavior.opaque,
+                        child: _menu == _ComposerMenu.effort
+                            ? BackdropFilter(
+                                filter: ui.ImageFilter.blur(
+                                  sigmaX: 3,
+                                  sigmaY: 3,
+                                ),
+                                child: ColoredBox(
+                                  color: paper.withValues(alpha: .2),
+                                ),
+                              )
+                            : null,
+                      ),
+                    ),
+                  // 小咕嘎悬在输入框上沿，轨道不为正文留空，只有角色和气泡响应触摸。
+                  Positioned(
+                    left: withComposer
+                        ? inset + 18
+                        : 16 + GugaDock.height + 8 + 14,
+                    right: withComposer ? inset + 18 : 16 + 14,
+                    bottom: withComposer ? -3 : base - 3,
+                    child: TextFieldTapRegion(
+                      child: buildPetRail(visible: showPet),
+                    ),
+                  ),
+                  Positioned(
+                    key: const ValueKey('guga-composer-stack'),
+                    top: menuOpen ? top + 4 : null,
+                    left: inset,
+                    right: inset,
+                    bottom: withComposer ? 0 : (showPet ? base + 56 : lift),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.end,
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (!external &&
+                            !busy &&
+                            !menuOpen &&
+                            tokens > profiles.effectiveWindow * .75)
+                          Center(
+                            child: Padding(
+                              padding: const EdgeInsets.only(bottom: 6),
+                              child: AiGlass(
+                                radius: 16,
+                                child: Material(
+                                  type: MaterialType.transparency,
+                                  child: InkWell(
+                                    onTap: contextPanel,
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 7,
+                                      ),
+                                      child: Text(
+                                        '上下文较长 · 查看压缩选项',
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          color: ios.secondary,
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                      ),
+                        if (menuOpen)
+                          Flexible(
+                            child: SingleChildScrollView(
+                              primary: false,
+                              child: composerMenu(withComposer: withComposer),
+                            ),
+                          ),
+                      ],
                     ),
-                  if (menuOpen)
-                    Flexible(
-                      child: SingleChildScrollView(
-                        primary: false,
-                        child: composerMenu(withComposer: withComposer),
-                      ),
-                    ),
+                  ),
                 ],
               ),
             ),
+            if (_photosOpen)
+              Positioned(
+                top: top,
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: PhotoDrawer(
+                  key: _drawerKey,
+                  library: _photoLibrary,
+                  thumbs: _thumbs,
+                  controller: _sheet,
+                  half: (drawerHeight / _sheetSpace).clamp(.2, .9),
+                  instant: _photosInstant,
+                  selected: [
+                    for (final i in _shown)
+                      if (i.photo case final p?) p.id,
+                  ],
+                  remaining: _remainingAttachments,
+                  original: _originalImages,
+                  onOriginal: _setOriginal,
+                  onToggle: _togglePhoto,
+                  onClose: _closePhotos,
+                  onDone: () {
+                    final drawer = _drawerKey.currentState;
+                    drawer == null ? _closePhotos() : drawer.close();
+                  },
+                  onCamera: () => _pickSystemImages(true),
+                  onSystemPicker: () {
+                    _closePhotos();
+                    _pickSystemImages(false);
+                  },
+                ),
+              ),
           ],
         ),
       ),
@@ -3447,4 +4384,43 @@ class _AssistantState extends State<AssistantPage>
       ),
     );
   }
+}
+
+/// 长按输入框的菜单：剪贴板里有图片时多一项「粘贴图片」。
+class _PasteImageToolbar extends StatefulWidget {
+  const _PasteImageToolbar({
+    required this.editable,
+    required this.onPasteImage,
+  });
+  final EditableTextState editable;
+  final VoidCallback onPasteImage;
+
+  @override
+  State<_PasteImageToolbar> createState() => _PasteImageToolbarState();
+}
+
+class _PasteImageToolbarState extends State<_PasteImageToolbar> {
+  bool _image = false;
+
+  @override
+  void initState() {
+    super.initState();
+    ImageImport.clipboardHasImage().then((v) {
+      if (mounted && v) setState(() => _image = true);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      AdaptiveTextSelectionToolbar.buttonItems(
+        anchors: widget.editable.contextMenuAnchors,
+        buttonItems: [
+          ...widget.editable.contextMenuButtonItems,
+          if (_image)
+            ContextMenuButtonItem(
+              label: '粘贴图片',
+              onPressed: widget.onPasteImage,
+            ),
+        ],
+      );
 }
