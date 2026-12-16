@@ -6,9 +6,14 @@
 
 | 要做什么 | 从哪里看 |
 |---|---|
+| 查下一阶段未落地计划、质量重构与优先级 | [AI 4.1 质量与体验整合计划](ai-4.1-plan.md)（基于 `b190041`，整合 V2 质量兜底、自动记忆与 P5 收尾） |
 | 查存储、学校登录、文件导入、AI 识别和记忆权限 | [技术说明](technical-notes.md) |
+| 了解 4.0 运行生命周期、预算与断点恢复 | [咕嘎 4.0 运行说明](ai-4-runtime.md)，依赖评估见[上游参考](ai-4-references.md) |
 | 了解多轮工具调用、联网权限、来源与过程面板 | [咕嘎 Agent 运行时](ai-agent-runtime.md) |
+| 查聊天附件与本地文档工具的边界和格式 | [附件与文档工具](ai-file-tools.md) |
+| 查远程 MCP 工具配置、审批与安全边界 | [远程 MCP 工具](ai-mcp.md) |
 | 核对正式聊天入口、发布范围与证据 | [Agent Runtime 1.0 公开验收规范](ai-agent-acceptance.md) |
+| 查生成式 UI V2 设计、已知缺陷与收尾项 | [生成式 UI 2.0 方案](guga-ui-language-plan.md)与[guga v2 已知缺陷](guga-ui-v2-defects.md) |
 | 选择可视化组件，核对颜色与文案 | [可视化回答总标准](ai-visual-standard.md) |
 | 改协议、渲染、交互或失败处理 | [智能回答界面规范](guga-intelligent-ui-specification.md)第 5–8 节。第 9 节列实施状态，第 10 节列验收方法 |
 | 逐项验收教学卡片和本机课表 | [P1 验收清单](guga-ui-p1-acceptance.md)和[分项结果、截图与设备记录](guga-ui-p1-results.md)，按 A–E 编号查找 |
