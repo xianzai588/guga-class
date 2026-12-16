@@ -201,22 +201,23 @@ GugaInspection inspectGuga(
             if (const {'timeline', 'week_grid'}.contains(block.type)) {
               keep('本机数据');
             }
-            if (const {
-              'metric',
-              'svg',
-              'lookup',
-              'table',
-              'bar_chart',
-              'line_chart',
-              'donut_chart',
-              'diagram',
-              'cells',
-              'matrix',
-              'geometry',
-              'function_plot',
-              'graph',
-              'vector',
-            }.contains(block.type)) {
+            if (gugaFigureNames.contains(block.type) ||
+                const {
+                  'metric',
+                  'svg',
+                  'lookup',
+                  'table',
+                  'bar_chart',
+                  'line_chart',
+                  'donut_chart',
+                  'diagram',
+                  'cells',
+                  'matrix',
+                  'geometry',
+                  'function_plot',
+                  'graph',
+                  'vector',
+                }.contains(block.type)) {
               keep('输出 ${block.type}');
             }
             if (_controls.contains(block.type)) {
@@ -227,7 +228,7 @@ GugaInspection inspectGuga(
               }.toList()..sort();
               keep('控件 ${block.type} $writes');
             }
-            for (final key in const [
+            for (final key in {
               'unit',
               'label',
               'title',
@@ -241,7 +242,9 @@ GugaInspection inspectGuga(
               'target',
               'indexFrom',
               'options',
-            ]) {
+              if (gugaFigureNames.contains(block.type))
+                ..._figures[block.type]!.split(' '),
+            }) {
               final prop = block.props[key];
               if (prop is _Literal ||
                   prop is _Array ||

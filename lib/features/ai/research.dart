@@ -48,6 +48,24 @@ class SearchPrivacy {
     if (plain.length >= 4) _passages.add(plain);
   }
 
+  /// 检查解码后的值和拼接内容，包含可能映射到请求头的参数。
+  bool permitsRemote(Object? args) {
+    final text = StringBuffer();
+    bool check(Object? value, int depth) {
+      if (depth > 32) return false;
+      if (value is List) return value.every((v) => check(v, depth + 1));
+      if (value is Map) return value.values.every((v) => check(v, depth + 1));
+      if (value == null || value is bool) return true;
+      text.write(value);
+      return publicKeywords('$value');
+    }
+
+    if (args is! Data || !check(args, 0)) return false;
+    final combined = text.toString();
+    return combined.isEmpty ||
+        publicKeywords(combined, limit: 512) && permits(combined);
+  }
+
   bool permits(String value) {
     if (_values.isEmpty && _passages.isEmpty) return true;
     final plain = _plain(value);

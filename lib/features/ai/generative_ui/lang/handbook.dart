@@ -43,6 +43,12 @@ row 中 spacer 占空白，flex={1} 分配余宽，wrap 可换行。grid 的 col
 button 默认 solid，可选 outline 或 ghost，block 平分余宽。icon 可用 rotate-ccw chevron-left chevron-right check plus minus。
 list 可设 marker="number" 或 "dot"、connector="solid"。math 的 value 是 TeX 字符串。
 slider 默认纯滑轨，有 label 才显示读数。marks 用 [{value:0,label:"起点"}]，options 用数组或 [{label,value}]。
+自动布局和自由 <svg> 可混用。下列图均为自闭合标签，属性可以绑定派生值。
+plot 的 x、y 是递增范围，默认 [-5,5]。curves 数组每项用单参箭头函数、{fn:函数} 或 {points:[[x,y],…]} 轨迹，后两种可加 color 和 fill:true 填至零线。断点用 null。marks 用 [[x,y,"短标签"]]，guides 用 {x:[值],y:[值]}。
+如 <plot x={[-3,3]} curves={[x=>x*x,x=>1/x]} marks={[[1,1,"P"]]}/>
+plane 的 points 用 {A:[x,y],B:[x,y],…}。segments、vectors、lengths 是点名对数组，polygons 是点名数组的数组，circles 为 [[圆心名,半径]]，angles 为 [["A","B","C"]]，在 B 标小角。长度自动计算。
+tiles 的 values 是等长行组成的二维数组，matrix 加括号。network 的 nodes 为短标签数组，edges 为下标对数组，directed 加箭头，tree 按父到子排树。两者均用 highlight 下标数组、pointer 单下标，从 0 起，网格按行计。
+如 {@state i=0}<tiles values={[[2,5],[4,3]]} highlight={[i]} pointer={i}/><stepper max={3} bind:value={i}/>
 SVG 的 viewBox 用 "0 0 340 180"，坐标向右向下增加，样式属性用 camelCase，g 的样式由子图元继承。
 SVG 文字用 <text>，填充色用 fill，描边用 stroke。SVG 可用 currentColor、hex、rgba() 和 none。arrow 的 from/to 与 label 的 at 用 [x,y]。
 每图上限 600 节点、100000 步、调用深度 64、单个字面量 8000 字符、生成字符串 32000 字符。''';

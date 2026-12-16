@@ -25,6 +25,12 @@ const series =
     'series={[{label:"A",value:1,color:"#3b82f6"},{label:"B",value:2,color:"rgba(3,80,36,0.5)"},{label:"C",value:3,color:"warning"}]}';
 const samples = [
   '''
+<plot x={[-2,2]} y={[-3,3]} curves={[x=>x*x,{points:[[-2,1],[2,1]],fill:true}]} marks={[[1,1,"P"]]} guides={{x:[0],y:[0]}}/>
+<plane points={{A:[0,0],B:[4,0],C:[4,3]}} segments={[["A","B"]]} polygons={[["A","B","C"]]} circles={[["A",1]]} angles={[["A","B","C"]]} lengths={[["A","C"]]} vectors={[["A","C"]]}/>
+<tiles values={[[1,2]]} matrix highlight={[1]} pointer={0}/>
+<network nodes={["A","B"]} edges={[[0,1]]} tree directed highlight={[0]} pointer={1}/>
+''',
+  '''
 <card title="标题" subtitle="说明" $flow>A</card>
 <box $flow>A</box>
 <row $flow wrap>A</row>

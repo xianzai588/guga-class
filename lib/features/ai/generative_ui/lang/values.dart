@@ -181,7 +181,7 @@ extension _Values on _Runtime {
     }
     final x = number(a, at);
     final y = number(b, at);
-    if (probing && (op == '/' || op == '%') && y == 0) {
+    if (probing && !_samplingCurve && (op == '/' || op == '%') && y == 0) {
       fail(at, '抽样时除数为零');
     }
     return switch (op) {

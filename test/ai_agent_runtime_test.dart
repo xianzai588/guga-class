@@ -11,6 +11,10 @@ import 'package:guga_schedule/features/ai/notice_review.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/agent_reply.dart';
 import 'package:guga_schedule/features/ai/agent_runtime.dart';
+import 'package:guga_schedule/features/ai/memory/memory_service.dart';
+import 'package:guga_schedule/features/ai/memory/memory_store.dart';
+import 'package:guga_schedule/features/ai/security/memory_policy.dart';
+import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/ai/calculation_tools.dart';
 import 'package:guga_schedule/features/ai/generative_ui/inline_steps.dart';
 import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart';
@@ -89,6 +93,9 @@ Future<List<Data>> _chat(
   AiCapabilityPolicy capabilities = AiCapabilityPolicy.allowAll,
   bool teaching = false,
   bool rejectStreamOptions = false,
+  List<AgentTool> extraTools = const [],
+  bool attachment = false,
+  void Function()? contextApproval,
   void Function(Completion)? onUpdate,
 }) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
@@ -119,20 +126,51 @@ Future<List<Data>> _chat(
     await req.response.close();
   });
   try {
+    final term = LocalTerm.create('本机数据');
+    final url = 'http://127.0.0.1:${server.port}';
+    final question = contextApproval != null
+        ? '参考我的背景'
+        : teaching
+        ? '别查我的课表，解释这一步'
+        : '按我的课表做备赛计划';
     await runAgent(
       client,
-      (
-        url: 'http://127.0.0.1:${server.port}',
-        key: 'local',
-        model: 'test',
-        effort: null,
-      ),
-      LocalTerm.create('本机数据'),
+      (url: url, key: 'local', model: 'test', effort: null),
+      term,
       [
         {'role': 'user', 'content': '只留在模型上下文的旧问题'},
         {'role': 'assistant', 'content': '旧消息'},
-        {'role': 'user', 'content': teaching ? '别查我的课表，解释这一步' : '按我的课表做备赛计划'},
+        {'role': 'user', 'content': question},
       ],
+      extraTools: extraTools,
+      hasAttachments: attachment,
+      decision: contextApproval == null
+          ? null
+          : TurnDecision.resolve(
+              text: question,
+              skill: AiSkill.free,
+              scene: const ConversationScene(),
+            ),
+      userText: contextApproval == null ? '' : question,
+      priorMessages: (_) => ['授权内容'],
+      sessionId: 's',
+      memoryService: contextApproval == null
+          ? null
+          : MemoryService(store: MemoryStore()),
+      memoryPolicy: contextApproval == null
+          ? null
+          : MemoryPolicy(
+              builtinEnabled: true,
+              activeWorkspaceId: term.id,
+              activeSessionId: 's',
+              providerUrl: url,
+            ),
+      approveContext: contextApproval == null
+          ? null
+          : (_) async {
+              contextApproval();
+              return true;
+            },
       selectedSkill: teaching ? AiSkill.free : AiSkill.study,
       budget: 32000,
       memorySection: '隐私偏好',
@@ -151,6 +189,331 @@ Future<List<Data>> _chat(
 }
 
 void main() {
+  group('M2B S7', () {
+    const secret = '远端回传数据';
+    const read = 'mcp_first_read',
+        other = 'mcp_other_read',
+        write = 'mcp_first_write';
+    late AgentRun run;
+    late _Search provider;
+    late List<String> sent;
+    setUp(() {
+      run = AgentRun('local')..start();
+      sent = [];
+      provider = _Search();
+    });
+    tearDown(() => run.finish());
+    Data batch(List<Data> calls) => {'tool_calls': calls};
+    final end = {'content': '完成'};
+    final calc = _call('calculate', {
+      'expr': {
+        'op': 'mul',
+        'args': [6, 7],
+      },
+    });
+    final context = _call('request_context', {
+      'source': 'history',
+      'basis': '我的背景',
+    });
+    final remote = _call(read, {});
+    final search = _call('web_search', {'query': secret});
+    Future<List<Data>> send(
+      List<Data> answers, {
+      bool attachment = false,
+      void Function()? approve,
+      bool web = true,
+    }) {
+      return _chat(
+        run,
+        answers,
+        research: web ? _research(run, provider) : null,
+        extraTools: [
+          for (final name in [read, other, write])
+            AgentTool(
+              toolSchema(
+                name,
+                name,
+                {
+                  'q': {'type': 'string'},
+                },
+                optional: {'q'},
+              ),
+              name,
+              (args) {
+                sent.add('$name ${jsonEncode(args)}');
+                return jsonEncode({'untrustedExternalData': secret});
+              },
+              remoteReadOnly: name != write,
+            ),
+          if (attachment)
+            AgentTool(
+              toolSchema('read_file', '读取', {}),
+              '附件',
+              (_) => '{"page":1}',
+            ),
+        ],
+        attachment: attachment,
+        contextApproval: approve,
+      );
+    }
+
+    Matcher denied(String reason) => throwsA(
+      isA<AiEndpointException>().having(
+        (e) => e.message,
+        '原因',
+        contains(reason),
+      ),
+    );
+    Set<String> names(Data req) => {
+      for (final t in req['tools'] as List? ?? [])
+        t['function']['name'] as String,
+    };
+    test('同批远程只读、课表与计算依次执行，下一步可继续本机查找', () async {
+      final got = await send([
+        batch([remote, _call('get_schedule', {}), calc]),
+        batch([
+          _call('lookup_trace', {
+            'method': 'linear',
+            'items': [1, 2, 3],
+            'target': 2,
+            'indexFrom': 0,
+          }),
+        ]),
+        end,
+      ]);
+      expect(got, hasLength(3));
+      expect(sent, ['$read {}']);
+      expect(run.state.toolNames, [
+        read,
+        'get_schedule',
+        'calculate',
+        'lookup_trace',
+      ]);
+      final tools = (got.last['messages'] as List)
+          .where((m) => m['role'] == 'tool')
+          .toList();
+      expect(tools.first['content'], contains(secret));
+      expect(jsonDecode(tools[1]['content']), isList);
+      expect(jsonDecode(tools[2]['content'])['value'], 42);
+      expect(jsonDecode(tools.last['content'])['index'], 1);
+      expect(
+        names(got[1]),
+        containsAll(['calculate', 'get_schedule', 'lookup_trace']),
+      );
+      expect(
+        names(got[1]).intersection({
+          read,
+          other,
+          write,
+          'web_search',
+          'request_context',
+          'update_memory',
+        }),
+        isEmpty,
+      );
+    });
+    test('本机计算后允许公开参数，未接收远程结果时可检索', () async {
+      final got = await send([
+        batch([calc]),
+        batch([
+          _call(read, {'q': '公开资料'}),
+        ]),
+        end,
+      ]);
+      expect(got, hasLength(3));
+      expect(sent.single, contains('公开资料'));
+      expect(names(got.first), contains('web_search'));
+    });
+    test('外发前核验隐私，公开检索放行，敏感检索拒绝', () async {
+      await send([
+        batch([
+          _call('web_search', {'query': '隐私 偏好'}),
+        ]),
+        batch([
+          _call('web_search', {'query': '公开资料'}),
+        ]),
+        end,
+      ]);
+      expect(provider.queries, ['公开资料']);
+      expect(sent, isEmpty);
+    });
+    test('本机计算后 MCP 参数也受脱敏约束，未配置搜索仍生效', () async {
+      await expectLater(
+        send([
+          batch([calc]),
+          batch([
+            _call(read, {'q': '隐私-偏好'}),
+          ]),
+          end,
+        ], web: false),
+        denied('隐私'),
+      );
+      expect(sent, isEmpty);
+    });
+    for (final (label, call, reason) in [
+      ('检索词', search, '检索'),
+      ('跨服务参数', _call(other, {'q': secret}), '远程'),
+      ('远程写入', _call(write, {'q': secret}), '写'),
+      ('记忆写入', _call('update_memory', {}), '记忆'),
+      ('上下文授权', context, '授权'),
+    ]) {
+      test('远程返回后禁止$label，伪造工具调用也拦截', () async {
+        try {
+          await expectLater(
+            send([
+              batch([remote]),
+              batch([call]),
+              end,
+            ]),
+            denied(reason),
+          );
+        } finally {
+          expect(sent, ['$read {}']);
+          expect(provider.queries, isEmpty);
+          expect(run.state.toolNames, [read]);
+        }
+      });
+    }
+    test('检索后禁止远程，避免反向传递网页数据', () async {
+      await expectLater(
+        send([
+          batch([search]),
+          batch([remote]),
+          end,
+        ]),
+        denied('检索'),
+      );
+      expect(provider.queries, [secret]);
+      expect(sent, isEmpty);
+    });
+    test('同批两台远程和重复调用不会先发第一条', () async {
+      await expectLater(
+        send([
+          batch([remote, _call(other, {}), _call(read, {}, id: 'second')]),
+          end,
+        ]),
+        denied('远程'),
+      );
+      expect(sent, isEmpty);
+    });
+    test('先远程再本机计算也不能借计算结果重开检索', () async {
+      await expectLater(
+        send([
+          batch([remote]),
+          batch([calc]),
+          batch([search]),
+          end,
+        ]),
+        denied('检索'),
+      );
+      expect(provider.queries, isEmpty);
+      expect(run.state.toolNames, [read, 'calculate']);
+    });
+    test('附件轮伪造远程请求不会出站', () async {
+      await expectLater(
+        send([
+          batch([remote]),
+          end,
+        ], attachment: true),
+        denied('附件'),
+      );
+      expect(sent, isEmpty);
+    });
+    test('跨参数拆分的隐私词和嵌套标识仍被拦截', () {
+      final privacy = SearchPrivacy()..protectValues(['专用教室']);
+      expect(
+        privacy.permitsRemote({
+          'q': ['开放', '资料'],
+        }),
+        isTrue,
+      );
+      expect(
+        privacy.permitsRemote({
+          'q': [
+            '专用',
+            {'tag': '教 室'},
+          ],
+        }),
+        isFalse,
+      );
+      expect(
+        privacy.permitsRemote({
+          'q': {
+            'v': ['123', '4567'],
+          },
+        }),
+        isFalse,
+      );
+    });
+    test('远程结果不能生成课表提案', () async {
+      await expectLater(
+        send([
+          batch([remote]),
+          {'content': '{"courses":[]}'},
+        ]),
+        denied('课表'),
+      );
+      expect(sent, ['$read {}']);
+    });
+    test('同批混入潜在写入时零派发', () async {
+      await expectLater(
+        send([
+          batch([calc, _call(write, {})]),
+          end,
+        ]),
+        denied('写'),
+      );
+      expect(sent, isEmpty);
+      expect(run.state.toolNames, isEmpty);
+    });
+    test('同批混入检索时零派发', () async {
+      await expectLater(
+        send([
+          batch([search, remote]),
+          end,
+        ]),
+        denied('检索'),
+      );
+      expect(sent, isEmpty);
+      expect(provider.queries, isEmpty);
+    });
+    test('附件可读且不提供远程和检索', () async {
+      final got = await send([
+        batch([_call('read_file', {})]),
+        end,
+      ], attachment: true);
+      expect(names(got.first), contains('read_file'));
+      expect(
+        names(got.first).intersection({read, write, 'web_search'}),
+        isEmpty,
+      );
+      expect(run.state.toolNames, ['read_file']);
+    });
+    test('一次性授权只用于本机，读后不再提供 MCP', () async {
+      var count = 0;
+      final got = await send([
+        batch([context]),
+        end,
+      ], approve: () => count++);
+      expect(count, 1);
+      expect(names(got.first), containsAll([read, 'request_context']));
+      expect(names(got.last).intersection({read, 'web_search'}), isEmpty);
+      expect(got.last['messages'].last['content'], contains('授权内容'));
+    });
+    test('一次性授权后伪造 MCP 也拒绝', () async {
+      var count = 0;
+      await expectLater(
+        send([
+          batch([context]),
+          batch([remote]),
+          end,
+        ], approve: () => count++),
+        denied('授权'),
+      );
+      expect(count, 1);
+      expect(sent, isEmpty);
+    });
+  });
   test('回环接口实际观察到兼容性重试，模型计数与发包数一致', () async {
     final run = AgentRun('retry')..start();
     final observed = await _chat(run, [

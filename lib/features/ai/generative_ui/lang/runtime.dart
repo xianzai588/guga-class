@@ -86,6 +86,8 @@ class _Runtime {
 
   // 抽样只在独立解释器内启用。正常求值保留 JS 的除零语义。
   bool probing = false;
+  bool _samplingCurve = false;
+  bool _inSvg = false;
   final Map<String, _Initial>? initial;
   int _draws = 0;
 
@@ -264,13 +266,31 @@ class _Runtime {
     tick(tag.at, structure.length);
     final props = <String, Object?>{};
     final deps = <String, Set<String>>{};
+    Object? curves;
     for (final entry in tag.props.entries) {
       final prop = _trace(entry.value, scope);
+      if (tag.type == 'plot' && entry.key == 'curves') {
+        curves = prop.value;
+        deps[entry.key] = prop.reads;
+        continue;
+      }
       final value = data(prop.value, entry.value.at);
       props[entry.key] = value is String
           ? _decode(value, entry.value.at)
           : value;
       deps[entry.key] = prop.reads;
+    }
+    if (gugaFigureNames.contains(tag.type)) {
+      if (_inSvg) fail(tag.at, '<${tag.type}> 应与 svg 并列，不能作为 SVG 图元');
+      tick(tag.at, 1000);
+      if (tag.body.isNotEmpty) fail(tag.at, '<${tag.type}> 仅接受属性');
+      if (tag.type == 'plot') {
+        _reads = {...?deps['curves']};
+        _plot(props, curves, tag.at);
+        deps['curves'] = Set.unmodifiable(_reads);
+      } else {
+        _validateFigure(tag.type, props, tag.at);
+      }
     }
     final binding = tag.binding;
     if (binding != null) {
@@ -303,7 +323,10 @@ class _Runtime {
     }
     final out = _Output();
     final children = _Scope(scope);
+    final inSvg = _inSvg;
+    _inSvg = inSvg || tag.type == 'svg';
     _expand(tag.body, children, structure, out, path);
+    _inSvg = inSvg;
     for (final entry in children.values.entries) {
       tick(tag.at);
       scope.values.putIfAbsent(entry.key, () => entry.value);

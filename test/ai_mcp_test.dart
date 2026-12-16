@@ -146,6 +146,45 @@ Future<List<AgentTool>> _tools(
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
+  test('M2B S7 目录只读标记不免除带参确认，拒绝潜在写入不发包', () async {
+    final wire = _Wire();
+    final service = await _connect();
+    final write = (await _tools(
+      wire,
+      approve: (r) async {
+        expect(r.readOnly, isFalse);
+        return false;
+      },
+    )).single;
+    expect(write.mayWrite, isTrue);
+    expect(jsonDecode(await write.execute(_args)), contains('error'));
+    expect(wire.requests, isEmpty);
+    await (await McpCatalog.load()).save(service, remove: true);
+    final readWire = _Wire()
+      ..definitions = [
+        {..._lookup, 'annotations': _ping['annotations']},
+      ];
+    await _connect(discovery: readWire);
+    readWire.requests.clear();
+    var approvals = 0;
+    final read = (await _tools(
+      readWire,
+      approve: (r) async {
+        expect(r.readOnly, isTrue);
+        approvals++;
+        return true;
+      },
+    )).single;
+    expect(read.mayWrite, isFalse);
+    expect(read.needsApproval, isTrue);
+    expect(
+      jsonDecode(await read.execute(_args)),
+      contains('untrustedExternalData'),
+    );
+    expect(approvals, 1);
+    expect(readWire.methods, ['tools/list', 'tools/call']);
+  });
+
   test('拒绝协议降级、敏感路径、内网和显式拒绝意图', () {
     for (final url in [
       'http://tools.example.org',

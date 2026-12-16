@@ -12,6 +12,13 @@ const _paint = '$_commonPaint transform markerStart markerEnd';
 const _textStyle = 'fontSize fontWeight textAnchor dominantBaseline';
 const _svgText = 'x y dx dy $_textStyle';
 const gugaAttributeGroups = {'paint': _commonPaint, 'svgText': _textStyle};
+const _figures = {
+  'plot': 'x y curves marks guides',
+  'plane': 'points segments polygons circles angles lengths vectors',
+  'tiles': 'values matrix highlight pointer',
+  'network': 'nodes edges tree directed highlight pointer',
+};
+final gugaFigureNames = Set<String>.unmodifiable(_figures.keys);
 const _tags = {
   'card': 'title subtitle $_layout',
   'box': _layout,
@@ -37,6 +44,7 @@ const _tags = {
   'select': '$_control options',
   'checkbox': _control,
   'svg': 'viewBox width height $_paint $_svgText',
+  ..._figures,
   'g': '$_paint $_svgText',
   'defs': '',
   'marker': 'id viewBox refX refY markerWidth markerHeight orient $_paint',
@@ -104,6 +112,10 @@ const gugaComponentUses = {
   'select': '下拉选择',
   'checkbox': '布尔开关',
   'svg': '矢量画布',
+  'plot': '自动坐标、刻度与裁剪，函数或轨迹',
+  'plane': '等比例几何与向量，自动避让标注',
+  'tiles': '二维网格或矩阵',
+  'network': '树或关系图，自动排列节点',
   'g': '分组继承样式',
   'defs': '存放标记定义',
   'marker': '定义箭头标记',

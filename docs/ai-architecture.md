@@ -57,6 +57,19 @@
 
 `ModelPlan` 只读用户明确要求的形式、已开放工具与实际中间结果。各档见[任务预算表](ai-acceptance.md#2-任务预算)。预留受上下文、Token 和费用剩余量限制。普通首轮在未验证 `max_tokens` 且无硬上限时不增加探测字段。该情形的预留用于本机计量，实际输出长度由接口决定。已经观测到支持、明确指定输出上限或复杂输出时按分配发送。配置费用或输出硬上限时必须带限制，接口拒绝就停止。没有额外的模型分类或逐轮复核请求。
 
+## M2-B 自动布局与只读工具协作
+
+[组件表](../lib/features/ai/generative_ui/lang/components.dart)与手册共用四个新标签。它们是独立的 V2 叶节点，可与 `svg` 并排或上下排列。原有图类仍走原生注册表和旧消息回放。模型自行选择表达形式。普通问答不为选图或布局增加请求。
+
+- `plot` 的 `curves` 可含单参数箭头函数或有序点列。[运行时](../lib/features/ai/generative_ui/lang/runtime.dart)在原作用域和单图步数预算内调用函数，跟踪函数体实际读到的状态，向视图只传裁剪后的数据。每条函数从 128 个区间开始，对弦中点误差或反向折返再细分至多 5 层，无法收敛时断线。仅函数采样内部将除零作为非有限值处理。轨迹用 `null` 显式断开。[线段裁剪](../lib/features/ai/generative_ui/lang/curves.dart)保留两端在外、穿过视区的部分。绘制时使用同一映射生成刻度、参考线、标注和分段填充，画布再裁剪描边。有限采样不能保证找到窄于采样间隔的特征或任意孤立间断。
+- `plane` 将具名点和圆的外接范围等比缩放，在原坐标中计算长度和夹角。[绘制器](../lib/features/ai/generative_ui/lang/figure_view.dart)用实际排字尺寸试放标签，排除与文字、圆、点和线段相交的位置。过密时报告布局失败。
+- `tiles` 按最长文字留出等宽单元格，`matrix` 加括号。`network` 在树模式按叶序分列、父节点居中，一般图按节点外接圆和弦间距排布。指针与高亮使用从零开始的下标。一般图最多 16 个节点，树最多 32 个节点，不支持自环、重复边和反向重边。图边之间可能相交。
+- [数据校验](../lib/features/ai/generative_ui/lang/figures.dart)随首次求值及真实事件重算，空数据、无可见曲线、无效引用或越界下标进入 L1。[离屏探测](../lib/features/ai/generative_ui/lang/render_probe.dart)与会话使用同一组件，检查字框、节点和图元边界。修订沿用 M1 的次数、来源审查、控件和字面数据核对。
+
+[远程目录](../lib/features/ai/mcp/mcp.dart)只把已授权工具的只读声明传给执行器，未知操作按可能写入处理。只读声明不改变连接前的定义复核、凭据过滤、确认、去重和恢复保护。带参数调用仍须逐次确认。免确认仍仅限用户持续允许的无参只读工具。
+
+[runAgent](../lib/features/ai/agent.dart)在提供工具和执行前复用同一轮的来源限制，派发前校验整批。远程只读可与本机计算、查找及已获准的课表查询按原顺序执行。远程参数还须通过本轮 [SearchPrivacy](../lib/features/ai/research.dart) 检查。附件、单次上下文授权、记忆操作与联网检索均不共享远程调用授权。每轮至多一次远程调用，发起后即关闭检索、读页、后续远程、记忆操作和新的上下文授权，不能靠本机计算中转。正式入口继续用 `externalTool` 排除后续历史、业务变更和周期审查，远程来源禁止在线修图。
+
 ## M1 交付检查
 
 正常流式首字沿用 `AgentReply.update`。完整回复到达后，`AgentReply.finalize` 在业务协议过滤与存档之间调用 [checkGugaReply](../lib/features/ai/generative_ui/lang/repair.dart)。正式聊天与评测都提供 [GugaRenderProbe](../lib/features/ai/generative_ui/lang/render_probe.dart)。不按题目或学科决定是否出图，不设最低字数，也没有逐轮模型评审。

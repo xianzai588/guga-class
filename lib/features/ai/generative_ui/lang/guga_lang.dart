@@ -14,6 +14,8 @@ part 'runtime.dart';
 part 'builtins.dart';
 part 'values.dart';
 part 'components.dart';
+part 'figures.dart';
+part 'curves.dart';
 part 'inspection.dart';
 part 'prefix.dart';
 
@@ -122,6 +124,8 @@ class GugaResult {
   /// 排除纯声明、未展开的条件/循环、空容器和只含定义的 SVG。
   bool get hasVisibleNodes {
     bool visible(GugaNode node) {
+      // 高层图是叶子。求值时已经验证非空数据和裁剪后的可见性。
+      if (gugaFigureNames.contains(node.type)) return true;
       if (const {'defs', 'marker', 'spacer'}.contains(node.type) ||
           node.props['opacity'] == 0) {
         return false;

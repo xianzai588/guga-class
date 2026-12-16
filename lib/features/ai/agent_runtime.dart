@@ -16,12 +16,16 @@ class AgentTool {
     this.label,
     this.execute, {
     this.textFallback = false,
+    this.remoteReadOnly = false,
   });
 
   final Data schema;
   final String label;
   final FutureOr<String> Function(Data) execute;
   final bool textFallback;
+
+  /// 仅用于编排。来自已授权目录的只读声明不免除逐次审批、去重和恢复保护。
+  final bool remoteReadOnly;
   String get name => schema['function']['name'] as String;
   Data get inputSchema => schema['function']['parameters'] as Data;
 
@@ -41,7 +45,7 @@ class AgentTool {
     _ => ToolSource.workspace,
   };
   bool get mayWrite =>
-      source == ToolSource.remote ||
+      source == ToolSource.remote && !remoteReadOnly ||
       name == 'update_memory' ||
       name == 'forget_memory';
   bool get external =>
@@ -235,16 +239,17 @@ class AgentRuntime {
           String? label;
           try {
             limits.tool(tool.name, tool.maximum);
-            if (tool.mayWrite &&
+            final unsafe = tool.mayWrite || tool.source == ToolSource.remote;
+            if (unsafe &&
                 !mutations.add(jsonEncode([tool.name, canonical(args)]))) {
               run?.toolError('duplicate');
               run?.activity('已阻止重复操作');
               return toolError('该操作已提交过，不能自动重复');
             }
-            if (tool.external && !tool.mayWrite) {
+            if (tool.external && !unsafe) {
               await run?.suspendCheckpoint?.call();
             } else {
-              await run?.beforeDispatch(unsafe: tool.mayWrite);
+              await run?.beforeDispatch(unsafe: unsafe);
             }
             _checkActive();
             // 超时中止整轮，不能让未完成的副作用与下一轮并发。

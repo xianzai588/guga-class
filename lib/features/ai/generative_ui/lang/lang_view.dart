@@ -23,6 +23,10 @@ import 'guga_lang.dart';
 import 'render_boundary.dart';
 
 part 'lang_svg.dart';
+part 'figure_view.dart';
+part 'figure_plot.dart';
+part 'figure_plane.dart';
+part 'figure_structure.dart';
 part 'lang_motion.dart';
 part 'lang_layout.dart';
 part 'lang_native.dart';
@@ -377,6 +381,7 @@ class _GugaLangViewState extends State<GugaLangView>
       key: entry == null ? ValueKey(path) : null,
       builder: (context) {
         if (n.type == 'svg') return _svg(context, n, log, _motion.arrivals);
+        if (gugaFigureNames.contains(n.type)) return _figure(n, log);
         final view =
             _layout(
               context,
