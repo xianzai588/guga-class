@@ -3,18 +3,17 @@ import 'dart:convert';
 import '../components/availability_binding.dart';
 import '../decision_diagnostics.dart';
 import 'protocol.dart';
+import 'figure_blocks.dart';
 import 'inline_steps.dart';
 import 'lookup_anchor.dart';
 import 'parser.dart';
 import 'prompt.dart';
 import 'repair.dart';
+import 'svg_diagram.dart';
 import 'text_diagram.dart';
 import 'teaching_evidence.dart';
 
-final _block = RegExp(
-  r'^[ \t]{0,3}```([^\r\n`]*)\r?\n([\s\S]*?)(^[ \t]{0,3}```[ \t]*\r?$|(?![\s\S]))',
-  multiLine: true,
-);
+final _block = replyBlocks;
 final _partialHeader = RegExp(
   r'^[ \t]{0,3}(`{1,3}[^`\r\n]*)\r?$',
   multiLine: true,
@@ -61,6 +60,7 @@ class InlineUiReply {
   final _documents = <String, GugaUiDocument>{};
   final compiledBlocks = <String>{};
   final _drawings = <String, String?>{};
+  final _diagrams = <String, SvgInspection>{};
 
   String? _drawing(String body) => _drawings.putIfAbsent(body, () {
     final diagram = readTextDiagram(body);
@@ -91,6 +91,10 @@ class InlineUiReply {
 
   bool composing = false;
   bool hasFigure = false;
+  bool hasNativeFigure = false;
+  bool hasStaticDiagram = false;
+  bool hasInteraction = false;
+  bool attemptedSvg = false;
   String? followups;
   final _draftBlocks = <String>{};
 
@@ -133,6 +137,12 @@ class InlineUiReply {
           final block = jsonDecode(raw);
           if (block is Map<String, dynamic> &&
               inlineFigureKinds.contains(block['kind'])) {
+            if (block['kind'] == 'steps' &&
+                !block.containsKey('parents') &&
+                !block.containsKey('indexFrom')) {
+              final base = LookupAnchor.requestedIndex(question);
+              if (base != null) block['indexFrom'] = base;
+            }
             doc = expandInlineFigure(block, basic: basic);
             compiled = true;
           }
@@ -242,8 +252,17 @@ class InlineUiReply {
   }) {
     composing = false;
     hasFigure = false;
+    hasNativeFigure = false;
+    hasStaticDiagram = false;
+    hasInteraction = false;
+    attemptedSvg = false;
     followups = null;
-    final text = streaming ? input : input.trimRight();
+    final text = normalizeFigureBlocks(
+      streaming ? input : input.trimRight(),
+      source: GugaUiPromptBuilder.keepSvgCode(question),
+      teaching: explaining && allowFigures,
+      streaming: streaming,
+    );
     if (text.isEmpty) return '';
     final out = StringBuffer();
     final leading = <String>[];
@@ -317,6 +336,8 @@ class InlineUiReply {
         }
         return;
       }
+      hasInteraction |= parsed?.nodes.values.any(isInteractiveControl) ?? false;
+      hasNativeFigure = true;
       if (out.toString().trim().isEmpty) {
         leading.add(valid);
       } else {
@@ -343,11 +364,76 @@ class InlineUiReply {
           if (m[3]!.isNotEmpty) availabilityCard(request);
         } else if (lang == 'guga-ui') {
           figure(m[2]!, m[3]!.isNotEmpty);
+        } else if (lang == 'svg') {
+          attemptedSvg = true;
+          if (!allowFigures) {
+            diagnostics?.observed(
+              FigureDecision.rejected,
+              FigureReason.declined,
+            );
+          } else if (streaming && m[3]!.isEmpty) {
+            composing = true;
+          } else if (m[3]!.isNotEmpty) {
+            final raw = m[2]!.trim();
+            final inspection = _diagrams.putIfAbsent(
+              raw,
+              () => inspectSvg(raw),
+            );
+            final parsed = inspection.document;
+            if (parsed != null) {
+              // 自由绘制的标签和路径无法证明某组输入或逐帧计算正确。
+              // 约束同样作用于流式预览，不能把图内文字作为本轮证据。
+              if (lookup != null ||
+                  TeachingEvidence.needsDataView(question, prose, [
+                    parsed.title,
+                    parsed.description,
+                    ...parsed.labels,
+                  ])) {
+                diagnostics?.observed(
+                  FigureDecision.rejected,
+                  FigureReason.mismatch,
+                );
+                cursor = m.end;
+                continue;
+              }
+              diagnostics?.observed(FigureDecision.accepted);
+              hasStaticDiagram = true;
+              if (out.toString().trim().isEmpty) {
+                leading.add(m[0]!);
+              } else {
+                hasFigure = true;
+                out.write(m[0]);
+              }
+            } else {
+              final (decision, reason) = switch (inspection.issue) {
+                SvgIssue.claim => (
+                  FigureDecision.rejected,
+                  FigureReason.mismatch,
+                ),
+                SvgIssue.forbidden => (
+                  FigureDecision.rejected,
+                  FigureReason.action,
+                ),
+                SvgIssue.unsupported => (
+                  FigureDecision.unsupported,
+                  FigureReason.capability,
+                ),
+                _ => (FigureDecision.invalid, FigureReason.syntax),
+              };
+              diagnostics?.observed(decision, reason);
+            }
+          } else {
+            diagnostics?.observed(
+              FigureDecision.invalid,
+              FigureReason.incomplete,
+            );
+          }
         } else if (allowFigures && explaining && _textFence(lang)) {
           if (streaming && m[3]!.isEmpty) {
             composing = true;
           } else {
             final drawing = m[3]!.isNotEmpty ? _drawing(m[2]!) : null;
+            if (drawing != null) hasNativeFigure = true;
             if (drawing == null) {
               out.write(m[0]);
             } else if (out.toString().trim().isEmpty) {
@@ -381,7 +467,8 @@ class InlineUiReply {
                     '```ascii',
                   ].any((lang) => lang.startsWith(pending))) ||
               '```guga-ui'.startsWith(pending) ||
-              '```guga-card'.startsWith(pending)) {
+              '```guga-card'.startsWith(pending) ||
+              (allowFigures && '```svg'.startsWith(pending))) {
             tail = tail.substring(0, header.start);
           }
         }

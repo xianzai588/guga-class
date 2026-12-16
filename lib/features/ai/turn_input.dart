@@ -18,7 +18,37 @@ typedef ChatAttachment = ({
   String? mime,
   String? content,
 });
-typedef MessageEdit = ({ChatSession target, String text, bool searchOnly});
+
+/// 编辑和停止重发都从原消息取得来源。合并进正文的附件无法再可靠拆分，
+/// 仍可交给对话模型，但不能当作搜索词、个人资料授权或记忆证据。
+class MessageEdit {
+  const MessageEdit._(this.target, this.text, this.searchOnly, this.attached);
+
+  factory MessageEdit.fromMessage(
+    ChatSession target,
+    Data source, {
+    String? text,
+    bool legacySearch = false,
+  }) {
+    final attached =
+        source['hasAttachments'] == true ||
+        source['hasImages'] == true ||
+        source['fromCard'] == true;
+    return MessageEdit._(
+      target,
+      text ?? source['content'] as String,
+      !attached && (source['singleSearch'] == true || legacySearch),
+      attached,
+    );
+  }
+
+  final ChatSession target;
+  final String text;
+  final bool searchOnly, attached;
+
+  MessageEdit withText(String value) =>
+      MessageEdit._(target, value, searchOnly, attached);
+}
 
 String visibleReply(String text) =>
     withoutMemoryPayload(stripGugaUiDecisionMarker(text));
@@ -42,17 +72,18 @@ class TurnInput {
     required this.retry,
     required this.webQuery,
     required this.edited,
+    required this.hasAttachments,
   });
   final ChatSession session;
   final TurnDecision decision;
   final String question, text;
   final List<ChatAttachment> attachments;
-  final bool compress, fromCard, edited;
+  final bool compress, fromCard, edited, hasAttachments;
   final Data? retry;
   final String? webQuery;
   final spokenAt = DateTime.now();
 
-  bool get contextual => attachments.isNotEmpty || fromCard;
+  bool get contextual => hasAttachments || fromCard;
   bool get canResearch =>
       webQuery == null && !compress && !decision.story && !contextual;
   bool get keepDraft => retry != null || edited;
@@ -92,6 +123,7 @@ class TurnInput {
     MessageEdit? edit,
   }) {
     final target = edit?.target ?? session;
+    final attachedEdit = edit?.attached == true;
     final rows = target.messages;
     final end = rows.length - (retry == null ? 0 : 2);
     if (retry != null &&
@@ -116,6 +148,7 @@ class TurnInput {
             containsCredential(profiles, webQuery) ||
             retry != null ||
             fromCard ||
+            attachedEdit ||
             (edit == null && files.isNotEmpty) ||
             profiles.endpoint == null ||
             profiles.webMode == WebSearchMode.off)) {
@@ -124,13 +157,13 @@ class TurnInput {
     final draft = retry == null
         ? webQuery ?? edit?.text ?? input.trim()
         : rows[end]['content'] as String;
-    final question = fromCard ? '' : draft;
+    final question = fromCard || attachedEdit ? '' : draft;
     final attachments = List<ChatAttachment>.unmodifiable(
       retry == null && edit == null && !compress && !fromCard
           ? files
           : const <ChatAttachment>[],
     );
-    final contextual = fromCard || attachments.isNotEmpty;
+    final contextual = fromCard || attachedEdit || attachments.isNotEmpty;
     if (aiBuiltinEnabled &&
         !compress &&
         contextual &&
@@ -151,11 +184,13 @@ class TurnInput {
     final decision = TurnDecision.resolve(
       text: question,
       disabled: disabled,
-      skill: AiSkill.route(
-        draft,
-        image: attachments.any((f) => f.image != null),
-        disabled: disabled,
-      ),
+      skill: attachedEdit
+          ? AiSkill.free
+          : AiSkill.route(
+              draft,
+              image: attachments.any((f) => f.image != null),
+              disabled: disabled,
+            ),
       scene: scene,
       retry: retry != null,
       contextualInput: contextual,
@@ -175,6 +210,7 @@ class TurnInput {
       retry: retry,
       webQuery: webQuery,
       edited: edit != null,
+      hasAttachments: attachedEdit || attachments.isNotEmpty,
     );
   }
 
@@ -209,7 +245,7 @@ class TurnInput {
     final message = session.record('user', text);
     if (fromCard) message['fromCard'] = true;
     if (marker != null) message['scene'] = marker;
-    if (attachments.isNotEmpty) message['hasAttachments'] = true;
+    if (hasAttachments) message['hasAttachments'] = true;
     if (attachments.any((f) => f.image != null)) message['hasImages'] = true;
     if (webQuery != null) {
       message['singleSearch'] = true;

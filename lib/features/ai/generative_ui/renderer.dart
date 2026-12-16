@@ -857,6 +857,80 @@ Widget _buildTable(
     return '$v';
   }
 
+  final formattedRows = [
+    for (final row in rows)
+      [for (final cell in row as List) formatCell(cell)],
+  ];
+
+  // 4 列以内自适应屏宽并自动换行，避免手机竖屏右侧列被裁切。
+  if (columns.isNotEmpty && columns.length <= 4) {
+    final weights = <int, TableColumnWidth>{};
+    for (var col = 0; col < columns.length; col++) {
+      var peak = columns[col].runes.length;
+      for (final r in formattedRows) {
+        if (col < r.length) {
+          peak = math.max(peak, r[col].runes.length);
+        }
+      }
+      weights[col] = FlexColumnWidth(peak.clamp(4, 18).toDouble());
+    }
+    final border = BorderSide(color: ios.separator, width: .6);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (caption != null && caption.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: Text(
+              caption,
+              style: TextStyle(fontSize: 13, color: ios.secondary),
+            ),
+          ),
+        Table(
+          columnWidths: weights,
+          defaultVerticalAlignment: TableCellVerticalAlignment.top,
+          border: TableBorder(horizontalInside: border, bottom: border),
+          children: [
+            TableRow(
+              children: [
+                for (final col in columns)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(6, 6, 8, 8),
+                    child: Text(
+                      col,
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.35,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            for (final r in formattedRows)
+              TableRow(
+                children: [
+                  for (var i = 0; i < columns.length; i++)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(6, 8, 8, 8),
+                      child: Text(
+                        i < r.length ? r[i] : '',
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          height: 1.4,
+                          fontFeatures: _tabularFigures,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
@@ -894,13 +968,13 @@ Widget _buildTable(
               ),
           ],
           rows: [
-            for (final row in rows)
+            for (final r in formattedRows)
               DataRow(
                 cells: [
-                  for (final cell in row as List)
+                  for (final cell in r)
                     DataCell(
                       Text(
-                        formatCell(cell),
+                        cell,
                         style: const TextStyle(
                           fontSize: 13.5,
                           fontFeatures: _tabularFigures,

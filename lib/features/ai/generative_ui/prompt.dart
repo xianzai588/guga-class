@@ -8,17 +8,25 @@ const String gugaUiDecisionMarker = '[[GUGA_UI_CANDIDATE]]';
 /// 保留旧候选标记的读取兼容。新请求直接把图解写进当前解释段落。
 const String gugaUiAutoDecisionPrompt =
     '$gugaFigurePrinciples'
-    '根据本轮问题与上下文选择表达方式。简单事实、寒暄、纯文字或纯代码要求不出图。'
-    '图确实有帮助时，在正文讲到具体数据或关键变化的位置插入 ```guga-ui 围栏，闭合后继续解释结果和原因。不同段落可以分别插图，避免重复。'
-    '先用完整的自然段建立直觉并引入本次例子，不要用卡片开场，不要把图堆到文末。不要输出占位标签。';
+    '根据问题自主选择表达方式；简单事实、寒暄、纯文字或纯代码要求不出图。'
+    '讲到结构、过程、机制或对比时，在正文对应段落穿插图解：涉及逐步演进、状态依赖、可调参数或函数变化时用交互 ```guga-ui；纯静态结构、层级、时序或原理示意用 ```svg。同一主题不同章节可自然搭配多种互补图。'
+    '先用自然段建立直觉，不用卡片开场，不把图堆到文末，不输出占位标签。每张图只用一个独立围栏，开始和结束标记各占一行。围栏外继续解释图中现象和原因。';
+
+const String _shortSvg =
+    '静态示意图用独立 ```svg 围栏写 <svg viewBox="0 0 W H">（面向手机竖屏，W 取 340–400，H 按内容自定，勿画外层整幅背景框），仅用 rect(可设rx)/circle/ellipse/line/polyline/polygon/path/text/tspan/defs/marker/desc，禁用脚本、style、事件、image、foreignObject与外链。';
+
+const String _svgDiagramRules =
+    '$_shortSvg'
+    '字号 13–15 且留足间距，浅灰或淡彩圆角块（#f8fafc/#eff6ff/#ecfdf5/#fef2f2/#fff7ed）配语义色线条（蓝/绿/橙/红/灰），箭头用 marker，文字居中 text-anchor="middle" dominant-baseline="middle"。';
 
 const String _inlineFigures =
     '围栏为独立行 ```guga-ui，下一行写一个严格 JSON 对象，再独立一行 ```，前后各留空行。'
     '下面是可选简写，每个围栏只用一种格式。'
     '静态层级用 kind="tree"，title、items 为标题和节点值，labels 放稳定的节点名或区间，items 只放节点值，勿把标签和数值合写。parents 和 items 等长，每项为父节点零基下标，唯一根填 -1。'
     '演示变化用 kind="steps"，title、frames(2至16帧)、可选 labels。层级变化加顶层 parents，每帧保持节点顺序，不用 range。'
-    '每帧 items 为1至16个短字符串或数字的等长数组，note 解释变化原因，focus 为当前项零基下标。可选 sources 为最多两个来源下标，range 为当前闭区间，命中可设 hit=true。'
-    '固定 items 可只在顶层写一次。每帧都改变画面，未知值写"?"。若每步均为两个来源求值，可在顶层写 operation="add"或"sub"或"mul"。'
+    '每帧 items 为1至16个短字符串或数字的等长数组，note 解释变化原因，focus 可选，表示当前项零基下标。可选 sources 为最多两个来源下标，range:[左,右] 为零基闭区间，focus 必须在其中，命中可设 hit=true。'
+    '涉及数量变化时用顶层 metrics 联动显示最有用的1到3项读数。键是短标签，值是与 frames 等长的数字数组；每帧有 range 时也可填 "sum"/"mean"/"min"/"max"/"count" 统计当帧选区。'
+    '固定 items 可只在顶层写一次。顶层 indexFrom=0或1 仅调整显示下标，内部下标仍从零开始。每帧都改变画面，未知值写"?"。若每步均为两个来源求值，可在顶层写 operation="add"或"sub"或"mul"。'
     '在整数序列中定位数值可用 kind="lookup"，title 不写死目标，items(1至16个不超过六位的整数)、target(整数)、method("linear"顺序或"binary"升序二分)、indexFrom(下标起点0或1，默认0)。保留原数组、目标和用户指定的下标约定，目标可改，客户端计算每一步。'
     '可选 kind="quiz" 自测，title 题干、options 2到5个短选项、answer 正确选项零基下标、explain 原因。'
     '静态比较可用 kind="bars"，title、labels、items(与 labels 等长的非负数)、可选 unit。'
@@ -109,7 +117,9 @@ class GugaUiPromptBuilder {
         ).hasMatch(text)) {
       return true;
     }
-    return (isTeachingTask(text) || interactive(text) || TurnShape.title(text)) &&
+    return (isTeachingTask(text) ||
+            interactive(text) ||
+            TurnShape.title(text)) &&
         !RegExp(
           r'帮我写|安排|规划器|制定|课程|教室|任务清单|安排表|我今天|我的|文件|翻译|润色|帮我做',
         ).hasMatch(text);
@@ -129,12 +139,11 @@ class GugaUiPromptBuilder {
           TurnShape.title(text));
 
   static String lessonGuidance(String text) {
-    if (declined(text) || TurnShape.concise(text)) return '';
-    return '独立的新概念按学习者基础解释它解决什么问题、为什么成立、何时失效。追问直接解开卡住的那一步。'
-        '遇到多步变化时，用同一小例子逐步推演，解释初始条件、每步依据并核对结果。'
-        '若跟踪状态或依赖能帮助理解，在推导处用 kind="steps" 或联动组件展示来源和变化，再解释关键一步。'
-        '正文需要明确表达结构时，可逐行写清有向关系、二维数组的行列或函数的变量和定义域。未给定的量不要猜。'
-        '不必为了插图另造数据，不要只列公式或用反问代替讲解。';
+    if (TurnShape.concise(text) || declined(text)) return '';
+    return '对于学习问题，按读者的程度解释为什么需要这个概念、它如何起作用，选有帮助的例子推到结论。按需讨论边界、反例或与相近概念的区别。追问直接解开卡点。'
+        '过程或参数变化要沿用同一个例子，说明初值、变化依据和最后结果。能动手验证时用 ```guga-ui，逐步推演优先 kind="steps"，每帧 note 写变化原因；连续参数让控件驱动图形与读数。'
+        '正文自洽，图前指出关键变化，图后解释原因和验证方法。不要预设颜色、读数位置或未提供的按钮。不同机制分别举例推演，每节讲到结论，别停在标题、图解或追问选项。'
+        '需明确数据关系时写清有向边、行列或函数定义域，不猜未给量，不用反问代替讲解。';
   }
 
   static const _shortFigures =
@@ -145,9 +154,10 @@ class GugaUiPromptBuilder {
   static String conciseExplanation(String protocol) {
     if (!protocol.contains('kind="compose"')) return protocol;
     return [
-      gugaUiAutoDecisionPrompt,
+      '【图形表达规范】先讲直觉，按需要在正文中间插入图解。逐步或可调的变化用 ```guga-ui；静态结构可用 ```svg，含 viewBox，只用简单形状和文字，无脚本或外链。围栏独立成行，图后说明原因。无需图时直接回答。',
       _shortFigures,
-      if (protocol.contains('vector{')) _vectorRules,
+      if (protocol.contains('vector{'))
+        'vector{description,shapes} 画布 320×200。shape 含 kind 和 points:[[x,y],...]，line/arrow/rect 用两个点，circle 用圆心和 radius，label 为一点加 text。坐标、angle、visible 可绑定表达式。',
       '自由组合用 kind="compose"、children 组件数组。每项直接写 type 和属性。可嵌套 column、row，混合 text(value)、cells(items,captions?,parents?)、graph(nodes 含 id,label,x,y，坐标 0..1，edges 含 from,to)、matrix(values)、metric(label,value)、slider(label,bind)、stepper(label,bind)。'
           '顶层 state 的数字变量包含 type="number",initial,min,max,step。bind 写变量名，读数用 {"ref":"变量名"}，运算用 {"op":"运算名","args":[表达式,...]}。支持 add、sub、mul、div、at。实际值和布局按本题决定。',
       math,
@@ -160,7 +170,8 @@ class GugaUiPromptBuilder {
     return [
       '自由设计用 kind="compose"，一个 JSON 对象，children 是组件数组，可选 state、computed 两个对象。组件写 type 和下列字段，不套 props。+children 表示可嵌套子组件数组。? 为可选。'
           'state 是变量名到定义的映射，数字定义含 type="number",initial,min,max,step，布尔含 type="boolean",initial，字符串含 type="string",initial,options。bind 写变量名。computed 是名称到表达式的映射。'
-          'expr 为常量、{"ref":"变量名"} 或 {"op":"运算名","args":[表达式,...]}。运算 ${allowedGugaOps.join(",")}，at 第一项为零基索引，if 三参。控件值须实际驱动展示。$gugaMathOps 多条曲线要分别标明名称，主函数放在第一条。若主线在后，点必须给出对应的 y。',
+          'expr 为常量、{"ref":"变量名"} 或 {"op":"运算名","args":[表达式,...]}，不接受公式字符串。运算 ${allowedGugaOps.join(",")}，at 第一项为零基索引，if/clamp 三参，min/max/sum 多参，add/sub/mul/div 各两参。$gugaMathOps 多条曲线要分别标明名称，主函数放在第一条。若主线在后，点必须给出对应的 y。',
+      parameterPanel,
       for (final type in types)
         if (composableNode(type)) _describe(type, basic),
       if (!basic) _vectorRules,
@@ -171,12 +182,20 @@ class GugaUiPromptBuilder {
   }
 
   /// 自由选择示例与表达，避免真实对话收到与用户条件冲突的完整演示数据。
+  static const parameterPanel =
+      '要让读者改变参数并看结果，优先用 compose 的简写。仅写 kind、可选 title、sliders 和 metrics，不再写 children 或 state。格式如 {"kind":"compose","sliders":{"t":{"label":"参数名","initial":1,"min":0,"max":5,"step":1}},"metrics":{"读数名":{"op":"mul","args":[{"ref":"t"},2]}}}。'
+      '变量名用英文字母。1 至 3 个滑块，1 至 4 个读数。按本题替换全部量名、数据和关系，覆盖整个可调范围和分段边界。mean、median、sum 直接接收一到 32 个数值表达式作为 args，分别求均值、中位数、总和。'
+      '带单位的读数使用 {"value":表达式,"unit":"单位","digits":2}。不要把单位放入运算符的 args 里。需要同时画其他图形才用 children 完整写法，范围仅写在 state。只引用本轮真正提供的控件。';
+
   static String build(
     String text, {
     bool explaining = false,
     GugaUiMode mode = GugaUiMode.auto,
     bool compact = false,
   }) {
+    if (requestsSvgSource(text)) {
+      return '用户要 SVG 源代码。将完整 XML 放在独立的 ```xml 代码块中，保留缩进和换行，不生成预览、图解或组件。';
+    }
     if (requestsTextDrawing(text)) {
       return '按用户要求直接输出字符画或图形源码，保留对齐和缩进，不生成原生交互组件。$math';
     }
@@ -184,10 +203,11 @@ class GugaUiPromptBuilder {
     if (explaining) {
       return [
         gugaUiAutoDecisionPrompt,
-        '自己判断要解决的疑问。可先从本题推导变量、关系、约束和不变量，再设计读者可以改变什么、需要同时看见什么。优先使用用户给的数据，标清自选的例子。'
-            '根据问题自由组合图、文字、公式和交互，共享同一组状态。核对边界、单位、数值、因果和连线。图前交代观察目标，图后解释关键原因。追问时结合当前操作换角度解释。无需图时直接回答。',
+        '优先使用用户给的数据，标清自选的例子，核对边界、单位、数值、因果和连线。需核算或按步操作的部分用原生联动组件；SVG 仅画静态原理，不得替代用户要求的交互或计算结果。'
+            '追问时结合当前操作换角度解释。篇幅不足先讲清推理与结论，缩减装饰和次要图。无需图时直接回答。',
         compositionRules(usesBasic(mode, compact: compact)),
         if (compact) _shortFigures else _inlineFigures,
+        _svgDiagramRules,
         '讲清后若有自然的延伸方向，可在末尾单独用一个 guga-ui 围栏写 kind="followups"，items 是一到两个可独立理解的短追问。点击仅回填输入框，不能带操作、变量或链接。不要用追问代替讲解，简短回答无需附加。',
         math,
       ].join('\n');
@@ -202,6 +222,7 @@ class GugaUiPromptBuilder {
       }
       return [
         gugaUiAutoDecisionPrompt,
+        _svgDiagramRules,
         compositionRules(usesBasic(mode, compact: compact)),
         if (compact) _shortFigures else _inlineFigures,
         math,
@@ -212,6 +233,7 @@ class GugaUiPromptBuilder {
       gugaUiAutoDecisionPrompt,
       guidance,
       math,
+      _svgDiagramRules,
       basic ? gugaBasicVisualStandard : gugaVisualStandard,
       basic ? basicRules : rules,
       if (basic) '基础交互模式下的复杂推导优先用清晰文字，过程演示选用逐步控件，避免过度嵌套。',
@@ -242,7 +264,7 @@ class GugaUiPromptBuilder {
   static const _stepwiseIntent =
       r'反推|逐步|按步骤|每一步|步骤演示|过程演示|形成过程|推导|证明|流程|step[- ]by[- ]step|walk(?: me)? through';
   static const _interactiveIntent =
-      r'交互|互动|可调|拖动|滑块|参数.{0,8}(?:变化|影响|调整|改变)|(?:变化|影响|调整|改变).{0,8}参数|模拟器|计算器|规划器|what[- ]if|adjustable|interactive|slider|simulator|calculator|planner';
+      r'交互|互动|可调|拖动|滑块|(?:让我|可以自行).{0,6}(?:调整|调节|改变)|参数.{0,8}(?:变化|影响|调整|改变)|(?:变化|影响|调整|改变).{0,8}参数|模拟器|计算器|规划器|what[- ]if|adjustable|interactive|slider|simulator|calculator|planner|(?:let|allow) me (?:to )?(?:change|adjust|vary|move|drag)\b';
   static const _visualAnswerSignal =
       r'guga[-_]ui|mermaid|vega|flowchart|sequenceDiagram|graph TD|'
       r'^\s*\|[^\n]+\|\s*\n\s*\|?\s*[-:| ]{3,}\s*\|?|'
@@ -263,7 +285,26 @@ class GugaUiPromptBuilder {
         ).hasMatch(text);
   }
 
+  static bool requestsSvgSource(String text) =>
+      RegExp(r'svg', caseSensitive: false).hasMatch(text) &&
+      RegExp(
+        r'源码|源代码|代码|源文件|标记文本|\b(?:source|code|markup)\b',
+        caseSensitive: false,
+      ).hasMatch(text) &&
+      !RegExp(
+        r'(?:不要|不用|无需|别|不想要|no |without ).{0,8}(?:源码|源代码|代码|source|code)',
+        caseSensitive: false,
+      ).hasMatch(text);
+
+  static bool keepSvgCode(String text) =>
+      requestsSvgSource(text) ||
+      RegExp(
+        r'(?:只|仅)(?:给我|给|要|输出|返回|写|提供|需)?\s*(?:源)?代码|code only',
+        caseSensitive: false,
+      ).hasMatch(text);
+
   static bool declined(String text) =>
+      requestsSvgSource(text) ||
       requestsTextDrawing(text) ||
       RegExp(
         r'(?:不要|不用|无需|别|禁止|不需要|不想要|不必)(?:再|给我|做|使用|生成|展示|提供|用|画|任何|添加|显示|输出|的|来|\s)*(?:图|表格|可视化|交互|演示|动画|卡片|组件|UI)|(?:纯|仅|只)(?:要|需|用|给我|给|返回|提供|输出|看|写)?\s*(?:纯|python|java|c\+\+|js|dart)?\s*(?:文字|文本|代码|答案|公式|结论)|text only|code only|no (?:visuals?|charts?|diagrams?|interactive)|without (?:a |any )?(?:visuals?|charts?|diagrams?|interactive)',
@@ -336,11 +377,12 @@ class GugaUiPromptBuilder {
     String task,
     String answer, {
     bool candidate = false,
+    bool verifiedInput = false,
   }) {
     if ((!interactive(task) && !candidate) ||
         declined(task) ||
         RegExp(_nonUiIntent, caseSensitive: false).hasMatch(task) ||
-        answer.trim().isEmpty ||
+        (answer.trim().isEmpty && !verifiedInput) ||
         RegExp(
           r'guga[-_]ui|(?:请|需要|必须)(?:先)?(?:提供|补充|给出).{0,18}(?:数据|参数|条件)|'
           r'信息不足|无法(?:判断|确定|回答|计算)|数据(?:不足|缺失)|'
@@ -370,7 +412,8 @@ class GugaUiPromptBuilder {
       RegExp(_stepwiseIntent, caseSensitive: false).hasMatch(text);
 
   static bool requestsSteps(String text) =>
-      !declined(text) && RegExp(
+      !declined(text) &&
+      RegExp(
         r'按步骤|逐步|每一步|一步一步|逐帧|逐项演示|步骤演示|过程演示|'
         r'step[- ]by[- ]step|walk(?: me)? through|trace (?:the|each) ',
         caseSensitive: false,
@@ -379,12 +422,13 @@ class GugaUiPromptBuilder {
   static bool requiresStepper(String text) {
     if (declined(text)) return false;
     // 旧的过程描述仅作为生成建议。拒绝成图时只依据明确的逐步要求。
-    return requestsSteps(text) || RegExp(
-      r'状态转移过程|'
-      r'(?:讲(?:讲|解)?|演示|推演|图解).{0,18}(?:遍历|查找|排序|递推|递归)(?:过程|算法|的步骤|[?？。！!]|$)|'
-      r'(?:查找|排序|遍历|递推|递归|算法)(?:过程|步骤|(?:交互)?演示)',
-      caseSensitive: false,
-    ).hasMatch(text);
+    return requestsSteps(text) ||
+        RegExp(
+          r'状态转移过程|'
+          r'(?:讲(?:讲|解)?|演示|推演|图解).{0,18}(?:遍历|查找|排序|递推|递归)(?:过程|算法|的步骤|[?？。！!]|$)|'
+          r'(?:查找|排序|遍历|递推|递归|算法)(?:过程|步骤|(?:交互)?演示)',
+          caseSensitive: false,
+        ).hasMatch(text);
   }
 
   static bool isVisualTask(String text) =>
@@ -422,9 +466,11 @@ class GugaUiPromptBuilder {
     final schema = gugaSchemas[type]!;
     if (basic && type == 'metric') {
       // 基础模式只向模型公开核心字段，颜色和小数排版由客户端决定。
-      return GugaSchema({...schema.fields}
-        ..remove('color')
-        ..remove('trimZeros')).describe(type);
+      return GugaSchema(
+        {...schema.fields}
+          ..remove('color')
+          ..remove('trimZeros'),
+      ).describe(type);
     }
     if (basic && type == 'code') {
       return GugaSchema({

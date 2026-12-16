@@ -128,6 +128,50 @@ Future<({Duration firstText, bool streamed})> testAiConnection(
   }
 }
 
+// 部分兼容接口会把内部工具报文串到 content，尤其是没有传 tools 的总结轮。
+// 不从这种文本恢复权限或执行工具。代码示例和普通的小于号按原文处理。
+final _protocolLine = RegExp(
+  r'^[ \t]*(`{3,}|~{3,})|<([｜|]{1,2}DSML[｜|]|[｜|]tool_calls?_begin[｜|]|(?:tool_calls?|function_calls?)(?=[\s>]))',
+  multiLine: true,
+  caseSensitive: false,
+);
+
+String beforeToolProtocol(String text, {bool streaming = true}) {
+  if (!text.contains('<')) return text;
+  String? fence;
+  for (final m in _protocolLine.allMatches(text)) {
+    final marker = m[1];
+    if (marker != null) {
+      if (fence == null) {
+        fence = marker;
+      } else if (marker.startsWith(fence)) {
+        fence = null;
+      }
+    } else if (fence == null) {
+      return text.substring(0, m.start).trimRight();
+    }
+  }
+  if (streaming && fence == null) {
+    final pos = text.lastIndexOf('<');
+    if (text.length - pos <= 24) {
+      final tail = text.substring(pos).toLowerCase().replaceAll('｜', '|');
+      if (const [
+        '<|dsml|',
+        '<||dsml|',
+        '<|tool_call_begin|',
+        '<|tool_calls_begin|',
+        '<tool_call>',
+        '<tool_calls>',
+        '<function_call>',
+        '<function_calls>',
+      ].any((prefix) => prefix.startsWith(tail))) {
+        return text.substring(0, pos).trimRight();
+      }
+    }
+  }
+  return text;
+}
+
 class Completion {
   String text = '', reasoning = '';
   String summary = '';
@@ -242,6 +286,9 @@ Future<Completion> readCompletion(
   if (!result.finished ||
       (result.text.trim().isEmpty && result.calls.isEmpty)) {
     throw const AiEndpointException('未收到完整回答，请重试');
+  }
+  if (beforeToolProtocol(result.text, streaming: false) != result.text) {
+    throw const AiEndpointException('模型把工具指令当成了正文，未执行这条指令，请重试');
   }
   return result;
 }

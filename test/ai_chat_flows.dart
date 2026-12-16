@@ -221,6 +221,232 @@ void _contextRequestTests() {
 }
 
 void _conversationScopeTests() {
+  testWidgets('正式入口修订失败的调参讲解只携带独立问题，修订不再递归', (tester) async {
+    const question = '讲解电压与电流的关系，让我拖动滑块观察。';
+    final flow = _ChatFlow(tester, [
+      _Response(200),
+      _Response(200),
+    ], chat: _Chat());
+    await flow.start();
+    await flow.send(question);
+    await flow.reply(0, '''
+因为电阻固定，所以电压与电流成正比。拖动滑块可以观察电流如何变化。
+
+```guga-ui
+{"kind":"compose","children":[]}
+```
+
+旧算例中的电压是六伏。''');
+    await flow.flush();
+    expect(flow.client.requests, hasLength(2));
+    final req = flow.client.requests.last.body;
+    expect(req.containsKey('tools'), isFalse);
+    expect(req['messages'], hasLength(1));
+    expect(jsonEncode(req['messages']), contains(question));
+    expect(jsonEncode(req['messages']), isNot(contains('旧算例')));
+    await flow.reply(1, '''
+电阻恒定时，电流与电压成正比。把电阻固定在五欧姆。
+
+```guga-ui
+{"kind":"compose","sliders":{"u":{"label":"电压","min":0,"max":10,"step":1,"initial":5}},"metrics":{"电流":{"op":"div","args":[{"ref":"u"},5]}}}
+```
+
+因为电阻不变，所以电压翻倍时电流也翻倍。''');
+    await tester.pumpAndSettle();
+    expect(find.byType(Slider), findsOneWidget);
+    expect(flow.client.requests, hasLength(2));
+    expect(find.textContaining('旧算例', findRichText: true), findsNothing);
+  });
+
+  testWidgets('工具协议混入正文时正式聊天应显示失败，不保存为成功答复', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
+    await flow.start();
+    await flow.send('简述连续信号的采样');
+    await flow.reply(
+      0,
+      '<｜｜DSML｜｜ calls><｜｜DSML｜｜ invoke name="calculate">invalid_payload',
+    );
+    expect(find.textContaining('未执行这条指令', findRichText: true), findsWidgets);
+    expect(
+      find.textContaining('invalid_payload', findRichText: true),
+      findsNothing,
+    );
+    expect(flow.client.requests, hasLength(1));
+    expect(find.textContaining('已完成', findRichText: true), findsNothing);
+  });
+
+  testWidgets('简写参数经正式聊天操作后追问采用当前的两个读数', (tester) async {
+    final flow = _ChatFlow(tester, [
+      _Response(200),
+      _Response(200),
+    ], chat: _Chat());
+    await flow.start();
+    await flow.send('演示仪器两次读数的差与平均值，让我调节第二次读数。');
+    await flow.reply(0, '''
+拖动参数后比较变化。
+
+```guga-ui
+{"kind":"compose","sliders":{"b":{"label":"第二次测量","min":0,"max":30,"step":1,"initial":12}},"metrics":{"两次平均":{"op":"mean","args":[7,{"ref":"b"}]},"两次之差":{"op":"sub","args":[{"ref":"b"},7]}}}
+```
+
+两次之差随第二次观测等量变化，平均值只变一半。''');
+    await tester.pumpAndSettle();
+    final slider = find.byType(Slider);
+    await tester.ensureVisible(slider);
+    await tester.pumpAndSettle();
+    final rect = tester.getRect(slider);
+    await tester.tapAt(Offset(rect.right - 5, rect.center.dy));
+    await tester.pumpAndSettle();
+    await flow.send('按照我当前的滑块数值解释读数。');
+    final messages = flow.client.requests.last.body['messages'] as List;
+    final last = messages[messages.length - 2]['content'] as String;
+    expect(last, contains('"参数 第二次测量":30'));
+    expect(last, contains('提问时的图解状态'));
+    expect(last, isNot(contains('仅作参考')));
+    expect(last, contains('"读数 两次平均":18.5'));
+    expect(last, contains('"读数 两次之差":23'));
+    await flow.reply(1, '第二次是三十，两次相差二十三。');
+  });
+
+  testWidgets('新题后句指代本句变量时隔离旧图，明确追问当前控件则保留新参数', (tester) async {
+    final flow = _ChatFlow(
+      tester,
+      List.generate(3, (_) => _Response(200)),
+      chat: _Chat(),
+    );
+    await flow.start();
+    await flow.send('解释溶质浓度');
+    await flow.reply(0, '''
+请观察混合后的变化。
+
+```guga-ui
+{"kind":"compose","state":{"s":{"type":"number","initial":11,"min":5,"max":29,"step":1}},"children":[{"type":"slider","label":"溶质质量","bind":"s"},{"type":"metric","label":"原始称量","value":{"ref":"s"}}]}
+```
+
+溶质增加时浓度上升。''');
+    await flow.send(
+      'Explain how display scale changes line height. Let me adjust that scale.',
+    );
+    final next = flow.client.requests.last.body['messages'] as List;
+    expect(jsonEncode(next), isNot(contains('原始称量')));
+    expect(jsonEncode(next), isNot(contains('溶质质量')));
+    await flow.reply(1, '''
+改变比例可以观察行高。
+
+```guga-ui
+{"kind":"compose","state":{"scale":{"type":"number","initial":2,"min":1,"max":4,"step":1}},"children":[{"type":"slider","label":"显示比例","bind":"scale"},{"type":"metric","label":"行高","value":{"op":"mul","args":[12,{"ref":"scale"}]}}]}
+```
+
+放大后文字之间的间距也会增加。''');
+    await tester.pumpAndSettle();
+    final slider = find.byType(Slider).last;
+    await tester.ensureVisible(slider);
+    await tester.pumpAndSettle();
+    final rect = tester.getRect(slider);
+    await tester.tapAt(Offset(rect.right - 5, rect.center.dy));
+    await tester.pumpAndSettle();
+    await flow.send('What is the current slider value? Explain the effect.');
+    final last = flow.client.requests.last.body['messages'] as List;
+    expect(jsonEncode(last), contains('显示比例'));
+    expect(jsonEncode(last), contains('行高'));
+    expect(jsonEncode(last), isNot(contains('原始称量')));
+    expect(
+      (last[last.length - 2]['content'] as String),
+      contains('"读数 行高":48'),
+    );
+    await flow.reply(2, '比例变成四倍。');
+  });
+
+  testWidgets('分步读数、选区、读屏与追问共用当前帧和用户下标', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(
+      tester,
+      List.generate(2, (_) => _Response(200)),
+      chat: chat,
+    );
+    await flow.start();
+    await flow.send('以 [8, 6, 10, 14] 讲解测点的平均值变化，下标从 1 开始');
+    await flow.reply(0, '''
+每隔一个采样点，重新取相邻的两项。
+
+```guga-ui
+{"kind":"steps","title":"对比测点","indexFrom":1,"items":[8,6,10,14],"metrics":{"样本均值":"mean","最高读数":"max"},"frames":[{"range":[0,1],"note":"取最初两次读数"},{"range":[1,2],"note":"后一次测量替换前一次"},{"range":[2,3],"note":"到达最后一组"}]}
+```
+
+差异来自参与统计的读数发生了变化。''');
+    await tester.pumpAndSettle();
+    expect(chat.saved!.messages.last['content'], contains('"type":"stepper"'));
+    final next = find.byKey(const ValueKey('guga-step-next-step'));
+    await tester.ensureVisible(next);
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel(RegExp('样本均值 7')), findsOneWidget);
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel(RegExp('样本均值 8')), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp('最高读数 10')), findsOneWidget);
+    expect(
+      find.bySemanticsLabel(RegExp('L 在 2，R 在 3，区间 2 到 3')),
+      findsOneWidget,
+    );
+    expect(flow.client.requests, hasLength(1));
+    await flow.send('这一步为什么变了？只用文字');
+    final messages = flow.client.requests.last.body['messages'] as List;
+    final history = messages[2]['content'];
+    expect(history, contains('"当前区间":[2,3]'));
+    expect(history, contains('"读数 样本均值":8'));
+    expect(history, isNot(contains('guga-ui')));
+    await flow.reply(1, '这里用较大的读数替换了原来的读数。');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('正式聊天混排静态示意、分步操作和结论，连续追问只带当前图意', (tester) async {
+    final chat = _Chat();
+    final flow = _ChatFlow(
+      tester,
+      List.generate(3, (_) => _Response(200)),
+      chat: chat,
+    );
+    await flow.start();
+    await flow.send('讲解水循环的变化过程');
+    final first = flow.client.responses.first;
+    first.delta(
+      '先观察水的去向。\n\n   ```SvG\n<svg viewBox="0 0 360 120"><text x="18"',
+    );
+    await flow.flush();
+    expect(chat.saved, isNull);
+    expect(find.textContaining('<svg', findRichText: true), findsNothing);
+    first.delta(' y="55">水体和云层</text></svg>\n   ```\n\n');
+    await flow.flush();
+    expect(find.byKey(const ValueKey('guga-svg-canvas')), findsOneWidget);
+    const ending = '温度变化会影响相变的方向，水仍然在系统内循环。';
+    await flow.reply(0, '过程：蒸发 → 凝结 → 降水。\n\n$ending');
+    await tester.pumpAndSettle();
+    final saved = chat.saved!.messages.last['content'] as String;
+    expect(saved, contains('"type":"stepper"'));
+    expect(saved, endsWith(ending));
+    expect(find.textContaining(ending, findRichText: true), findsOneWidget);
+    final next = find.text('下一步');
+    await tester.ensureVisible(next);
+    await tester.pumpAndSettle();
+    await tester.tap(next);
+    await tester.pumpAndSettle();
+    expect(flow.client.requests, hasLength(1));
+    await flow.send('这一步的变化有什么原因？');
+    final rows = flow.client.requests.last.body['messages'] as List;
+    final history = jsonEncode(rows.sublist(1));
+    expect(history, contains('水体和云层'));
+    expect(history, contains('降水'));
+    expect(history, isNot(contains('<svg')));
+    expect(history, isNot(contains('viewBox')));
+    await flow.reply(1, '因为水滴逐渐增大，最终能够落下。');
+    await flow.send('凸包');
+    final other = flow.client.requests.last.body['messages'] as List;
+    expect(jsonEncode(other), isNot(contains('水体和云层')));
+    await flow.reply(2, '凸包是包含给定点集的最小凸集。');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('正式聊天的矢量步骤能退回，追问带当前可见标注，换话题清空状态', (tester) async {
     final chat = _Chat();
     final flow = _ChatFlow(

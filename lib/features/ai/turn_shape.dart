@@ -37,8 +37,34 @@ abstract final class TurnShape {
   static String subject(String input) =>
       input.trim().replaceFirst(RegExp(r'[?？。！!.]+$'), '').trim();
 
+  static final _sentenceEnd = RegExp(r'[。！？!?；;\n]|\.(?=\s)');
+  static final _priorTurn = RegExp(
+    r'上[一轮个次图表步]|前[一面文者]|刚才|刚刚|先前|之前|上述|上文|沿用|原来|'
+    r'(?:刚|已经|刚刚|当前|现在).{0,8}(?:调到|调过|拖到|选中|滑块|参数|读数|步骤)|'
+    r'\b(?:above|previous|earlier|last time|as before|same as|again|continue|'
+    r'current(?:ly)? (?:slider|selection|step|setting|value|parameter)|I (?:just )?(?:selected|set|changed))\b',
+    caseSensitive: false,
+  );
+
   static bool refersBack(String input) {
     final text = subject(input);
+    if (_priorTurn.hasMatch(text)) return true;
+    // 独立教学问题后的代词通常回指本轮第一句。先判定主题句，避免将上一题
+    // 的数据和控件引入本轮。明确指定使用上一轮时仍优先承接。
+    final cut = _sentenceEnd.firstMatch(text);
+    if (cut != null) {
+      final first = text.substring(0, cut.start).trim();
+      final tail = text.substring(cut.end).trimLeft();
+      if (first.length >= 4 &&
+          !_reference.hasMatch(first) &&
+          (_prefix.hasMatch(first) || title(first)) &&
+          RegExp(
+            r'^(?:(?:请|再|并|也|还|能否|可以|希望|我想|让我|给我|用|把|将)|(?:please|let|allow|make|show|use|give|add|include|with|can|could|I want|I would)\b)',
+            caseSensitive: false,
+          ).hasMatch(tail)) {
+        return false;
+      }
+    }
     return _reference.hasMatch(text) ||
         RegExp(
           r'^(?:\d|[+\-−=]|[a-zA-Z]\s*[:=]|把.{1,20}改|用.{1,8}代替|只要|还是|更详细|举例|例子|细节|具体点|简单点|换一种|重新|明白了|不对|why$|more$)',

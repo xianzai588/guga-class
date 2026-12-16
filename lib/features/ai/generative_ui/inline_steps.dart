@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'expression.dart';
 import 'protocol.dart';
 import 'lookup.dart';
 import 'tree_layout.dart';
@@ -26,7 +27,15 @@ String expandInlineFigure(Map<String, dynamic> record, {required bool basic}) {
   _keys(record, {
     'kind',
     'title',
-    if (steps) ...{'labels', 'items', 'frames', 'operation', 'parents'},
+    if (steps) ...{
+      'labels',
+      'items',
+      'frames',
+      'operation',
+      'parents',
+      'metrics',
+      'indexFrom',
+    },
     if (type == 'tree') ...{'labels', 'items', 'parents'},
     if (type == 'bars') ...{'labels', 'items', 'unit'},
     if (type == 'lookup') ...{'method', 'items', 'target', 'indexFrom'},
@@ -35,8 +44,22 @@ String expandInlineFigure(Map<String, dynamic> record, {required bool basic}) {
   });
   final title = type == 'followups' ? '继续探索' : _text(record['title'], 80);
   final nodes = <Map<String, Object>>[];
-  void node(String id, String type, Map<String, Object> props) {
-    nodes.add({'kind': 'node', 'id': id, 'type': type, 'props': props});
+  final rootChildren = <String>[];
+  void node(
+    String id,
+    String type,
+    Map<String, Object> props, {
+    List<String>? children,
+    List<String>? parent,
+  }) {
+    (parent ?? rootChildren).add(id);
+    nodes.add({
+      'kind': 'node',
+      'id': id,
+      'type': type,
+      'props': props,
+      if (children != null) 'children': children,
+    });
   }
 
   node('heading', 'text', {'value': title, 'style': 'heading'});
@@ -161,8 +184,7 @@ String expandInlineFigure(Map<String, dynamic> record, {required bool basic}) {
       'step': 1,
     };
     // 每个位置只对应一个表达式。静态列不重复编码。
-    Object at(Object Function(_Frame) get) {
-      final values = frames.map(get).toList();
+    Object series(List<Object> values) {
       if (values.every((v) => v == values.first)) return values.first;
       return {
         'op': 'at',
@@ -179,12 +201,20 @@ String expandInlineFigure(Map<String, dynamic> record, {required bool basic}) {
       };
     }
 
+    Object at(Object Function(_Frame) get) => series(frames.map(get).toList());
+
     final arcs = frames
         .map((f) => f.sources.length)
         .reduce((a, b) => a < b ? a : b);
     final hierarchy = record.containsKey('parents');
     if (hierarchy && range) _reject();
+    final base = record['indexFrom'];
+    if (record.containsKey('indexFrom') &&
+        (hierarchy || base is! int || base < 0 || base > 1)) {
+      _reject();
+    }
     final props = <String, Object>{
+      if (base is int) 'indexFrom': base,
       if (hierarchy)
         'parents': TreeLayout.parse(record['parents'], width).parents,
       'items': [for (var i = 0; i < width; i++) at((f) => f.items[i])],
@@ -222,6 +252,34 @@ String expandInlineFigure(Map<String, dynamic> record, {required bool basic}) {
     };
     if (hierarchy) TreeLayout.fromCells(props);
     node('view', 'cells', props);
+    if (record.containsKey('metrics')) {
+      // 将显式声明的读数编译成现有的指标节点，与画面共享同一个步数。
+      // 模型给的序列只作示意，统计运算只能取本帧已校验的闭区间。
+      final metrics = record['metrics'];
+      if (metrics is! Map || metrics.isEmpty || metrics.length > 3) _reject();
+      final names = <String>{};
+      final children = <String>[];
+      node('readings', 'row', {}, children: children);
+      for (final entry in metrics.entries) {
+        final label = _text(entry.key, 16);
+        if (!names.add(label)) _reject();
+        final spec = entry.value;
+        final values = spec is List
+            ? _row(spec, width: frames.length)
+            : [for (final frame in frames) frame.statistic(spec)];
+        if (values.any((v) => v is! num || !v.isFinite || v.abs() > 1e12)) {
+          _reject();
+        }
+        final index = children.length;
+        node('reading$index', 'metric', {
+          'label': label,
+          'value': series(values),
+          'digits': 6,
+          'trimZeros': true,
+          if (index == 0) 'accent': true,
+        }, parent: children);
+      }
+    }
     if (record.containsKey('operation')) {
       final op = record['operation'];
       if (!const {'add', 'sub', 'mul'}.contains(op)) _reject();
@@ -291,7 +349,7 @@ String expandInlineFigure(Map<String, dynamic> record, {required bool basic}) {
       'id': 'root',
       'type': 'card',
       'props': <String, Object>{},
-      'children': [for (final node in nodes) node['id']],
+      'children': rootChildren,
     },
     ...nodes,
     {'kind': 'end'},
@@ -344,6 +402,22 @@ class _Frame {
   final (int, int)? range;
   final String note;
   bool get empty => range != null && range!.$1 > range!.$2;
+  num statistic(Object? op) {
+    final bounds = range;
+    if (bounds == null) _reject();
+    final selected = items.sublist(bounds.$1, bounds.$2 + 1);
+    if (op == 'count') return selected.length;
+    if (selected.isEmpty || selected.any((v) => v is! num)) _reject();
+    final values = selected.cast<num>();
+    return switch (op) {
+      'min' => values.reduce((a, b) => a < b ? a : b),
+      'max' => values.reduce((a, b) => a > b ? a : b),
+      'sum' => values.reduce((a, b) => a + b),
+      'mean' => values.reduce((a, b) => a + b) / values.length,
+      _ => _reject(),
+    };
+  }
+
   String get visual => jsonEncode([items, states, range?.$1, range?.$2]);
 
   factory _Frame.read(Object? data, Object? common, {required bool basic}) {
@@ -371,7 +445,14 @@ class _Frame {
     final sources = src.cast<int>();
     (int, int)? range;
     if (data.containsKey('range')) {
-      final bounds = data['range'];
+      final raw = data['range'];
+      final bounds =
+          raw is Map &&
+              raw.length == 2 &&
+              raw.containsKey('from') &&
+              raw.containsKey('to')
+          ? [raw['from'], raw['to']]
+          : raw;
       if (bounds is! List ||
           bounds.length != 2 ||
           bounds[0] is! int ||
@@ -407,10 +488,88 @@ class _Frame {
   }
 }
 
+// 仅提供数值控件与读数时，模型只声明一次变量及其范围。编译后仍然走
+// compose 的组件白名单、表达式验证、运行时检查和追问状态提取。
+Map<String, dynamic> _parameterLayout(Map<String, dynamic> input) {
+  _keys(input, {'kind', 'title', 'sliders', 'metrics'});
+  final sliders = input['sliders'], metrics = input['metrics'];
+  if (sliders is! Map ||
+      sliders.isEmpty ||
+      sliders.length > 3 ||
+      metrics is! Map ||
+      metrics.isEmpty ||
+      metrics.length > 4) {
+    _reject();
+  }
+  final state = <String, dynamic>{};
+  final controls = <Map<String, dynamic>>[];
+  for (final entry in sliders.entries) {
+    final id = entry.key;
+    final def = entry.value;
+    if (id is! String || !isSafeGugaId(id) || def is! Map<String, dynamic>) {
+      _reject();
+    }
+    _keys(def, {'label', 'min', 'max', 'initial', 'step', 'unit'});
+    final label = _text(def['label'], 40);
+    state[id] = {
+      'type': 'number',
+      for (final k in ['min', 'max', 'initial', 'step']) k: def[k],
+    };
+    controls.add({
+      'type': 'slider',
+      'bind': id,
+      'label': label,
+      if (def.containsKey('unit')) 'unit': _text(def['unit'], 16),
+    });
+  }
+  final expressions = <Object?>[];
+  final known = state.keys.toSet();
+  for (final reading in metrics.entries) {
+    // 属性只在读数最外层拆分。包装形式必须恰有一个值，内层表达式绝不丢弃未知字段。
+    Object? value = reading.value;
+    final display = <String, dynamic>{'digits': 3, 'trimZeros': true};
+    if (value is Map<String, dynamic>) {
+      final fields = Map.of(value);
+      if (fields.containsKey('unit')) {
+        display['unit'] = _text(fields.remove('unit'), 16);
+      }
+      for (final key in ['digits', 'trimZeros']) {
+        if (fields.containsKey(key)) display[key] = fields.remove(key);
+      }
+      if (fields.containsKey('expr') || fields.containsKey('value')) {
+        if (fields.length != 1) _reject();
+        value = fields.values.single;
+      } else {
+        value = fields;
+      }
+    }
+    validateGugaExpr(value, knownIdentifiers: known);
+    expressions.add(value);
+    controls.add({
+      'type': 'metric',
+      'label': _text(reading.key, 40),
+      'value': value,
+      ...display,
+    });
+  }
+  for (final id in state.keys) {
+    if (!expressions.any((value) => gugaUsesState(value, {id}, const {}))) {
+      _reject();
+    }
+  }
+  return {
+    'kind': 'compose',
+    if (input.containsKey('title')) 'title': input['title'],
+    'state': state,
+    'children': controls,
+  };
+}
+
 /// Compile the model's own layout, preserving all state references and order.
 /// No template selection, executable code, business actions or native data.
 String _compose(Map<String, dynamic> input, bool basic) {
-  _keys(input, {'kind', 'children', 'state', 'computed'});
+  if (input.containsKey('sliders')) input = _parameterLayout(input);
+  _keys(input, {'kind', 'title', 'children', 'state', 'computed'});
   final rows = <Map<String, dynamic>>[];
   final state = input['state'] ?? {}, computed = input['computed'] ?? {};
   if (state is! Map || computed is! Map) _reject();
@@ -444,6 +603,17 @@ String _compose(Map<String, dynamic> input, bool basic) {
   }
 
   final ids = children(input['children'], 1);
+  if (input.containsKey('title')) {
+    final title = _text(input['title'], 80);
+    if (rows.length >= 127) _reject();
+    rows.insert(0, {
+      'kind': 'node',
+      'id': 'heading',
+      'type': 'text',
+      'props': {'value': title, 'style': 'heading'},
+    });
+    ids.insert(0, 'heading');
+  }
   return [
     {
       'kind': 'start',

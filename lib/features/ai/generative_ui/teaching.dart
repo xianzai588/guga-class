@@ -146,9 +146,10 @@ Widget buildGugaCells(
       for (final e in p['items'] as List) gugaDisplay(original.evaluate(e)),
     ]);
   }
+  final indexFrom = (p['indexFrom'] as int?) ?? 0;
   final where = [
-    for (final m in marks) '${m.label} 在 ${m.at}',
-    if (range != null) '区间 ${range.from} 到 ${range.to}',
+    for (final m in marks) '${m.label} 在 ${m.at + indexFrom}',
+    if (range != null) '区间 ${range.from + indexFrom} 到 ${range.to + indexFrom}',
   ];
   return Semantics(
     excludeSemantics: true,
@@ -161,7 +162,7 @@ Widget buildGugaCells(
       marks: marks,
       range: range,
       large: p['size'] == 'l',
-      indexFrom: (p['indexFrom'] as int?) ?? 0,
+      indexFrom: indexFrom,
     ),
   );
 }

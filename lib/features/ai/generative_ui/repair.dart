@@ -2,6 +2,7 @@ import 'dart:convert';
 import '../decision_diagnostics.dart';
 import 'teaching_evidence.dart';
 import 'expression.dart';
+import 'figure_blocks.dart';
 import 'inline_steps.dart';
 import 'lookup_anchor.dart';
 import 'parser.dart';
@@ -24,6 +25,13 @@ bool matchesFigureInput(
     return false;
   }
   if (!TeachingEvidence.agreesWithDocument(doc, question, prose)) return false;
+  final requestedBase = LookupAnchor.requestedIndex(question);
+  for (final node in doc.nodes.values.where(
+    (n) => n.type == 'cells' && n.props['range'] != null,
+  )) {
+    final base = node.props['indexFrom'] ?? 0;
+    if (requestedBase != null && requestedBase != base) return false;
+  }
   for (final node in doc.nodes.values.where((n) => n.type == 'lookup')) {
     final p = node.props, target = p['target'];
     final initial = target is Map
@@ -52,8 +60,27 @@ bool matchesFigureInput(
     },
     computedDefs: doc.header.computed,
   );
+  // 对整组样本作统计时允许先排序，但原数据、重复次数和控件初值必须一致。
+  // 只核对初始样本，不能把用户调整后的探索状态当作错误。
+  final sorted = [...original]..sort();
+  bool agreesWithSample(Object? expr) {
+    if (expr is! Map || expr['args'] is! List) return true;
+    final args = expr['args'] as List;
+    if (expr['op'] == 'mean' || expr['op'] == 'median') {
+      if (args.length != sorted.length) return false;
+      final sample = args.map(eval.evaluate).whereType<num>().toList()..sort();
+      if (sample.length != sorted.length ||
+          sample.indexed.any((item) => item.$2 != sorted[item.$1])) {
+        return false;
+      }
+    }
+    return args.every(agreesWithSample);
+  }
+
+  if (!doc.header.computed.values.every(agreesWithSample)) return false;
   for (final node in doc.nodes.values) {
     final p = node.props;
+    if (node.type == 'metric' && !agreesWithSample(p['value'])) return false;
     final data = switch (node.type) {
       'cells' when p['parents'] == null => p['items'],
       'lookup' => p['items'],
@@ -429,6 +456,17 @@ bool _hasDynamicDisplay(GugaUiDocument doc) {
   return false;
 }
 
+bool isInteractiveControl(GugaUiNodeRecord node) =>
+    !node.isDegraded &&
+    const {
+      'slider',
+      'stepper',
+      'segmented',
+      'select',
+      'checkbox',
+    }.contains(node.type) &&
+    node.props['bind'] is String;
+
 /// 运行时验证层：执行初始求值与边界值/典型值扫描，拦截除零、越界和无联动死控件。
 void validateUiRuntime(GugaUiDocument doc) {
   final initialVals = <String, Object>{
@@ -444,16 +482,7 @@ void validateUiRuntime(GugaUiDocument doc) {
 
   final boundStates = <String>{
     for (final node in doc.nodes.values)
-      if (!node.isDegraded &&
-          const {
-            'slider',
-            'stepper',
-            'segmented',
-            'select',
-            'checkbox',
-          }.contains(node.type) &&
-          node.props['bind'] is String)
-        node.props['bind'] as String,
+      if (isInteractiveControl(node)) node.props['bind'] as String,
   };
   if (boundStates.isEmpty) return;
 
@@ -561,7 +590,11 @@ void validateRepairSemantics(GugaUiDocument doc, GugaUiSemanticAnchor anchor) {
   final docTerms = <String>{};
   for (final n in doc.nodes.values) {
     for (final field in const [
-      'label', 'title', 'subtitle', 'caption', 'description',
+      'label',
+      'title',
+      'subtitle',
+      'caption',
+      'description',
     ]) {
       if (n.props[field] is String) {
         docTerms.addAll(_extractTerms(n.props[field] as String));
@@ -748,12 +781,15 @@ Future<String> normalizeUiAnswer(
           isGugaTeachingTask(intent) &&
           _canAttemptModelRepair(rawBody, active)) {
         // 从作品本身识别逐帧数据，不能依赖题目名称判定控件。
-        final frameSeries = doc.header.computed.values.any(
-          (value) => value is Map && value['op'] == 'at',
-        ) && doc.nodes.values.any(
-          (node) => node.type == 'cells' || node.type == 'code',
-        );
-        final stepwise = GugaUiPromptBuilder.requiresStepper(intent) || frameSeries;
+        final frameSeries =
+            doc.header.computed.values.any(
+              (value) => value is Map && value['op'] == 'at',
+            ) &&
+            doc.nodes.values.any(
+              (node) => node.type == 'cells' || node.type == 'code',
+            );
+        final stepwise =
+            GugaUiPromptBuilder.requiresStepper(intent) || frameSeries;
         final issues = gugaTeachingIssues(doc, stepwise: stepwise);
         if (gugaTeachingNeedsUpgrade(issues)) {
           repairsUsed++;
@@ -836,32 +872,58 @@ Future<String> normalizeUiAnswer(
     final raw = uiBody(s);
     if (raw == null) {
       // 本机可验算的查找直接从原始参数编译。缺少可核对的数据时禁止另造算例。
-      final task = _sanitizeIntent(userIntent) == null ? null : userIntent!.trim();
+      final task = _sanitizeIntent(userIntent) == null
+          ? null
+          : userIntent!.trim();
+      final narrative = summarizeSvgBlocks(s, (_) => '\n').trim();
+      final withSvg = narrative != s;
       if (supplementMode == null ||
           task == null ||
-          s.isEmpty ||
+          (narrative.isEmpty && lookup == null) ||
           task.length > 12000 ||
           !(active?.call() ?? true) ||
           RegExp(
             r'guga-|<html|请(?:先)?(?:提供|补充)|信息不足|无法回答|不能帮助|还需要知道',
             caseSensitive: false,
-          ).hasMatch(s)) {
+          ).hasMatch(narrative)) {
         return answer;
       }
-      final prose = s.replaceAll(uiFallback, '').trim();
-      final structured = TeachingEvidence.hasStructure(prose) ||
+      final prose = narrative.replaceAll(uiFallback, '').trim();
+      // 只从正文提取证据，不能把绘图坐标、图内标注或内部协议拿来验算。
+      // 有明确结尾时将演示插在结尾前，保留原有图、观察说明和结论。
+      String insert(String fixed) {
+        final block = GugaUiPromptBuilder.wrap(fixed);
+        if (s.contains(uiFallback)) {
+          return s
+              .replaceFirst(uiFallback, block)
+              .replaceAll(uiFallback, '')
+              .trim();
+        }
+        final end = s.lastIndexOf('\n\n');
+        if (end > 0 &&
+            s.substring(0, end).contains('\n\n') &&
+            !s.substring(end).contains('```') &&
+            !s.substring(0, end).trimRight().endsWith('```')) {
+          return '${s.substring(0, end)}\n\n$block${s.substring(end)}';
+        }
+        return s.isEmpty ? block : '$s\n\n$block';
+      }
+
+      final structured =
+          TeachingEvidence.hasStructure(prose) ||
           TeachingEvidence.hasStructure(task);
       if (!GugaUiPromptBuilder.shouldSupplement(
         task,
         prose,
         candidate: candidate || structured || lookup != null,
+        verifiedInput: lookup != null,
       )) {
         diagnostics?.skipped = SupplementReason.notNeeded;
         return answer;
       }
       if (lookup != null) {
         if (conflictingLookup ||
-            !lookup.consistentWith(s) ||
+            !lookup.consistentWith(prose) ||
             !allowed.contains('lookup')) {
           diagnostics?.skipped = SupplementReason.inconsistent;
           return answer;
@@ -872,7 +934,7 @@ Future<String> normalizeUiAnswer(
         if (!lookup.matches(doc)) return answer;
         diagnostics?.supplement = SupplementKind.localLookup;
         diagnostics?.skipped = null;
-        return '$s\n\n${GugaUiPromptBuilder.wrap(fixed)}';
+        return insert(fixed);
       }
       if (LookupAnchor.mentionsLookup(task)) return answer;
       final grounded = TeachingEvidence.read(task, prose);
@@ -888,12 +950,17 @@ Future<String> normalizeUiAnswer(
               !doc.nodes.values.any((node) => node.type == 'stepper')) {
             return answer;
           }
+          if ((withSvg || GugaUiPromptBuilder.requiresInteractivity(task)) &&
+              !doc.nodes.values.any(isInteractiveControl)) {
+            return answer;
+          }
           diagnostics?.skipped = null;
-          return '$prose\n\n${GugaUiPromptBuilder.wrap(fixed)}';
+          return insert(fixed);
         } on GugaUiProtocolException {
           return answer;
         }
       }
+      if (withSvg) return answer;
       if (structured) {
         diagnostics?.skipped = SupplementReason.inconsistent;
         return answer;

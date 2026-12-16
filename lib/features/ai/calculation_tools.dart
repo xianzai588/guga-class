@@ -19,7 +19,7 @@ List<AgentTool> calculationsFor(
   AgentTool(
     toolSchema(
       'calculate',
-      '计算数值表达式。expr 是 {"op":"add","args":[1,2]} 形式的对象，支持嵌套 add/sub/mul/div/pow/mod/sqrt/abs/min/max/sum。$gugaMathOps',
+      '计算数值表达式。expr 是 {"op":"add","args":[1,2]} 形式的对象，支持嵌套 add/sub/mul/div/pow/mod/sqrt/abs/min/max/sum/mean/median。$gugaMathOps',
       {
         'expr': {'type': 'object'},
       },

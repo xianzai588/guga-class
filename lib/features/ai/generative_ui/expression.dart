@@ -61,6 +61,8 @@ const Set<String> allowedGugaOps = {
   'max',
   'clamp',
   'sum',
+  'mean',
+  'median',
 };
 
 /// 跨语言统一展示舍入规则：运算阶段始终保留原始双精度浮点数，仅在展示时做四舍五入（远离零半入）。
@@ -134,7 +136,7 @@ void validateGugaExpr(
   final validArity = switch (op) {
     'pi' => args.isEmpty,
     'at' => args.length >= 2,
-    'min' || 'max' || 'sum' => true,
+    'min' || 'max' || 'sum' || 'mean' || 'median' => true,
     'abs' ||
     'sin' ||
     'cos' ||
@@ -395,10 +397,19 @@ class GugaExprEvaluator {
         if (args.isEmpty) throw const GugaUiProtocolException('max 参数不能为空');
         final list = numList();
         result = list.reduce(math.max);
+      case 'median':
+        if (args.isEmpty) throw const GugaUiProtocolException('median 参数不能为空');
+        final list = numList()..sort();
+        final mid = list.length ~/ 2;
+        result = list.length.isOdd
+            ? list[mid]
+            : (list[mid - 1] + list[mid]) / 2;
+      case 'mean':
       case 'sum':
-        if (args.isEmpty) throw const GugaUiProtocolException('sum 参数不能为空');
+        if (args.isEmpty) throw GugaUiProtocolException('$op 参数不能为空');
         final list = numList();
-        result = list.fold<double>(0.0, (a, b) => a + b);
+        final total = list.fold<double>(0.0, (a, b) => a + b);
+        result = op == 'mean' ? total / list.length : total;
       default:
         throw GugaUiProtocolException('未知表达式操作符：$op');
     }

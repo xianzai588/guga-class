@@ -198,8 +198,9 @@ class TurnDecision {
         for (final tool in scope.allowed)
           if (restricted == null || restricted.contains(tool)) tool,
     };
-    final avoidSchedule = story || reads.isEmpty;
-    final avoidMemory = story || _declined(text, _personalMemory);
+    final dataOnly = contextualInput && text.trim().isEmpty;
+    final avoidSchedule = story || dataOnly || reads.isEmpty;
+    final avoidMemory = story || dataOnly || _declined(text, _personalMemory);
     final explanation =
         !contextualInput &&
         !story &&

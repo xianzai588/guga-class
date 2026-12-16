@@ -11,6 +11,8 @@ import '../../glass_dock.dart';
 import '../../ios.dart';
 import 'answer_format.dart';
 import 'components/availability_binding.dart';
+import 'generative_ui/svg_diagram.dart';
+import 'generative_ui/svg_view.dart';
 
 String previewDocument(String html) {
   const policy =
@@ -72,6 +74,7 @@ String copyableReply(String text) {
   return prose
       .replaceAllMapped(fences, (m) {
         final lang = m[1]!.trim().toLowerCase();
+        if (lang == 'svg' && parseSafeSvg(m[2]!) != null) return '[示意图]';
         return RegExp(r'^guga[-_](ui|card)$').hasMatch(lang)
             ? label(lang)
             : m[0]!;
@@ -346,7 +349,7 @@ class Answer extends StatelessWidget {
       tableBorder: TableBorder(top: line, bottom: line, horizontalInside: line),
       tableHeadAlign: TextAlign.left,
       tableCellsPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-      tableColumnWidth: const IntrinsicColumnWidth(),
+      tableColumnWidth: const FlexColumnWidth(),
       horizontalRuleDecoration: BoxDecoration(border: Border(top: line)),
     );
   }
@@ -402,6 +405,13 @@ class Answer extends StatelessWidget {
           children.add(const Text('卡片暂时无法显示，请参考文字说明。'));
         }
         return;
+      }
+      if (lang == 'svg') {
+        final svg = parseSafeSvg(body);
+        if (svg != null) {
+          children.add(SvgDiagramCard(svg));
+          return;
+        }
       }
       children.add(
         lang == 'html' && verifiedLinks == null

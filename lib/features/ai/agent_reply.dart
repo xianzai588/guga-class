@@ -5,6 +5,7 @@ import 'agent_run.dart';
 import 'completion.dart';
 import 'components/availability_binding.dart';
 import 'decision_diagnostics.dart';
+import 'generative_ui/figure_blocks.dart';
 import 'generative_ui/inline_reply.dart';
 import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/prompt.dart';
@@ -34,6 +35,8 @@ class AgentReply {
   bool _ambiguous = false;
   bool deliveredLesson = false;
   bool get hasFigure => _inline?.hasFigure ?? false;
+  // 只有原生组件挂有操作区的定位锚点，静态插图随正文滚动。
+  bool get hasFigureAnchor => _inline?.hasNativeFigure ?? false;
 
   void start() {
     run.start();
@@ -76,7 +79,7 @@ class AgentReply {
 
   String get visible {
     if (withhold?.call() == true) return '';
-    final raw = _partial?.text ?? '';
+    final raw = beforeToolProtocol(_partial?.text ?? '');
     if (_partial?.calls.isNotEmpty == true ||
         RegExp(r'^\s*(?:\x60{3}(?:json)?\s*)?\{\s*"tool"\s*:').hasMatch(raw)) {
       return '';
@@ -147,7 +150,7 @@ class AgentReply {
       streaming: false,
       separateDrafts: true,
     );
-    final followups = inline.followups;
+    var followups = inline.followups;
     final candidate = hasGugaUiDecisionMarker(answer.text);
     final verified = _ambiguous ? null : _computed;
     final isolated =
@@ -187,7 +190,7 @@ class AgentReply {
           inline.allowFigures &&
           run.state.toolNames.isEmpty &&
           !candidate &&
-          stripped.trim() == assembled.trim() &&
+          (stripped.trim() == assembled.trim() || inline.hasFigure) &&
           inline.lookup == null,
       hasFigure: inline.hasFigure,
     );
@@ -199,7 +202,14 @@ class AgentReply {
         final proposed = (await revise(request, lesson: true)).trim();
         if (!attempted) run.diagnostics?.review = ReviewResult.limited;
         if (active() && review.accepts(proposed)) {
-          assembled = inline.present(proposed, streaming: false);
+          if (review.extend) {
+            final first = assembled.trimLeft().startsWith('```');
+            assembled = first
+                ? '$proposed\n\n$assembled'
+                : '$assembled\n\n$proposed';
+          } else {
+            assembled = inline.present(proposed, streaming: false);
+          }
           delivery = Delivery.lesson;
           run.diagnostics?.review = ReviewResult.revised;
         }
@@ -226,28 +236,45 @@ class AgentReply {
             GugaUiPromptBuilder.isVisualAnswer(stripped) ||
             TeachingEvidence.hasStructure(question) ||
             TeachingEvidence.hasStructure(assembled));
+    final missingControl =
+        inline.allowFigures &&
+        inline.explaining &&
+        !inline.hasInteraction &&
+        GugaUiPromptBuilder.requiresInteractivity(question);
+    final replaceStatic =
+        supplement && missingControl && inline.hasNativeFigure;
+    final canSupplement =
+        supplement && (!inline.hasNativeFigure || replaceStatic);
+    // 仅从正文重建，失败保留已核对的静态视图并明确说明缺少联动。
+    final input = replaceStatic
+        ? assembled.replaceAllMapped(
+            replyBlocks,
+            (m) => m[1]!.trim().toLowerCase() == 'guga-ui' ? uiFallback : m[0]!,
+          )
+        : assembled;
     run.diagnostics?.skipped = !inline.allowFigures
         ? SupplementReason.declined
         : privateInput
         ? SupplementReason.privateInput
         : !isolated
         ? SupplementReason.tools
-        : !supplement || inline.hasFigure
+        : !canSupplement
         ? SupplementReason.notNeeded
         : SupplementReason.missingEvidence;
     var cleaned = await normalizeUiAnswer(
-      assembled,
+      input,
       diagnostics: run.diagnostics,
       candidate: candidate,
       stableBlocks: inline.compiledBlocks,
       mode: mode,
       userIntent: question,
-      supplementMode: supplement ? mode : null,
+      supplementMode: canSupplement ? mode : null,
       verifiedLookup: verified ?? _previous,
       compact: budget < 8000,
       active: active,
       repair:
           attempted ||
+              replaceStatic ||
               request != null ||
               !isolated ||
               run.state.toolNames.any((t) => t != 'lookup_trace')
@@ -255,6 +282,64 @@ class AgentReply {
           : revise,
     );
     if (!active()) throw const AiEndpointException('已停止');
+    final rebuilt = canSupplement && uiBody(cleaned) != null;
+    if (replaceStatic && !rebuilt) cleaned = assembled;
+    if (!attempted &&
+        !rebuilt &&
+        missingControl &&
+        cleaned.contains(uiFallback) &&
+        isolated &&
+        run.state.toolNames.isEmpty &&
+        !inline.allowBusinessCards &&
+        inline.lookup == null &&
+        _previous == null &&
+        (standalone ?? TurnShape.startsTopic(question))) {
+      // 静态配图无法满足用户明确要求的调参操作。只用正文就地核对主题，
+      // 不对外发送旧图。修订若不合格，cleaned 中的有效图和原文仍然保留。
+      final original = cleaned
+          .replaceAllMapped(
+            replyBlocks,
+            (m) => const {'guga-ui', 'svg'}.contains(m[1]!.trim().toLowerCase())
+                ? '\n'
+                : m[0]!,
+          )
+          .replaceAll(uiFallback, '')
+          .trim();
+      final retry = ReplyReview.parameterRevision(question, original);
+      if (retry != null) {
+        run.diagnostics?.supplement = SupplementKind.repair;
+        run.diagnostics?.review = ReviewResult.kept;
+        try {
+          final replacement = (await revise(retry, lesson: true)).trim();
+          if (active() && ReplyReview.acceptsPanel(replacement, original)) {
+            final reviewed = InlineUiReply(
+              basic: inline.basic,
+              allowFigures: true,
+              explaining: true,
+              question: question,
+            );
+            final result = reviewed.present(replacement, streaming: false);
+            if (reviewed.hasInteraction &&
+                reviewed.hasNativeFigure &&
+                !result.contains(uiFallback) &&
+                uiBody(result) != null) {
+              cleaned = result;
+              _inline = reviewed;
+              followups = null;
+              deliveredLesson = true;
+              run.diagnostics?.delivery = Delivery.lesson;
+              run.diagnostics?.review = ReviewResult.revised;
+              run.diagnostics?.skipped = null;
+            }
+          }
+        } on Exception {
+          // 语法、协议、网络失败均保留首轮讲解。
+        }
+        if (!active() || !run.budget.active) {
+          throw const AiEndpointException('已停止');
+        }
+      }
+    }
     // 可选插图失败不打断本来完整的讲解。明确要图或没有正文时仍告知失败。
     if (inline.explaining &&
         cleaned.contains(uiFallback) &&
@@ -267,11 +352,33 @@ class AgentReply {
           .trim();
       if (prose.isNotEmpty) cleaned = prose;
     }
+    final native = uiBody(cleaned) != null;
+    final rejectedDiagram =
+        inline.attemptedSvg &&
+        !inline.hasFigure &&
+        inline.allowFigures &&
+        GugaUiPromptBuilder.explicitlyVisual(question);
+    if ((missingControl && inline.hasFigure || rejectedDiagram) &&
+        !rebuilt &&
+        !cleaned.contains(uiFallback)) {
+      cleaned = '$cleaned\n\n$uiFallback';
+    }
+    if (inline.explaining && inline.allowFigures) {
+      cleaned = resolveMissingFigureLeads(
+        cleaned,
+        discarded:
+            !privateInput &&
+            !native &&
+            !inline.hasStaticDiagram &&
+            (inline.attemptedSvg || assembled.contains(uiFallback)),
+      );
+    }
     if (inline.explaining && cleaned.isEmpty) {
       throw const AiEndpointException('模型没有返回有效讲解，请重试');
     }
-    run.diagnostics?.delivered = uiBody(cleaned) != null;
-    if (uiBody(cleaned) != null && isolated && !inline.allowBusinessCards) {
+    final hasVisual = native || inline.hasStaticDiagram;
+    run.diagnostics?.delivered = hasVisual;
+    if (hasVisual && isolated && !inline.allowBusinessCards) {
       deliveredLesson = true;
     }
     if (followups != null &&

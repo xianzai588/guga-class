@@ -10,7 +10,8 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/rendering.dart' show RenderAbstractViewport;
+import 'package:flutter/rendering.dart'
+    show RenderAbstractViewport, ScrollDirection;
 
 import '../../ai_endpoint.dart';
 import '../../ai_import.dart';
@@ -253,6 +254,13 @@ class _AssistantState extends State<AssistantPage>
   final scroll = ScrollController(keepScrollOffset: false);
   final _showLatest = ValueNotifier(false);
   bool _pausedFollow = false;
+  bool _preferBottom = false;
+  bool _pointerDown = false;
+  bool _userDragging = false;
+  bool _autoScrolling = false;
+  bool _bottomScheduled = false;
+  bool _bottomForce = false;
+  int _manualScrollDir = 0;
   final _streamFigure = GlobalKey();
   final _finishedFigure = GlobalKey();
   double? _figureOffset;
@@ -267,6 +275,7 @@ class _AssistantState extends State<AssistantPage>
   AiProfiles profiles = AiProfiles([]);
   AiEndpoint? get endpoint => aiBuiltinEnabled ? profiles.endpoint : null;
   ChatTurn? _turn;
+  StoppedTurn? _stopped;
   bool saving = false;
   bool get busy => _turn != null || saving;
   bool autoCompact = false;
@@ -308,14 +317,27 @@ class _AssistantState extends State<AssistantPage>
   ProviderConsentStore providerConsents = ProviderConsentStore();
   final Map<String, MemoryItem> _memoryById = {};
   int _memoryEpoch = 0;
-  bool _preparing = false;
+  AgentBudget? _activeBudget;
+  bool get _preparing => _activeBudget != null;
   bool _previewing = false;
   final _confirmations = <Data, List<PendingMemoryConfirmation>>{};
   final _expiry = <PendingMemoryConfirmation, Timer>{};
-  void _invalidateMemory() {
-    _memoryEpoch++;
-    if (_turn != null) stop();
+  void _abortTurn({bool cancelBudget = true, bool rebuild = false}) {
     _periodicReviewer?.cancel();
+    if (cancelBudget) {
+      _activeBudget?.cancel();
+      _activeBudget = null;
+    }
+    final running = _turn;
+    if (running == null) return;
+    _turn = null;
+    running.finish(success: false);
+    if (rebuild && mounted) setState(() {});
+  }
+
+  void _invalidateMemory({bool cancelBudget = true, bool rebuild = false}) {
+    _memoryEpoch++;
+    _abortTurn(cancelBudget: cancelBudget, rebuild: rebuild);
     providerConsents.clearOnce();
     for (final entry in _expiry.entries) {
       entry.key.reject();
@@ -329,14 +351,14 @@ class _AssistantState extends State<AssistantPage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
-      _invalidateMemory();
+      _invalidateMemory(rebuild: true);
     } else if (state != AppLifecycleState.resumed) {
       _periodicReviewer?.cancel();
     }
   }
 
   void _workspaceChanged() {
-    if (term.id != termId) _invalidateMemory();
+    if (term.id != termId) _invalidateMemory(rebuild: true);
   }
 
   void _queueConfirmation(Data message, PendingMemoryConfirmation action) {
@@ -410,7 +432,9 @@ class _AssistantState extends State<AssistantPage>
       }
     });
     input.addListener(() => widget.dock?.refresh());
-    _profilesReady = aiBuiltinEnabled ? loadSettings(initial: true) : Future.value();
+    _profilesReady = aiBuiltinEnabled
+        ? loadSettings(initial: true)
+        : Future.value();
     _preferencesReady = _loadPreferences();
     // 异步迁移旧版明文会话文件（剥离历史记忆协议与引用正文并加密落盘）
     storage.migrateLegacySessions(
@@ -542,9 +566,10 @@ class _AssistantState extends State<AssistantPage>
       final p = await AiProfiles.load();
       if (mounted) {
         setState(() {
-          if (!initial && (endpoint != p.endpoint ||
-              profiles.webMode != p.webMode ||
-              profiles.tavilyKey != p.tavilyKey)) {
+          if (!initial &&
+              (endpoint != p.endpoint ||
+                  profiles.webMode != p.webMode ||
+                  profiles.tavilyKey != p.tavilyKey)) {
             _invalidateMemory();
           }
           profiles = p;
@@ -572,6 +597,8 @@ class _AssistantState extends State<AssistantPage>
     ownSink.dispose();
     cheer?.cancel();
     petSpeechTimer?.cancel();
+    _activeBudget?.cancel();
+    _activeBudget = null;
     _turn?.stop();
     _turn = null;
     if (widget.cardStateStore == null) _cardState?.dispose();
@@ -592,26 +619,141 @@ class _AssistantState extends State<AssistantPage>
     if (mounted) showDockToast(context, message);
   }
 
-  bool _trackViewport(ScrollMetrics metrics) {
-    if (metrics.axis == Axis.vertical) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) {
-          _showLatest.value =
-              scroll.hasClients && scroll.position.extentAfter > 180;
-        }
-      });
+  void _jumpTo(double target) {
+    if (!mounted || !scroll.hasClients) return;
+    final clamped = target.clamp(
+      scroll.position.minScrollExtent,
+      scroll.position.maxScrollExtent,
+    );
+    if ((clamped - scroll.position.pixels).abs() <= 0.5) return;
+    _autoScrolling = true;
+    try {
+      scroll.jumpTo(clamped);
+    } finally {
+      _autoScrolling = false;
     }
+  }
+
+  void _releasePointer() {
+    if (!_pointerDown) return;
+    _pointerDown = false;
+    if (_manualScrollDir > 0 &&
+        scroll.hasClients &&
+        scroll.position.extentAfter <= 32) {
+      _userDragging = false;
+      _pausedFollow = false;
+      _preferBottom = true;
+    }
+    if (!_pausedFollow &&
+        !_userDragging &&
+        _turn != null &&
+        scroll.hasClients &&
+        scroll.position.extentAfter > 1) {
+      if (_turn!.reply.hasFigureAnchor && !_preferBottom) {
+        _followFigure();
+      } else {
+        bottom();
+      }
+    }
+  }
+
+  bool _onScrollMetrics(ScrollMetrics metrics) {
+    if (metrics.axis != Axis.vertical) return false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _showLatest.value =
+          scroll.hasClients && scroll.position.extentAfter > 180;
+    });
+    if (_turn != null &&
+        !_pausedFollow &&
+        !_pointerDown &&
+        !_userDragging &&
+        metrics.extentAfter > 1) {
+      if (_turn!.reply.hasFigureAnchor && !_preferBottom) {
+        _followFigure();
+      } else {
+        bottom();
+      }
+    }
+    return false;
+  }
+
+  bool _onScrollNotification(ScrollNotification event) {
+    if (event.metrics.axis != Axis.vertical) return false;
+    if (event is UserScrollNotification) {
+      if (event.direction == ScrollDirection.forward) {
+        _pausedFollow = true;
+        _manualScrollDir = -1;
+      } else if (event.direction == ScrollDirection.reverse) {
+        _manualScrollDir = 1;
+      }
+    } else if (event is ScrollStartNotification) {
+      if (event.dragDetails != null) _userDragging = true;
+    } else if (event is ScrollUpdateNotification) {
+      final delta = event.scrollDelta;
+      if (!_autoScrolling && delta != null) {
+        // 触底回弹和思考区自动收起都会产生负位移，只有用户回看才暂停。
+        if (delta < -0.5 &&
+            (event.dragDetails != null || _manualScrollDir < 0)) {
+          _pausedFollow = true;
+          _manualScrollDir = -1;
+        } else if (delta > 0.5 &&
+            (event.dragDetails != null ||
+                _userDragging ||
+                _manualScrollDir > 0)) {
+          _manualScrollDir = 1;
+          if (event.metrics.extentAfter <= 32) {
+            _pausedFollow = false;
+            _preferBottom = true;
+          }
+        }
+      }
+    } else if (event is OverscrollNotification) {
+      if (!_autoScrolling &&
+          event.overscroll > 0 &&
+          event.metrics.extentAfter <= 32) {
+        _manualScrollDir = 1;
+        _pausedFollow = false;
+        _preferBottom = true;
+      }
+    } else if (event is ScrollEndNotification) {
+      _userDragging = false;
+      if (_manualScrollDir > 0 && event.metrics.extentAfter <= 32) {
+        _pausedFollow = false;
+        _preferBottom = true;
+      }
+      _manualScrollDir = 0;
+      if (!_pausedFollow &&
+          !_pointerDown &&
+          _turn != null &&
+          event.metrics.extentAfter > 1) {
+        if (_turn!.reply.hasFigureAnchor && !_preferBottom) {
+          _followFigure();
+        } else {
+          bottom();
+        }
+      }
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      _showLatest.value =
+          scroll.hasClients && scroll.position.extentAfter > 180;
+    });
     return false;
   }
 
   // 流式和终态用不同的锚点，避免交接帧挂载两个相同的 GlobalKey。
   // 只显示到第一张图的操作区，保留引入段。用户滚动后不再自动定位。
   void _followFigure() {
-    if (_pausedFollow || !scroll.hasClients) return;
+    if (_pausedFollow || _pointerDown || _userDragging || !scroll.hasClients) {
+      return;
+    }
     final start = _figureOffset ??= scroll.offset;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
           _pausedFollow ||
+          _pointerDown ||
+          _userDragging ||
           !scroll.hasClients ||
           start != _figureOffset) {
         return;
@@ -629,18 +771,32 @@ class _AssistantState extends State<AssistantPage>
         position.maxScrollExtent,
         math.min(top - 12, end + _dockOverlap + 28),
       );
-      if (target > position.pixels + 1) scroll.jumpTo(target);
+      if (target > position.pixels + 1) _jumpTo(target);
     });
   }
 
   void bottom({bool force = false}) {
-    if (!force && scroll.hasClients && scroll.position.extentAfter > 120) {
+    if (!force && (_pausedFollow || _pointerDown || _userDragging)) {
       return;
     }
+    if (!force &&
+        _turn == null &&
+        scroll.hasClients &&
+        scroll.position.extentAfter > 120) {
+      return;
+    }
+    if (force) _bottomForce = true;
+    if (_bottomScheduled) return;
+    _bottomScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted && scroll.hasClients) {
-        scroll.jumpTo(scroll.position.maxScrollExtent);
-      }
+      final forced = _bottomForce;
+      _bottomScheduled = false;
+      _bottomForce = false;
+      if (!mounted || !scroll.hasClients) return;
+      if (!forced && (_pausedFollow || _pointerDown || _userDragging)) return;
+      _jumpTo(scroll.position.maxScrollExtent);
+      _showLatest.value =
+          scroll.hasClients && scroll.position.extentAfter > 180;
     });
   }
 
@@ -660,6 +816,7 @@ class _AssistantState extends State<AssistantPage>
     _invalidateMemory();
     setState(() {
       session.reset();
+      _stopped = null;
       usage = null;
       pending.clear();
       checked.clear();
@@ -671,8 +828,9 @@ class _AssistantState extends State<AssistantPage>
     ChatSession next, {
     bool temporary = false,
     bool keepDraft = false,
+    bool keepBudget = false,
   }) {
-    if (busy) return;
+    if (saving) return;
     final leavingIncognito = incognito && !(aiBuiltinEnabled && temporary);
     if (leavingIncognito) {
       _incognitoCardState?.clearEphemeral();
@@ -681,9 +839,16 @@ class _AssistantState extends State<AssistantPage>
       _incognitoUiRegistry?.disposeAll();
       _incognitoUiRegistry = null;
     }
-    _invalidateMemory();
+    _invalidateMemory(cancelBudget: !keepBudget);
     setState(() {
       session = next;
+      _stopped = null;
+      _pausedFollow = false;
+      _preferBottom = false;
+      _figureOffset = null;
+      _pointerDown = false;
+      _userDragging = false;
+      _manualScrollDir = 0;
       incognito = aiBuiltinEnabled && temporary;
       usage = null;
       if (!keepDraft) {
@@ -739,7 +904,11 @@ class _AssistantState extends State<AssistantPage>
   }
 
   void parse(Data m, int revision) {
-    if (m['webSources'] != null || m['explanation'] == true || m['story'] == true) return;
+    if (m['webSources'] != null ||
+        m['explanation'] == true ||
+        m['story'] == true) {
+      return;
+    }
     final raw = changePayload(m['content']);
     if (raw == null) {
       if (RegExp(r'```json\s*\{\s*"(courses|exams)"').hasMatch(m['content'])) {
@@ -986,9 +1155,11 @@ class _AssistantState extends State<AssistantPage>
     if (!mounted ||
         !widget.active ||
         owner != _memoryEpoch ||
-        busy ||
-        _preparing ||
-        external) {
+        saving ||
+        (_preparing && _turn == null) ||
+        external ||
+        index < 0 ||
+        index >= session.messages.length) {
       return;
     }
     closeMenu();
@@ -1006,30 +1177,89 @@ class _AssistantState extends State<AssistantPage>
         !widget.active ||
         owner != _memoryEpoch ||
         text == null ||
+        saving ||
+        (_preparing && _turn == null) ||
         session != before ||
         current != endpoint ||
         session.messages.elementAtOrNull(index) != source) {
       return;
     }
+    final target = session.forkBefore(index);
     final reply = session.messages.elementAtOrNull(index + 1);
-    await request(
-      edit: (
-        target: session.forkBefore(index),
-        text: text,
-        // 旧版单次搜索没有独立标记。普通问答即使查证失败，也应当从对话重新开始。
-        searchOnly:
-            source['singleSearch'] == true ||
-            (source['webQuery'] == true &&
-                reply?['agentSearch'] != true &&
-                reply?['webQuery'] != true &&
-                reply?['webSources'] is List),
-      ),
+    final edit = MessageEdit.fromMessage(
+      target,
+      source,
+      text: text,
+      // 旧版单次搜索没有独立标记。
+      legacySearch:
+          source['webQuery'] == true &&
+          reply?['agentSearch'] != true &&
+          reply?['webQuery'] != true &&
+          reply?['webSources'] is List,
     );
+    if (_turn != null) _abortTurn(rebuild: true);
+    await request(edit: edit);
   }
 
   void stop() {
-    _periodicReviewer?.cancel();
-    _turn?.stop();
+    final running = _turn;
+    final captured = identical(running?.target, session)
+        ? running?.captureStopped()
+        : null;
+    _abortTurn();
+    if (mounted) setState(() => _stopped = captured);
+  }
+
+  Future<void> _resendStopped(StoppedTurn stopped) async {
+    if (!mounted ||
+        !widget.active ||
+        saving ||
+        _preparing ||
+        external ||
+        _stopped != stopped ||
+        stopped.sessionId != session.id) {
+      return;
+    }
+    if (stopped.hasImages) notice('原图未保留，已仅重发文字');
+    await request(edit: stopped.edit);
+  }
+
+  Future<void> _editStopped(StoppedTurn stopped) async {
+    final owner = _memoryEpoch;
+    await Future.wait([_preferencesReady, _profilesReady]);
+    if (!mounted ||
+        !widget.active ||
+        owner != _memoryEpoch ||
+        saving ||
+        _preparing ||
+        external ||
+        _stopped != stopped ||
+        stopped.sessionId != session.id) {
+      return;
+    }
+    closeMenu();
+    endTyping();
+    final before = session;
+    final current = endpoint;
+    final text = await editMessageDialog(
+      context,
+      original: stopped.text,
+      temporary: incognito,
+      hasImages: stopped.hasImages,
+      inPlace: true,
+    );
+    if (!mounted ||
+        !widget.active ||
+        owner != _memoryEpoch ||
+        text == null ||
+        saving ||
+        _preparing ||
+        session != before ||
+        current != endpoint ||
+        _stopped != stopped) {
+      return;
+    }
+    await request(edit: stopped.edit.withText(text));
   }
 
   Future<bool> request({
@@ -1040,8 +1270,8 @@ class _AssistantState extends State<AssistantPage>
     MessageEdit? edit,
   }) async {
     if (busy || _preparing || !widget.active) return false;
-    _preparing = true;
     final budget = AgentBudget();
+    _activeBudget = budget;
     final epoch = _memoryEpoch;
     final initial = session;
     final original = input.text;
@@ -1073,6 +1303,7 @@ class _AssistantState extends State<AssistantPage>
           !fromCard &&
           !compress &&
           retryExplanation == null &&
+          edit?.attached != true &&
           (edit != null || files.isEmpty) &&
           (search ||
               TurnInput.directSearch(
@@ -1114,8 +1345,10 @@ class _AssistantState extends State<AssistantPage>
       return completed;
     } finally {
       budget.cancel();
-      providerConsents.clearOnce();
-      _preparing = false;
+      if (identical(_activeBudget, budget)) {
+        providerConsents.clearOnce();
+        _activeBudget = null;
+      }
     }
   }
 
@@ -1142,6 +1375,7 @@ class _AssistantState extends State<AssistantPage>
       );
       parse(session.messages.last, revision);
       setState(() {
+        _stopped = null;
         input.clear();
         files.clear();
         _menu = null;
@@ -1180,9 +1414,14 @@ class _AssistantState extends State<AssistantPage>
       }
       providerConsents.clearOnce();
     }
-    if (prepared.edited) {
+    if (prepared.edited && !identical(target, session)) {
       if (!active()) return;
-      switchSession(target, temporary: incognito, keepDraft: true);
+      switchSession(
+        target,
+        temporary: incognito,
+        keepDraft: true,
+        keepBudget: true,
+      );
       epoch = _memoryEpoch;
     }
     // 独立的服务商长期记忆发送授权（与历史对话切换授权分开处理）
@@ -1233,8 +1472,12 @@ class _AssistantState extends State<AssistantPage>
       publish: (view) {
         if (!turn.active()) return;
         live.value = view;
-        if ((view.body.isNotEmpty || view.thinking) && !_pausedFollow) {
-          if (turn.reply.hasFigure) {
+        if ((view.body.isNotEmpty ||
+                view.thinking ||
+                view.reasoning.isNotEmpty ||
+                view.activities.isNotEmpty) &&
+            !_pausedFollow) {
+          if (turn.reply.hasFigureAnchor && !_preferBottom) {
             _followFigure();
           } else {
             bottom();
@@ -1244,6 +1487,7 @@ class _AssistantState extends State<AssistantPage>
     );
     setState(() {
       _turn = turn;
+      _stopped = null;
       _menu = null;
       cheering = false;
     });
@@ -1278,6 +1522,8 @@ class _AssistantState extends State<AssistantPage>
           setState(() {
             _figureOffset = null;
             _pausedFollow = false;
+            _preferBottom = false;
+            _manualScrollDir = 0;
             if (!prepared.keepDraft &&
                 (webQuery == null || input.text.trim() == webQuery)) {
               input.clear();
@@ -1341,7 +1587,7 @@ class _AssistantState extends State<AssistantPage>
           });
         }
         if (!_pausedFollow) {
-          if (turn.reply.hasFigure) {
+          if (turn.reply.hasFigureAnchor && !_preferBottom) {
             _followFigure();
           } else {
             bottom();
@@ -1363,9 +1609,6 @@ class _AssistantState extends State<AssistantPage>
   /// AI 页的底色：浅色纯白，深色沿用 App 的深色底。
   Color get paper => dark ? IosColors.of(context).page : Colors.white;
   Color get ink => Theme.of(context).colorScheme.onSurface;
-
-  /// 空态：页面上什么都没有，悬浮组件底下没东西可透，用淡投影。
-  bool get bare => session.messages.isEmpty && _turn == null;
 
   PetMood get mood {
     if (_turn != null) return PetMood.work;
@@ -2260,6 +2503,56 @@ class _AssistantState extends State<AssistantPage>
     ).replayDrawings(body);
   }
 
+  Widget _stoppedEntry(StoppedTurn stopped) {
+    final ios = IosColors.of(context);
+    final partial = stopped.partial.isEmpty
+        ? ''
+        : (aiBuiltinEnabled
+              ? visibleReply(withoutPayload(stopped.partial))
+              : withoutPayload(stopped.partial));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        UserMessage(
+          key: ObjectKey(stopped),
+          text: stopped.text,
+          sentAt: stopped.sentAt,
+          onEdit: saving || external ? null : () => _editStopped(stopped),
+        ),
+        const SizedBox(height: 6),
+        if (partial.isNotEmpty) ...[Answer(partial), const SizedBox(height: 6)],
+        Row(
+          children: [
+            Icon(Icons.stop_circle_outlined, size: 15, color: ios.secondary),
+            const SizedBox(width: 6),
+            Text('已停止', style: TextStyle(fontSize: 13, color: ios.secondary)),
+            if (partial.isNotEmpty)
+              IconButton(
+                tooltip: '复制回答',
+                visualDensity: VisualDensity.compact,
+                icon: Icon(Icons.copy_rounded, size: 17, color: ios.secondary),
+                onPressed: () => Clipboard.setData(
+                  ClipboardData(
+                    text: aiBuiltinEnabled ? copyableReply(partial) : partial,
+                  ),
+                ),
+              ),
+            if (!external) ...[
+              const SizedBox(width: 4),
+              TextButton(
+                onPressed: saving || _preparing
+                    ? null
+                    : () => _resendStopped(stopped),
+                child: const Text('重新发送'),
+              ),
+            ],
+          ],
+        ),
+        const SizedBox(height: 14),
+      ],
+    );
+  }
+
   Widget message(int i) {
     final m = session.messages[i];
     final user = m['role'] == 'user';
@@ -2276,7 +2569,7 @@ class _AssistantState extends State<AssistantPage>
             key: ObjectKey(m),
             text: text,
             sentAt: m['sentAt'] is int ? m['sentAt'] as int : null,
-            onEdit: busy || external ? null : () => editMessage(i),
+            onEdit: saving || external ? null : () => editMessage(i),
           )
         else ...[
           process(m),
@@ -2315,7 +2608,10 @@ class _AssistantState extends State<AssistantPage>
                           ),
                           stateRegistry: activeUiRegistry,
                           actionCallbacks: _uiActionCallbacks(
-                            m, i, blockIndex, researched: researched,
+                            m,
+                            i,
+                            blockIndex,
+                            researched: researched,
                           ),
                           fallback: fallback,
                           term: term,
@@ -2474,7 +2770,8 @@ class _AssistantState extends State<AssistantPage>
     Data? message,
     required int index,
   }) {
-    if (message?['failed'] == true || message?['insufficientEvidence'] == true) {
+    if (message?['failed'] == true ||
+        message?['insufficientEvidence'] == true) {
       return const SizedBox.shrink();
     }
     final streaming = message == null;
@@ -2834,7 +3131,8 @@ class _AssistantState extends State<AssistantPage>
     final withComposer = !docked || typing;
     final base = docked ? widget.bottomInset : media.padding.bottom;
     final lift = (withComposer && keyboard > 0 ? keyboard : base) + 8;
-    final empty = session.messages.isEmpty && _turn == null;
+    final hasStopped = _stopped != null && _stopped!.sessionId == session.id;
+    final empty = session.messages.isEmpty && _turn == null && !hasStopped;
     final showPet =
         (empty || (docked ? typing : focus.hasFocus)) &&
         pet != 'off' &&
@@ -2891,24 +3189,29 @@ class _AssistantState extends State<AssistantPage>
                 child: empty
                     ? welcome(pad)
                     : Listener(
-                        onPointerDown: (_) => _pausedFollow = true,
+                        onPointerDown: (_) => _pointerDown = true,
+                        onPointerUp: (_) => _releasePointer(),
+                        onPointerCancel: (_) => _releasePointer(),
                         child: NotificationListener<ScrollMetricsNotification>(
                           onNotification: (event) =>
-                              event.depth == 0 && _trackViewport(event.metrics),
+                              event.depth == 0 &&
+                              _onScrollMetrics(event.metrics),
                           child: NotificationListener<ScrollNotification>(
                             onNotification: (event) =>
                                 event.depth == 0 &&
-                                _trackViewport(event.metrics),
+                                _onScrollNotification(event),
                             child: ChatTimeline(
                               key: ValueKey(session.id),
                               controller: scroll,
                               padding: pad,
                               count:
                                   session.messages.length +
-                                  (_turn == null ? 0 : 1),
+                                  (_turn != null ? 1 : (hasStopped ? 1 : 0)),
                               buildEntry: (_, i) => i < session.messages.length
                                   ? message(i)
-                                  : streaming(),
+                                  : (_turn != null
+                                        ? streaming()
+                                        : _stoppedEntry(_stopped!)),
                             ),
                           ),
                         ),
@@ -2961,7 +3264,8 @@ class _AssistantState extends State<AssistantPage>
                                   size: 20,
                                 ),
                                 onPressed: () {
-                                  _pausedFollow = true;
+                                  _pausedFollow = false;
+                                  _preferBottom = true;
                                   bottom(force: true);
                                 },
                               ),
@@ -2998,7 +3302,7 @@ class _AssistantState extends State<AssistantPage>
                   glassButton(
                     AiIcons.menu,
                     '对话列表',
-                    busy ? null : sidebar,
+                    saving ? null : sidebar,
                     key: const ValueKey('guga-ai-sidebar'),
                   ),
                   Expanded(child: Center(child: titlePill())),
@@ -3013,7 +3317,7 @@ class _AssistantState extends State<AssistantPage>
                             scale: 1,
                             radius: 22,
                             tooltip: '新对话',
-                            onTap: busy
+                            onTap: saving
                                 ? null
                                 : () => switchSession(ChatSession(termId)),
                             child: SizedBox(
@@ -3028,7 +3332,7 @@ class _AssistantState extends State<AssistantPage>
                             scale: 1,
                             radius: 22,
                             tooltip: '更多',
-                            onTap: busy ? null : more,
+                            onTap: saving ? null : more,
                             child: SizedBox(
                               width: 46,
                               height: 44,
@@ -3122,65 +3426,21 @@ class _AssistantState extends State<AssistantPage>
   }
 
   Widget titlePill() {
-    final ios = IosColors.of(context);
     return GestureDetector(
-      onTap: session.messages.isEmpty || busy || incognito ? null : rename,
+      onTap: session.messages.isEmpty || saving || incognito ? null : rename,
       child: AiGlass(
         radius: 22,
         child: Padding(
-          padding: EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: bare && !incognito ? 11 : 5,
-          ),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 190),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  incognito
-                      ? '临时对话'
-                      : (session.title.isEmpty ? '咕嘎 AI' : session.title),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                // 空态只留「咕嘎 AI」；进入临时对话或有消息后显示副标题。
-                if (!bare || incognito)
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        width: 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: incognito
-                              ? const Color(0xffff9f0a)
-                              : external
-                              ? ios.secondary
-                              : const Color(0xff34c759),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          incognito
-                              ? '不存记录 · ${term.name}'
-                              : external
-                              ? '外部 AI · ${term.name}'
-                              : term.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 11, color: ios.secondary),
-                        ),
-                      ),
-                    ],
-                  ),
-              ],
+            child: Text(
+              incognito
+                  ? '临时对话'
+                  : (session.title.isEmpty ? '咕嘎 AI' : session.title),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
             ),
           ),
         ),

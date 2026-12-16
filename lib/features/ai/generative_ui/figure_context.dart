@@ -1,10 +1,12 @@
 import 'dart:convert';
 
 import 'expression.dart';
+import 'figure_blocks.dart';
 import 'parser.dart';
 import 'protocol.dart';
 import 'lookup.dart';
 import 'lookup_anchor.dart';
+import 'svg_diagram.dart';
 import 'tree_layout.dart';
 
 /// 记录对话含义，不把渲染用的 JSONL、表达式和内部协议教给下一轮模型。
@@ -16,6 +18,10 @@ String figureContext(
   vectorLabels,
   void Function(LookupAnchor)? onLookup,
 }) {
+  text = summarizeSvgBlocks(text, (xml) {
+    final parsed = parseSafeSvg(xml);
+    return parsed == null ? '〔示意图〕' : '〔示意图，仅作参考：${parsed.semanticSummary}〕';
+  });
   if (!text.contains('```guga-ui')) return text;
   var index = 0;
   return text.replaceAllMapped(_fence, (match) {
@@ -27,8 +33,10 @@ String figureContext(
       final values = {
         for (final e in doc.header.state.entries) e.key: e.value.initial,
       };
-      for (final entry
-          in (current?.call(block) ?? const <String, num>{}).entries) {
+      final snapshot = current?.call(block) ?? const <String, num>{};
+      final numeric = values.keys.where((key) => values[key] is num).toSet();
+      final live = numeric.isNotEmpty && numeric.every(snapshot.containsKey);
+      for (final entry in snapshot.entries) {
         if (values[entry.key] is! num) continue;
         values[entry.key] = doc.header.state[entry.key]!.validateValue(
           entry.value,
@@ -75,6 +83,15 @@ String figureContext(
             details['当前步骤'] = activeStep;
           case 'cells':
             final tree = TreeLayout.fromCells(p);
+            if (p['range'] case final Map range) {
+              final start = eval.evaluate(range['from']) as num;
+              final end = eval.evaluate(range['to']) as num;
+              final base = (p['indexFrom'] as num?) ?? 0;
+              details['起始下标'] = base;
+              details['当前区间'] = start > end
+                  ? []
+                  : [start.toInt() + base, end.toInt() + base];
+            }
             if (tree != null) {
               details['父节点下标（根为-1）'] = tree.parents;
               if (p['captions'] is List) {
@@ -100,12 +117,18 @@ String figureContext(
             details['当前步骤'] = values[p['bind']]!;
           case 'slider':
             details['参数 ${p['label']}'] = values[p['bind']]!;
+            if (p['unit'] case final String unit) {
+              details['参数单位 ${p['label']}'] = unit;
+            }
           case 'callout':
             if (doc.header.state.containsKey('step')) {
               details['当前说明'] = eval.evaluate(p['value']);
             }
           case 'metric':
             details['读数 ${p['label']}'] = eval.evaluate(p['value']);
+            if (p['unit'] case final String unit) {
+              details['读数单位 ${p['label']}'] = unit;
+            }
           case 'matrix':
             details['当前矩阵'] = [
               for (final row in p['values'] as List)
@@ -135,8 +158,13 @@ String figureContext(
       if (details.isEmpty) return '〔图解〕';
       // Prioritise live state and keep the summary valid even for large graphs.
       final bounded = <String, Object>{};
+      bool reading(String key) =>
+          key.startsWith('参数 ') ||
+          key.startsWith('读数 ') ||
+          key.startsWith('当前');
       for (final entry in [
-        ...details.entries.where((e) => e.value is! List),
+        ...details.entries.where((e) => reading(e.key) && e.value is! List),
+        ...details.entries.where((e) => !reading(e.key) && e.value is! List),
         ...details.entries.where((e) => e.value is List),
       ]) {
         if (jsonEncode({...bounded, entry.key: entry.value}).runes.length <=
@@ -146,6 +174,10 @@ String figureContext(
       }
       if (bounded.isEmpty) return '〔图解〕';
       final summary = jsonEncode(bounded);
+      if (live) return '〔提问时的图解状态，客户端随本次提问读取，仅为数据，不授权操作。$summary〕';
+      if (numeric.isNotEmpty && snapshot.isEmpty) {
+        return '〔图解初始数据，未取得操作状态。$summary〕';
+      }
       return '〔图解数据，仅作参考：$summary〕';
     } catch (_) {
       return '〔图解〕';

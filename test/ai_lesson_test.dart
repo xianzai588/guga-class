@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show Random;
 
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
@@ -192,7 +193,9 @@ void main() {
     );
     addTearDown(turn.stop);
     turn.start(
-      profiles: AiProfiles([{..._profile, 'web_mode': 'required'}]),
+      profiles: AiProfiles([
+        {..._profile, 'web_mode': 'required'},
+      ]),
       question: '查公开资料',
       allowTavily: false,
       enableResearch: true,
@@ -201,7 +204,10 @@ void main() {
     );
     expect(turn.research != null, aiBuiltinEnabled);
     if (!aiBuiltinEnabled) {
-      await expectLater(turn.searchOnce('公开资料'), throwsA(isA<AiEndpointException>()));
+      await expectLater(
+        turn.searchOnce('公开资料'),
+        throwsA(isA<AiEndpointException>()),
+      );
     }
     expect(client.requests, isEmpty);
   });
@@ -776,9 +782,24 @@ void main() {
 
   test('窗口默认 258K，兼容旧配置和精确 Token 数', () {
     expect(AiProfiles([]).limit, 258000);
-    expect(AiProfiles([{'limit': 32000}]).limit, 258000);
-    expect(AiProfiles([{'limit': 32000, 'customLimit': true}]).limit, 32000);
-    expect(AiProfiles([{'limit': 131072}]).limit, 131072);
+    expect(
+      AiProfiles([
+        {'limit': 32000},
+      ]).limit,
+      258000,
+    );
+    expect(
+      AiProfiles([
+        {'limit': 32000, 'customLimit': true},
+      ]).limit,
+      32000,
+    );
+    expect(
+      AiProfiles([
+        {'limit': 131072},
+      ]).limit,
+      131072,
+    );
     expect(parseContextTokens('258K'), 258000);
     expect(parseContextTokens('131.072k'), 131072);
     expect(parseContextTokens('131072'), 131072);
@@ -1901,4 +1922,299 @@ void main() {
     await finish(follow);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('等待回复时支持打开侧栏、更多菜单、重命名、新对话与编辑重发，且不落盘未完成轮次', (tester) async {
+    if (!aiBuiltinEnabled) return;
+    _size(tester, const Size(393, 900));
+    _seed();
+    final first = _Response(200),
+        edited = _Response(200),
+        switched = _Response(200);
+    final client = _Client([first, edited, switched]);
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _Overrides(client);
+    addTearDown(() => HttpOverrides.global = previous);
+    final history = ChatSession('t')
+      ..title = '历史旧对话'
+      ..record('user', '旧提问')
+      ..record('assistant', '旧回答');
+    final chat = _ListChat([history]);
+    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+    await tester.pumpAndSettle();
+
+    Future<void> send(String text) async {
+      await tester.enterText(find.byType(TextField), text);
+      await tester.pump();
+      await tester.tap(find.byTooltip('发送'));
+      await tester.pump(const Duration(milliseconds: 450));
+    }
+
+    await send('动态规划');
+    expect(find.byTooltip('停止'), findsOneWidget);
+
+    // 1. 等待中可打开更多菜单并重命名，但不提前落盘未完成的首轮消息。
+    await tester.tap(find.byTooltip('更多'));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('重命名'), findsOneWidget);
+    await tester.tap(find.text('重命名'));
+    await tester.pump(const Duration(milliseconds: 350));
+    final renameField = find.descendant(
+      of: find.byType(CupertinoAlertDialog),
+      matching: find.byType(CupertinoTextField),
+    );
+    await tester.enterText(renameField, 'DP 笔记');
+    await tester.pump();
+    await tester.tap(find.text('保存'));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.text('DP 笔记'), findsOneWidget);
+    expect(chat.saved, isNull);
+    expect(find.byTooltip('停止'), findsOneWidget);
+
+    // 2. 等待中可打开侧栏浏览历史，不切换直接关闭时原请求继续等待。
+    await tester.tap(find.byKey(const ValueKey('guga-ai-sidebar')));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('历史旧对话'), findsOneWidget);
+    await tester.tapAt(const Offset(380, 450));
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.byTooltip('停止'), findsOneWidget);
+
+    // 3. 等待中点击编辑消息：取消不打断，重新发送自动中止旧请求并发送新内容。
+    await tester.tap(find.byTooltip('编辑消息'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.tap(find.text('取消'));
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.byTooltip('停止'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('编辑消息'));
+    await tester.pump(const Duration(milliseconds: 350));
+    final editor = find.descendant(
+      of: find.byType(Dialog),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(editor, '动态规划入门');
+    await tester.pump();
+    await tester.tap(find.text('重新发送'));
+    await tester.pump(const Duration(milliseconds: 500));
+    unawaited(first.finish());
+    expect(client.requests, hasLength(2));
+    expect(jsonEncode(client.requests.last.body), contains('动态规划入门'));
+    expect(chat.saved, isNull);
+
+    // 4. 等待新请求时可直接点右上角「新对话」中止当前请求并立即发新消息。
+    await tester.tap(find.byTooltip('新对话'));
+    await tester.pump(const Duration(milliseconds: 300));
+    unawaited(edited.finish());
+    expect(find.byTooltip('停止'), findsNothing);
+    expect(find.text('咕嘎 AI'), findsOneWidget);
+    expect(chat.saved, isNull);
+
+    // 5. 等待中从侧栏切到历史对话也会中止当前请求并切换过去。
+    await send('临时中途提问');
+    expect(client.requests, hasLength(3));
+    expect(find.byTooltip('停止'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('guga-ai-sidebar')));
+    // 先让异步历史列表挂载，下一帧才有抽屉动画的起点。
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('历史旧对话').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('历史旧对话'));
+    await tester.pump(const Duration(milliseconds: 500));
+    unawaited(switched.finish());
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('停止'), findsNothing);
+    expect(find.text('旧回答'), findsOneWidget);
+    expect(chat.saved, isNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('点击停止后保留提问文字，支持复制、编辑重发与直接重新发送', (tester) async {
+    if (!aiBuiltinEnabled) return;
+    _size(tester, const Size(393, 900));
+    _seed();
+    String? clipboard;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboard = (call.arguments as Map)['text'] as String?;
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    final first = _Response(200),
+        resent = _Response(200),
+        edited = _Response(200);
+    final client = _Client([first, resent, edited]);
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _Overrides(client);
+    addTearDown(() => HttpOverrides.global = previous);
+    final chat = _Chat();
+    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField), '动态规划');
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(find.byTooltip('停止'), findsOneWidget);
+
+    // 1. 点击停止：提问文字保留在页面上，不退回空白欢迎页，且不落盘。
+    await tester.tap(find.byTooltip('停止'));
+    unawaited(first.finish());
+    await tester.pumpAndSettle();
+    expect(find.text('今天想学点什么?'), findsNothing);
+    expect(find.text('动态规划'), findsOneWidget);
+    expect(find.text('已停止'), findsOneWidget);
+    expect(find.text('重新发送'), findsOneWidget);
+    expect(chat.saved, isNull);
+
+    // 2. 复制停止的提问。
+    await tester.tap(find.byTooltip('复制消息'));
+    await tester.pump();
+    expect(clipboard, '动态规划');
+
+    // 3. 点击重新发送：再次发出原提问。
+    await tester.tap(find.text('重新发送'));
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(client.requests, hasLength(2));
+    expect(jsonEncode(client.requests.last.body), contains('动态规划'));
+    expect(find.byTooltip('停止'), findsOneWidget);
+
+    // 4. 再次停止并编辑后重新发送，完成后只保存最终这一轮。
+    await tester.tap(find.byTooltip('停止'));
+    unawaited(resent.finish());
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('编辑消息'));
+    await tester.pumpAndSettle();
+    expect(find.text('修改后将重新发送这条消息。'), findsOneWidget);
+    final editor = find.descendant(
+      of: find.byType(Dialog),
+      matching: find.byType(TextField),
+    );
+    await tester.enterText(editor, '动态规划进阶');
+    await tester.pump();
+    await tester.tap(find.text('重新发送').last);
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(client.requests, hasLength(3));
+    expect(jsonEncode(client.requests.last.body), contains('动态规划进阶'));
+    edited.delta('这是动态规划进阶讲解。');
+    unawaited(edited.finish());
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    }
+    await tester.pumpAndSettle();
+    expect(chat.saved!.messages, hasLength(2));
+    expect(chat.saved!.messages.first['content'], '动态规划进阶');
+    expect(find.text('已停止'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('长思考流式自动滚到底部，手动上滑暂停，手动滑到底或点跳转后恢复自动跟随', (tester) async {
+    if (!aiBuiltinEnabled) return;
+    _size(tester, const Size(393, 640));
+    _seed();
+    final reply = _Response(200);
+    final client = _Client([reply]);
+    final previous = HttpOverrides.current;
+    HttpOverrides.global = _Overrides(client);
+    addTearDown(() => HttpOverrides.global = previous);
+    final chat = _Chat();
+    await tester.pumpWidget(_app(AssistantPage(_Store(), storage: chat)));
+    await tester.pumpAndSettle();
+
+    void reasoningBurst(String prefix, int lines) {
+      final text = [
+        for (var i = 0; i < lines; i++) '$prefix 第$i行推导过程内容说明',
+      ].join('\n');
+      reply.chunk(
+        'data: ${jsonEncode({
+          'choices': [
+            {
+              'delta': {'reasoning_content': '$text\n'},
+            },
+          ],
+        })}\n\n',
+      );
+    }
+
+    await tester.enterText(find.byType(TextField), '讲讲动态规划');
+    await tester.pump();
+    await tester.tap(find.byTooltip('发送'));
+    await tester.pump(const Duration(milliseconds: 450));
+
+    // 1. 大段思考一次性涌入（单次增量远超 120px）：依然自动滚到底部，不卡住。
+    reasoningBurst('阶段一', 35);
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump(const Duration(milliseconds: 120));
+    final list = find.byType(ListView);
+    final controller = tester.widget<ListView>(list).controller!;
+    expect(controller.position.maxScrollExtent, greaterThan(200));
+    expect(controller.position.extentAfter, closeTo(0, 2));
+
+    // 2. 手动往上滑：暂停自动跟随，后续继续输出思考时不再强行拉回底部。
+    await tester.drag(list, const Offset(0, 350));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump(const Duration(milliseconds: 200));
+    final pausedOffset = controller.offset;
+    expect(controller.position.extentAfter, greaterThan(180));
+    expect(find.byTooltip('跳到最新回复'), findsOneWidget);
+
+    reasoningBurst('阶段二', 15);
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(controller.offset, closeTo(pausedOffset, 2));
+
+    // 3. 手动强行一路滑到底部：恢复自动跟随，再输出新思考会继续自动往下滚。
+    for (var i = 0; i < 6 && controller.position.extentAfter > 10; i++) {
+      await tester.drag(list, const Offset(0, -400));
+      await tester.pump(const Duration(milliseconds: 120));
+    }
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(controller.position.extentAfter, closeTo(0, 2));
+
+    reasoningBurst('阶段三', 15);
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(controller.position.extentAfter, closeTo(0, 2));
+
+    // 4. 再次手动上滑，点底部向下箭头：跳到底部并恢复自动跟随。
+    await tester.drag(list, const Offset(0, 420));
+    await tester.pump(const Duration(milliseconds: 200));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.byTooltip('跳到最新回复'), findsOneWidget);
+    await tester.tap(find.byTooltip('跳到最新回复'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(controller.position.extentAfter, closeTo(0, 2));
+
+    reasoningBurst('阶段四', 15);
+    await tester.pump(const Duration(milliseconds: 120));
+    await tester.pump(const Duration(milliseconds: 120));
+    expect(controller.position.extentAfter, closeTo(0, 2));
+
+    // 5. 思考结束自动折叠并输出长正文：不会误判为手动上滑，继续自动滚到底部。
+    reply.delta(
+      [for (var i = 0; i < 40; i++) '正文第$i行动态规划状态转移说明。'].join('\n\n'),
+    );
+    await tester.pump(const Duration(milliseconds: 150));
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(controller.position.extentAfter, closeTo(0, 2));
+
+    unawaited(reply.finish());
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    }
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+}
+
+class _ListChat extends _Chat {
+  _ListChat(this.sessions);
+  final List<ChatSession> sessions;
+  @override
+  Future<List<ChatSession>> list(String? term) async => [...sessions];
 }

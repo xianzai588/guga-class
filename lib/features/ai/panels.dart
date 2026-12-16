@@ -325,7 +325,7 @@ extension _Panels on _AssistantState {
   }
 
   void toggleIncognito() {
-    if (!aiBuiltinEnabled || busy) return;
+    if (!aiBuiltinEnabled || saving) return;
     final next = !incognito;
     switchSession(ChatSession(termId), temporary: next);
     notice(next ? '已进入临时对话：不读记忆、不写记忆、不保存记录' : '已退出临时对话');
@@ -910,7 +910,7 @@ extension _Panels on _AssistantState {
                   disabledBackgroundColor: ios.fill,
                   shape: const StadiumBorder(),
                 ),
-                onPressed: session.split > session.boundary
+                onPressed: !busy && session.split > session.boundary
                     ? () => Navigator.pop(ctx, 'compact')
                     : null,
                 child: const Text(
@@ -931,10 +931,23 @@ extension _Panels on _AssistantState {
     if (!mounted) return;
     if (action == 'reset') {
       resetContext();
-      await persist();
+      if (session.messages.isNotEmpty) await persist();
     } else if (action == 'compact') {
       await request(compress: true);
     }
+  }
+
+  Future<void> _saveSessionMeta(ChatSession s) async {
+    final running = _turn;
+    if (running != null && identical(s, running.target)) {
+      running.syncTitle(s.title);
+      if (!running.hasCommittedMessages) return;
+      final copy = running.committedCopy();
+      await storage.save(copy);
+      s.updated = copy.updated;
+      return;
+    }
+    await storage.save(s);
   }
 
   Future<void> rename([ChatSession? target]) async {
@@ -947,13 +960,13 @@ extension _Panels on _AssistantState {
     );
     if (name == null || name.trim().isEmpty || !mounted) return;
     setState(() => s.title = name.trim());
-    await storage.save(s);
+    await _saveSessionMeta(s);
   }
 
   Future<void> togglePin([ChatSession? target]) async {
     final s = target ?? session;
     setState(() => s.pinned = !s.pinned);
-    await storage.save(s);
+    await _saveSessionMeta(s);
   }
 
   Future<void> remove([ChatSession? target]) async {
@@ -976,6 +989,7 @@ extension _Panels on _AssistantState {
         deleteDerivedMemories = choice == '同时删除对话和派生记忆';
       }
     }
+    if (s.id == session.id) _abortTurn(rebuild: true);
     try {
       await storage.save(s, delete: true);
       if (deleteDerivedMemories) {
@@ -1101,7 +1115,7 @@ extension _Panels on _AssistantState {
     } catch (_) {
       items = [];
     }
-    if (!mounted || busy) return;
+    if (!mounted || saving) return;
     var query = '';
     var searching = false;
     VoidCallback? after;

@@ -127,6 +127,7 @@ Future<String?> editMessageDialog(
   required String original,
   required bool temporary,
   required bool hasImages,
+  bool inPlace = false,
 }) {
   var text = original;
   return showDialog<String>(
@@ -171,7 +172,12 @@ Future<String?> editMessageDialog(
                   Text(
                     [
                       if (hasImages) '仅发送文字，原图不会重发。',
-                      temporary ? '重新发送会替换这条消息及后续对话。' : '将在新对话中继续，原对话保留在历史记录里。',
+                      if (inPlace)
+                        '修改后将重新发送这条消息。'
+                      else
+                        temporary
+                            ? '重新发送会替换这条消息及后续对话。'
+                            : '将在新对话中继续，原对话保留在历史记录里。',
                     ].join(),
                     style: TextStyle(
                       fontSize: 13,

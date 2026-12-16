@@ -1,6 +1,7 @@
 import '../decision_diagnostics.dart';
 import 'expression.dart';
 import 'protocol.dart';
+import 'table_trace.dart';
 import 'visual_evidence.dart';
 
 export 'visual_evidence.dart' show TeachingFigure;
@@ -8,6 +9,20 @@ export 'visual_evidence.dart' show TeachingFigure;
 /// 只从本轮可见的公式、关系、结构或读数构造候选。
 /// 不按题名选题，不生成缺失的实验数据，也不把模型举例标作本地验证的事实。
 class TeachingEvidence {
+  static final _series = RegExp(
+    r'[\[【]\s*-?\d+(?:\.\d+)?(?:\s*[,，、]\s*-?\d+(?:\.\d+)?){1,31}\s*[\]】]',
+  );
+  static bool needsDataView(
+    String task,
+    String prose,
+    Iterable<String?> labels,
+  ) {
+    if (hasStructure(task) || _series.hasMatch(task)) return true;
+    if (!hasStructure(prose) && !_series.hasMatch(prose)) return false;
+    // 检查全部可见标注，不能只检查给下一轮的截断摘要。
+    return labels.whereType<String>().any(RegExp(r'\d').hasMatch);
+  }
+
   static bool hasStructure(String text) =>
       text.length <= 12000 &&
       (VisualEvidence.hasStructure(text) ||
@@ -30,11 +45,17 @@ class TeachingEvidence {
       return (block: formula, kind: SupplementKind.localSteps);
     }
     if (_rule.hasMatch(_math(prose))) return null;
+    final trace = TableTrace.read(task, prose);
+    if (trace != null) return (block: trace, kind: SupplementKind.localSteps);
     final path = _transitions(task, prose);
     if (path != null) return (block: path, kind: SupplementKind.localRelation);
     if (VisualEvidence.hasStructure(task) ||
         VisualEvidence.hasStructure(prose)) {
       return VisualEvidence.read(task, prose);
+    }
+    final ordered = _orderedStages(task, prose);
+    if (ordered != null) {
+      return (block: ordered, kind: SupplementKind.localSteps);
     }
     final chart = _measurements(task, prose);
     return chart == null
@@ -297,6 +318,52 @@ class TeachingEvidence {
   }
 
   /// 只复述正文明确给出的有向顺序，不推断因果、补节点或合并不同的链条。
+  // 只重放已经写明的连续阶段。普通编号列表没有时序含义，不能推断为步骤。
+  static final _stage = RegExp(
+    r'^(?:第\s*([一二三四五六七八九十\d]+)\s*(步|阶段)|'
+    r'(步骤|阶段|step|stage|phase)\s*(\d+)\b)\s*[:：.、\-—]?\s*(.*)$',
+    caseSensitive: false,
+  );
+  static Map<String, dynamic>? _orderedStages(String task, String prose) {
+    if (RegExp(r'[\d\[\]{}=]').hasMatch(task)) return null;
+    final labels = <String>[], frames = <Map<String, Object>>[];
+    String? series;
+    for (final raw in prose.split('\n')) {
+      final line = raw
+          .trim()
+          .replaceFirst(RegExp(r'^(?:#{1,6}|[-*+])\s+'), '')
+          .replaceAll('**', '')
+          .replaceAll('__', '');
+      final match = _stage.firstMatch(line);
+      if (match == null) continue;
+      final kind = (match[2] ?? match[3]!).toLowerCase();
+      series ??= kind;
+      final id = match[1] ?? match[4]!;
+      final ordinal =
+          int.tryParse(id) ?? (id.length == 1 ? '〇一二三四五六七八九十'.indexOf(id) : -1);
+      if (series != kind || ordinal != frames.length + 1 || ordinal > 10) {
+        return null;
+      }
+      final parts = RegExp(
+        r'^([^:：—]{1,24}?)\s*(?:[:：—]| - )\s*(.{3,180})$',
+      ).firstMatch(match[5]!);
+      if (parts == null || RegExp(r'[\d\[\]{}=<>\\$]').hasMatch(match[5]!)) {
+        return null;
+      }
+      final label = parts[1]!.trim(), note = parts[2]!.trim();
+      if (label.isEmpty || note.isEmpty || labels.contains(label)) return null;
+      frames.add({'focus': labels.length, 'note': note});
+      labels.add(label);
+    }
+    if (frames.length < 2) return null;
+    return {
+      'kind': 'steps',
+      'title': '分步观察',
+      'items': labels,
+      'frames': frames,
+    };
+  }
+
   static Map<String, dynamic>? _transitions(String task, String prose) {
     if (RegExp(r'\d|[\[\]]').hasMatch(task)) return null;
     final chains = prose

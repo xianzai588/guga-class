@@ -13,6 +13,7 @@ import 'notice_review.dart';
 import 'research.dart';
 import 'session.dart';
 import 'turn_decision.dart';
+import 'turn_input.dart';
 import 'web_search.dart';
 
 /// 一轮对话拥有且只拥有自己的网络、进度、预算和会话变更。
@@ -182,6 +183,38 @@ class ChatTurn {
     return true;
   }
 
+  bool get hasCommittedMessages => _before.messages.isNotEmpty;
+
+  /// 仅供当前页面展示，不加入下轮历史。联网未审查的片段不对外展示。
+  StoppedTurn? captureStopped() {
+    if (target.messages.length <= _before.messages.length) return null;
+    final first = target.messages[_before.messages.length];
+    final text = first['content'];
+    if (first['role'] != 'user' ||
+        first['fromCard'] == true ||
+        text is! String ||
+        text.trim().isEmpty) {
+      return null;
+    }
+    return StoppedTurn(
+      edit: MessageEdit.fromMessage(target, first),
+      sentAt: first['sentAt'] is int ? first['sentAt'] as int : null,
+      hasImages: first['hasImages'] == true,
+      partial: research?.attempted == true ? '' : reply.visible.trim(),
+    );
+  }
+
+  void syncTitle(String title) {
+    _before.title = title;
+  }
+
+  /// 生成仅含本轮前已提交内容的副本，供生成中保存标题或置顶状态而不落盘未完成轮次。
+  ChatSession committedCopy() {
+    final copy = ChatSession.read(target.toJson());
+    _before.restore(copy);
+    return copy;
+  }
+
   bool _released = false;
   void stop() {
     if (_released) return;
@@ -205,6 +238,22 @@ class ChatTurn {
   }
 }
 
+class StoppedTurn {
+  const StoppedTurn({
+    required this.edit,
+    required this.sentAt,
+    required this.hasImages,
+    required this.partial,
+  });
+
+  final MessageEdit edit;
+  final int? sentAt;
+  final bool hasImages;
+  final String partial;
+  String get sessionId => edit.target.id;
+  String get text => edit.text;
+}
+
 class _Checkpoint {
   _Checkpoint(ChatSession s)
     : messages = [...s.messages],
@@ -216,7 +265,8 @@ class _Checkpoint {
       reviewed = s.reviewedMessages;
 
   final List<Data> messages;
-  final String title, summary;
+  String title;
+  final String summary;
   final bool storySummary;
   final String? provider;
   final int boundary, reviewed;
