@@ -8,7 +8,7 @@ import 'accent.dart';
 import 'appearance_page.dart' show wallpaperCoursePalette;
 import 'features/workspaces/workspace.dart';
 import 'ios.dart' show IosScrollBehavior;
-import 'platform/projection.dart' show timetableRequests;
+import 'platform/projection.dart' show scheduleDestination;
 import 'schedule_page.dart';
 import 'startup_page.dart';
 import 'theme_reveal.dart';
@@ -33,7 +33,7 @@ class GugaApp extends StatefulWidget {
 class _GugaAppState extends State<GugaApp> with WidgetsBindingObserver {
   Timer? updateTimer;
   final navigator = GlobalKey<NavigatorState>();
-  static const links = MethodChannel('guga/navigation');
+  static const links = OptionalMethodChannel('guga/navigation');
   @override
   void initState() {
     super.initState();
@@ -49,11 +49,21 @@ class _GugaAppState extends State<GugaApp> with WidgetsBindingObserver {
     }
     if (fullEdition) ImageImport.listen();
     links.setMethodCallHandler((call) async {
-      if (call.method == 'timetable') {
+      if (call.method == 'timetable' || call.method == 'exams') {
         navigator.currentState?.popUntil((r) => r.isFirst);
-        timetableRequests.value++;
+        scheduleDestination.value = call.method;
       }
     });
+    if (Platform.isAndroid || Platform.isIOS) {
+      unawaited(openInitialDestination());
+    }
+  }
+
+  Future<void> openInitialDestination() async {
+    final target = await links.invokeMethod<String>('initialDestination');
+    if (mounted && (target == 'timetable' || target == 'exams')) {
+      scheduleDestination.value ??= target;
+    }
   }
 
   @override

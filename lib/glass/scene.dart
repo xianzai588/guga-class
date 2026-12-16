@@ -125,10 +125,13 @@ class _RenderCaptureBoundary extends RenderRepaintBoundary {
 class LiquidGlassSceneSource extends ChangeNotifier {
   final key = GlobalKey();
   LiquidGlassSceneSource? underlay;
+  // 首页横向翻页时复用已有玻璃背景。停止后下一帧即按新日期重新取样。
+  ValueNotifier<bool>? pageScrolling;
+  bool get holdCapture => pageScrolling?.value ?? false;
   bool _disposed = false;
 
   void frameChanged() {
-    if (!_disposed) notifyListeners();
+    if (!_disposed && !holdCapture) notifyListeners();
   }
 
   LiquidGlassCapture? capture(RenderBox glass, Rect localBounds, double dpr) {

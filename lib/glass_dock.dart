@@ -364,6 +364,10 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
         child: LayoutBuilder(
           builder: (context, box) {
             final width = box.maxWidth;
+            // 窗口初次布局或切换输入法时可能短暂没有可用宽度。
+            if (width < 2 * GugaDock.height + 8) {
+              return const SizedBox.shrink();
+            }
             final full = math.min(
               GugaDock.capsuleWidth,
               width - GugaDock.height - 8,

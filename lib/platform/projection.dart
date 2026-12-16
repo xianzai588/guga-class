@@ -8,8 +8,8 @@ import '../features/workspaces/workspace.dart';
 
 const schedulePlatform = MethodChannel('guga/platform');
 
-/// 点提醒通知或小组件回到 App 时加一，课表页据此切回「课表」标签并回到本周。
-final timetableRequests = ValueNotifier<int>(0);
+/// 保留冷启动期间收到的小组件、通知跳转，等课表载入后消费一次。
+final scheduleDestination = ValueNotifier<String?>(null);
 
 /// 把当前课表交给系统：桌面小组件按天读课程，系统闹钟按 reminders 提醒；
 /// keepAlive 为真时 Android 起前台服务，在通知栏常驻正在上 / 下一节课；

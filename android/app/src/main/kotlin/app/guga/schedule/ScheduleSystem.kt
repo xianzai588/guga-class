@@ -19,8 +19,10 @@ object ScheduleSystem {
     private const val CHANNEL = "course_reminders"
     private fun prefs(c: Context) = c.getSharedPreferences(PREF, Context.MODE_PRIVATE)
     fun snapshot(c: Context) = JSONObject(prefs(c).getString(DATA, "{}") ?: "{}")
-    fun open(c: Context): PendingIntent = PendingIntent.getActivity(c, 0,
-        Intent(c, MainActivity::class.java).setAction("app.guga.schedule.OPEN_TIMETABLE").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+    const val OPEN_TIMETABLE = "app.guga.schedule.OPEN_TIMETABLE"
+    const val OPEN_EXAMS = "app.guga.schedule.OPEN_EXAMS"
+    fun open(c: Context, action: String = OPEN_TIMETABLE): PendingIntent = PendingIntent.getActivity(c, 0,
+        Intent(c, MainActivity::class.java).setAction(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
         PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
     private fun alarm(c: Context, index: Int) = PendingIntent.getBroadcast(c, index,
         Intent(c, ReminderReceiver::class.java).setAction("app.guga.schedule.REMIND").putExtra("index", index),
@@ -85,19 +87,21 @@ object ScheduleSystem {
             android.net.Uri.parse("package:${c.packageName}"))
     fun refreshWidgets(c: Context) {
         val wm = AppWidgetManager.getInstance(c)
-        for (provider in listOf(CourseWidget(), CourseWidgetSmall()))
+        for (provider in listOf(CourseWidget(), CourseWidgetSmall(), ExamWidget(), ExamWidgetSmall()))
             provider.onUpdate(c, wm, wm.getAppWidgetIds(ComponentName(c, provider.javaClass)))
     }
 
-    /** 小组件只显示没上完的课：在下一节课下课后、或明天零点再刷新一次。不需要精确闹钟权限。 */
+    /** 两类组件共用一个刷新闹钟，取今天最近的下课、交卷或午夜。 */
     fun scheduleWidgetRefresh(c: Context) {
         val now = Calendar.getInstance(ZONE)
         val minute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
-        val nextEnd = todayCourses(c, now).map { endMinute(it) }.filter { it >= minute }.minOrNull()
+        val data = snapshot(c)
+        val today = todayCourses(data, now) + upcomingExams(data, now, withinDays = 0).map { it.first }
+        val nextEnd = today.map { endMinute(it) }.filter { it > minute }.minOrNull()
         val at = (now.clone() as Calendar).apply {
             set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
             if (nextEnd != null && nextEnd < 24 * 60) {
-                set(Calendar.HOUR_OF_DAY, nextEnd / 60); set(Calendar.MINUTE, nextEnd % 60); add(Calendar.MINUTE, 1)
+                set(Calendar.HOUR_OF_DAY, nextEnd / 60); set(Calendar.MINUTE, nextEnd % 60)
             } else {
                 set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); add(Calendar.DAY_OF_MONTH, 1)
             }
@@ -112,14 +116,15 @@ object ScheduleSystem {
     const val REFRESH = "app.guga.schedule.REFRESH_WIDGETS"
     fun dateKey(day: Calendar): String =
         SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply { timeZone = ZONE }.format(day.time)
-    fun todayCourses(c: Context, now: Calendar): List<JSONObject> {
-        val list = snapshot(c).optJSONObject("days")?.optJSONArray(dateKey(now)) ?: return emptyList()
+    fun todayCourses(c: Context, now: Calendar) = todayCourses(snapshot(c), now)
+    fun todayCourses(data: JSONObject, now: Calendar): List<JSONObject> {
+        val list = data.optJSONObject("days")?.optJSONArray(dateKey(now)) ?: return emptyList()
         // 旧版快照里每天是一行行文字，取不到对象就跳过，等 App 下次打开重写。
         return (0 until list.length()).mapNotNull { list.optJSONObject(it) }
     }
     /** 未结束且距今 [withinDays] 天内的考试，返回 (考试对象, 剩余自然日数)。 */
-    fun upcomingExams(c: Context, now: Calendar, withinDays: Int = 45): List<Pair<JSONObject, Int>> {
-        val list = snapshot(c).optJSONArray("exams") ?: return emptyList()
+    fun upcomingExams(data: JSONObject, now: Calendar, withinDays: Int = 45): List<Pair<JSONObject, Int>> {
+        val list = data.optJSONArray("exams") ?: return emptyList()
         val todayKey = dateKey(now)
         val minute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
         val utc = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }
@@ -231,99 +236,88 @@ class ReminderReceiver: BroadcastReceiver() {
     }
 }
 
-/** 大号 4×2「今日课程」。类名沿用首版，已经放在桌面上的小组件升级后照常加载。 */
-open class CourseWidget: AppWidgetProvider() {
-    open val small = false
+/** 沿用旧课表组件的类名，升级后已放在桌面上的实例仍然只显示课程。 */
+class CourseWidget : ScheduleWidget(small = false, exams = false)
+class CourseWidgetSmall : ScheduleWidget(small = true, exams = false)
+class ExamWidget : ScheduleWidget(small = false, exams = true)
+class ExamWidgetSmall : ScheduleWidget(small = true, exams = true)
 
+abstract class ScheduleWidget(private val small: Boolean, private val exams: Boolean) : AppWidgetProvider() {
     override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
         if (ids.isEmpty()) return
-        for (id in ids) manager.updateAppWidget(id, render(context, manager, id))
+        val data = ScheduleSystem.snapshot(context)
+        val now = Calendar.getInstance(ScheduleSystem.ZONE)
+        for (id in ids) {
+            val height = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
+            manager.updateAppWidget(id, render(context, data, now, height))
+        }
         ScheduleSystem.scheduleWidgetRefresh(context)
     }
 
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, id: Int, options: android.os.Bundle) {
-        manager.updateAppWidget(id, render(context, manager, id))
+        onUpdate(context, manager, intArrayOf(id))
     }
 
-    /** 版式照沈理校园：标题＋日期周次，彩条课程列表，只列还没下课的课。 */
-    private fun render(c: Context, manager: AppWidgetManager, id: Int): RemoteViews {
-        val now = Calendar.getInstance(ScheduleSystem.ZONE)
-        val minute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
-        val today = ScheduleSystem.todayCourses(c, now)
-        val left = today.filter { ScheduleSystem.endMinute(it) >= minute }
-        val exams = ScheduleSystem.upcomingExams(c, now)
+    internal fun render(c: Context, data: JSONObject, now: Calendar, height: Int): RemoteViews {
         val views = RemoteViews(c.packageName, if (small) R.layout.course_widget_small else R.layout.course_widget)
-        views.setTextViewText(R.id.date, dateLabel(c, now))
-        views.setOnClickPendingIntent(R.id.widget, ScheduleSystem.open(c))
+        views.setTextViewText(R.id.date, dateLabel(data, now))
+        views.setTextViewText(R.id.heading, if (exams) "近期考试" else "今日课表")
+        views.setOnClickPendingIntent(R.id.widget, ScheduleSystem.open(c,
+            if (exams) ScheduleSystem.OPEN_EXAMS else ScheduleSystem.OPEN_TIMETABLE))
 
         // RemoteViews 不会按高度裁掉放不下的行，按桌面给的高度算能完整放几节。
-        val height = manager.getAppWidgetOptions(id).getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT)
         val maxRows = (if (height <= 0) 2 else if (small) (height - 42) / 42 else (height - 51) / 48).coerceIn(1, 6)
         views.removeAllViews(R.id.list)
 
-        fun addExamRow(exam: JSONObject, days: Int, prefix: Boolean) {
+        fun addRow(item: JSONObject, time: String, place: String, teacher: String = "") {
             val row = RemoteViews(c.packageName, if (small) R.layout.course_widget_item_small else R.layout.course_widget_item)
-            val title = exam.optString("name")
-            row.setTextViewText(R.id.name, if (prefix) "考试 · $title" else title)
-            val whenDay = when (days) { 0 -> "今天"; 1 -> "明天"; else -> "${days}天后" }
-            val dateShort = exam.optString("date").split("-").let { if (it.size == 3) "${it[1].toInt()}.${it[2].toInt()}" else "" }
-            val start = exam.optString("start")
-            row.setTextViewText(R.id.time, if (small) "$whenDay $start" else "$whenDay · $dateShort $start")
-            val location = exam.optString("location")
-            val seat = exam.optString("seat")
-            val place = listOf(location, seat).filter { it.isNotBlank() }.joinToString(" ")
+            row.setTextViewText(R.id.name, item.optString("name"))
+            row.setTextViewText(R.id.time, time)
             row.setTextViewText(R.id.location, place)
-            row.setTextViewText(R.id.teacher, "")
+            row.setTextViewText(R.id.teacher, teacher)
             row.setViewVisibility(R.id.location, if (small || place.isBlank()) View.GONE else View.VISIBLE)
-            row.setViewVisibility(R.id.teacher, View.GONE)
-            val color = runCatching { Color.parseColor(exam.optString("color")) }.getOrDefault(0xFF4F46E5.toInt())
+            row.setViewVisibility(R.id.teacher, if (small || teacher.isBlank()) View.GONE else View.VISIBLE)
+            val color = runCatching { Color.parseColor(item.optString("color")) }
+                .getOrDefault(if (exams) 0xFF4F46E5.toInt() else 0xFF448AFF.toInt())
             row.setInt(R.id.bar, "setColorFilter", color)
             views.addView(R.id.list, row)
         }
 
-        if (left.isNotEmpty()) {
-            views.setTextViewText(R.id.heading, "今日课程")
-            val reserveExam = exams.isNotEmpty() && maxRows > 1 && left.size < maxRows
-            val shownCourses = left.take(if (reserveExam) maxRows - 1 else maxRows)
-            for (course in shownCourses) {
-                val row = RemoteViews(c.packageName, if (small) R.layout.course_widget_item_small else R.layout.course_widget_item)
-                row.setTextViewText(R.id.name, course.optString("name"))
-                val end = course.optString("end")
-                row.setTextViewText(R.id.time, course.optString("start") + if (end.isEmpty()) "" else "-$end")
-                val location = course.optString("location")
-                val teacher = course.optString("teacher")
-                row.setTextViewText(R.id.location, location)
-                row.setTextViewText(R.id.teacher, teacher)
-                row.setViewVisibility(R.id.location, if (small || location.isBlank()) View.GONE else View.VISIBLE)
-                row.setViewVisibility(R.id.teacher, if (small || teacher.isBlank()) View.GONE else View.VISIBLE)
-                val color = runCatching { Color.parseColor(course.optString("color")) }.getOrDefault(0xFF448AFF.toInt())
-                row.setInt(R.id.bar, "setColorFilter", color)
-                views.addView(R.id.list, row)
+        val empty = if (exams) {
+            val upcoming = ScheduleSystem.upcomingExams(data, now)
+            for ((exam, days) in upcoming.take(maxRows)) {
+                val day = when (days) { 0 -> "今天"; 1 -> "明天"; else -> "${days}天后" }
+                val date = exam.optString("date").split("-").drop(1).joinToString(".") { it.removePrefix("0") }
+                val start = exam.optString("start")
+                val place = listOf(exam.optString("location"), exam.optString("seat")).filter { it.isNotBlank() }.joinToString(" ")
+                addRow(exam, if (small) "$day $start" else "$day · $date $start", place)
             }
-            if (reserveExam) {
-                val (exam, days) = exams.first()
-                addExamRow(exam, days, prefix = true)
-            }
-            views.setViewVisibility(R.id.empty, View.GONE)
-        } else if (exams.isNotEmpty()) {
-            views.setTextViewText(R.id.heading, "近期考试")
-            for ((exam, days) in exams.take(maxRows)) addExamRow(exam, days, prefix = false)
-            views.setViewVisibility(R.id.empty, View.GONE)
+            if (upcoming.isEmpty()) "近期没有考试" else null
         } else {
-            views.setTextViewText(R.id.heading, "今日课程")
-            views.setViewVisibility(R.id.empty, View.VISIBLE)
-            views.setTextViewText(R.id.empty,
-                if (today.isEmpty()) "( ╯' - ')╯\n今天没有课啦" else "ヽ(・∀・)ノ\n今天的课都上完啦")
+            val minute = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE)
+            val today = ScheduleSystem.todayCourses(data, now)
+            val left = today.filter { ScheduleSystem.endMinute(it) > minute }
+            for (course in left.take(maxRows)) {
+                val end = course.optString("end")
+                val time = course.optString("start") + if (end.isEmpty()) "" else "-$end"
+                addRow(course, time, course.optString("location"), course.optString("teacher"))
+            }
+            when {
+                today.isEmpty() -> "( ╯' - ')╯\n今天没有课啦"
+                left.isEmpty() -> "ヽ(・∀・)ノ\n今天的课都上完啦"
+                else -> null
+            }
         }
+        views.setViewVisibility(R.id.empty, if (empty == null) View.GONE else View.VISIBLE)
+        if (empty != null) views.setTextViewText(R.id.empty, empty)
         return views
     }
 
     /** 「12.3 第15周 周四」；小号放不下周次，只写日期和星期。 */
-    private fun dateLabel(c: Context, now: Calendar): String {
+    private fun dateLabel(data: JSONObject, now: Calendar): String {
         val weekday = "日一二三四五六"[now.get(Calendar.DAY_OF_WEEK) - 1]
         val day = "${now.get(Calendar.MONTH) + 1}.${now.get(Calendar.DAY_OF_MONTH)}"
         if (small) return "$day 周$weekday"
-        val data = ScheduleSystem.snapshot(c)
         val week = runCatching {
             // 两个日期都按 UTC 零点解析，相减就是整天数。
             val utc = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).apply { timeZone = TimeZone.getTimeZone("UTC") }
@@ -332,9 +326,4 @@ open class CourseWidget: AppWidgetProvider() {
         }.getOrNull()?.takeIf { it <= data.optInt("weeks", 0) }
         return if (week == null) "$day 周$weekday" else "$day 第${week}周 周$weekday"
     }
-}
-
-/** 小号 2×2：只显示课名和时间。 */
-class CourseWidgetSmall: CourseWidget() {
-    override val small = true
 }

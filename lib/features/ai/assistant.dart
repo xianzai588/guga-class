@@ -17,7 +17,7 @@ import 'package:flutter/material.dart';
 import 'package:uuid/uuid.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart'
-    show RenderAbstractViewport, ScrollDirection;
+    show OverflowBoxFit, RenderAbstractViewport, ScrollDirection;
 
 import '../../ai_endpoint.dart';
 import '../../ai_import.dart';
@@ -78,10 +78,13 @@ enum _ComposerMenu { attachments, effort }
 
 enum _AttachmentSource { camera, photos, files }
 
-/// 课表页底栏和 AI 页之间的桥：底栏拉长时铺 AI 页给的一行输入框；
-/// AI 页开始打字时 [typing] 变真，课表页把底栏沉下去，输入框改由 AI 页贴在键盘上方。
+/// 底栏和 AI 输入卡共用一段收展动画，反向时从当前位置继续。
 class AiDock extends ChangeNotifier {
   bool typing = false;
+  Animation<double> expansion = kAlwaysDismissedAnimation;
+  static const gap = GugaDock.height + 8;
+  // 在胶囊的原位交接内容，等两份文字不再重叠才开始改变轮廓。
+  static const handoff = Interval(0, .16);
 
   /// 侧栏打开程度（0–1）：整页被推到右边并压暗。
   final push = ValueNotifier(0.0);
@@ -338,6 +341,16 @@ class _AssistantState extends State<AssistantPage>
   /// 正在打字：输入卡贴在键盘上方，底栏让位。
   bool typing = false;
   bool sawKeyboard = false;
+  late final AnimationController _composerMotion;
+  late final _shape = _composerMotion.drive(
+    CurveTween(curve: Interval(AiDock.handoff.end, 1)),
+  );
+  Animation<double> get _expansion =>
+      docked ? _shape : kAlwaysCompleteAnimation;
+  late final _toolsOpacity = _shape.drive(
+    CurveTween(curve: const Interval(.79, 1)),
+  );
+  Timer? _awaitKeyboard;
 
   _ComposerMenu? _menu;
   bool get menuOpen => _menu != null;
@@ -507,8 +520,14 @@ class _AssistantState extends State<AssistantPage>
   @override
   void initState() {
     super.initState();
+    _composerMotion = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 280),
+      reverseDuration: const Duration(milliseconds: 260),
+    );
     WidgetsBinding.instance.addObserver(this);
     store.addListener(_workspaceChanged);
+    widget.dock?.expansion = _composerMotion;
     widget.dock?._bar = compactBar;
     if (aiBuiltinEnabled) widget.dock?._settings = _openSettings;
     focus.addListener(() {
@@ -621,9 +640,11 @@ class _AssistantState extends State<AssistantPage>
 
   @override
   void setState(VoidCallback fn) {
+    final wasTyping = typing;
     super.setState(fn);
     final dock = widget.dock;
     if (dock != null) {
+      if (typing != wasTyping) _moveComposer();
       dock.typing = typing && widget.active;
       dock.refresh();
     }
@@ -636,8 +657,10 @@ class _AssistantState extends State<AssistantPage>
       WidgetsBinding.instance.addPostFrameCallback((_) => _takeShared());
     }
     if (old.dock != widget.dock) {
+      old.dock?.expansion = kAlwaysDismissedAnimation;
       old.dock?._bar = null;
       old.dock?._settings = null;
+      widget.dock?.expansion = _composerMotion;
       widget.dock?._bar = compactBar;
       if (aiBuiltinEnabled) widget.dock?._settings = _openSettings;
     }
@@ -647,6 +670,14 @@ class _AssistantState extends State<AssistantPage>
       _invalidateMemory();
     }
     if (old.active && !widget.active) {
+      _awaitKeyboard?.cancel();
+      // 底栏也在监听该动画，切标签构建期间不能通知同级组件重建。
+      _composerMotion.stop();
+      if (_composerMotion.value > 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !widget.active) _composerMotion.reset();
+        });
+      }
       final kept = _captureRunning();
       _invalidateMemory();
       if (kept != null) _stopped = kept;
@@ -684,9 +715,12 @@ class _AssistantState extends State<AssistantPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _awaitKeyboard?.cancel();
+    _composerMotion.dispose();
     store.removeListener(_workspaceChanged);
     _invalidateMemory();
     if (widget.dock?._bar == compactBar) {
+      widget.dock?.expansion = kAlwaysDismissedAnimation;
       widget.dock?._bar = null;
       widget.dock?._settings = null;
     }
@@ -973,6 +1007,35 @@ class _AssistantState extends State<AssistantPage>
       savedMemories.clear();
     });
     bottom(force: true);
+  }
+
+  void _moveComposer() {
+    _awaitKeyboard?.cancel();
+    if (!widget.active || MediaQuery.disableAnimationsOf(context)) {
+      _composerMotion.value = typing && widget.active ? 1 : 0;
+    } else if (typing) {
+      _composerMotion.animateTo(1, curve: Curves.easeInOut);
+    } else {
+      final view = View.of(context);
+      if (view.viewInsets.bottom / view.devicePixelRatio > widget.bottomInset) {
+        // 点空白处会先失焦。输入卡随键盘下降，接近底栏后才收窄。
+        // 切到其他输入框时键盘可能一直显示，仍要结束这次过渡。
+        _awaitKeyboard = Timer(
+          const Duration(milliseconds: 360),
+          _foldComposer,
+        );
+      } else {
+        _foldComposer();
+      }
+    }
+  }
+
+  Future<void> _foldComposer() async {
+    _awaitKeyboard?.cancel();
+    _awaitKeyboard = null;
+    if (!mounted || typing || !docked) return;
+    await _composerMotion.animateBack(0, curve: const Cubic(.25, .08, .38, 1));
+    if (mounted && !typing) setState(() {});
   }
 
   void beginTyping() {
@@ -2691,30 +2754,38 @@ class _AssistantState extends State<AssistantPage>
     );
   }
 
+  BoxDecoration _cardDecoration(IosColors ios, double radius) => BoxDecoration(
+    color: paper,
+    borderRadius: BorderRadius.circular(radius),
+    border: Border.all(color: ios.separator, width: .6),
+    boxShadow: const [
+      BoxShadow(color: Color(0x100F2545), blurRadius: 20, offset: Offset(0, 4)),
+    ],
+  );
+
   /// 打字时（或单独打开时）的输入卡。
   Widget composer({required bool small}) {
     final ios = IosColors.of(context);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: paper,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: ios.separator, width: .6),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x100F2545),
-            blurRadius: 20,
-            offset: Offset(0, 4),
-          ),
-        ],
-      ),
+    return RepaintBoundary(
       child: Material(
         type: MaterialType.transparency,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (_items.isNotEmpty) attachments(),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(18, 14, 18, 0),
+            // 文字从底栏加号旁边移到卡片左上角，保持排版宽度，避免逐帧折行。
+            AnimatedBuilder(
+              animation: _expansion,
+              builder: (_, child) {
+                final folded = 1 - _expansion.value;
+                return Transform.translate(
+                  offset: Offset((AiDock.gap + 30) * folded, 6 * folded),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(18, 14, 18, 0),
+                    child: child,
+                  ),
+                );
+              },
               child: TextField(
                 controller: input,
                 focusNode: focus,
@@ -2763,71 +2834,76 @@ class _AssistantState extends State<AssistantPage>
                 ),
               ),
             ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(10, small ? 6 : 13, 10, 10),
-              child: Row(
-                children: [
-                  TapRegion(
-                    groupId: _menuRegion,
-                    child: AiPressable(
-                      tooltip: '添加附件',
-                      onTap: busy ? null : attach,
-                      child: Container(
-                        width: 36,
-                        height: 36,
-                        decoration: BoxDecoration(
-                          color: ios.fill,
-                          shape: BoxShape.circle,
-                        ),
-                        child: Center(
-                          child: AnimatedRotation(
-                            turns: _photosOpen ? .125 : 0,
-                            duration: const Duration(milliseconds: 220),
-                            curve: Curves.easeOutBack,
-                            child: AiIcon(AiIcons.plus, size: 21, color: ink),
+            FadeTransition(
+              opacity: docked ? _toolsOpacity : kAlwaysCompleteAnimation,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(10, small ? 6 : 13, 10, 10),
+                child: Row(
+                  children: [
+                    TapRegion(
+                      groupId: _menuRegion,
+                      child: AiPressable(
+                        tooltip: '添加附件',
+                        onTap: busy ? null : attach,
+                        child: Container(
+                          width: 36,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: ios.fill,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Center(
+                            child: AnimatedRotation(
+                              turns: _photosOpen ? .125 : 0,
+                              duration: const Duration(milliseconds: 220),
+                              curve: Curves.easeOutBack,
+                              child: AiIcon(AiIcons.plus, size: 21, color: ink),
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 6),
-                  if (_shown.isNotEmpty)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 2),
-                      child: Text(
-                        '${_shown.length}/$_attachmentLimit',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: ios.secondary,
-                          fontFeatures: const [ui.FontFeature.tabularFigures()],
+                    const SizedBox(width: 6),
+                    if (_shown.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(left: 2),
+                        child: Text(
+                          '${_shown.length}/$_attachmentLimit',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            color: ios.secondary,
+                            fontFeatures: const [
+                              ui.FontFeature.tabularFigures(),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                  if (endpoint != null)
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.centerRight,
-                        child: effortChip(),
+                    if (endpoint != null)
+                      Expanded(
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: effortChip(),
+                        ),
+                      )
+                    else ...[
+                      const Spacer(),
+                      IconButton(
+                        tooltip: '粘贴',
+                        onPressed: () async {
+                          final data = await Clipboard.getData('text/plain');
+                          if (mounted) input.text = data?.text ?? '';
+                        },
+                        icon: Icon(
+                          Icons.content_paste_rounded,
+                          size: 20,
+                          color: ink,
+                        ),
                       ),
-                    )
-                  else ...[
-                    const Spacer(),
-                    IconButton(
-                      tooltip: '粘贴',
-                      onPressed: () async {
-                        final data = await Clipboard.getData('text/plain');
-                        if (mounted) input.text = data?.text ?? '';
-                      },
-                      icon: Icon(
-                        Icons.content_paste_rounded,
-                        size: 20,
-                        color: ink,
-                      ),
-                    ),
+                    ],
+                    const SizedBox(width: 4),
+                    sendButton(),
                   ],
-                  const SizedBox(width: 4),
-                  sendButton(),
-                ],
+                ),
               ),
             ),
           ],
@@ -3329,6 +3405,19 @@ class _AssistantState extends State<AssistantPage>
     );
   }
 
+  // 只定位本次勾选并已写入的考试。撤销、换课表或再次编辑后不沿用旧日期。
+  DateTime? _appliedExamDay(Data message) {
+    DateTime? first;
+    for (final item in checked[message] ?? const <AiChange>{}) {
+      final day = item.exam?.parsedDate;
+      if (item.deleting || day == null || teachingWeekOf(term, day) == null) {
+        continue;
+      }
+      if (first == null || day.isBefore(first)) first = day;
+    }
+    return first;
+  }
+
   Widget message(int i) {
     final m = session.messages[i];
     final language = savedUiLanguage(m['uiLanguage']);
@@ -3508,11 +3597,20 @@ class _AssistantState extends State<AssistantPage>
                   ),
                 ),
               ),
-              if (undo?.message == m && undo?.revision == store.revision)
+              if (undo?.message == m && undo?.revision == store.revision) ...[
+                if (widget.onOpenSchedule != null)
+                  if (_appliedExamDay(m) case final day?)
+                    TextButton(
+                      onPressed: busy
+                          ? null
+                          : () => widget.onOpenSchedule!(day),
+                      child: const Text('在课表查看'),
+                    ),
                 TextButton(
                   onPressed: busy ? null : revert,
                   child: const Text('撤销'),
                 ),
+              ],
               if (!external &&
                   i == session.messages.length - 1 &&
                   i > session.boundary &&
@@ -3924,7 +4022,13 @@ class _AssistantState extends State<AssistantPage>
         );
 
   void _trackKeyboard(double keyboard, double drawerHeight) {
-    if (typing && keyboard > 0 && (!_photosOpen || _photosYield)) {
+    if (_awaitKeyboard?.isActive == true && keyboard <= widget.bottomInset) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_awaitKeyboard?.isActive == true) _foldComposer();
+      });
+    }
+    final dockBottom = math.max(0.0, widget.bottomInset - GugaDock.height);
+    if (typing && keyboard > dockBottom && (!_photosOpen || _photosYield)) {
       sawKeyboard = true;
     }
     // 记住键盘高度，选图抽屉照这个高度出现，切换时输入框不跳。
@@ -3936,9 +4040,10 @@ class _AssistantState extends State<AssistantPage>
         if (_photosYield) _closePhotos();
       });
     }
+    // 键盘退到底栏下沿时就可收拢，不必等待输入法最后几像素的回弹。
     if (typing &&
         sawKeyboard &&
-        keyboard == 0 &&
+        keyboard <= dockBottom &&
         docked &&
         !menuOpen &&
         !_photosOpen) {
@@ -3948,6 +4053,65 @@ class _AssistantState extends State<AssistantPage>
     }
   }
 
+  Widget _dockedComposer(
+    IosColors ios,
+    double inset,
+    double keyboard,
+    double bottom,
+    Widget content,
+  ) {
+    final width = MediaQuery.sizeOf(context).width - 2 * inset;
+    return AnimatedBuilder(
+      animation: _composerMotion,
+      child: content,
+      builder: (_, child) {
+        final t = _shape.value;
+        final folded = AiDock.gap * (1 - t);
+        final y = math.max(keyboard + 8, bottom + 8 - folded);
+        final decoration = _cardDecoration(ios, 32 - 8 * t);
+        // 右边缘不动。用实际内容高度和底栏高度插值，附件和多行草稿同样适用。
+        final body = Padding(
+          padding: EdgeInsets.only(bottom: GugaDock.height * (1 - t)),
+          child: Align(
+            heightFactor: t,
+            alignment: Alignment.topRight,
+            child: OverflowBox(
+              fit: OverflowBoxFit.deferToChild,
+              minWidth: width,
+              maxWidth: width,
+              alignment: Alignment.topRight,
+              child: child,
+            ),
+          ),
+        );
+        return Padding(
+          padding: EdgeInsets.fromLTRB(inset + folded, 0, inset, y),
+          child: TextFieldTapRegion(
+            key: const ValueKey('guga-composer-region'),
+            child: GestureDetector(
+              onTap: typing ? null : beginTyping,
+              behavior: HitTestBehavior.opaque,
+              child: IgnorePointer(
+                ignoring: !typing,
+                child: Opacity(
+                  opacity: AiDock.handoff.transform(_composerMotion.value),
+                  child: DecoratedBox(
+                    decoration: decoration,
+                    child: ClipRRect(
+                      borderRadius: decoration.borderRadius!,
+                      clipBehavior: t == 1 ? Clip.none : Clip.antiAlias,
+                      child: body,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
   Widget page(BuildContext context) {
     final ios = IosColors.of(context);
     final safe = MediaQuery.viewPaddingOf(context);
@@ -3955,7 +4119,8 @@ class _AssistantState extends State<AssistantPage>
     final height = MediaQuery.sizeOf(context).height;
     final drawerHeight = _drawerHeight(height, safe.bottom);
     _sheetSpace = height - top;
-    final withComposer = !docked || typing;
+    final withComposer =
+        !docked || (widget.active && (typing || _composerMotion.value > 0));
     final base = docked ? widget.bottomInset : safe.bottom;
     final lift = base + 8;
     final hasStopped = _stopped != null && _stopped!.sessionId == session.id;
@@ -3967,14 +4132,11 @@ class _AssistantState extends State<AssistantPage>
         widget.active &&
         (!docked || widget.fieldShown || typing);
     final inset = docked ? 16.0 : 12.0;
+    // 输入卡收到底栏时高度刚好是 base，移除它时补回相同的留白。
+    final reserve = withComposer ? 0.0 : base;
     final pad = empty
-        ? EdgeInsets.fromLTRB(
-            18,
-            top + 64,
-            18,
-            withComposer ? (showPet ? 74 : 22) : lift + 52,
-          )
-        : EdgeInsets.fromLTRB(18, 12, 18, withComposer ? 2 : lift);
+        ? EdgeInsets.fromLTRB(18, top + 64, 18, reserve + (showPet ? 74 : 22))
+        : EdgeInsets.fromLTRB(18, 12, 18, reserve + (docked ? 8 : 2));
 
     // 只让输入卡外的留白跟随键盘。当前页面内容变化时这两个局部缓存也会更新。
     final showBar = widget.showBack && !widget.fieldShown && !typing;
@@ -4004,22 +4166,30 @@ class _AssistantState extends State<AssistantPage>
                         ? MediaQuery.viewInsetsOf(context).bottom
                         : 0.0;
                     if (withComposer) _trackKeyboard(keyboard, drawerHeight);
+                    // 输入法动画的首尾几帧比底栏矮，保持原位直到键盘追上输入框。
                     final bottom = _photosOpen
                         ? math.max(keyboard, math.min(sheet, drawerHeight))
-                        : keyboard > 0
-                        ? keyboard
-                        : base;
+                        : math.max(base, keyboard);
+                    final content = height - keyboard < 450 ? compact : regular;
+                    if (docked) {
+                      return _dockedComposer(
+                        ios,
+                        inset,
+                        keyboard,
+                        bottom,
+                        content,
+                      );
+                    }
                     return Padding(
                       padding: EdgeInsets.fromLTRB(inset, 0, inset, bottom + 8),
                       child: TextFieldTapRegion(
                         key: const ValueKey('guga-composer-region'),
-                        child: RepaintBoundary(
-                          child: showBar
-                              ? bar
-                              : height - keyboard < 450
-                              ? compact
-                              : regular,
-                        ),
+                        child: showBar
+                            ? bar
+                            : DecoratedBox(
+                                decoration: _cardDecoration(ios, 24),
+                                child: content,
+                              ),
                       ),
                     );
                   },
@@ -4258,15 +4428,20 @@ class _AssistantState extends State<AssistantPage>
                       ),
                     ),
                   // 小咕嘎悬在输入框上沿，轨道不为正文留空，只有角色和气泡响应触摸。
-                  Positioned(
-                    left: withComposer
-                        ? inset + 18
-                        : 16 + GugaDock.height + 8 + 14,
-                    right: withComposer ? inset + 18 : 16 + 14,
-                    bottom: withComposer ? -3 : base - 3,
+                  AnimatedBuilder(
+                    animation: _expansion,
                     child: TextFieldTapRegion(
                       child: buildPetRail(visible: showPet),
                     ),
+                    builder: (_, child) {
+                      final folded = 1 - _expansion.value;
+                      return Positioned(
+                        left: inset + 18 + (AiDock.gap - 4) * folded,
+                        right: inset + 18 - 4 * folded,
+                        bottom: withComposer ? -3 : base - 3,
+                        child: child!,
+                      );
+                    },
                   ),
                   Positioned(
                     key: const ValueKey('guga-composer-stack'),

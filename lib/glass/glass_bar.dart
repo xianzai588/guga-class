@@ -436,7 +436,10 @@ class _GlassPainter extends CustomPainter {
     final shader = this.shader;
     final box = paintKey.currentContext?.findRenderObject();
     LiquidGlassCapture? capture;
-    if (shader != null && box is RenderBox && source != null) {
+    if (shader != null &&
+        box is RenderBox &&
+        source != null &&
+        (resources.capture == null || !source!.holdCapture)) {
       try {
         capture = source!.capture(box, (Offset.zero & size).inflate(48), dpr);
       } catch (_) {

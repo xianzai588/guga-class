@@ -412,77 +412,77 @@ class TimetableWeekView extends StatelessWidget {
         final headerH = weekHeaderHeight(context, tappable: onDayTap != null);
 
         final grid = Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // 左侧固定时间轴（顶部留出与星期表头同高的空位，使时间标签与网格行对齐）
-              Column(
-                children: [
-                  SizedBox(height: headerH),
-                  SizedBox(
-                    height: totalH,
-                    child: _buildTimeColumn(context),
-                  ),
-                ],
-              ),
-              // 有限周次分页器：星期表头 + 网格（网格线 + 课程卡片）整页随动，
-              // 只有时间轴固定在左侧，避免拖动时卡片与星期列错位。
-              Expanded(
-                child: SizedBox(
-                  height: headerH + totalH,
-                  child: NotificationListener<ScrollNotification>(
-                    onNotification: (notification) {
-                      if (notification is ScrollEndNotification &&
-                          notification.metrics.axis == Axis.horizontal) {
-                        onWeekSettled();
-                      }
-                      return false;
-                    },
-                    child: _WeekLag(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            // 左侧固定时间轴（顶部留出与星期表头同高的空位，使时间标签与网格行对齐）
+            Column(
+              children: [
+                SizedBox(height: headerH),
+                SizedBox(
+                  height: totalH,
+                  child: _buildTimeColumn(context),
+                ),
+              ],
+            ),
+            // 有限周次分页器：星期表头 + 网格（网格线 + 课程卡片）整页随动，
+            // 只有时间轴固定在左侧，避免拖动时卡片与星期列错位。
+            Expanded(
+              child: SizedBox(
+                height: headerH + totalH,
+                child: NotificationListener<ScrollNotification>(
+                  onNotification: (notification) {
+                    if (notification is ScrollEndNotification &&
+                        notification.metrics.axis == Axis.horizontal) {
+                      onWeekSettled();
+                    }
+                    return false;
+                  },
+                  child: _WeekLag(
+                    controller: controller,
+                    enabled: canDragWeek,
+                    child: PageView.builder(
                       controller: controller,
-                      enabled: canDragWeek,
-                      child: PageView.builder(
-                        controller: controller,
-                        physics: canDragWeek
-                            ? const PageScrollPhysics()
-                            : const NeverScrollableScrollPhysics(),
-                        itemCount: maxWeek,
-                        itemBuilder: (context, page) {
-                          final weekStart =
-                              timetableWeekStartForPage(semesterStart, page);
-                          return _WeekPage(
-                            header: TimetableWeekdayHeader(weekStart,
-                                onDayTap: onDayTap, today: today),
-                            body: SizedBox(
-                              height: totalH,
-                              child: Stack(
-                                clipBehavior: Clip.none,
-                                children: [
-                                  _buildGridLines(
+                      physics: canDragWeek
+                          ? const PageScrollPhysics()
+                          : const NeverScrollableScrollPhysics(),
+                      itemCount: maxWeek,
+                      itemBuilder: (context, page) {
+                        final weekStart =
+                            timetableWeekStartForPage(semesterStart, page);
+                        return _WeekPage(
+                          header: TimetableWeekdayHeader(weekStart,
+                              onDayTap: onDayTap, today: today),
+                          body: SizedBox(
+                            height: totalH,
+                            child: Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                _buildGridLines(
+                                  context,
+                                  exactW,
+                                  slotCount,
+                                  slotHeight,
+                                ),
+                                Positioned.fill(
+                                  child: _buildCourseCardsOnly(
                                     context,
+                                    page + 1,
                                     exactW,
-                                    slotCount,
                                     slotHeight,
                                   ),
-                                  Positioned.fill(
-                                    child: _buildCourseCardsOnly(
-                                      context,
-                                      page + 1,
-                                      exactW,
-                                      slotHeight,
-                                    ),
-                                  ),
-                                ],
-                              ),
+                                ),
+                              ],
                             ),
-                          );
-                        },
-                      ),
+                          ),
+                        );
+                      },
                     ),
                   ),
                 ),
               ),
-            ],
-          );
+            ),
+          ],
+        );
         return SingleChildScrollView(
           padding: EdgeInsets.only(
             bottom: MediaQuery.of(context).padding.bottom + 100,
@@ -636,7 +636,9 @@ class TimetableWeekView extends StatelessWidget {
       }
     }
 
-    if (activeGroups.isEmpty && allInactive.isEmpty && weekEvents.isEmpty &&
+    if (activeGroups.isEmpty &&
+        allInactive.isEmpty &&
+        weekEvents.isEmpty &&
         (courses.isNotEmpty || events.isNotEmpty)) {
       return Center(
         child: _buildWeekEmptyPlaceholder(context),

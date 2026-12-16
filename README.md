@@ -47,9 +47,9 @@
 
 | 平台 | 安装包 | 说明 |
 | --- | --- | --- |
-| Android 7.0+ | `guga-<版本>-full-arm64.apk` | 绝大多数手机选这个 |
-| Android（通用） | 含全部架构的 APK | 老旧或特殊架构设备使用 |
-| iOS | 未签名 IPA | 需自行签名安装，真机尚未完整实测 |
+| Android 7.0+ | `*-full-arm64.apk` 或 `*-store-arm64.apk` | 绝大多数手机选这个 |
+| Android（通用） | `*-full-universal.apk` 或 `*-store-universal.apk` | 老旧或特殊架构设备使用 |
+| iOS | `*-full-ios-unsigned.ipa` 或 `*-store-ios-unsigned.ipa` | 需自行签名安装，真机尚未完整实测 |
 
 咕嘎有两个发行版，共用同一份代码和应用标识，AI 与更新方式如下：
 
@@ -71,6 +71,7 @@
 ### 课表
 
 - 周视图展示整周课程，点星期栏跳到那一天，右上角切换学期课表。
+- 手动添加或 AI 导入的考试按日期和时间显示在周课表。与课程、其他考试重叠或落在课间的考试列在表头，点考试可看详情。确认导入后点「在课表查看」可跳到对应周。
 - 多张课表并存：在「设置 → 课表与存档」新建、复制、删除课表，左滑删除后有 5 秒撤销。
 - 教务课程可整门改名，教师、教室可按全部周次、当周或指定周次修改；刷新教务时保留本机修改，并提示与教务冲突的字段，随时可恢复教务原值。
 - 手动添加课程、临时补课（只占那一周）、停课、调课，删掉的课在「已删除的课程」里找回。
@@ -105,7 +106,7 @@
 
 - 课前提醒，可选提前分钟数。
 - 常驻提醒：Android 为通知栏卡片，课前 15 分钟起在 Android 16 上升级为状态栏实时倒计时，最后一分钟逐秒显示；iOS 为锁屏实时活动和灵动岛。
-- 桌面小组件：Android「今日课表」；iOS 主屏「今日课表」与锁屏「下一节课」。
+- 桌面可分别添加「今日课表」和「近期考试」，点按可打开本周课表和本学期考试。Android 各有 4×2 与 2×2 两种尺寸，iOS 另有锁屏「下一节课」。
 - 同步到系统日历：写入独立的「咕嘎课程表」日历，关闭同步即整本删除，不碰你的其他日程。
 
 ### 外观
@@ -189,7 +190,7 @@ iOS 只允许 App 在前台时开始和更新实时活动。下课后打开一�
 
 ## 开发与构建
 
-环境：Flutter 3.41.8、Dart 3.11.5、JDK 21。应用标识 `app.guga.schedule`，Android 最低 API 24，当前版本 2.0.0+2012。
+环境：Flutter 3.41.8、Dart 3.11.5、JDK 21。应用标识 `app.guga.schedule`，Android 最低 API 24，当前预发布版本 2.0.1-beta.1+2013。
 
 ```sh
 flutter pub get
@@ -222,7 +223,7 @@ python tool/audit_apk.py build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 
 ### 自动发布
 
-推送 `v1.2.3` 这样的版本标签，[Release](.github/workflows/release.yml) 会跑测试、打正式签名的完整版 APK（arm64 和通用包），并创建 GitHub Release；同时在 macOS 上打未签名的 iOS IPA，安卓发布完成后附到同一个 Release（安装前需自行重签）。App 里的「检查更新」读的就是这里。
+推送 `v1.2.3` 这样的版本标签后，[Release](.github/workflows/release.yml) 会并行运行测试，构建完整版（`full`）和应用商店版（`store`）。每个发行版生成正式签名的 Android arm64 和通用 APK，以及未签名的 iOS IPA。测试通过且六个安装包都通过校验后，一起发布到 GitHub Release。App 里的「检查更新」读的就是这里。
 
 ```sh
 # 1. 同时改 pubspec.yaml 的 version 和 lib/app_info.dart 的 appVersion / appBuild，提交并推送

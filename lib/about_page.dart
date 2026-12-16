@@ -243,13 +243,11 @@ class _AboutPageState extends State<AboutPage> {
           if (fullEdition && updateChecker.notice != null)
             ..._noticeGroups(updateChecker.notice!),
           const IosGroup(
-            header: '2.0.0 更新',
+            header: '$appVersion 更新',
             children: [
-              if (fullEdition)
-                IosRow(title: '全新可交互图解', subtitle: '使用新版图解（v2），可以直接调节参数'),
-              IosRow(title: '底栏入口可选', subtitle: '可在 AI 和导入之间切换'),
-              if (fullEdition)
-                IosRow(title: '图解流式渐显', subtitle: '生成时逐步展示图解内容'),
+              IosRow(title: '周课表显示考试', subtitle: '导入考试后可直接跳到考试所在周'),
+              IosRow(title: '桌面小组件', subtitle: '今日课表和近期考试可分别添加'),
+              IosRow(title: '滑动和输入', subtitle: '优化首页左右切换和 AI 输入框收展动画'),
             ],
           ),
           IosGroup(

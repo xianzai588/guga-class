@@ -7,6 +7,7 @@ import 'package:timetable/timetable.dart';
 import 'appearance_page.dart' show todayPageTone, courseColorSetting;
 import 'wallpaper_tint.dart' show readableText;
 import 'features/workspaces/workspace.dart';
+import 'glass/scene.dart';
 import 'glass_dock.dart';
 import 'ios.dart';
 import 'periods_page.dart';
@@ -27,12 +28,16 @@ int? teachingWeekOf(LocalTerm term, DateTime day) =>
 
 typedef _DailyCourse = ({CourseBlock course, String? start, String? end});
 
-List<_DailyCourse> _coursesOn(LocalTerm term, DateTime day) {
+List<_DailyCourse> _coursesOn(
+  LocalTerm term,
+  DateTime day, [
+  List<CourseBlock>? blocks,
+]) {
   final week = teachingWeekOf(term, day);
   if (week == null) return const [];
   final periods = term.periodsOn(day);
   final result = <_DailyCourse>[];
-  for (final course in term.blocks) {
+  for (final course in blocks ?? term.blocks) {
     if (course.weekday != day.weekday || !course.isActiveInWeek(week)) {
       continue;
     }
@@ -98,9 +103,10 @@ typedef NextClass = ({CourseBlock course, String time, String when});
 
 NextClass? nextClassOf(LocalTerm term, DateTime now) {
   final today = schoolToday(now), minute = _schoolMinute(now);
+  final blocks = term.blocks;
   for (var i = 0; i <= 14; i++) {
     final day = _dayOnly(today).add(Duration(days: i));
-    for (final c in _coursesOn(term, day)) {
+    for (final c in _coursesOn(term, day, blocks)) {
       final start = c.start ?? '第 ${c.course.startSection} 节';
       if (i > 0) {
         final when = i == 1 ? '明天' : (i < 7 ? _weekday(day) : '$i 天后');
@@ -294,16 +300,24 @@ class _TodayPageState extends State<TodayPage> {
   late final Timer clock;
   PageController? controller;
   Object? controllerTerm;
+  LiquidGlassSceneSource? glass;
+  List<CourseBlock>? _blocks;
+  final _days = <DateTime, List<_DailyCourse>>{};
+  List<CourseBlock> get blocks => _blocks ??= term.blocks;
 
-  /// 单日页缓存：只换选中日期时直接复用，滑到一半改日期不会把可见页全部重建。
-  /// 课表数据、分钟时钟、主题或系统设置变化时清空。
-  final Map<int, Widget> _pageCache = {};
+  List<_DailyCourse> coursesOn(DateTime day) =>
+      _days[_dayOnly(day)] ??= _coursesOn(term, day, blocks);
 
   /// 点隔得远的日期时直接跳页，目标页用淡入加横向滑入代替硬切。
   int _jumpPage = -1, _jumpTick = 0;
   double _jumpDir = 0;
 
-  void _invalidate() => _pageCache.clear();
+  void _invalidate() {
+    _blocks = null;
+    _days.clear();
+  }
+
+  void _refresh() => setState(_invalidate);
 
   int pageOf(DateTime day) =>
       termDayIndex(
@@ -322,7 +336,7 @@ class _TodayPageState extends State<TodayPage> {
       (_) => setState(_invalidate),
     );
     widget.day.addListener(follow);
-    widget.store.addListener(_invalidate);
+    widget.store.addListener(_refresh);
   }
 
   @override
@@ -333,8 +347,8 @@ class _TodayPageState extends State<TodayPage> {
       widget.day.addListener(follow);
     }
     if (old.store != widget.store) {
-      old.store.removeListener(_invalidate);
-      widget.store.addListener(_invalidate);
+      old.store.removeListener(_refresh);
+      widget.store.addListener(_refresh);
     }
     _invalidate();
   }
@@ -342,6 +356,7 @@ class _TodayPageState extends State<TodayPage> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    glass = LiquidGlassScene.maybeOf(context);
     // 订阅单日页会用到的主题与系统设置，变了就清缓存重画。
     Theme.of(context);
     IosColors.of(context);
@@ -354,7 +369,7 @@ class _TodayPageState extends State<TodayPage> {
   void dispose() {
     clock.cancel();
     widget.day.removeListener(follow);
-    widget.store.removeListener(_invalidate);
+    widget.store.removeListener(_refresh);
     controller?.dispose();
     super.dispose();
   }
@@ -391,7 +406,16 @@ class _TodayPageState extends State<TodayPage> {
       if (old != null) {
         WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
       }
-      controller = PageController(initialPage: pageOf(widget.day.value));
+      controller = PageController(
+        initialPage: pageOf(widget.day.value),
+        onAttach: (position) =>
+            glass?.pageScrolling = position.isScrollingNotifier,
+        onDetach: (position) {
+          if (glass?.pageScrolling == position.isScrollingNotifier) {
+            glass?.pageScrolling = null;
+          }
+        },
+      );
       controllerTerm = key;
     }
     return controller!;
@@ -399,11 +423,76 @@ class _TodayPageState extends State<TodayPage> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
-      listenable: Listenable.merge([widget.store, widget.day]),
-      builder: (context, _) {
-        final now = DateTime.now();
-        final day = widget.day.value, today = schoolToday(now);
+    final now = DateTime.now();
+    final today = schoolToday(now);
+    final controller = pages();
+    final upcomingExams = term.upcomingExams(now);
+    final finishedExams = term.finishedExams(now);
+    final still = MediaQuery.disableAnimationsOf(context);
+    // 换日期只更新标题和星期栏，不重新创建正在拖动的分页器。
+    return ValueListenableBuilder<DateTime>(
+      valueListenable: widget.day,
+      child: PageView.builder(
+        key: ValueKey(controllerTerm),
+        controller: controller,
+        allowImplicitScrolling: true,
+        itemCount: term.weeks * 7 + 2 * _adjacentDays,
+        onPageChanged: (page) => widget.day.value = dayAt(page),
+        itemBuilder: (context, page) {
+          // 只预排相邻两天。滚动时缓存范围会多伸出一页，等落定再创建那一页。
+          late final body = RepaintBoundary(
+            child: _dayBody(
+              context,
+              dayAt(page),
+              now,
+              upcomingExams,
+              finishedExams,
+            ),
+          );
+          final dir = _jumpDir;
+          final jump = !still && page == _jumpPage;
+          late final content = jump
+              ? TweenAnimationBuilder<double>(
+                  key: ValueKey(_jumpTick),
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeOutCubic,
+                  tween: Tween(begin: 0, end: 1),
+                  child: body,
+                  builder: (_, t, child) => Opacity(
+                    opacity: t,
+                    child: Transform.translate(
+                      offset: Offset(16 * dir * (1 - t), 0),
+                      child: child,
+                    ),
+                  ),
+                )
+              : body;
+          var prepared = false;
+          return AnimatedBuilder(
+            animation: controller,
+            builder: (_, _) {
+              final current =
+                  controller.hasClients &&
+                      controller.position.hasContentDimensions
+                  ? controller.page
+                  : null;
+              final distance =
+                  ((current ?? controller.initialPage.toDouble()) - page).abs();
+              if (!prepared && distance > 1) return const SizedBox.shrink();
+              prepared = true;
+              return Offstage(
+                offstage: distance >= 1,
+                child: Transform.scale(
+                  scale: still ? 1 : 1 - distance * .05,
+                  alignment: Alignment.topCenter,
+                  child: content,
+                ),
+              );
+            },
+          );
+        },
+      ),
+      builder: (context, day, pager) {
         final week = teachingWeekOf(term, day);
         final ios = IosColors.of(context);
         final scheme = Theme.of(context).colorScheme;
@@ -414,12 +503,10 @@ class _TodayPageState extends State<TodayPage> {
           -1 => '昨天',
           _ => _weekday(day),
         };
-        final upcomingExams = term.upcomingExams(now);
         final showExamHistory =
             term.exams.isNotEmpty &&
             upcomingExams.isEmpty &&
             widget.onExamHistory != null;
-        final controller = pages();
         final tone = todayPageTone(context, term);
         final dark = Theme.of(context).brightness == Brightness.dark;
         // 直接压在壁纸上的文字跟底色走：底色暗用白字、亮用深字，再加一圈反色光晕压住图里的细节。
@@ -605,6 +692,7 @@ class _TodayPageState extends State<TodayPage> {
                 child: _WeekStrip(
                   controller: controller,
                   selectedPage: pageOf(day),
+                  coursesOn: coursesOn,
                   term: term,
                   selected: day,
                   today: today,
@@ -612,69 +700,26 @@ class _TodayPageState extends State<TodayPage> {
                 ),
               ),
             ],
-            body: PageView.builder(
-              key: ValueKey(controllerTerm),
-              controller: controller,
-              itemCount: term.weeks * 7 + 2 * _adjacentDays,
-              onPageChanged: (page) => widget.day.value = dayAt(page),
-              itemBuilder: (context, page) {
-                // 内容单独成层：滑动时只缩放已画好的层，不再逐帧重画卡片、阴影和插画。
-                Widget body = _pageCache[page] ??= RepaintBoundary(
-                  child: _dayBody(context, dayAt(page), now),
-                );
-                if (MediaQuery.disableAnimationsOf(context)) return body;
-                if (page == _jumpPage) {
-                  final dir = _jumpDir;
-                  body = TweenAnimationBuilder<double>(
-                    key: ValueKey(_jumpTick),
-                    duration: const Duration(milliseconds: 220),
-                    curve: Curves.easeOutCubic,
-                    tween: Tween(begin: 0, end: 1),
-                    child: body,
-                    builder: (_, t, child) => Opacity(
-                      opacity: t,
-                      child: Transform.translate(
-                        offset: Offset(16 * dir * (1 - t), 0),
-                        child: child,
-                      ),
-                    ),
-                  );
-                }
-                return AnimatedBuilder(
-                  animation: controller,
-                  child: body,
-                  builder: (_, child) {
-                    final distance =
-                        controller.hasClients &&
-                            controller.position.hasContentDimensions
-                        ? ((controller.page ?? page.toDouble()) - page)
-                              .abs()
-                              .clamp(0.0, 1.0)
-                        : 0.0;
-                    return Transform.scale(
-                      scale: 1 - distance * .05,
-                      alignment: Alignment.topCenter,
-                      child: child,
-                    );
-                  },
-                );
-              },
-            ),
+            body: pager!,
           ),
         );
       },
     );
   }
 
-  Widget _dayBody(BuildContext context, DateTime day, DateTime now) {
+  Widget _dayBody(
+    BuildContext context,
+    DateTime day,
+    DateTime now,
+    List<LocalExam> upcomingExams,
+    List<LocalExam> finishedExams,
+  ) {
     final week = teachingWeekOf(term, day);
-    final courses = _coursesOn(term, day);
+    final courses = coursesOn(day);
     final today = schoolToday(now);
     final isToday = calendarDate(day) == calendarDate(today);
     final past = _dayOnly(day).isBefore(_dayOnly(today));
     final minute = isToday ? _schoolMinute(now) : null;
-    final upcomingExams = term.upcomingExams(now);
-    final finishedExams = term.finishedExams(now);
     final examSectionKey = GlobalKey();
     void jumpToExams() {
       final ctx = examSectionKey.currentContext;
@@ -694,7 +739,7 @@ class _TodayPageState extends State<TodayPage> {
     void section(String title, [String? subtitle, Widget? action]) =>
         children.add(_Section(title, subtitle, action: action));
 
-    if (term.blocks.isEmpty) {
+    if (blocks.isEmpty) {
       if (upcomingExams.isNotEmpty) {
         children
           ..add(const SizedBox(height: 10))
@@ -815,7 +860,7 @@ class _TodayPageState extends State<TodayPage> {
             .where(_timed)
             .fold(0, (sum, c) => sum + _end(c) - _start(c));
         final tomorrow = _dayOnly(day).add(const Duration(days: 1));
-        final upcoming = _coursesOn(term, tomorrow);
+        final upcoming = coursesOn(tomorrow);
         children
           ..add(SizedBox(height: upcomingExams.isNotEmpty ? 12 : 18))
           ..add(
@@ -905,13 +950,13 @@ class _TodayPageState extends State<TodayPage> {
     final ahead = [
       for (var i = 1; i <= 6; i++) _dayOnly(day).add(Duration(days: i)),
     ].where((d) => teachingWeekOf(term, d) != null).toList();
-    if (term.blocks.isNotEmpty && ahead.isNotEmpty) {
+    if (blocks.isNotEmpty && ahead.isNotEmpty) {
       section('接下来');
       children.add(
         _Upcoming(
           days: ahead,
           today: today,
-          coursesOn: (d) => _coursesOn(term, d),
+          coursesOn: coursesOn,
           colorOf: (c) => _courseColor(context, c),
           onSelect: (d) => widget.day.value = d,
         ),
@@ -967,7 +1012,7 @@ class _TodayPageState extends State<TodayPage> {
   (_DailyCourse, int, DateTime)? _nextAfter(DateTime day) {
     for (var i = 1; i <= 14; i++) {
       final d = _dayOnly(day).add(Duration(days: i));
-      final list = _coursesOn(term, d);
+      final list = coursesOn(d);
       if (list.isNotEmpty) return (list.first, i, d);
     }
     return null;
@@ -1018,6 +1063,7 @@ class _Tones extends InheritedWidget {
 class _WeekStrip extends StatelessWidget {
   const _WeekStrip({
     required this.controller,
+    required this.coursesOn,
     required this.selectedPage,
     required this.term,
     required this.selected,
@@ -1025,6 +1071,7 @@ class _WeekStrip extends StatelessWidget {
     required this.onSelect,
   });
   final PageController controller;
+  final List<_DailyCourse> Function(DateTime) coursesOn;
   final int selectedPage;
   final LocalTerm term;
   final DateTime selected, today;
@@ -1117,8 +1164,7 @@ class _WeekStrip extends StatelessWidget {
                           calendarDate(d) == calendarDate(selected);
                       final isToday = calendarDate(d) == todayKey;
                       final past = calendarDate(d).compareTo(todayKey) < 0;
-                      final courses = _coursesOn(term, d),
-                          count = courses.length;
+                      final courses = coursesOn(d), count = courses.length;
                       final text = isSelected
                           ? scheme.onPrimary
                           : isToday

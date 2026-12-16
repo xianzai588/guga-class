@@ -92,7 +92,10 @@ class _SchedulePageState extends State<SchedulePage>
     firstDay = term.start;
     WidgetsBinding.instance.addObserver(this);
     widget.store.addListener(changed);
-    timetableRequests.addListener(showTimetable);
+    scheduleDestination.addListener(openDestination);
+    if (scheduleDestination.value != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => openDestination());
+    }
     ImageImport.shared.addListener(showShared);
     // 冷启动的分享可能在加载课表期间已送达，此时还没有页面监听通知。
     if (aiBuiltinEnabled && ImageImport.hasPending) {
@@ -115,7 +118,7 @@ class _SchedulePageState extends State<SchedulePage>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.store.removeListener(changed);
-    timetableRequests.removeListener(showTimetable);
+    scheduleDestination.removeListener(openDestination);
     ImageImport.shared.removeListener(showShared);
     clock?.cancel();
     pages.dispose();
@@ -1124,8 +1127,13 @@ class _SchedulePageState extends State<SchedulePage>
 
   Future<void> widgets() async {
     if (Platform.isAndroid) {
-      const sizes = {'小号 2×2': 'small', '大号 4×2': 'large'};
-      final size = await choose('选择小组件大小', sizes.keys.toList());
+      const sizes = {
+        '今日课表 4×2': 'large',
+        '今日课表 2×2': 'small',
+        '近期考试 4×2': 'examLarge',
+        '近期考试 2×2': 'examSmall',
+      };
+      final size = await choose('选择桌面小组件', sizes.keys.toList());
       if (size == null) return;
       if (await schedulePlatform.invokeMethod<bool>('pinWidget', sizes[size]) ==
           true) {
@@ -1196,10 +1204,16 @@ class _SchedulePageState extends State<SchedulePage>
     return false;
   }
 
-  /// 点提醒通知进来：不管停在哪一页，都回到课表的本周。
-  void showTimetable() {
-    if (!mounted) return;
-    if (tab != 1) setState(() => tab = 1);
+  void openDestination() {
+    final target = scheduleDestination.value;
+    if (!mounted || target == null) return;
+    scheduleDestination.value = null;
+    if (target == 'exams') {
+      select(0);
+      unawaited(guarded(examHistory));
+      return;
+    }
+    select(1);
     // 切标签后课表这一帧才挂上 PageController，等它画出来再翻页。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) backToCurrentWeek();
@@ -1277,7 +1291,11 @@ class _SchedulePageState extends State<SchedulePage>
     }
   }
 
-  String todayLine() {
+  String weekSubtitle(DateTime start, int examCount) {
+    if (examCount > 0) {
+      final end = DateTime(start.year, start.month, start.day + 6);
+      return '$examCount 场考试 · ${start.month}/${start.day}–${end.month}/${end.day}';
+    }
     final today = schoolToday();
     var status = todayStatus();
     // 翻到别的周时，副标题改为提示本周是第几周，和「回到本周」配对。
@@ -1356,7 +1374,7 @@ class _SchedulePageState extends State<SchedulePage>
     },
   );
 
-  Widget titleBar(BuildContext context) {
+  Widget titleBar(BuildContext context, String subtitle) {
     final tokens = TimetableColors.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 8, 16, 6),
@@ -1408,7 +1426,7 @@ class _SchedulePageState extends State<SchedulePage>
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    todayLine(),
+                    subtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
@@ -1536,7 +1554,10 @@ class _SchedulePageState extends State<SchedulePage>
             onTap: preview ? null : (e) => guarded(() => examEditor(exam: e)),
           )
         : const <TimetableWeekEvent>[];
-    final header = titleBar(context);
+    final header = titleBar(
+      context,
+      weekSubtitle(d, exams.where((e) => e.week == week).length),
+    );
     final text = scheduleText(term, Theme.of(context).brightness);
     if (blocks.isEmpty && term.courses.isEmpty && exams.isEmpty) {
       return Column(
@@ -1758,30 +1779,21 @@ class _SchedulePageState extends State<SchedulePage>
             left: 16,
             right: 16,
             bottom: lift,
-            // AI 页打字时底栏沉下去让位，输入框换成 AI 页贴在键盘上方的大卡片。
+            // 输入卡在右侧胶囊的位置展开，两者同步交接，不再各自动画。
             child: ListenableBuilder(
               listenable: ai,
-              builder: (context, child) {
-                final away = tab == 2 && ai.typing;
-                final still = MediaQuery.disableAnimationsOf(context);
-                return IgnorePointer(
-                  ignoring: away,
-                  child: AnimatedOpacity(
-                    opacity: away ? 0 : 1,
-                    duration: still
-                        ? Duration.zero
-                        : const Duration(milliseconds: 160),
-                    child: AnimatedSlide(
-                      offset: away ? const Offset(0, .6) : Offset.zero,
-                      duration: still
-                          ? Duration.zero
-                          : const Duration(milliseconds: 220),
-                      curve: Curves.easeOutCubic,
-                      child: child,
-                    ),
-                  ),
-                );
-              },
+              builder: (context, child) => AnimatedBuilder(
+                animation: ai.expansion,
+                child: child,
+                builder: (_, child) {
+                  final t = tab == 2 ? ai.expansion.value : 0.0;
+                  final fade = AiDock.handoff.transform(t);
+                  return IgnorePointer(
+                    ignoring: tab == 2 && (ai.typing || fade == 1),
+                    child: Opacity(opacity: 1 - fade, child: child),
+                  );
+                },
+              ),
               child: ValueListenableBuilder(
                 valueListenable: selectedDay,
                 builder: (_, day, _) => DockSwipe(
