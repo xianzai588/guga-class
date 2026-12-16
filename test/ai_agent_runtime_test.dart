@@ -282,7 +282,6 @@ void main() {
     final text = await reply.finalize(
       answer,
       question: task,
-      privateInput: false,
       budget: 32000,
       repair: (_) async => fail('不应再次请求'),
     );

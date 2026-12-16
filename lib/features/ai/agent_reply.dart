@@ -10,6 +10,7 @@ import 'generative_ui/decision_marker.dart';
 import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/lang/repair.dart';
 import 'memory/memory_protocol.dart';
+import 'security/repair_privacy.dart';
 
 /// 一次请求的展示生命周期。流式正文、工具中间轮和最终校验共用同一个解析器。
 /// 不依赖页面控件，不读取课表、历史、密钥或附件。
@@ -20,7 +21,7 @@ class AgentReply {
   final bool Function() active;
   final void Function(AgentRunView view) publish;
   bool Function()? withhold;
-  String? Function(String source)? renderCheck;
+  GugaFrameCheck? renderCheck;
   final _renderErrors = <String, String>{};
   void recordRenderError(String source, String message) {
     if (active()) _renderErrors[source] = message;
@@ -35,6 +36,21 @@ class AgentReply {
   LookupAnchor? _computed;
   bool _ambiguous = false;
   bool get hasFigureAnchor => run.state.figures > 0;
+  Set<RepairSource> get repairSources => {
+    if (_protocol?.decision?.story == true) RepairSource.story,
+    if (_ambiguous) RepairSource.localTool,
+    if (_memoryProtocol) RepairSource.memoryProtocol,
+    for (final name in run.state.toolNames)
+      if (name.startsWith('mcp_'))
+        RepairSource.remote
+      else if (!const {
+        'lookup_trace',
+        'calculate',
+        'describe_numbers',
+      }.contains(name))
+        RepairSource.localTool,
+  };
+  bool _memoryProtocol = false;
 
   void start() {
     run.start();
@@ -113,7 +129,6 @@ class AgentReply {
   Future<String> finalize(
     Completion answer, {
     required String question,
-    required bool privateInput,
     required int budget,
     GugaReplyAudit? audit,
     required Future<String> Function(String prompt) repair,
@@ -124,17 +139,9 @@ class AgentReply {
     refresh();
     final modelText = stripGugaUiDecisionMarker(answer.text);
     final stripped = withoutMemoryPayload(modelText);
-    final isolated =
-        !privateInput &&
-        stripped.trim() == modelText.trim() &&
-        !_ambiguous &&
-        run.state.toolNames.every(
-          const {'lookup_trace', 'calculate', 'describe_numbers'}.contains,
-        );
-    final body = (_protocol ?? ReplyProtocol(question)).present(
-      stripped,
-      streaming: false,
-    );
+    _memoryProtocol = stripped.trim() != modelText.trim();
+    final protocol = _protocol ?? ReplyProtocol(question);
+    final body = protocol.present(stripped, streaming: false);
     if (!active()) throw const AiEndpointException('已停止');
     run.present(body);
     final checked = await checkGugaReply(
@@ -143,11 +150,10 @@ class AgentReply {
       active: active,
       contextLimit: budget,
       audit: audit,
-      renderCheck: (source) =>
-          _renderErrors[source] ?? renderCheck?.call(source),
-      allowRepair: isolated,
+      renderCheck: (source, state) =>
+          _renderErrors[source] ?? renderCheck?.call(source, state),
+      plain: protocol.plain,
       request: (prompt) {
-        run.diagnostics?.repairRequest(prompt);
         run.stage('正在修复图解');
         publish(run.view);
         return repair(prompt);

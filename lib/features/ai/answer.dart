@@ -88,6 +88,7 @@ String copyableReply(String text, {UiLanguage? uiLanguage = UiLanguage.v2}) {
   for (final block in replyBlocks(prose)) {
     final label = switch (block.language) {
       'guga' when isGugaFigure(block, uiLanguage) => '[互动图解]',
+      'guga-failure' => block.source.trim(),
       'guga-ui' || 'guga_ui' => '[互动图解]',
       'guga-card' || 'guga_card' => '[互动卡片]',
       'svg' when !block.incomplete && parseSafeSvg(block.source) != null =>
@@ -422,6 +423,18 @@ class Answer extends StatelessWidget {
 
     var uiBlockIndex = 0;
     void code(String lang, String body, {bool blockStreaming = false}) {
+      if (lang == 'guga-failure') {
+        children.add(
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.broken_image_outlined),
+              title: const Text('图解暂时无法显示'),
+              subtitle: Text(body.split('\n').skip(1).join('\n').trim()),
+            ),
+          ),
+        );
+        return;
+      }
       if ((lang == 'guga-ui' || lang == 'guga_ui') && uiBuilder != null) {
         final idx = uiBlockIndex++;
         children.add(

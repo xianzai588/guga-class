@@ -20,6 +20,7 @@ import 'memory/memory_protocol.dart';
 import 'memory/memory_tools.dart';
 import 'security/capabilities.dart';
 import 'security/memory_policy.dart';
+import 'security/repair_privacy.dart';
 import 'session.dart';
 import 'turn_decision.dart';
 import 'turn_shape.dart';
@@ -326,6 +327,7 @@ Future<Completion> runAgent(
     List<Data> registered,
     int round,
   ) async {
+    var retry = false;
     while (true) {
       if (!active()) throw const AiEndpointException('已停止');
       final forceWeb = web?.mustSearch == true;
@@ -541,7 +543,8 @@ Future<Completion> runAgent(
         throw const AiEndpointException('已停止');
       }
       try {
-        limits.model(input: size, output: available);
+        limits.model(input: size, output: available, compatibility: retry);
+        retry = true;
         await run?.beforeDispatch();
         if (!active()) throw const AiEndpointException('已停止');
       } catch (_) {
@@ -750,32 +753,52 @@ Future<String> repairUiCompletion(
   AiEndpoint endpoint,
   String prompt,
   bool Function() active, {
+  required RepairPrivacy privacy,
   AgentBudget? budget,
   bool singleRequest = false,
   int maxTokens = 4096,
 }) async {
   var effort = effortFields(endpoint);
+  var retry = false;
   while (true) {
     if (!active()) return '';
     budget?.check(model: true);
+    Map<String, dynamic> fields(int output) => {
+      ...effort,
+      'max_tokens': output,
+      'messages': [
+        {'role': 'user', 'content': prompt},
+      ],
+    };
+    final wanted = serializeStreamingRequest(endpoint, fields(maxTokens));
+    final input = estimateTokens(wanted) + 32;
+    final allocated = budget?.allocation(input, maxTokens) ?? maxTokens;
+    final payload = allocated == maxTokens
+        ? wanted
+        : serializeStreamingRequest(endpoint, fields(allocated));
+    if (!privacy.permits(payload, endpoint, allocated, retry: retry)) {
+      throw const RepairDenied();
+    }
     final request = await client.postUrl(chatCompletionsUri(endpoint.url));
     if (!active()) {
       request.abort();
       return '';
     }
     try {
-      budget?.model(input: estimateTokens(prompt) + 32, output: maxTokens);
+      if (!privacy.permits(payload, endpoint, allocated, retry: retry)) {
+        throw const RepairDenied();
+      }
+      budget?.model(
+        input: input,
+        output: allocated,
+        repair: !retry,
+        compatibility: retry,
+      );
     } catch (_) {
       request.abort();
       rethrow;
     }
-    writeStreamingRequest(request, endpoint, {
-      ...effort,
-      'max_tokens': maxTokens,
-      'messages': [
-        {'role': 'user', 'content': prompt},
-      ],
-    });
+    writeSerializedRequest(request, endpoint, payload);
     final response = await request.close().timeout(const Duration(seconds: 45));
     if (!singleRequest &&
         effort.isNotEmpty &&
@@ -786,6 +809,7 @@ Future<String> repairUiCompletion(
           .timeout(const Duration(seconds: 10));
       if (!rejectsEffort(response.statusCode, body)) return '';
       effort = {};
+      retry = true;
       continue;
     }
     if (response.statusCode != 200 || !active()) {

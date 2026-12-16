@@ -164,7 +164,13 @@ class SvgDiagramCard extends StatelessWidget {
 
 /// 已经按当前主题解色的内嵌图，不重复添加卡片外框或做二次调色。
 class InlineSvgCanvas extends StatelessWidget {
-  const InlineSvgCanvas(this.doc, {super.key, this.reveals = const {}});
+  const InlineSvgCanvas(
+    this.doc, {
+    super.key,
+    this.reveals = const {},
+    this.onOverflow,
+  });
+  final VoidCallback? onOverflow;
   final Map<SafeSvgNode, ValueListenable<double>> reveals;
   final SafeSvgDocument doc;
 
@@ -180,6 +186,7 @@ class InlineSvgCanvas extends StatelessWidget {
           child: CustomPaint(
             painter: _SafeSvgPainter(
               doc: doc,
+              onOverflow: onOverflow,
               reveals: MediaQuery.disableAnimationsOf(context)
                   ? const {}
                   : reveals,
@@ -319,6 +326,7 @@ Rect _canvasRect(Canvas canvas, Rect bounds) => MatrixUtils.transformRect(
 
 class _SafeSvgPainter extends CustomPainter {
   _SafeSvgPainter({
+    this.onOverflow,
     this.reveals = const {},
     required this.doc,
     required this.dark,
@@ -339,6 +347,18 @@ class _SafeSvgPainter extends CustomPainter {
   final Color ink, surface;
   final TextStyle labelStyle;
   final TextDirection direction;
+  final VoidCallback? onOverflow;
+  Rect? _viewport;
+  void _checkBounds(Rect bounds) {
+    final area = _viewport;
+    if (area != null &&
+        (!bounds.isFinite ||
+            !area.contains(bounds.topLeft) ||
+            !area.contains(bounds.bottomRight))) {
+      onOverflow!();
+      _viewport = null;
+    }
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -357,6 +377,12 @@ class _SafeSvgPainter extends CustomPainter {
     canvas.translate(dx, dy);
     canvas.scale(scale);
     canvas.translate(-doc.fitMinX, -doc.fitMinY);
+    if (onOverflow != null) {
+      _viewport = _canvasRect(
+        canvas,
+        Rect.fromLTWH(doc.minX, doc.minY, doc.width, doc.height),
+      ).inflate(.01);
+    }
     final layout = _SvgLabelLayout([
       (
         bounds: _canvasRect(
@@ -657,6 +683,13 @@ class _SafeSvgPainter extends CustomPainter {
       );
     }
     final strokeColor = _resolveStroke(style, contextStroke: contextStroke);
+    // 使用绘制器已解析的路径和实际变换，排除透明图元及独立坐标系中的箭头标记。
+    if (_viewport != null &&
+        contextStroke == null &&
+        ((fillColor?.a ?? 0) * style.fillOpacity > 0 ||
+            (strokeColor?.a ?? 0) * style.strokeOpacity > 0)) {
+      _checkBounds(path.transform(canvas.getTransform()).getBounds());
+    }
     if (strokeColor != null) {
       final a = (strokeColor.a * opacity * style.strokeOpacity).clamp(0.0, 1.0);
       final rawSw = style.strokeWidth ?? 1.5;
@@ -822,6 +855,7 @@ class _SafeSvgPainter extends CustomPainter {
       curY += span.dy;
       final baseSize = s.fontSize ?? 14.0;
       final anchor = MatrixUtils.transformPoint(transform, Offset(curX, curY));
+      if (_viewport != null) _checkBounds(Rect.fromPoints(anchor, anchor));
       var bounds = viewport;
       var background = surface;
       if (boxes != null && viewport != null) {

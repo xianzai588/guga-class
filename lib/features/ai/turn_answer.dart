@@ -14,6 +14,7 @@ import 'memory/memory_recall.dart';
 import 'memory/memory_service.dart';
 import 'memory/periodic_review.dart';
 import 'security/memory_policy.dart';
+import 'security/repair_privacy.dart';
 import 'session.dart';
 import 'skills.dart';
 import 'turn_decision.dart';
@@ -265,25 +266,44 @@ class TurnAnswer {
     final hadMemory =
         withoutMemoryPayload(modelText).trim() != modelText.trim();
     final budget = turn.run.budget;
-    final privateInput =
-        decision.story ||
-        contextualInput ||
-        _remote ||
-        _recalled.isNotEmpty ||
-        _attempted ||
-        turn.review.needsReview ||
-        hadMemory;
+    final sources = {
+      if (decision.story) RepairSource.story,
+      if (hasAttachments) RepairSource.attachment,
+      if (contextualInput) RepairSource.context,
+      if (_remote) RepairSource.remote,
+      if (_attempted || turn.review.needsReview) RepairSource.search,
+      if (hadMemory) RepairSource.memoryProtocol,
+    };
     final content = await budget.wait(
       turn.reply.finalize(
         answer,
         question: question,
-        privateInput: privateInput,
         budget: settings.effectiveWindow,
         repair: (prompt) => repairUiCompletion(
           turn.client,
           endpoint,
           prompt,
           turn.active,
+          privacy: RepairPrivacy(
+            endpoint: endpoint,
+            prompt: prompt,
+            workspace: term.id,
+            session: _session.id,
+            current: () =>
+                turn.active() &&
+                    _session.term == term.id &&
+                    settings.endpoint == endpoint
+                ? currentPolicy()
+                : null,
+            sources: {...sources, ...turn.reply.repairSources},
+            recalled: _recalled,
+            credentials: settings.reservedTokens,
+            protected: turn.research?.privacy,
+            history: _session.messages
+                .take(_session.messages.length - 1)
+                .map((row) => row['content'])
+                .whereType<String>(),
+          ),
           budget: budget,
           singleRequest: true,
           maxTokens: repairOutputLimit(prompt, settings.effectiveWindow),
@@ -331,7 +351,8 @@ class TurnAnswer {
     }
     _check();
     if (decision.skill == AiSkill.free &&
-        !privateInput &&
+        sources.isEmpty &&
+        _recalled.isEmpty &&
         !_insufficient &&
         turn.run.state.toolNames.isEmpty) {
       _session.lastLessonRunId = decision.startsTopic

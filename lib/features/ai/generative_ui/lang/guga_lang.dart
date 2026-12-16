@@ -119,6 +119,59 @@ class GugaResult {
 
   GugaResult._(this._template, this._cache, this.state, this.nodes);
 
+  /// 排除纯声明、未展开的条件/循环、空容器和只含定义的 SVG。
+  bool get hasVisibleNodes {
+    bool visible(GugaNode node) {
+      if (const {'defs', 'marker', 'spacer'}.contains(node.type) ||
+          node.props['opacity'] == 0) {
+        return false;
+      }
+      if (node.text.trim().isNotEmpty) return true;
+      if (const {
+        '#text',
+        'text',
+        'caption',
+        'title',
+        'label',
+        'math',
+      }.contains(node.type)) {
+        return [
+              'value',
+              'text',
+              'tex',
+            ].any((k) => (node.props[k]?.toString().trim() ?? '').isNotEmpty) ||
+            node.children.any(visible);
+      }
+      if (node.type == 'svg' || node.type == 'g') {
+        return node.children.any(visible);
+      }
+      if (const {
+        'box',
+        'row',
+        'column',
+        'col',
+        'grid',
+        'grid-item',
+        'list',
+        'list-item',
+        'card',
+      }.contains(node.type)) {
+        return [
+              'title',
+              'subtitle',
+              'background',
+              'border',
+              'height',
+              'size',
+            ].any((k) => node.props[k] != null) ||
+            node.children.any(visible);
+      }
+      return true;
+    }
+
+    return nodes.any(visible);
+  }
+
   /// 保留未变更的状态及其派生数据。显式传入的键视为已变更。
   GugaResult update(Map<String, Object?> changes) =>
       _Runtime(_template, previous: this).render(changes);

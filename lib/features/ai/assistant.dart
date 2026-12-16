@@ -3224,6 +3224,24 @@ class _AssistantState extends State<AssistantPage>
                 if (metrics is Map) ...[
                   if (metrics['modelRequests'] case final int n when n > 0)
                     Text('模型请求 $n 次', style: style),
+                  if (metrics['compatibilityRetries'] case final int n
+                      when n > 0)
+                    Text('其中兼容重试 $n 次', style: style),
+                  if (metrics['repairRequests'] case final int n when n > 0)
+                    Text('其中图解修订 $n 次', style: style),
+                  if (metrics['repairSucceeded'] case final int fixed
+                      when fixed > 0 ||
+                          metrics['safeDegraded'] != 0 ||
+                          metrics['deliveryFailed'] != 0)
+                    Text(
+                      '修复成功 $fixed · 安全降级 ${metrics["safeDegraded"]} · 仍然失败 ${metrics["deliveryFailed"]}',
+                      style: style,
+                    ),
+                  if (metrics['inspectionUs'] case final int us when us > 0)
+                    Text(
+                      '本地检查 ${(us / 1000).toStringAsFixed(1)} 毫秒，离屏 ${metrics["layoutFrames"]} 帧',
+                      style: style,
+                    ),
                   if (metrics['reportedTokens'] case final int n)
                     Text('供应商已报告 $n Token', style: style),
                   if (metrics['estimatedMicros'] case final int cost)

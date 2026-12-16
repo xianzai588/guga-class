@@ -345,7 +345,6 @@ void main() {
     final result = await reply.finalize(
       answer,
       question: '一步步演示',
-      privateInput: false,
       budget: 64000,
       repair: (_) => fail('不应补图'),
     );

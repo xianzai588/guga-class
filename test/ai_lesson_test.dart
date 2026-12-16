@@ -37,6 +37,10 @@ import 'package:guga_schedule/features/ai/files/composer_attachments.dart';
 import 'package:guga_schedule/features/ai/files/photo_drawer.dart';
 import 'package:guga_schedule/features/ai/user_message.dart' show SentImages;
 import 'package:guga_schedule/features/ai/plans/study_plan_store.dart';
+import 'package:guga_schedule/features/ai/memory/memory_model.dart';
+import 'package:guga_schedule/features/ai/memory/memory_store.dart';
+import 'package:guga_schedule/features/ai/security/memory_policy.dart';
+import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/plans/study_plan_preview.dart';
 import 'package:guga_schedule/features/ai/security/capabilities.dart'
     show AiCapability;
@@ -528,7 +532,26 @@ void main() {
       onTool: (_) {},
     );
     expect(await askAiEndpoint(c, e, '测试'), '收到');
-    expect(await repairUiCompletion(c, e, '测试', () => true), '收到');
+    expect(
+      await repairUiCompletion(
+        c,
+        e,
+        '测试',
+        () => true,
+        privacy: RepairPrivacy(
+          endpoint: e,
+          prompt: '测试',
+          workspace: 'w',
+          session: 's',
+          current: () => MemoryPolicy(
+            providerUrl: e.url,
+            activeWorkspaceId: 'w',
+            activeSessionId: 's',
+          ),
+        ),
+      ),
+      '收到',
+    );
     await expectLater(
       testAiConnection(c, e),
       throwsA(

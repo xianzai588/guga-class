@@ -10,6 +10,19 @@ void writeStreamingRequest(
   HttpClientRequest req,
   AiEndpoint endpoint,
   Data fields,
+) => writeSerializedRequest(
+  req,
+  endpoint,
+  serializeStreamingRequest(endpoint, fields),
+);
+
+String serializeStreamingRequest(AiEndpoint endpoint, Data fields) =>
+    jsonEncode({'model': endpoint.model, 'stream': true, ...fields});
+
+void writeSerializedRequest(
+  HttpClientRequest req,
+  AiEndpoint endpoint,
+  String serialized,
 ) {
   req.followRedirects = false;
   req.headers.contentType = ContentType.json;
@@ -19,11 +32,7 @@ void writeStreamingRequest(
   );
   req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
   req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${endpoint.key}');
-  req.add(
-    utf8.encode(
-      jsonEncode({'model': endpoint.model, 'stream': true, ...fields}),
-    ),
-  );
+  req.add(utf8.encode(serialized));
 }
 
 /// 只采信明确的窗口拒绝及其正整数上限。不能用报错中回显的输入长度来扩大窗口。
@@ -227,9 +236,6 @@ class Completion {
     final choice = choices.first;
     if (choice is! Map) throw const FormatException('无效的回答');
     final m = choice['delta'] ?? choice['message'];
-    if (choice['finish_reason'] == 'length') {
-      throw const AiEndpointException('输出达到限制，请缩短请求');
-    }
     if (choice['finish_reason'] != null || choice['message'] != null) {
       finished = true;
     }
@@ -286,6 +292,15 @@ Future<Completion> readCompletion(
   Duration idleTimeout = const Duration(minutes: 2),
 }) async {
   final result = Completion();
+  void receive(Object? data) {
+    result.add(data);
+    update(result);
+    // 最后一片可能同时携带正文与截断标记，先交给展示层，绝不执行其中的工具。
+    if (data case {'choices': [{'finish_reason': 'length'}, ...]}) {
+      throw const AiEndpointException('输出达到限制，请缩短请求');
+    }
+  }
+
   final plain = StringBuffer();
   await for (final line
       in bytes
@@ -308,12 +323,10 @@ Future<Completion> readCompletion(
       break;
     }
     if (data.isEmpty) continue;
-    result.add(jsonDecode(data));
-    update(result);
+    receive(jsonDecode(data));
   }
   if (!result.streamed && plain.toString().trim().isNotEmpty) {
-    result.add(jsonDecode(plain.toString()));
-    update(result);
+    receive(jsonDecode(plain.toString()));
   }
   if (!result.finished ||
       (result.text.trim().isEmpty && result.calls.isEmpty)) {

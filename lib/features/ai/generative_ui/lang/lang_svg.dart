@@ -27,7 +27,22 @@ Widget _svg(
 ) {
   final builder = _SvgBuilder(context, log, arrivals);
   final doc = builder.build(root);
-  return _sized(root, InlineSvgCanvas(doc, reveals: builder.reveals));
+  if (log.checkBounds && root.props.containsKey('viewBox')) {
+    final v = _numbers(root.props['viewBox']);
+    if (v.length != 4 || v[2] <= 0 || v[3] <= 0) {
+      log.renderErrors.add('viewBox 尺寸无效');
+    }
+  }
+  return _sized(
+    root,
+    InlineSvgCanvas(
+      doc,
+      reveals: builder.reveals,
+      onOverflow: log.checkBounds
+          ? () => log.renderErrors.add('图元超出 viewBox')
+          : null,
+    ),
+  );
 }
 
 /// 直接构造安全绘制器的数据类型。没有中间 XML，文本和属性不会被再次解释为标签。

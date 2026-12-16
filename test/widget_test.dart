@@ -1699,7 +1699,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(TodayPage), findsOneWidget);
     expect(find.textContaining('第 1 周 · '), findsOneWidget);
-    expect(find.text('周五'), findsWidgets);
+    // 与今天相差一天以内，星期移到日期行，标题显示相对日期。
+    final fridayDate = store.book.active.start.add(const Duration(days: 4));
+    final offset = fridayDate.difference(schoolToday()).inDays;
+    final date = '第 1 周 · ${fridayDate.month}月${fridayDate.day}日';
+    if (offset.abs() <= 1) {
+      expect(find.text('$date 周五'), findsOneWidget);
+      expect(find.text(const ['昨天', '今天', '明天'][offset + 1]), findsWidgets);
+    } else {
+      expect(find.text(date), findsOneWidget);
+      expect(find.text('周五'), findsWidgets);
+    }
     expect(find.text('周五课程'), findsWidgets);
     final page = find.descendant(
       of: find.byType(TodayPage),

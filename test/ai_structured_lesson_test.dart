@@ -33,9 +33,8 @@ Future<String> deliver(
     return await reply.finalize(
       Completion()..text = body,
       question: question,
-      privateInput: private,
       budget: 32000,
-      repair: (_) async => fail('已有本轮数据时不得另发请求'),
+      repair: (_) async => fail(private ? '不得转发私人内容' : '已有本轮数据时不得另发请求'),
     );
   } finally {
     reply.close();

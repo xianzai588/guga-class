@@ -28,6 +28,8 @@ part 'lang_layout.dart';
 part 'lang_native.dart';
 
 class GugaLangDiagnostics {
+  GugaLangDiagnostics({this.checkBounds = false});
+  final bool checkBounds;
   final Set<String> warnings = {};
   final List<String> renderErrors = [];
   final Set<String> failedRoots = {};
@@ -57,7 +59,7 @@ class GugaLangView extends StatefulWidget {
   final LocalTerm? term;
   final AiCapabilityPolicy capabilities;
   final GugaLangDiagnostics? diagnostics;
-  final Map<String, num> initialControls;
+  final Map<String, Object?> initialControls;
   final ValueChanged<Map<String, num>>? onControlsChanged;
   final void Function(String source, String message)? onRenderError;
   final bool incomplete, streaming, unfenced;
@@ -421,6 +423,7 @@ class _GugaLangViewState extends State<GugaLangView>
 
   Widget _failure(String message) {
     final details = ExpansionTile(
+      subtitle: const Text('请参考正文中的文字说明，也可以请助手改用文字分步说明。'),
       title: const Text(
         '图解暂时无法显示',
         maxLines: 1,

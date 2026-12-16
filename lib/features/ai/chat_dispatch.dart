@@ -9,6 +9,7 @@ import 'components/availability_binding.dart';
 import 'components/card_state.dart';
 import 'context_request.dart';
 import 'generative_ui/state.dart';
+import 'generative_ui/lang/delivery_text.dart';
 import 'lesson_topic.dart';
 import 'mcp/mcp.dart';
 import 'memory/memory_service.dart';
@@ -265,7 +266,20 @@ class ChatDispatch {
       return;
     }
     session.messages.last['failed'] = true;
-    final failed = session.record('assistant', '$partial\n$reason'.trim());
+    final kept = interruptedReply(partial);
+    final cutoff = partial.isEmpty
+        ? ''
+        : '${kept.figure ? "图解截断" : "正文截断"} · ${reason.contains("输出达到限制") || reason.contains("中断") ? "" : "回复中断，"}';
+    if (kept.figure) {
+      turn.run.degraded++;
+      turn.run.activity('图解截断，已安全降级');
+    } else {
+      turn.run.failedDelivery++;
+    }
+    final failed = session.record(
+      'assistant',
+      '${kept.text}\n$cutoff$reason'.trim(),
+    );
     failed['uiLanguage'] = 'v2';
     if (!input.decision.localFigures) failed['localFigures'] = false;
     failed['runMetrics'] = turn.run.metrics;

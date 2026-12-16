@@ -30,10 +30,10 @@ void main() {
       return await reply.finalize(
         Completion()..text = first,
         question: question,
-        privateInput: private,
         budget: budget,
         repair: (prompt) async {
           calls++;
+          expect(private, isFalse);
           expect(prompt, isNot(contains(first)));
           expect(prompt, isNot(contains('内部测试正文')));
           expect(prompt, isNot(contains('周期表格私有记录')));

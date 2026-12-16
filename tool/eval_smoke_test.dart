@@ -22,6 +22,112 @@ class _FailingClient extends Fake implements HttpClient {
 }
 
 void main() {
+  test('M1 S8 公开原文和独立失败样本的汇总与实际渲染一致', () async {
+    final root = Directory(
+      'build/lang-smoke/outcomes-${DateTime.now().microsecondsSinceEpoch}',
+    )..createSync(recursive: true);
+    final sample = File(
+      'test/fixtures/empty-figure-projectile.md',
+    ).readAsStringSync();
+    final input = File('${root.path}/input.csv')
+      ..writeAsStringSync('id,question\nfixed,示例一\nsafe,示例二\nfailed,示例三\n');
+    const corrected = '''```guga
+{@state angle=35}{@const speed=20}{@const g=9.81}
+<slider min={0} max={90} label="Angle" unit="°" bind:value={angle}/>
+<metric label="Range" unit="m" value={speed*speed*Math.sin(2*angle*Math.PI/180)/g}/>
+```''';
+    final responses = [
+      sample,
+      corrected,
+      sample,
+      '```guga\n{@state angle=35}\n```',
+      '```guga\n<unknown/>\n```',
+      '```guga\n<unknown/>\n```',
+    ];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var count = 0;
+    server.listen((req) async {
+      await req.drain<void>();
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': responses[count++]},
+            },
+          ],
+        }),
+      );
+      await req.response.close();
+    });
+    final out = '${root.path}/out';
+    Future<ProcessResult> run(String path, {bool resume = false}) =>
+        Process.run(
+          'dart',
+          [
+            'tool/eval_run.dart',
+            if (resume) '--resume',
+            input.path,
+            'v2',
+            path,
+          ],
+          environment: {
+            'GUGA_EVAL_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
+            'GUGA_EVAL_API_KEY': 'local-only',
+            'GUGA_EVAL_MODEL': 'mock',
+          },
+          runInShell: Platform.isWindows,
+          stdoutEncoding: utf8,
+          stderrEncoding: utf8,
+        );
+    final result = await run(out);
+    expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
+    expect(count, 6);
+    final csv = evalCsvRows(
+      File('$out/summary.csv').readAsStringSync(),
+    ).toList();
+    final rows = csv
+        .skip(1)
+        .map((r) => Map.fromIterables(csv.first, r))
+        .toList();
+    expect(rows.map((r) => r['repairSucceeded']), ['true', 'false', 'false']);
+    expect(rows.map((r) => r['successAfter']), ['1', '0', '0']);
+    expect(rows.map((r) => r['repairedFigures']), ['1', '0', '0']);
+    expect(rows.map((r) => r['safeDegraded']), ['0', '1', '0']);
+    expect(rows.map((r) => r['deliveryFailed']), ['0', '0', '1']);
+    final metrics = File('$out/metrics.md').readAsStringSync();
+    for (final outcome in ['修复成功', '安全降级', '仍然失败']) {
+      expect(metrics, contains('$outcome次数：1'));
+    }
+    expect(metrics, contains('修复触发次数：3'));
+    expect(metrics, contains('渲染成功率（最终）：33.3%（1/3）'));
+    // 旧汇总曾在最终 0 张图可见时仍记修复成功。续跑要同时校正表行和汇总。
+    final legacy = Directory('${root.path}/legacy')..createSync();
+    final file = File('${legacy.path}/summary.csv');
+    final width = csv.first.indexOf('repairedFigures');
+    for (final row in csv.skip(1)) {
+      row[csv.first.indexOf('repairSucceeded')] = 'true';
+    }
+    file.writeAsStringSync(
+      csv.map((r) => evalCsvRow(r.take(width))).join('\r\n'),
+    );
+    final resumed = await run(legacy.path, resume: true);
+    expect(resumed.exitCode, 0, reason: '${resumed.stdout}\n${resumed.stderr}');
+    expect(count, 6);
+    final converted = evalCsvRows(file.readAsStringSync()).toList();
+    expect(
+      converted.skip(1).map((r) => r[csv.first.indexOf('repairSucceeded')]),
+      ['true', 'false', 'false'],
+    );
+    for (final row in converted.skip(1)) {
+      expect(row, hasLength(converted.first.length));
+    }
+    final report = File('${legacy.path}/metrics.md').readAsStringSync();
+    expect(report, contains('修复成功次数：1'));
+    expect(report, contains('仍然失败次数：2'));
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('离线模拟异常不回显密钥，保留评测需要的状态和模型诊断', () async {
     const endpoint = (
       url: 'https://example.invalid/v1',
@@ -424,7 +530,7 @@ void main() {
       );
       expect(body['model'], 'mock');
       final question = body['messages'].last['content'];
-      final reply = question.toString().startsWith('只修复下面这一张图')
+      final reply = question.toString().startsWith('按所列顺序逐一修复 2 张图')
           ? '```guga\n<card>修复完成</card>\n```'
           : question == '展示异常'
           ? invalid

@@ -56,6 +56,8 @@ class AgentBudget {
   final TaskLimits policy;
   final _elapsed = Stopwatch()..start();
   int _spentMs = 0, _models = 0, _searches = 0, _pages = 0, _mcp = 0;
+  int _repairs = 0, _compatibility = 0;
+  int get repairRequests => _repairs;
   int _input = 0,
       _output = 0,
       _reportedIn = 0,
@@ -137,11 +139,19 @@ class AgentBudget {
     return out;
   }
 
-  void model({int input = 4096, int output = 4096}) {
+  void model({
+    int input = 4096,
+    int output = 4096,
+    bool repair = false,
+    bool compatibility = false,
+  }) {
+    if (repair && _repairs != 0) throw const AiEndpointException('本轮已发起修订');
     if (allocation(input, output) < output) {
       throw const AiEndpointException('本轮模型预算不足');
     }
     _models++;
+    if (repair) _repairs++;
+    if (compatibility) _compatibility++;
     _input += input;
     _output += output;
     _reservedInput = input;
@@ -178,6 +188,8 @@ class AgentBudget {
 
   Map<String, int> get counts => {
     'modelRequests': _models,
+    if (_repairs > 0) 'repairRequests': _repairs,
+    if (_compatibility > 0) 'compatibilityRetries': _compatibility,
     'searchRequests': _searches,
     'pageRequests': _pages,
     if (_mcp > 0) 'mcpRequests': _mcp,
@@ -208,6 +220,8 @@ class AgentBudget {
 
     final b = AgentBudget(policy: policy)
       .._models = read('modelRequests')
+      .._repairs = read('repairRequests')
+      .._compatibility = read('compatibilityRetries')
       .._searches = read('searchRequests')
       .._pages = read('pageRequests')
       .._spentMs = read('spentMs')

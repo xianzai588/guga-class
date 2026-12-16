@@ -9,6 +9,7 @@ import 'agent.dart' show publicProgress;
 import 'agent_budget.dart';
 import 'agent_reply.dart';
 import 'agent_run.dart';
+import 'generative_ui/lang/delivery_text.dart';
 import 'notice_review.dart';
 import 'research.dart';
 import 'session.dart';
@@ -223,7 +224,9 @@ class ChatTurn {
       images: messageImages(first),
       uiLanguage: UiLanguage.v2,
       localFigures: reply.localFigures,
-      partial: research?.attempted == true ? '' : reply.visible.trim(),
+      partial: research?.attempted == true
+          ? ''
+          : interruptedReply(reply.visible.trim()).text,
     );
   }
 

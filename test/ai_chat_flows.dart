@@ -9,6 +9,7 @@ class _ChatFlow {
     this.disk,
     WorkspaceStore? workspace,
     this.plans,
+    this.memory,
     this.photos,
     List<String>? paths,
   }) : store = workspace ?? _Store(),
@@ -18,6 +19,7 @@ class _ChatFlow {
   final _Client client;
   final _Chat? chat;
   final StudyPlanStore? plans;
+  final MemoryStore? memory;
   final FakePhotoLibrary? photos;
   final WorkspaceStore store;
   final ChatStorage? disk;
@@ -29,6 +31,7 @@ class _ChatFlow {
         active: active,
         storage: disk ?? chat,
         studyPlanStore: plans,
+        memoryStore: memory,
         photoLibrary: photos,
       ),
     ),
@@ -1703,7 +1706,313 @@ void _webEvidenceTests() {
   }
 }
 
+class _RecallChat extends _Chat {
+  @override
+  Future<Data> prefs() async => {
+    'memory_enabled': true,
+    'provider_consents': {
+      'chatMemory': {'https://example.org': 'allowAlways'},
+    },
+    'pet': 'off',
+  };
+}
+
 void _chatFlowTests() {
+  void foreground(WidgetTester t) =>
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+  Future<void> waitReplyOrRepair(_ChatFlow flow) => flow.until(
+    () =>
+        flow.client.requests.length > 1 ||
+        flow.chat?.saved?.messages.lastOrNull?['role'] == 'assistant',
+  );
+
+  testWidgets('M1 S1 S8 公开原文经正式入口拒绝空修订，保留数据和失败卡', (t) async {
+    foreground(t);
+    final chat = _Chat();
+    final flow = _ChatFlow(t, [_Response(200), _Response(200)], chat: chat);
+    final sample = File(
+      'test/fixtures/empty-figure-projectile.md',
+    ).readAsStringSync();
+    await flow.start();
+    await flow.send('抛体射程如何随发射角变化，给我一个能调的互动图');
+    await flow.reply(0, sample);
+    await waitReplyOrRepair(flow);
+    expect(flow.client.requests, hasLength(2));
+    await flow.reply(1, '```guga\n{@state angle=35}\n```');
+    await flow.waitForFigure();
+    final message = chat.saved!.messages.last;
+    for (final data in ['**45°**', '**20 m/s**', '9.81']) {
+      expect(message['content'], contains(data));
+    }
+    expect(message['content'], isNot(contains('Adjust the angle below')));
+    expect(find.text('图解暂时无法显示'), findsOneWidget);
+    expect(find.textContaining('文字说明'), findsWidgets);
+    expect(message['runMetrics'], containsPair('repairSucceeded', 0));
+    expect(message['runMetrics'], containsPair('safeDegraded', 1));
+    expect(message['runMetrics'], containsPair('deliveryFailed', 0));
+    expect(message['runMetrics'], containsPair('modelRequests', 2));
+    expect(message['activities'].join(), contains('无可见节点'));
+  });
+
+  testWidgets('M1 S2 S8 兼容重试同账，多图只修订一次，逐个验证数据和交互', (t) async {
+    foreground(t);
+    final chat = _Chat();
+    final flow = _ChatFlow(t, [
+      _Response(400),
+      _Response(200),
+      _Response(200),
+    ], chat: chat);
+    await flow.start();
+    await flow.send('展示两个变化过程');
+    flow.client.responses.first.chunk('unsupported stream_options');
+    unawaited(flow.client.responses.first.events.close());
+    await flow.until(() => flow.client.requests.length == 2);
+    const a = '{@state n=3}{@const rate=7}';
+    const b =
+        '{@state v=2}<slider label="长度" unit="cm" bind:value={v}/><metric value={1/v}/>';
+    const ok =
+        '```guga\n$a<slider label="数量" min={1} max={8} bind:value={n}/><text>总计 {n*rate}</text>\n```';
+    await flow.reply(1, '第一段\n```guga\n$a\n```\n第二段\n```guga\n$b\n```');
+    await flow.until(() => flow.client.requests.length == 3);
+    final request = flow.client.requests.last.body;
+    final prompt = request['messages'].single['content'];
+    expect(prompt, contains(a));
+    expect(prompt, contains(b));
+    expect(request.containsKey('tools'), isFalse);
+    await flow.reply(2, '$ok\n```guga\n<text>换成 98 kg</text>\n```');
+    await flow.waitForFigure();
+    final m = chat.saved!.messages.last;
+    expect(m['content'], contains('第一段\n$ok\n第二段'));
+    expect(m['content'], isNot(contains('98 kg')));
+    final metrics = m['runMetrics'];
+    expect(metrics['modelRequests'], 3);
+    expect(metrics['compatibilityRetries'], 1);
+    expect(metrics['repairRequests'], 1);
+    expect(metrics['repairSucceeded'], 1);
+    expect(metrics['safeDegraded'], 1);
+    expect(metrics['deliveryFailed'], 0);
+    expect(find.text('总计 21', findRichText: true), findsOneWidget);
+    await t.drag(find.byType(Slider).first, const Offset(350, 0));
+    await flow.flush();
+    expect(find.text('总计 56', findRichText: true), findsOneWidget);
+    expect(flow.client.requests, hasLength(3));
+  });
+
+  testWidgets('M1 S3 四类正常回答逐轮只发一次，保存原文不变', (t) async {
+    foreground(t);
+    const samples = [
+      ('一小时有几分钟？', '60 分钟。'),
+      ('请用一句话解释比值', '比值是两个数相除得到的商。'),
+      ('只用文字解释', '相同的比值可以用不同的数表示。'),
+      (
+        '给我演示翻倍',
+        '拖动“数量”滑块。\n```guga\n{@state n=3}<slider label="数量" bind:value={n}/><text>{n*2}</text>\n```',
+      ),
+    ];
+    final chat = _Chat();
+    final flow = _ChatFlow(t, [
+      for (final _ in samples) _Response(200),
+    ], chat: chat);
+    await flow.start();
+    for (final (i, (question, body)) in samples.indexed) {
+      await flow.send(question);
+      await flow.until(() => flow.client.requests.length == i + 1);
+      await flow.reply(i, body);
+      await flow.until(() => chat.saved?.messages.length == 2 * (i + 1));
+      final m = chat.saved!.messages.last;
+      expect(m['content'], body);
+      expect(m['runMetrics']['modelRequests'], 1);
+      expect(m['runMetrics']['repairRequests'], 0);
+      expect(m['runMetrics']['safeDegraded'], 0);
+      expect(flow.client.requests, hasLength(i + 1));
+    }
+  });
+
+  testWidgets('M1 S4 S9 同会话已授权记忆可修，修订不能执行卡片或重复落盘', (t) async {
+    foreground(t);
+    final dir = (await t.runAsync(
+      () => Directory.systemTemp.createTemp('repair-turn-'),
+    ))!;
+    addTearDown(() => dir.delete(recursive: true));
+    final plans = StudyPlanStore(root: dir);
+    addTearDown(plans.dispose);
+    final memory = MemoryStore(
+      root: dir,
+      keyProvider: () async => List.filled(32, 1),
+    );
+    const preference = '偏好先举例再总结';
+    await t.runAsync(
+      () => memory.update(
+        MemoryItem.create(
+          category: MemoryCategory.preference,
+          text: preference,
+          pinned: true,
+          source: MemorySource.manual,
+        ),
+      ),
+    );
+    final chat = _RecallChat();
+    final flow = _ChatFlow(
+      t,
+      [_Response(200), _Response(200)],
+      chat: chat,
+      memory: memory,
+      plans: plans,
+    );
+    await flow.start();
+    await flow.send('举例解释一下比例，给我互动图和练习计划');
+    await flow.until(() => flow.client.requests.isNotEmpty);
+    expect(
+      flow.client.requests.single.body['messages'].first['content'],
+      contains(preference),
+    );
+    const card =
+        '```guga-card\n{"type":"study_plan","data":{"id":"one","title":"练习","items":[{"id":"1","date":"2027-05-03","start":"09:00","end":"09:35","subject":"练习","task":"举例"}]}}\n```';
+    await flow.reply(0, '前段独立说明\n$card\n```guga\n<unknown/>\n```');
+    await waitReplyOrRepair(flow);
+    expect(flow.client.requests, hasLength(2));
+    final request = flow.client.requests.last.body;
+    expect(request['messages'], hasLength(1));
+    for (final excluded in [
+      preference,
+      'study_plan',
+      'memory_candidates',
+      '前段独立说明',
+    ]) {
+      expect(jsonEncode(request), isNot(contains(excluded)));
+    }
+    expect(request.containsKey('tools'), isFalse);
+    await flow.reply(1, '```guga\n<text>比例 1∶2</text>\n```');
+    await flow.waitForFigure();
+    expect(chat.saved!.messages.last['content'], contains('比例 1∶2'));
+    expect(chat.saved!.messages.last['content'], contains('study_plan'));
+    expect(chat.saved!.messages.last['runMetrics']['repairSucceeded'], 1);
+    expect(flow.client.requests, hasLength(2));
+    expect(plans.plansFor(flow.store.book.active.id), isEmpty);
+    await t.runAsync(() async {
+      final fresh = StudyPlanStore(root: dir);
+      await fresh.load();
+      expect(fresh.plansFor(flow.store.book.active.id), isEmpty);
+      expect(await (await fresh.file()).exists(), isFalse);
+      fresh.dispose();
+      final reopened = MemoryStore(
+        root: dir,
+        keyProvider: () async => List.filled(32, 1),
+      );
+      expect((await reopened.load()).single.useCount, 1);
+    });
+  });
+
+  testWidgets('M1 S4 图内未授权个人数据不外发，过程说明隐私降级', (t) async {
+    foreground(t);
+    final chat = _Chat();
+    final flow = _ChatFlow(t, [_Response(200), _Response(200)], chat: chat);
+    await flow.start();
+    await flow.send('图示流程');
+    await flow.reply(0, '说明\n```guga\n<unknown>学号 7654321</unknown>\n```');
+    await waitReplyOrRepair(flow);
+    expect(flow.client.requests, hasLength(1));
+    await flow.waitForFigure();
+    final record = chat.saved!.messages.last;
+    expect(record['activities'].join(), contains('为保护隐私，图解未在线修复'));
+    expect(record['activities'].join(), isNot(contains('7654321')));
+    expect(record['runMetrics']['repairRequests'], 0);
+  });
+
+  for (final limit in [false, true]) {
+    testWidgets('M1 S5 ${limit ? "输出上限" : "流中断"} 区分正文截断和图解截断', (t) async {
+      final chat = _Chat();
+      final flow = _ChatFlow(t, [_Response(200), _Response(200)], chat: chat);
+      await flow.start();
+      for (final i in [0, 1]) {
+        await flow.send('第 ${i + 1} 个问题');
+        await flow.until(() => flow.client.requests.length == i + 1);
+        final response = flow.client.responses[i];
+        response.delta('保留这段说明。');
+        final tail = i == 0 ? '下图可见。\n```guga\n{@state flag=' : '接下来';
+        if (limit) {
+          response.chunk(
+            'data: ${jsonEncode({
+              'choices': [
+                {
+                  'delta': {'content': tail},
+                  'finish_reason': 'length',
+                },
+              ],
+            })}\n\n',
+          );
+        } else {
+          response.delta(tail);
+        }
+        unawaited(response.events.close());
+        await flow.until(() => find.byTooltip('停止').evaluate().isEmpty);
+        final m = chat.saved!.messages.last;
+        expect(m['content'], contains('保留这段说明'));
+        expect(m['content'], isNot(contains('{@state')));
+        expect(m['content'], contains(i == 0 ? '图解截断' : '正文截断'));
+        expect(m['content'], contains(limit ? '输出达到限制' : '中断'));
+        if (i == 0) expect(find.text('图解暂时无法显示'), findsOneWidget);
+      }
+      expect(flow.client.requests, hasLength(2));
+    });
+  }
+
+  testWidgets('M1 S9 计算工具只执行一次，修订回包的工具调用不执行也不发起批准', (t) async {
+    foreground(t);
+    final chat = _Chat();
+    final flow = _ChatFlow(t, [
+      _Response(200),
+      _Response(200),
+      _Response(200),
+    ], chat: chat);
+    await flow.start();
+    await flow.send('算一下 7 加 9，再演示这个计算');
+    await flow.until(() => flow.client.requests.isNotEmpty);
+    await flow.query(0, 'calculate', {
+      'expr': {
+        'op': 'add',
+        'args': [7, 9],
+      },
+    });
+    await flow.reply(1, '结果为 16。\n```guga\n<unknown/>\n```');
+    await flow.until(() => flow.client.requests.length == 3);
+    final request = flow.client.requests.last.body;
+    expect(request.containsKey('tools'), isFalse);
+    expect(request['messages'], hasLength(1));
+    flow.requestTool(2, 'update_memory', {'text': '未经批准的候选'});
+    await flow.waitForFigure();
+    final message = chat.saved!.messages.last;
+    expect(message['tools'], hasLength(1));
+    expect(message['runMetrics']['repairRequests'], 1);
+    expect(message['runMetrics']['safeDegraded'], 1);
+    expect(message['content'], contains('结果为 16'));
+    expect(jsonEncode(chat.saved!.messages), isNot(contains('未经批准的候选')));
+    expect(flow.client.requests, hasLength(3));
+  });
+
+  testWidgets('M1 S9 停止后迟到的修订不能写入下一轮', (t) async {
+    foreground(t);
+    final chat = _Chat();
+    final flow = _ChatFlow(t, [
+      _Response(200),
+      _Response(200),
+      _Response(200),
+    ], chat: chat);
+    await flow.start();
+    await flow.send('第一轮图示');
+    await flow.reply(0, '```guga\n<unknown/>\n```');
+    await flow.until(() => flow.client.requests.length == 2);
+    await t.tap(find.byTooltip('停止'));
+    await flow.flush();
+    await flow.reply(1, '```guga\n<text>迟到标志</text>\n```');
+    await flow.send('下一轮独立问题');
+    await flow.until(() => flow.client.requests.length == 3);
+    expect(jsonEncode(flow.client.requests.last.body), isNot(contains('迟到标志')));
+    await flow.reply(2, '本轮结束。');
+    await flow.waitForFigure();
+    expect(jsonEncode(chat.saved!.messages), isNot(contains('迟到标志')));
+    expect(chat.saved!.messages.last['content'], '本轮结束。');
+  });
   testWidgets('新版图解：默认工作簿请求组件语言，流式回答可以步进并保存原文', (tester) async {
     final chat = _Chat();
     final flow = _ChatFlow(tester, [_Response(200)], chat: chat);

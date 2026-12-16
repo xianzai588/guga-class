@@ -170,6 +170,8 @@ class AgentRun {
   String? _reasoningId;
   String _publicThought = '';
   int? _firstTextMs, _firstFigureMs;
+  int repaired = 0, degraded = 0, failedDelivery = 0;
+  int inspectionMicros = 0, layoutMicros = 0, layoutFrames = 0;
   Future<void> Function({required bool unsafe})? checkpoint;
   Future<void> Function()? suspendCheckpoint;
   Future<void> beforeDispatch({bool unsafe = false}) async {
@@ -385,7 +387,14 @@ class AgentRun {
 
   /// 仅保存计时和实际数量。会话自己的正文、来源和工具名各自只保存一次。
   Map<String, int> get metrics => {
+    'repairRequests': 0,
     ...budget.counts,
+    'repairSucceeded': repaired,
+    'safeDegraded': degraded,
+    'deliveryFailed': failedDelivery,
+    'inspectionUs': inspectionMicros,
+    'layoutUs': layoutMicros,
+    'layoutFrames': layoutFrames,
     'elapsedMs': _elapsed.elapsedMilliseconds,
     if (_firstFigureMs != null) 'firstFigureMs': _firstFigureMs!,
     if (_firstTextMs != null) 'firstTextMs': _firstTextMs!,

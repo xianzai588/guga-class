@@ -18,6 +18,8 @@ import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/security/memory_policy.dart';
+import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/ai/turn_history.dart';
@@ -83,7 +85,7 @@ Future<_Answer> _finish(
   AgentReply reply,
   Completion result,
   String question, {
-  bool privateInput = false,
+  ChatSession? session,
   HttpClient? client,
   AiEndpoint? endpoint,
 }) async {
@@ -97,26 +99,45 @@ Future<_Answer> _finish(
     media: media,
     theme: previewTheme(Brightness.light),
   ).check;
-  final offline = client == null || endpoint == null;
+  final offline = client == null || endpoint == null || session == null;
   Object? repairFailure;
   final body = await reply.finalize(
     result,
     question: question,
-    privateInput: privateInput || offline,
     budget: 64000,
     audit: audit,
     repair: (prompt) async {
-      if (offline) throw StateError('离线重放不能发出请求');
+      if (offline) return '';
       try {
         return await repairUiCompletion(
           client,
           endpoint,
           prompt,
           reply.active,
+          privacy: RepairPrivacy(
+            endpoint: endpoint,
+            prompt: prompt,
+            workspace: session.term,
+            session: session.id,
+            sources: reply.repairSources,
+            history: session.messages
+                .take(session.messages.length - 1)
+                .map((row) => row['content'])
+                .whereType<String>(),
+            current: () => reply.active()
+                ? MemoryPolicy(
+                    providerUrl: endpoint.url,
+                    activeWorkspaceId: session.term,
+                    activeSessionId: session.id,
+                  )
+                : null,
+          ),
           budget: reply.run.budget,
           singleRequest: true,
           maxTokens: repairOutputLimit(prompt, 64000),
         );
+      } on RepairDenied {
+        rethrow;
       } on Object catch (e) {
         repairFailure = e;
         rethrow;
@@ -216,7 +237,7 @@ Future<_Answer> _ask(
           reply,
           result,
           q,
-          privateInput: decision.story,
+          session: session,
           client: client,
           endpoint: endpoint,
         );
@@ -245,13 +266,18 @@ Future<String> _measure(
   Stopwatch stopwatch,
 ) async {
   final audit = answer.audit;
-  final blocks = replyBlocks(
-    answer.body,
-  ).where((b) => b.language == 'guga' && (audit != null || !b.raw)).toList();
+  final blocks = replyBlocks(answer.body)
+      .where(
+        (b) =>
+            (b.language == 'guga' || b.language == 'guga-failure') &&
+            (audit != null || !b.raw),
+      )
+      .toList();
   final before = replyBlocks(
     answer.original,
   ).where((b) => b.language == 'guga').toList();
-  final tried = audit?.attempted != null;
+  final tried = audit?.attempted ?? false;
+  var repaired = 0;
   final reports = audit?.after ?? const <GugaInspection>[];
   var parsed = true, runtimeError = false, warnings = 0, count = 0, raw = 0;
   final controls = <Map<String, Object>>[];
@@ -276,7 +302,7 @@ Future<String> _measure(
       );
       final error = t.takeException();
       if (error != null) throw error;
-      if (log.current != null && log.current!.nodes.isEmpty) return 0;
+      if (log.current != null && !log.current!.hasVisibleNodes) return 0;
       final split = block.roots > 1 && log.current?.nodes.length == block.roots;
       for (var i = 0; i < (split ? block.roots : 1); i++) {
         await savePreview(
@@ -310,13 +336,21 @@ Future<String> _measure(
     return block.roots - log.failedRoots.length.clamp(0, block.roots);
   }
 
-  for (final (i, block) in blocks.indexed) {
+  for (final (i, delivered) in blocks.indexed) {
+    final fallback = delivered.language == 'guga-failure';
+    // 降级卡仍占原图的分母和序号，诊断/截图保留原图首因，不能把失败卡算作成功图。
+    if (fallback && i >= before.length) continue;
+    final block = fallback ? before[i] : delivered;
     final index = count + 1;
     count += block.roots;
     if (block.raw) raw += block.roots;
     final report = reports.elementAtOrNull(i);
     if (report != null) {
       warnings += report.warnings.length;
+      if (report.renderError != null) {
+        runtimeError = true;
+        errors.add('$index ${report.renderError}');
+      }
       if (report.error != null && !report.initialFailure) {
         runtimeError = true;
         errors.add('$index 抽样 ${report.error}');
@@ -362,13 +396,16 @@ Future<String> _measure(
     }
     final pre = audit?.before.elementAtOrNull(i);
     final preOk = pre == null ? true : !pre.initialFailure || !pre.failed;
-    if (tried && before.length == blocks.length) {
+    if (tried && i < before.length) {
       final success = await capture(before[i], index, '-before');
       if (preOk) beforeSuccess += success;
     }
     final successes = await capture(block, index, '', measure: true);
-    if (report == null || !report.initialFailure || !report.failed) {
+    if (!fallback && (report == null || !report.failed)) {
       afterSuccess += successes;
+      if (audit?.accepted.containsKey(i) == true && successes == block.roots) {
+        repaired++;
+      }
     }
     if (!tried && preOk) beforeSuccess += successes;
     if (tried) {
@@ -378,12 +415,12 @@ Future<String> _measure(
       }
     }
   }
-  final beforeParsed = blocks.isEmpty
+  final beforeParsed = before.isEmpty
       ? ''
       : audit == null
       ? parsed
-      : !blocks.any((b) => b.incomplete) &&
-            audit.before.length == blocks.length &&
+      : !before.any((b) => b.incomplete) &&
+            audit.before.length == before.length &&
             audit.before.every((r) => r.stage != '解析');
   stopwatch.stop();
   return evalCsvRow([
@@ -398,7 +435,7 @@ Future<String> _measure(
     beforeParsed,
     count == 0 ? '' : parsed,
     tried,
-    audit?.accepted != null,
+    repaired > 0,
     raw,
     reports.fold<int>(0, (n, r) => n + r.staticStates.length),
     reports.fold<int>(0, (n, r) => n + r.samples),
@@ -410,6 +447,9 @@ Future<String> _measure(
     afterSuccess,
     unknownWarnings,
     (stopwatch.elapsedMilliseconds / 1000).toStringAsFixed(3),
+    repaired,
+    audit?.degraded ?? 0,
+    (audit?.failed ?? 0) + (audit?.accepted.length ?? 0) - repaired,
   ]);
 }
 
@@ -437,6 +477,9 @@ const _columns = [
   'successAfter',
   'unknownWarnings',
   'elapsedSeconds',
+  'repairedFigures',
+  'safeDegraded',
+  'deliveryFailed',
 ];
 
 /// 非预期异常可能包含请求头、响应原文或网址，不带入 CSV 和终端日志。
@@ -478,6 +521,27 @@ Map<String, Map<String, String>> _records(File file) {
   return result;
 }
 
+/// 旧版本一次最多修一图。只有所有目标都可见时才能沿用成功标记。
+/// 多图只显示一部分时无法定位被修的图，保留未知，不补造降级记录。
+void _recoverOutcome(Map<String, String> record) {
+  if ((record['repairedFigures'] ?? '').isNotEmpty ||
+      record['repairSucceeded'] != 'true') {
+    return;
+  }
+  final total = _int(record, 'figuresAfter');
+  final visible = int.tryParse(record['successAfter'] ?? '');
+  if (total <= 0 || visible == null) return;
+  if (visible != total && visible != 0) {
+    record['repairSucceeded'] = '';
+    return;
+  }
+  final succeeded = visible == total;
+  record['repairSucceeded'] = '$succeeded';
+  record['repairedFigures'] = succeeded ? '1' : '0';
+  record['safeDegraded'] = '0';
+  record['deliveryFailed'] = succeeded ? '0' : '1';
+}
+
 void _prepare(File file, bool resume) {
   if (!resume || !file.existsSync()) {
     file.writeAsStringSync('${_columns.join(',')}\r\n');
@@ -496,10 +560,23 @@ void _prepare(File file, bool resume) {
           .every((e) => e.value == old[e.key])) {
     throw const FormatException('summary.csv 表头不兼容');
   }
-  if (old.length != _columns.length) {
-    file.writeAsStringSync(
-      '${_columns.join(',')}\r\n${text.substring(lineEnd + 1)}',
-    );
+  // 多进程续跑时新表头下也可能有旧行。按原顺序保留所有尝试。
+  final rows = evalCsvRows(text).skip(1).toList();
+  if (old.length != _columns.length ||
+      rows.any((r) => r.length < _columns.length)) {
+    final csv = StringBuffer('${_columns.join(',')}\r\n');
+    for (final row in rows) {
+      if (row.length > _columns.length) {
+        throw const FormatException('summary.csv 行过长');
+      }
+      final record = {
+        for (final (i, key) in _columns.indexed)
+          key: row.elementAtOrNull(i) ?? '',
+      };
+      _recoverOutcome(record);
+      csv.write('${evalCsvRow(record.values)}\r\n');
+    }
+    file.writeAsStringSync(csv.toString());
   }
   if (!file.readAsStringSync().endsWith('\n')) {
     file.writeAsStringSync('\r\n', mode: FileMode.append);
@@ -550,6 +627,7 @@ void _metrics(
         recovered++;
       }
     }
+    _recoverOutcome(r);
     rows.add(r);
   }
   int sum(String key) => rows.fold(0, (n, r) => n + _int(r, key));
@@ -579,7 +657,9 @@ void _metrics(
 - 误出图率：${label ?? rate(no.where((r) => _int(r, 'figuresBefore') > 0).length, no.length)}
 - 控件驱动可见输出：${rate(controls.where((c) => c['drivesOutput'] == true).length, controls.length)}
 - 修复触发次数：${rows.where((r) => r['repairAttempted'] == 'true').length}
-- 修复成功次数：${rows.where((r) => r['repairSucceeded'] == 'true').length}
+- 修复成功次数：${sum('repairedFigures')}
+- 安全降级次数：${sum('safeDegraded')}
+- 仍然失败次数：${sum('deliveryFailed')}
 - 静态状态警告数：${sum('staticStateWarnings')}
 - 未知属性警告数：${sum('unknownWarnings')}
 - 超过 2 分钟的题数：${ids.map((id) => records[id]).whereType<Map<String, String>>().where((r) => (double.tryParse(r['elapsedSeconds'] ?? '') ?? 0) > 120).length}
