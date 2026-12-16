@@ -157,6 +157,16 @@
 
 周期整理要求始终允许，达到轮次后等待前台空闲 400 毫秒，最多一个在途任务，沿用本轮剩余时间和请求预算。无可整理条目时不请求。新发送、切换会话、工作区或服务商、打开记忆管理、授权变更、退后台和页面退出会取消等待或在途调用。写入前重新检查来源行、授权、库变更及版本，过期结果丢弃。
 
-## 对照版本
+## 消息排版和存档升级
+
+[Answer](../lib/features/ai/answer.dart) 在流式和完成状态共用 Markdown 公式语法。[FormulaBuilder](../lib/features/ai/answer_format.dart) 把行内数学组件放入 `WidgetSpan`，让相邻文字、列表标点和公式一起换行。独立的 `$$` 与 `\[ … \]` 公式沿用居中容器，超宽公式仍可横向滚动。
+
+- [ChatStorage](../lib/features/ai/session.dart) 加载会话时按 ID 验证 AES-GCM 附加数据。迁移会清掉旧引用里复制的记忆正文，完整版同时剥除内部协议。迁移仅改写需要清理的记录或旧明文。显式再保存更新写入时间。旧图源码留在消息中，旧 `figureContext` 摘要仍用于出站历史。
+- [MemoryStore](../lib/features/ai/memory/memory_store.dart) 可读早期明文和 v1、v2 密文。旧条目按类别补全类型和路径，保留作用域、原文、时间和已有修订信息。加载墓碑时先更新 `reviewAfter`，再按保留期筛选。重写使用 v2 信封。读取失败时保护原库。
+- 接口、模型、预算和观测跟随系统安全存储。早期按键分存的配置由 [AiProfiles.load](../lib/ai_settings.dart) 读取，下次保存转入 `ai.profiles`。旧版自动写入的 32000 且没有自定义标记时按当前默认上限解释，明确指定的 32000 仍保留。
+
+## 工程验证和对照版本
+
+[公开存档夹具](../test/fixtures/m4_archive.dart)与[往返测试](../test/ai_archive_roundtrip_test.dart)覆盖升级、回放和再次存取。[评测工作进程](ai-evaluation.md)调用正式的 `TurnInput.prepare → ChatDispatch.execute → TurnAnswer.finish`，独立管理端点观测和每题的加密库。应用不导入评测模块。
 
 历史对照固定为 `bfb471d72322f8f00f001de9d724ceeacc69ed8d` 与 `b190041490bc09ac81dab96938cc14d1c64f49b6`。M0 从 `0482b7e4c123f2966a58692b141767126614ec02` 开始，M1 以 `67e6b22` 为基线。未公开评测与独立评分由监督方维护，仓库内仅存公开回归。

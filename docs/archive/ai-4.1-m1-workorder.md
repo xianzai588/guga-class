@@ -1,6 +1,8 @@
+> 归档说明（2026-12-17）本单记录 M1 开工时的任务与约束，供追溯当时的实现和证据。现阶段见 [M4 工作单](../ai-4.1-m4-workorder.md)与[正式架构](../ai-architecture.md)。
+
 # AI 4.1 · M1 工作单：统一交付引擎与可视化质量
 
-> 本文是 [ai-4.1-plan.md](ai-4.1-plan.md) 中 M1 的任务单，只细化 M1 的边界与交付证据，不另起路线。两者冲突时以计划为准，并回报冲突。
+> 本文是 [ai-4.1-plan.md](../ai-4.1-plan.md) 中 M1 的任务单，只细化 M1 的边界与交付证据，不另起路线。两者冲突时以计划为准，并回报冲突。
 > 编号：M1-交付-001 · 代码基线：`67e6b22`（M0 已合入 main）· 日期：2026-12-17
 
 ## 1. 用户问题与本次结果
@@ -8,7 +10,7 @@
 M0 之后只剩一条正式链路，但交付检查仍然是「解析通过就放行」。真机和真实模型评测（gpt-6.1-sol，2026-12-16/17）观察到：
 
 - **空图加悬空承诺。** 问「抛体射程如何随发射角变化，给我一个能调的互动图」，模型返回的 ```` ```guga ```` 块只有 `@state` / `@const` 声明，没有任何可见元素，最后一行是半截的 `Array.from(...)`。检查结果是「解析与首次求值通过」，显示层的 `gugaIsEmpty` 把它跳过，界面上没有图，正文却写着「下面的图……调整角度」。原文见 `E:\AI\guga-wt\_tasks\m1-samples\empty-figure-projectile.md`（已公开，属于公开回归样例）。
-- **召回记忆就禁止修复。** 手机上同类回复的过程面板显示「图解无需修复」、模型请求 1 次；电脑评测中同一题会进入修复。原因是 [turn_answer.dart](../lib/features/ai/turn_answer.dart) 的 `privateInput` 只要 `_recalled.isNotEmpty` 就整轮为真，[agent_reply.dart](../lib/features/ai/agent_reply.dart) 的 `finalize` 据此把 `allowRepair` 关掉。这是计划第 2.2 节缺口 3。
+- **召回记忆就禁止修复。** 手机上同类回复的过程面板显示「图解无需修复」、模型请求 1 次；电脑评测中同一题会进入修复。原因是 [turn_answer.dart](../../lib/features/ai/turn_answer.dart) 的 `privateInput` 只要 `_recalled.isNotEmpty` 就整轮为真，[agent_reply.dart](../../lib/features/ai/agent_reply.dart) 的 `finalize` 据此把 `allowRepair` 关掉。这是计划第 2.2 节缺口 3。
 - **静态状态只警告不治理。** `@state angle 没有控件或事件写入` 只进过程面板。
 - **结果统计失真。** 评测 `metrics.md` 报「修复成功 3 次」，最终渲染只有 2/3：修复后仍无法渲染的题也记成修复成功。计划要求「修复成功、安全降级、仍然失败」分开统计。
 - 未闭合的 ```` ```guga ```` 围栏目前直接「未抽样或修复」；交互后布局溢出未做离屏抽样（D3 残余）。

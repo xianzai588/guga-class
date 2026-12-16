@@ -1,6 +1,6 @@
 # M0 依赖与回归对照
 
-基于 `0482b7e` 的调用点清点。文件相对 `lib/features/ai/`，下表中的 UI 目录指 `generative_ui/`。实施范围见 [工作单](ai-4.1-m0-workorder.md)，正式契约见 [架构](ai-architecture.md)。这里只记录变更去向。
+基于 `0482b7e` 的调用点清点。文件相对 `lib/features/ai/`，下表中的 UI 目录指 `generative_ui/`。实施范围见 [工作单](archive/ai-4.1-m0-workorder.md)，正式契约见 [架构](ai-architecture.md)。这里只记录变更去向。
 
 |文件及函数|处置|依据|
 |---|---|---|
@@ -16,7 +16,7 @@
 |UI/prompt.dart · GugaUiPromptBuilder.build/rules/basicRules/compositionRules/lessonGuidance/asksForExplanation/interactive/requiresStepper/shouldSupplement 等、GugaUiMode|删除|整组旧提示、按题型判定和补图专用条件没有其他正式消费者。|
 |chat_dispatch.dart · execute/fail，turn_answer.dart · _complete/finish/_record，agent.dart · runAgent/model/validate，tools.dart · agentPrompt|迁入统一链路|指令、预算、工具注册、拒绝和交付共用一条路径，授权后附宿主业务协议。|
 |turn_answer.dart · replyProtocols 旧选择、_remember，agent.dart · 旧提示与紧凑分支|删除|移除重复的提示构建、旧 JSON 直写和按档重试。|
-|memory/memory_protocol.dart · memory_candidates 自动候选|暂缺，M3 处理|保留旧载荷解析与隐藏，生成侧不请求或提交自动候选。|
+|memory/memory_protocol.dart · memory_candidates 自动候选|M0 保留解析与隐藏，M3-B 接入写入|当前通过 [TurnAnswer.finish 和 MemoryService](ai-architecture.md#从原话到提交) 核验来源、去重和提交。|
 |memory/memory_tools.dart · executeMemoryTool，memory/memory_service.dart · confirm，memory/memory_store.dart · undoChange，memory/periodic_review.dart · runIfDue|迁入统一链路|沿用显式工具确认、版本化撤销、周期整理与遗忘边界。|
 |components/renderer.dart · gugaCardProtocolPrompt/GugaCardRenderer，components/availability_binding.dart · availabilityRequest/AvailabilityBinding.card，notice_review.dart · SessionAvailability.observe|迁入统一链路|选用 guga-card/free_time，日期只信任本轮本机查询，筛选和计划使用正式组件。|
 |assistant.dart · parse/apply/revert/_nativeCard，panels.dart · _previewPlan/_cardActions，plans/plan_confirmation.dart · confirm，plans/study_plan_store.dart · 持久化|迁入统一链路|保留权限、预览、时效、会话、修订、来源去重和真实文件读回。|

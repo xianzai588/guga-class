@@ -245,9 +245,6 @@ String _searchRecipient(bool tavily, String? url) {
   }
 }
 
-Future<AiEndpoint?> loadAiEndpoint() async =>
-    (await AiProfiles.load()).endpoint;
-
 /// 模型列表底部弹层：顶部搜索，点一项即选中返回；数量多时也好找。
 class _ModelSheet extends StatefulWidget {
   const _ModelSheet({required this.models, required this.selected});
@@ -365,7 +362,7 @@ class _ModelSheetState extends State<_ModelSheet> {
   }
 }
 
-/// 「AI 接口」设置页；返回后调用方用 [loadAiEndpoint] 重新读取。
+/// 「AI 接口」设置页；返回后调用方用 [AiProfiles.load] 重新读取。
 class AiSettingsPage extends StatefulWidget {
   const AiSettingsPage({super.key});
 

@@ -1,13 +1,15 @@
+> 归档说明（2026-12-17）本单记录 M2B 开工时的任务与约束，供追溯当时的实现和证据。现阶段见 [M4 工作单](../ai-4.1-m4-workorder.md)与[正式架构](../ai-architecture.md)。
+
 # AI 4.1 · M2-B 工作单：高层通用组件与工具协同
 
-> 本文是 [ai-4.1-plan.md](ai-4.1-plan.md) 中 M2 第 3、4 项的任务单。第 1、2 项见 [M2-A 工作单](ai-4.1-m2a-workorder.md)。两者冲突时以计划为准，并回报冲突。
+> 本文是 [ai-4.1-plan.md](../ai-4.1-plan.md) 中 M2 第 3、4 项的任务单。第 1、2 项见 [M2-A 工作单](ai-4.1-m2a-workorder.md)。两者冲突时以计划为准，并回报冲突。
 > 编号：M2B-组件-001 · 代码基线：`54020d6`（`ai41/m2`，M2-A 已验收） · 日期：2026-12-17
 
 ## 1. 用户问题与本次结果
 
 - **坐标靠模型手算，最容易错。** 目前图解只能用底层 `<svg>` 自己算坐标、刻度和标签位置。M1 真机和评测中，修复前失败多来自这类手算：越界、刻度和数值对不上、标签互相遮挡，以及为了算路径写出 Guga Lang 不支持的 JS 写法。
-- **旧图类只读不写。** [handbook.dart](../lib/features/ai/generative_ui/lang/handbook.dart) 里 `diagram`、`vector`、`geometry`、`function_plot`、`lookup`、`graph` 列在 `_compatibilityOnly`，只为渲染旧消息保留，不能被 `@state` / `@const` 驱动，手册也不向模型介绍。
-- **远程工具和本地只读工具不能同轮协作。** [agent.dart](../lib/features/ai/agent.dart) 在同一轮里遇到远程 MCP 调用与其他工具混用就直接报「请将远程调用与其他数据操作分开执行」；只要用户要求联网或读取上下文，远程 MCP 工具也不再提供。
+- **旧图类只读不写。** [handbook.dart](../../lib/features/ai/generative_ui/lang/handbook.dart) 里 `diagram`、`vector`、`geometry`、`function_plot`、`lookup`、`graph` 列在 `_compatibilityOnly`，只为渲染旧消息保留，不能被 `@state` / `@const` 驱动，手册也不向模型介绍。
+- **远程工具和本地只读工具不能同轮协作。** [agent.dart](../../lib/features/ai/agent.dart) 在同一轮里遇到远程 MCP 调用与其他工具混用就直接报「请将远程调用与其他数据操作分开执行」；只要用户要求联网或读取上下文，远程 MCP 工具也不再提供。
 
 **本次完成后，用户应观察到：** 模型可以用少量声明画出正确的函数图、轨迹、几何与向量图、网格、矩阵、树和图，坐标、刻度、标签避让和裁剪由引擎负责，并可被滑块等控件驱动；需要定制图形时仍能自由使用 `<svg>`。复杂任务里，远程只读查询和本地只读计算可以在同一轮内按顺序完成，而外发脱敏、写操作确认和来源隔离不变。
 

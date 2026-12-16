@@ -3,7 +3,7 @@
 > 状态：**唯一有效实施计划**（修订基线：`main` `5a56aac` / 代码基线 `b190041`，2026-12-16）  
 > 效力说明：本计划取代仓库中所有旧版 AI 方案与执行约束（包括 `guga-ui-language-plan.md`、`ai-memory-auto.md` 及历史 2.0/3.0 计划）。历史文档仅作设计演变追溯，不再具有实施指令效力。  
 > [当前架构](ai-architecture.md) · [公开验收规范](ai-acceptance.md) · [文档索引](README.md)
-> 配套文件：监督与验收方法见 [ai-4.1-supervision.md](ai-4.1-supervision.md)；当前阶段任务见 [ai-4.1-m0-workorder.md](ai-4.1-m0-workorder.md)。它们只细化执行与验收，不另起路线。  
+> 配套文件：监督与验收方法见 [ai-4.1-supervision.md](ai-4.1-supervision.md)；当前阶段任务见 [ai-4.1-m4-workorder.md](ai-4.1-m4-workorder.md)。它们只细化执行与验收，不另起路线。
 > 原则：只规划**尚未落地**的重构与质量收口；已在 `b190041` 落地的底层设施不再重复列入。
 
 ---

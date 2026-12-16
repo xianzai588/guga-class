@@ -123,26 +123,33 @@ class FormulaBuilder extends MarkdownElementBuilder {
       ),
       onErrorFallback: (_) => Text(source),
     );
+    final scroll = SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: math,
+    );
+    // Markdown 合并相邻的文本 span，普通组件会让整段后文成为独立的换行单元。
+    if (!display) {
+      return Text.rich(
+        WidgetSpan(alignment: PlaceholderAlignment.middle, child: scroll),
+      );
+    }
     return Container(
-      width: display ? double.infinity : null,
-      alignment: display ? Alignment.center : null,
-      padding: display
-          ? const EdgeInsets.symmetric(horizontal: 10, vertical: 14)
-          : null,
-      decoration: display
-          ? BoxDecoration(
-              color: Theme.of(
-                context,
-              ).colorScheme.primary.withValues(alpha: .055),
-              borderRadius: BorderRadius.circular(12),
-            )
-          : null,
-      child: prose ? Text(plainText, textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 16, height: 1.5, fontWeight:FontWeight.w500)) :
-        SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: math,
+      width: double.infinity,
+      alignment: Alignment.center,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 14),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.primary.withValues(alpha: .055),
+        borderRadius: BorderRadius.circular(12),
       ),
+      child: prose
+          ? Text(
+              plainText,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                fontSize: 16, height: 1.5, fontWeight: FontWeight.w500,
+              ),
+            )
+          : scroll,
     );
   }
 }

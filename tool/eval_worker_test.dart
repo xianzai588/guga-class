@@ -1,4 +1,4 @@
-// 由 eval_run.dart 启动。每题独立空白学期与会话，不连接用户记忆或搜索服务。
+// 由 eval_run.dart 启动。每题独立空白学期与记忆库，不连接用户记忆或搜索服务。
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -8,268 +8,60 @@ import 'package:flutter/material.dart'
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
-import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_reply.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
-import 'package:guga_schedule/features/ai/model_adapter.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/repair.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/render_probe.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/reply_blocks.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
-import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/session.dart';
-import 'package:guga_schedule/features/ai/security/memory_policy.dart';
-import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
-import 'package:guga_schedule/features/ai/skills.dart';
-import 'package:guga_schedule/features/ai/turn_decision.dart';
-import 'package:guga_schedule/features/ai/turn_history.dart';
-import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'lang_capture.dart';
 import 'eval_csv.dart';
+import 'eval_session.dart';
 
-class _Http extends HttpOverrides {}
-
-// 允许引号中的逗号、换行和双写引号。所有行先通过检查，之后才开始请求。
-
-Map<String, List<String>> _questions(
-  File input,
-  Map<String, String> expectations,
-) {
-  final data = evalCsvRows(
-    input.readAsStringSync().replaceFirst(RegExp('^\uFEFF'), ''),
-  ).toList();
-  if (data.isEmpty) throw const FormatException('CSV 为空');
-  final header = data.first;
-  final id = header.indexOf('id'), question = header.indexOf('question');
-  final prior = header.indexOf('前置问题');
-  final visual = header.indexOf('expect_visual');
-  if (id < 0 || question < 0) {
-    throw const FormatException('必须包含 id 和 question 列');
-  }
-  final result = <String, List<String>>{};
-  final seen = <String>{};
-  for (final row in data.skip(1)) {
-    final key = row.elementAtOrNull(id) ?? '';
-    final q = row.elementAtOrNull(question) ?? '';
-    if (!RegExp(
-          r'^[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,95}$',
-          unicode: true,
-        ).hasMatch(key) ||
-        !seen.add(key.toLowerCase()) ||
-        q.isEmpty) {
-      throw FormatException('第 ${result.length + 2} 行 id 无效、重复或缺少问题');
-    }
-    if (visual >= 0) {
-      final expectation = (row.elementAtOrNull(visual) ?? '').toLowerCase();
-      if (!{'yes', 'maybe', 'no'}.contains(expectation)) {
-        throw FormatException(
-          '第 ${result.length + 2} 行 expect_visual 必须为 yes、maybe 或 no',
-        );
-      }
-      expectations[key] = expectation;
-    }
-    result[key] = [
-      if (prior >= 0)
-        for (final item in (row.elementAtOrNull(prior) ?? '').split('|'))
-          if (item.trim().isNotEmpty) item.trim(),
-      q,
-    ];
-  }
-  return result;
-}
-
-typedef _Answer = ({String original, String body, GugaReplyAudit? audit});
-
-Future<_Answer> _finish(
-  AgentReply reply,
-  Completion result,
-  String question, {
-  ChatSession? session,
-  HttpClient? client,
-  AiEndpoint? endpoint,
-}) async {
-  final audit = GugaReplyAudit();
+GugaFrameCheck _probe() {
   final view =
       TestWidgetsFlutterBinding.instance.platformDispatcher.views.first;
   final media = MediaQueryData.fromView(view);
-  reply.renderCheck = GugaRenderProbe(
+  return GugaRenderProbe(
     view: view,
     width: media.size.width - 32,
     media: media,
     theme: previewTheme(Brightness.light),
   ).check;
-  final offline = client == null || endpoint == null || session == null;
-  Object? repairFailure;
-  final body = await reply.finalize(
-    result,
-    question: question,
-    budget: 64000,
-    audit: audit,
-    repair: (prompt) async {
-      if (offline) return '';
-      try {
-        return await repairUiCompletion(
-          client,
-          endpoint,
-          prompt,
-          reply.active,
-          privacy: RepairPrivacy(
-            endpoint: endpoint,
-            adapter: reply.run.modelFor(endpoint),
-            prompt: prompt,
-            workspace: session.term,
-            session: session.id,
-            sources: reply.repairSources,
-            history: session.messages
-                .take(session.messages.length - 1)
-                .map((row) => row['content'])
-                .whereType<String>(),
-            current: () => reply.active()
-                ? MemoryPolicy(
-                    providerUrl: endpoint.url,
-                    activeWorkspaceId: session.term,
-                    activeSessionId: session.id,
-                  )
-                : null,
-          ),
-          budget: reply.run.budget,
-          singleRequest: true,
-          maxTokens: repairOutputLimit(prompt, 64000),
-        );
-      } on RepairDenied {
-        rethrow;
-      } on Object catch (e) {
-        repairFailure = e;
-        rethrow;
-      }
-    },
-  );
-  if (repairFailure != null) {
-    throw repairFailure!;
-  }
-  return (original: result.text, body: body, audit: audit);
 }
 
-Future<_Answer> _replay(File file) async {
+Future<EvalAnswer> _replay(File file) async {
   final run = AgentRun('offline')..start();
   final reply = AgentReply(run: run, active: () => true, publish: (_) {})
     ..configure(question: '');
   try {
-    return await _finish(
-      reply,
-      Completion()..text = file.readAsStringSync(),
-      '',
+    final result = Completion()..text = file.readAsStringSync();
+    final audit = GugaReplyAudit();
+    reply.renderCheck = _probe();
+    final body = await reply.finalize(
+      result,
+      question: '',
+      budget: 64000,
+      audit: audit,
+      repair: (_) async => '',
     );
+    return (original: result.text, body: body, audit: audit);
   } finally {
     reply.close();
     run.finish();
   }
 }
 
-Future<_Answer> _ask(
-  AiEndpoint endpoint,
-  Map<String, Object> observations,
-  List<String> questions,
-  File file,
-  Duration? modelTimeout,
-) async {
-  final term = LocalTerm.create('空白学期');
-  final session = ChatSession(term.id);
-  final client = HttpOverrides.runWithHttpOverrides(HttpClient.new, _Http());
-  final figures = GugaUiStateRegistry();
-  late _Answer answer;
-  try {
-    for (final (i, q) in questions.indexed) {
-      final decision = TurnDecision.resolve(
-        text: q,
-        skill: AiSkill.route(q),
-        scene: ConversationScene.resolve(session, q),
-      );
-      session.record('user', q);
-      final history = TurnHistory.prepare(
-        session: session,
-        decision: decision,
-        term: term,
-        question: q,
-        content: q,
-        contextualInput: false,
-        figures: figures,
-        cards: () => null,
-        allowAvailability: false,
-      );
-      final run = AgentRun(
-        'eval',
-        budget: modelTimeout == null
-            ? null
-            : AgentBudget(deadline: modelTimeout),
-      )..start();
-      final reply = AgentReply(
-        run: run,
-        active: () => !run.state.ended && run.budget.active,
-        publish: (_) {},
-      )..configure(question: q, decision: decision);
-      try {
-        run.adapter = ModelAdapter(
-          endpoint,
-          saved: observations,
-          activity: run.activity,
-        );
-        final result = await runAgent(
-          client,
-          endpoint,
-          term,
-          history.messages,
-          budget: 64000,
-          decision: decision,
-          selectedSkill: decision.skill,
-          userText: q,
-          run: run,
-          onToolRound: reply.nextRound,
-          onLookup: reply.verifiedLookup,
-          update: reply.update,
-          onTool: (_) {},
-          previousLookup: history.lookup,
-        );
-        final target = i == questions.length - 1
-            ? file
-            : File('${file.path}.prior-${i + 1}.md');
-        await target.writeAsString(result.text);
-        answer = await _finish(
-          reply,
-          result,
-          q,
-          session: session,
-          client: client,
-          endpoint: endpoint,
-        );
-        if (answer.body != answer.original) {
-          await File('${target.path}.final.md').writeAsString(answer.body);
-        }
-        final record = session.record('assistant', answer.body);
-        record['uiLanguage'] = 'v2';
-        if (decision.startsTopic) record['startsTopic'] = true;
-      } finally {
-        if (run.budget.active && run.adapter != null) {
-          observations.addAll(run.adapter!.snapshot);
-        }
-        reply.close();
-        run.finish();
-      }
-    }
-    return answer;
-  } finally {
-    client.close(force: true);
-  }
-}
-
 Future<String> _measure(
   WidgetTester t,
   String id,
-  _Answer answer,
+  EvalAnswer answer,
   Directory out,
   Stopwatch stopwatch,
+  List<Data> turns,
 ) async {
   final audit = answer.audit;
   final blocks = replyBlocks(answer.body)
@@ -457,6 +249,7 @@ Future<String> _measure(
     audit?.degraded ?? 0,
     (audit?.failed ?? 0) + (audit?.accepted.length ?? 0) - repaired,
     audit?.attemptedFigures ?? 0,
+    jsonEncode(turns),
   ]);
 }
 
@@ -488,6 +281,7 @@ const _columns = [
   'safeDegraded',
   'deliveryFailed',
   'attemptedFigures',
+  'turns',
 ];
 
 /// 非预期异常可能包含请求头、响应原文或网址，不带入 CSV 和终端日志。
@@ -595,12 +389,72 @@ int _int(Map<String, String> r, String key) => int.tryParse(r[key] ?? '') ?? 0;
 bool _completed(Map<String, String> r) =>
     (r['status'] ?? '').isEmpty || r['status'] == 'completed';
 
+const _turnKeys = [
+  'turn',
+  'session',
+  'status',
+  'effort',
+  'inputTokens',
+  'reportedInputTokens',
+  'firstTextMs',
+  'elapsedMs',
+  'modelRequests',
+  'parameters',
+  'memoryCount',
+  'remembered',
+  'undoAvailable',
+  'answerFile',
+  'answer',
+  'original',
+];
+
+// summary 保留按题的原有口径。展开所有尝试，包括未完成题已经发送的轮次。
+String _writeTurns(File file, Directory out) {
+  final table = StringBuffer()
+    ..writeln('## 逐轮明细')
+    ..writeln()
+    ..writeln('|题号|尝试|会话|轮|状态|输入 Token（含估算）|首字 ms|整轮 ms|请求数|引用记忆数|可撤销|')
+    ..writeln('|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---|');
+  final rows = evalCsvRows(file.readAsStringSync());
+  final column = rows.first.indexOf('turns');
+  final csv = StringBuffer('id,attempt,${_turnKeys.join(",")}\r\n');
+  final attempts = <String, int>{};
+  for (final row in rows.skip(1)) {
+    final n = attempts.update(row.first, (n) => n + 1, ifAbsent: () => 1);
+    final value = row.elementAtOrNull(column);
+    if (value == null || value.isEmpty) continue;
+    for (final turn in jsonDecode(value) as List) {
+      final fields = [
+        row.first,
+        n,
+        for (final key in _turnKeys)
+          switch (turn[key]) {
+            null => '',
+            Map() || List() => jsonEncode(turn[key]),
+            final Object v => v,
+          },
+      ];
+      csv.write('${evalCsvRow(fields)}\r\n');
+      table.writeln(
+        '|${row.first}|$n|${turn["session"]}|${turn["turn"]}|'
+        '${turn["status"]}|${turn["inputTokens"]}|${turn["firstTextMs"] ?? ""}|'
+        '${turn["elapsedMs"]}|${turn["modelRequests"]}|${turn["memoryCount"] ?? ""}|'
+        '${turn["undoAvailable"] ?? ""}|',
+      );
+    }
+  }
+  File('${out.path}/turns.csv').writeAsStringSync(csv.toString());
+  return table.toString();
+}
+
 void _metrics(
   File file,
   Directory out,
   Map<String, String> expected,
   Iterable<String> ids,
 ) {
+  final replay = Platform.environment['GUGA_EVAL_REPLAY'] == 'true';
+  final turns = replay ? '' : _writeTurns(file, out);
   final records = _records(file);
   final rows = <Map<String, String>>[];
   var recovered = 0;
@@ -664,6 +518,8 @@ void _metrics(
       .length;
   File('${out.path}/metrics.md').writeAsStringSync('''# 评测指标
 
+${replay ? '离线回放' : 'effort=${Platform.environment["GUGA_EVAL_EFFORT"] ?? "low"}\n\n[逐轮记录](turns.csv) 含输入 Token、首字与整轮毫秒数、模型请求数、引用和保存的记忆、撤销检查及回答。'}
+
 已完成 ${rows.length}/${ids.length} 题，失败和未完成题不计入分母。
 
 出图率按题、渲染成功率按图、可见输出按控件计算。每题只统计最后一轮回答的修复情况。
@@ -684,7 +540,8 @@ void _metrics(
 - 超过 2 分钟的题数：${ids.map((id) => records[id]).whereType<Map<String, String>>().where((r) => (double.tryParse(r['elapsedSeconds'] ?? '') ?? 0) > 120).length} 题
 
 数值正确率、悬空引用、讲解质量及话题切换需人工评审。${recovered > 0 ? '\n\n其中 $recovered 条旧记录缺少逐图数据，按原始源码和已有截图估算，无法恢复的历史修复和未知属性数据不计入。' : ''}
-''');
+
+$turns''');
 }
 
 void main() {
@@ -708,11 +565,15 @@ void main() {
   final questions = replay
       ? {
           for (final f in files)
-            f.uri.pathSegments.last.replaceFirst(RegExp(r'\.md$'), ''): [
-              f.path,
-            ],
+            f.uri.pathSegments.last.replaceFirst(RegExp(r'\.md$'), ''):
+                EvalCase([f.path]),
         }
-      : _questions(File(input), expectations);
+      : evalCases(
+          evalCsvRows(
+            File(input).readAsStringSync().replaceFirst(RegExp('^\uFEFF'), ''),
+          ).toList(),
+          expectations,
+        );
   final out = Directory(env['GUGA_EVAL_OUT']!)..createSync(recursive: true);
   if (replay && FileSystemEntity.identicalSync(input, out.path)) {
     throw ArgumentError('重放目录必须与输入目录不同');
@@ -736,29 +597,33 @@ void main() {
         ? null
         : Duration(seconds: modelSeconds);
     // 进程内复用同一评测端点的能力反馈，不读写应用设置或其他题目的内容。
-    final observations = <String, Object>{};
+    final profiles = replay
+        ? null
+        : EvalProfiles((
+            url: env['GUGA_EVAL_BASE_URL']!,
+            key: env['GUGA_EVAL_API_KEY']!,
+            model: env['GUGA_EVAL_MODEL']!,
+            effort: env['GUGA_EVAL_EFFORT'] ?? 'low',
+          ));
     for (final entry in questions.entries) {
       final id = entry.key;
       if (resume && previous.containsKey(id) && _completed(previous[id]!)) {
         continue;
       }
       final stopwatch = Stopwatch()..start();
+      final turns = <Data>[];
       try {
         final outcome = await t.runAsync(() async {
           try {
             final answer = await (replay
-                ? _replay(File(entry.value.first))
-                : _ask(
-                    (
-                      url: env['GUGA_EVAL_BASE_URL']!,
-                      key: env['GUGA_EVAL_API_KEY']!,
-                      model: env['GUGA_EVAL_MODEL']!,
-                      effort: 'low',
-                    ),
-                    observations,
+                ? _replay(File(entry.value.questions.first))
+                : askEvalCase(
+                    profiles!,
                     entry.value,
                     File('${out.path}/$id.md'),
                     modelTimeout,
+                    _probe(),
+                    turns,
                   ));
             return (answer: answer, error: null as Object?);
           } on Object catch (error) {
@@ -768,7 +633,7 @@ void main() {
         if (outcome?.error case final error?) throw error;
         final answer = outcome?.answer;
         if (answer == null) throw StateError('处理失败 $id');
-        final row = await _measure(t, id, answer, out, stopwatch);
+        final row = await _measure(t, id, answer, out, stopwatch, turns);
         file.writeAsStringSync('$row\r\n', mode: FileMode.append, flush: true);
         done++;
       } on Object catch (error) {
@@ -776,6 +641,7 @@ void main() {
         final fields = List<Object>.filled(_columns.length, '');
         fields[0] = id;
         fields[7] = message;
+        fields[_columns.indexOf("turns")] = jsonEncode(turns);
         fields[16] = 'request_failed';
         fields[22] = (stopwatch.elapsedMilliseconds / 1000).toStringAsFixed(3);
         file.writeAsStringSync(

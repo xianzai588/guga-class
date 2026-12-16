@@ -1,11 +1,13 @@
+> 归档说明（2026-12-17）本单记录 M3A 开工时的任务与约束，供追溯当时的实现和证据。现阶段见 [M4 工作单](../ai-4.1-m4-workorder.md)与[正式架构](../ai-architecture.md)。
+
 # AI 4.1 · M3-A 工作单：图解语义摘要与多轮控件承接
 
-> 本文是 [ai-4.1-plan.md](ai-4.1-plan.md) 中 M3 第 1 项的任务单。M3 第 2、3 项（分层记忆、统一 Memory Engine）见 M3-B 工作单。两者冲突时以计划为准，并回报冲突。
+> 本文是 [ai-4.1-plan.md](../ai-4.1-plan.md) 中 M3 第 1 项的任务单。M3 第 2、3 项（分层记忆、统一 Memory Engine）见 M3-B 工作单。两者冲突时以计划为准，并回报冲突。
 > 编号：M3A-上下文-001 · 代码基线：`774423b`（`ai41/m2`，M2 已验收；新分支 `ai41/m3`） · 日期：2026-12-17
 
 ## 1. 用户问题与本次结果
 
-- **旧图源码反复挤占窗口。** [session.dart](../lib/features/ai/session.dart) 的 `_contextRow` 与 [turn_history.dart](../lib/features/ai/turn_history.dart) 只对旧 `guga-ui` 做语义摘要（[figure_context.dart](../lib/features/ai/generative_ui/figure_context.dart)）。```` ```guga ```` 图解的完整源码会原样进入后续每一轮请求；长对话里几张图就占掉大半个 32K 窗口。
+- **旧图源码反复挤占窗口。** [session.dart](../../lib/features/ai/session.dart) 的 `_contextRow` 与 [turn_history.dart](../../lib/features/ai/turn_history.dart) 只对旧 `guga-ui` 做语义摘要（[figure_context.dart](../../lib/features/ai/generative_ui/figure_context.dart)）。```` ```guga ```` 图解的完整源码会原样进入后续每一轮请求；长对话里几张图就占掉大半个 32K 窗口。
 - **自然追问接不上当前读数（M0 真机已复现）。** 控件读数只在 `TurnShape.refersBack` 命中关键词时注入（`_priorTurn` 正则，例如 `current slider`、`现在…滑块`）。真机上拖动正弦图滑块后，用户自然地问「那这时候周期是多少」「为什么变平了」时，模型拿不到当前 A、k，按初始值作答；中间隔一轮其他问题后再问，也接不上。只有写出 “With the current slider values…” 才答对。
 - **换题时旧图干扰。** 只要旧图源码还在上下文里，新话题的回答可能沿用旧图的变量名、数据或配色。
 

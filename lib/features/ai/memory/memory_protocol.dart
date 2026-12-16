@@ -11,18 +11,6 @@ const _maxTextLength = 240;
 const _maxShortFieldLength = 80;
 const _maxJsonDepth = 6;
 
-/// 附在系统提示末尾的记忆协议说明；仅完整版且通过 MemoryPolicy 检查后启用。
-String memoryProtocolPrompt({
-  required bool autoMemory,
-  bool nativeMemoryTools = false,
-}) => [
-  if (nativeMemoryTools)
-    '记忆工具：必要时可调用 search_memories、get_memory、list_memory_paths、read_memory_path 检索历史记忆；当用户明确说「记住…」「以后…」或纠正偏好时，优先调用 update_memory 或 forget_memory。工具不可用时使用以下兼容协议，工具已执行时不要重复输出。',
-  '记忆规则：当用户明确说「记住…」「以后…」要求记住长期偏好、作息、目标、个人背景、学科主题或临时任务时（严禁记住课表/考试安排及密码、API Key、学号、身份证号、手机号、具体住址），在回答末尾单独输出一个 json 围栏块：{"memory":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"简短客观陈述","days":7}]}（category 可选 profile/preference/routine/goal/task/topic/event/project；scope 可选 global/workspace/session；仅 task/event 或短期记忆可带 days；若是在纠正旧记忆可附 "replaces":"旧关键词"）。',
-  if (autoMemory)
-    '自动记忆已开启：先正常回应用户，再附内部协议，不要只回复 JSON。仅当用户在自然对话中明确表达稳定的个人背景、带条件/适用范围的学习或工具偏好、作息习惯、目标或阶段进展（排除模型推测、假设场景、第三方人物、文章引用与敏感信息）时，可从同一句话拆分提取多条独立事实并在回答末尾附 {"memory_candidates":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"简短客观且保留适用条件/范围的陈述","confidence":0.85}]}，本地会结合用户原文证据严格核验与去重。提炼时沿用原文的重要词、时间、范围和条件，不新增身份或专业词；“明年”等相对时间必须原样保留，不换算成公历年份；作息保留“晚上 11 点半前”等完整时间边界。',
-].join('\n');
-
 bool _isMemoryJsonBlock(String body) {
   final trimmed = body.trim();
   if (!trimmed.startsWith('{')) return false;
@@ -560,8 +548,6 @@ String? personalEvidence(
 
 /// 保守事实证据核验：支持原文精确匹配以及单句多事实、带条件/范围归纳的保守对齐，
 /// 严禁否定反转、跨分句实体拼凑或弱关键词重合，返回用户原始陈述句作为独立证据。
-bool supportedByUser(String candidate, String userText) =>
-    evidenceQuote(candidate, userText) != null;
 String? evidenceQuote(String candidate, String userText, {DateTime? spokenAt}) {
   if (_optOutPattern.hasMatch(userText)) return null;
   String clean(String s) => s.trim().replaceAll(RegExp(r'[.。！!，,；;？?]+$'), '');

@@ -84,7 +84,7 @@ GPT 说「完成」**不代表**完成。收到结果后你自己做下面几件
 - 不得删除或放松仍有效的测试断言；每删一个测试都要登记原因和替代测试。
 - 交付时说明：修在哪里、为什么换一种输入或状态仍然成立、哪些情况不适用、增加了多少等待、请求和复杂度。
 
-M0 已有现成工作单：[ai-4.1-m0-workorder.md](ai-4.1-m0-workorder.md)，基线测试结果见其第 8 节。从它开始。
+M0 已有现成工作单：[ai-4.1-m0-workorder.md](archive/ai-4.1-m0-workorder.md)，基线测试结果见其第 8 节。从它开始。
 
 ## 3. 计划中需要守住的边界
 
@@ -210,7 +210,7 @@ M0 已有现成工作单：[ai-4.1-m0-workorder.md](ai-4.1-m0-workorder.md)，�
 
 ## 9. 现在开始
 
-1. 读 AGENTS.md、[ai-4.1-plan.md](ai-4.1-plan.md)、[ai-4.1-m0-workorder.md](ai-4.1-m0-workorder.md)，查看 `git status` 和 `git log -5`。
+1. 读 AGENTS.md、[ai-4.1-plan.md](ai-4.1-plan.md)、[ai-4.1-m0-workorder.md](archive/ai-4.1-m0-workorder.md)，查看 `git status` 和 `git log -5`。
 2. 确认主目录干净、M0 工作单的前置条件已满足，然后建立 `ai41/m0` worktree，用第 1.2 节的方式把 M0 工作单交给 GPT。
 3. 收货后按第 1.3 节和第 4 节审核，按第 8 节格式向用户报告。
 4. 通过后等用户同意再合并，然后起草 M1 工作单；退回则在同一个 codex 会话里返工。

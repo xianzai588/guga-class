@@ -1,0 +1,304 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/ai_endpoint.dart';
+import 'package:guga_schedule/ai_settings.dart';
+import 'package:guga_schedule/features/ai/answer.dart';
+import 'package:guga_schedule/features/ai/assistant.dart';
+import 'package:guga_schedule/features/ai/components/card_state.dart';
+import 'package:guga_schedule/features/ai/components/renderer.dart';
+import 'package:guga_schedule/features/ai/generative_ui/renderer.dart';
+import 'package:guga_schedule/features/ai/generative_ui/replay.dart';
+import 'package:guga_schedule/features/ai/generative_ui/state.dart';
+import 'package:guga_schedule/features/ai/generative_ui/svg_view.dart';
+import 'package:guga_schedule/features/ai/memory/memory_store.dart';
+import 'package:guga_schedule/features/ai/security/capabilities.dart';
+import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/turn_input.dart';
+import 'package:guga_schedule/features/workspaces/workspace.dart';
+
+import 'fixtures/m4_archive.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  late Directory support;
+  ChatStorage chats() => ChatStorage(
+    root: Directory('${support.path}/ai_sessions'),
+    keyProvider: () async => archiveKey,
+  );
+  MemoryStore memories() => MemoryStore(
+    root: Directory('${support.path}/ai_memory'),
+    keyProvider: () async => archiveKey,
+  );
+  setUp(() {
+    support = Directory.systemTemp.createTempSync('m4-public-');
+    FlutterSecureStorage.setMockInitialValues({});
+  });
+  tearDown(() => support.deleteSync(recursive: true));
+
+  testWidgets('M4 S2 旧加密会话迁移、23 张 JSONL 图、SVG 和业务卡回放再存取', (t) async {
+    final expected = earlyChat();
+    final rows = expected['messages'] as List;
+    final disk = File('${chats().root!.path}/$archiveId.json');
+    void verify(ChatSession chat) {
+      expect(chat.messages, hasLength(52));
+      for (final (i, message) in chat.messages.indexed) {
+        expect(message, rows[i], reason: '消息 $i');
+      }
+      expect(
+        chat.toJson()
+          ..remove('messages')
+          ..remove('updated'),
+        Map.of(expected)
+          ..remove('messages')
+          ..remove('updated'),
+      );
+    }
+
+    final chat = (await t.runAsync(() async {
+      await writeArchive(disk, expected, chat: true);
+      final origin = (await chats().list('term-01')).single;
+      verify(origin);
+      await ChatStorage.initializeMemoryDefaults(support);
+      final report = await chats().migrateLegacySessions(
+        stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
+      );
+      expect([report.scanned, report.migrated, report.failed], [1, 1, 0]);
+      rows[1]['memories'].single.remove('text');
+      final result = (await chats().list('term-01')).single;
+      verify(result);
+      expect(result.updated, archiveDate);
+      return result;
+    }))!;
+    final encrypted = disk.readAsBytesSync();
+    final term = LocalTerm('ws', chat.term, '教学', '秋季', DateTime(2026));
+    final cards = CardStateStore.ephemeral();
+    addTearDown(cards.dispose);
+    final registry = GugaUiStateRegistry();
+    for (final (i, m) in chat.messages.indexed) {
+      if (m['role'] != 'assistant' || i == 1) continue;
+      expect(isReadOnlyReplay(m), isTrue);
+      await t.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: SizedBox(
+                width: 320,
+                child: Answer(
+                  m['content'],
+                  key: ValueKey(i),
+                  uiLanguage: savedUiLanguage(m['uiLanguage']),
+                  uiBuilder: (raw, index, streaming, fallback) => replayFigure(
+                    body: raw,
+                    scope: '$archiveId/$i/$index',
+                    term: term,
+                    capabilities: AiCapabilityPolicy.allowAll,
+                    registry: registry,
+                    cards: cards,
+                    fallback: fallback,
+                    draft: null,
+                  ),
+                  cardBuilder: (raw, fallback) => GugaCardRenderer(
+                    raw: raw,
+                    term: term,
+                    state: cards,
+                    fallback: fallback,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(t.takeException(), isNull);
+      if (i == 51) {
+        expect(find.text('出门清单'), findsOneWidget);
+        expect(find.text('带水杯'), findsOneWidget);
+      } else if (i == 49) {
+        expect(find.byType(SvgDiagramCard), findsOneWidget);
+      } else {
+        expect(find.byType(GugaUiRenderer), findsOneWidget);
+        expect(find.textContaining('图解暂时无法显示'), findsNothing);
+      }
+    }
+    expect(disk.readAsBytesSync(), orderedEquals(encrypted));
+    verify(chat);
+    await t.runAsync(() async {
+      await chats().saveWithSanitizer(
+        chat,
+        stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
+      );
+      final json = jsonDecode(await disk.readAsString()) as Map;
+      expect(
+        json.keys,
+        unorderedEquals(['v', 'enc', 'id', 'nonce', 'ct', 'mac']),
+      );
+      expect(json['enc'], 'aes-256-gcm');
+      expect(json['v'], 2);
+      expect(disk.readAsBytesSync(), isNot(orderedEquals(encrypted)));
+      final reopened = (await chats().list('term-01')).single;
+      verify(reopened);
+      expect(reopened.updated, chat.updated);
+      expect((await chats().migrateLegacySessions()).migrated, 0);
+    });
+  });
+
+  test('M4 S2 加密 v1 记忆、墓碑、遗忘边界升级为 v2 后逐节点一致', () async {
+    final clock = DateTime.fromMillisecondsSinceEpoch(archiveDate + 10000);
+    final file = await memories().file();
+    await writeArchive(file, earlyMemory);
+    Future<MemoryLoadResult> check() async {
+      final record = await memories().loadDetailed(now: clock);
+      expect(record.status, MemoryStoreStatus.ok);
+      expect(record.items.single.toJson(), {
+        ...oldPreference,
+        'schemaVersion': 2,
+        'type': 'user',
+        'path': 'user/preferences',
+        'scope': 'global',
+        'confidence': 1.0,
+        'revision': 1,
+      });
+      expect(record.tombstones.single.toJson(), oldTombstone);
+      expect(record.reviewAfter, archiveDate);
+      return record;
+    }
+
+    final loaded = await check();
+    await memories().commitImported(loaded.items, now: clock);
+    final data = jsonDecode(await file.readAsString());
+    expect(data['v'], 2);
+    expect(data['enc'], 'aes-256-gcm');
+    expect(data.keys, unorderedEquals(['v', 'enc', 'nonce', 'ct', 'mac']));
+    await check();
+  });
+
+  for (final setting in [true, false, null]) {
+    if (aiBuiltinEnabled) {
+      testWidgets('M4 S3 对话页读取旧 autoMemory=$setting，引导落盘不改原值', (t) async {
+        final storage = chats();
+        final prefs = {
+          'pet': 'off',
+          if (setting != null) 'auto_memory': setting,
+        };
+        await t.runAsync(() async {
+          await storage.savePrefs(prefs);
+          await ChatStorage.initializeMemoryDefaults(support);
+        });
+        final store = WorkspaceStore(File('${support.path}/workspace.json'))
+          ..book = Workbook.initial();
+        addTearDown(store.dispose);
+        await t.pumpWidget(
+          MaterialApp(
+            home: AssistantPage(
+              store,
+              storage: storage,
+              memoryStore: memories(),
+              cardStateStore: CardStateStore.ephemeral(),
+            ),
+          ),
+        );
+        final guide = find.textContaining(
+          setting == true ? '自动记忆已开启' : '自动记忆已关闭',
+        );
+        for (var n = 0; n < 60 && guide.evaluate().isEmpty; n++) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await t.pump(const Duration(milliseconds: 20));
+        }
+        expect(guide, findsOneWidget);
+        await t.pumpWidget(const SizedBox());
+        for (var n = 0; n < 60; n++) {
+          await t.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+          await t.pump(const Duration(milliseconds: 20));
+          if (File(
+            '${storage.root!.path}/prefs.ai',
+          ).readAsStringSync().contains('memory_guide_seen')) {
+            break;
+          }
+        }
+        expect(await t.runAsync(chats().prefs), {
+          ...prefs,
+          'memory_guide_seen': true,
+        });
+      });
+    }
+    test('M4 S3 升级保留 autoMemory=$setting、授权、接口、模型与窗口', () async {
+      const first = {
+        'url': 'https://example.invalid/gw/v1',
+        'key': 'fake-public',
+        'model': 'sample',
+        'effort': 'high',
+        'limit': 48000,
+        'customLimit': true,
+        'taskLimits': {
+          'sample': {'window': 40000},
+        },
+        'web_mode': 'off',
+      };
+      const second = {
+        'url': 'https://other.invalid/v1',
+        'key': 'second',
+        'model': 'old',
+        'limit': 32000,
+        'customLimit': true,
+      };
+      FlutterSecureStorage.setMockInitialValues({
+        'ai.profiles': jsonEncode([first, second]),
+      });
+      final prefs = {
+        if (setting != null) 'auto_memory': setting,
+        'memory_enabled': false,
+        'periodic_review_turns': 8,
+        'pet': 'off',
+        'provider_consents': {
+          'chatMemory': {'https://example.invalid': 'deny'},
+        },
+      };
+      await chats().savePrefs(prefs);
+      for (var i = 0; i < 2; i++) {
+        await ChatStorage.initializeMemoryDefaults(support);
+        final restored = await chats().prefs();
+        expect(restored, prefs);
+        expect(restored['auto_memory'] == true, setting == true);
+        final profiles = await AiProfiles.load();
+        expect(profiles.endpoint, (
+          url: first['url'],
+          model: first['model'],
+          effort: 'high',
+          key: first['key'],
+        ));
+        expect(Map.of(profiles.active)..remove('observations'), first);
+        expect(profiles.items.last, second);
+        expect(profiles.limit, 48000);
+        expect(profiles.effectiveWindow, 40000);
+        await profiles.persist();
+        await chats().savePrefs(restored);
+      }
+    });
+  }
+  test('M4 S3 早期分键接口加载、迁移到 profiles 并重开', () async {
+    FlutterSecureStorage.setMockInitialValues({
+      'ai.url': 'https://old.invalid/v1',
+      'ai.model': 'earlier',
+      'ai.effort': 'medium',
+      'ai.key': 'public-example',
+    });
+    final old = await AiProfiles.load();
+    expect(old.endpoint, (
+      url: 'https://old.invalid/v1',
+      model: 'earlier',
+      effort: 'medium',
+      key: 'public-example',
+    ));
+    await old.persist();
+    expect((await AiProfiles.load()).endpoint, old.endpoint);
+  });
+}

@@ -1,6 +1,8 @@
+> 归档说明（2026-12-17）本单记录 M3B 开工时的任务与约束，供追溯当时的实现和证据。现阶段见 [M4 工作单](../ai-4.1-m4-workorder.md)与[正式架构](../ai-architecture.md)。
+
 # AI 4.1 · M3-B 工作单：分层自动记忆与统一记忆入口
 
-> 本文是 [ai-4.1-plan.md](ai-4.1-plan.md) 中 M3 第 2、3 项的任务单。第 1 项见 [M3-A 工作单](ai-4.1-m3a-workorder.md)。两者冲突时以计划为准，并回报冲突。
+> 本文是 [ai-4.1-plan.md](../ai-4.1-plan.md) 中 M3 第 2、3 项的任务单。第 1 项见 [M3-A 工作单](ai-4.1-m3a-workorder.md)。两者冲突时以计划为准，并回报冲突。
 > 编号：M3B-记忆-001 · 代码基线：`18512fa`（`ai41/m3`，M3-A 已验收） · 日期：2026-12-17
 
 ## 1. 用户问题与本次结果
@@ -9,8 +11,8 @@
 
 现状：
 
-- 自动记忆默认关闭（[memory_policy.dart](../lib/features/ai/security/memory_policy.dart) `autoMemory = false`），周期整理同样受它控制。
-- 召回按相关性从全部条目里挑（[memory_recall.dart](../lib/features/ai/memory/memory_recall.dart)），稳定的背景与讲解偏好也要先「被召回」才能用上；召回依赖字面重合时，用户感觉「记不住、用不上」。
+- 自动记忆默认关闭（[memory_policy.dart](../../lib/features/ai/security/memory_policy.dart) `autoMemory = false`），周期整理同样受它控制。
+- 召回按相关性从全部条目里挑（[memory_recall.dart](../../lib/features/ai/memory/memory_recall.dart)），稳定的背景与讲解偏好也要先「被召回」才能用上；召回依赖字面重合时，用户感觉「记不住、用不上」。
 - 没有「参考聊天记录」：跨会话只能靠已提炼的条目。
 - 自动候选、显式记忆工具、周期整理各自走不同代码路径，核验、去重、版本、遗忘边界的检查分散。
 

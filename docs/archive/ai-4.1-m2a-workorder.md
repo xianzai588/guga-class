@@ -1,14 +1,16 @@
+> 归档说明（2026-12-17）本单记录 M2A 开工时的任务与约束，供追溯当时的实现和证据。现阶段见 [M4 工作单](../ai-4.1-m4-workorder.md)与[正式架构](../ai-architecture.md)。
+
 # AI 4.1 · M2-A 工作单：模型适配层、分级超时与提示分层
 
-> 本文是 [ai-4.1-plan.md](ai-4.1-plan.md) 中 M2 第 1、2 项的任务单。M2 第 3、4 项（高层通用组件、工具协同）另见 M2-B 工作单。两者冲突时以计划为准，并回报冲突。
+> 本文是 [ai-4.1-plan.md](../ai-4.1-plan.md) 中 M2 第 1、2 项的任务单。M2 第 3、4 项（高层通用组件、工具协同）另见 M2-B 工作单。两者冲突时以计划为准，并回报冲突。
 > 编号：M2A-适配-001 · 代码基线：`2253961`（`ai41/m1`，M1 已验收，尚未合入 main） · 日期：2026-12-17
 
 ## 1. 用户问题与本次结果
 
-- **慢思考模型被 2 分钟硬超时打断。** [agent.dart](../lib/features/ai/agent.dart) 的 `modelResponseTimeout` 固定为 2 分钟，覆盖连接、首字和整段流式。真机历史里多条会话停在「等待模型回复超时（120.9 秒 / 122.0 秒）」。
-- **思考档位靠模型名猜测。** [ai_endpoint.dart](../lib/ai_endpoint.dart) 的 `effortOptions` / `selectedEffort` 用正则匹配 `gpt-5.x`、`deepseek-…` 等名称；新模型（例如 `gpt-6.1-sol`）只能落到默认档位。
+- **慢思考模型被 2 分钟硬超时打断。** [agent.dart](../../lib/features/ai/agent.dart) 的 `modelResponseTimeout` 固定为 2 分钟，覆盖连接、首字和整段流式。真机历史里多条会话停在「等待模型回复超时（120.9 秒 / 122.0 秒）」。
+- **思考档位靠模型名猜测。** [ai_endpoint.dart](../../lib/ai_endpoint.dart) 的 `effortOptions` / `selectedEffort` 用正则匹配 `gpt-5.x`、`deepseek-…` 等名称；新模型（例如 `gpt-6.1-sol`）只能落到默认档位。
 - **降级不透明。** 接口拒绝 `reasoning_effort` 时，`agent.dart` 和 `ai_endpoint.dart` 静默清空后重试，用户和过程面板都看不到实际发送了什么。
-- **窗口展示与实际不一致。** 设置默认展示 258K，[ai_settings.dart](../lib/ai_settings.dart) 的 `effectiveWindow` 在未核实时按 32K 截断，界面没有说明。
+- **窗口展示与实际不一致。** 设置默认展示 258K，[ai_settings.dart](../../lib/ai_settings.dart) 的 `effectiveWindow` 在未核实时按 32K 截断，界面没有说明。
 - **系统提示是一整块。** 手册、回答策略、工具与记忆说明按顺序拼接，预算紧张时只能整体替换手册版本；`gugaAnswerStrategy` 只有一句话。
 
 **本次完成后，用户应观察到：** 慢模型能正常完成长思考，真正卡住时才会因首字超时或流式空闲超时停止，并说明是哪一种；过程面板能看到本轮实际发送的思考参数和发生过的兼容降级；设置页同时显示「配置上限」和「当前实际生效窗口」；同一模型、同等预算下，回答与图解质量不低于 M1。

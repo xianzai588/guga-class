@@ -22,6 +22,150 @@ class _FailingClient extends Fake implements HttpClient {
 }
 
 void main() {
+  test('M4 S4 旧 CSV 同会话、多个换会话边界及无效配置', () {
+    EvalCase read(String csv) =>
+        evalCases(evalCsvRows(csv).toList(), {}).values.single;
+    final old = read('id,question,前置问题,expect_visual\nx,丙,甲|乙,no');
+    expect(old.questions, ['甲', '乙', '丙']);
+    expect(old.memory, isFalse);
+    expect(old.starts, isEmpty);
+    const header = 'id,question,前置问题,新会话,记忆\nx,丁,甲|乙|丙,';
+    expect(read('${header}2|4,yes').starts, {2, 4});
+    for (final value in ['1,yes', '5,no', '3|3,yes', '2|,', '2,true']) {
+      expect(() => read('$header$value'), throwsFormatException);
+    }
+  });
+  for (final effort in ['none', 'high', null]) {
+    test(
+      'M4 S4 S5 CLI ${effort ?? "默认"} 逐轮请求、换会话与记忆隔离',
+      () async {
+        final root = Directory('build/lang-smoke')..createSync(recursive: true);
+        final dir = root.createTempSync('turns-');
+        final out = '${dir.path}/out';
+        const fact = '我一直喜欢先看图再看文字说明';
+        final input = File('${dir.path}/input.csv')
+          ..writeAsStringSync(
+            'id,question,前置问题,expect_visual,新会话,记忆\n'
+            'sample,怎样整理访谈录音？,$fact|接着讲,no,3,yes\n'
+            'other,换个例子,,maybe,,no\n',
+          );
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        final bodies = <String, Map>{};
+        server.listen((request) async {
+          final body =
+              jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+          final q = body['messages'].last['content'] as String;
+          bodies[q] = body;
+          final reply = q == fact
+              ? '好的。\n```json\n{"memory_candidates":[{"category":"preference","text":"$fact"}]}\n```'
+              : '示例回复。';
+          request.response.headers.contentType = ContentType.json;
+          request.response.write(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {'content': reply},
+                },
+              ],
+              'usage': {
+                'prompt_tokens': 123,
+                'completion_tokens': 8,
+                'total_tokens': 131,
+              },
+            }),
+          );
+          await request.response.close();
+        });
+        final result = await Process.run(
+          'dart',
+          [
+            'tool/eval_run.dart',
+            if (effort != null) ...['--effort', effort],
+            if (effort == 'high') ...['--concurrency', '2'],
+            input.path,
+            'v2',
+            out,
+          ],
+          environment: {
+            'GUGA_EVAL_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
+            'GUGA_EVAL_API_KEY': 'local-eval-only',
+            'GUGA_EVAL_MODEL': 'deepseek-v4-pro',
+          },
+          runInShell: Platform.isWindows,
+          stdoutEncoding: utf8,
+          stderrEncoding: utf8,
+        );
+        expect(
+          result.exitCode,
+          0,
+          reason: '${result.stdout}\n${result.stderr}',
+        );
+        expect(bodies, hasLength(4));
+        for (final body in bodies.values) {
+          if (effort == 'none') {
+            expect(body.keys, isNot(contains('thinking')));
+            expect(body.keys, isNot(contains('reasoning_effort')));
+          } else {
+            expect(body['reasoning_effort'], effort ?? 'low');
+            expect(body['thinking'], {'type': 'enabled'});
+          }
+        }
+        expect(bodies['接着讲']!['messages'].length, 4);
+        final fresh = bodies['怎样整理访谈录音？']!['messages'] as List;
+        expect(fresh, hasLength(2));
+        expect(fresh.first['content'], contains(fact));
+        expect(jsonEncode(bodies['换个例子']), isNot(contains(fact)));
+        final metrics = File('$out/metrics.md').readAsStringSync();
+        expect(
+          metrics.split('\n').take(4).join(),
+          contains('effort=${effort ?? "low"}'),
+        );
+        final rows = evalCsvRows(
+          File('$out/turns.csv').readAsStringSync(),
+        ).toList();
+        final turns = rows
+            .skip(1)
+            .map((r) => Map.fromIterables(rows.first, r))
+            .toList();
+        expect(turns.map((r) => r['id']), [
+          'sample',
+          'sample',
+          'sample',
+          'other',
+        ]);
+        expect(turns.map((r) => r['session']), ['1', '1', '2', '1']);
+        expect(turns.map((r) => r['turn']), ['1', '2', '3', '1']);
+        expect(turns.first['remembered'], contains(fact));
+        expect(turns.first['undoAvailable'], 'true');
+        expect(turns.first['answer'], '好的。');
+        expect(turns.first['original'], contains('memory_candidates'));
+        expect(metrics, contains('|sample|1|2|3|completed|123|'));
+        expect(turns[2]['memoryCount'], '1');
+        expect(turns.last['memoryCount'], '0');
+        expect(turns.last['undoAvailable'], 'false');
+        for (final row in turns) {
+          expect(row['status'], 'completed');
+          expect(row['inputTokens'], '123');
+          expect(row['reportedInputTokens'], '123');
+          expect(row['modelRequests'], '1');
+          expect(
+            int.parse(row['firstTextMs']!),
+            inInclusiveRange(0, int.parse(row['elapsedMs']!)),
+          );
+          expect(File('$out/${row["answerFile"]}').existsSync(), isTrue);
+        }
+        expect(
+          Directory(
+            out,
+          ).listSync().where((e) => e.path.contains('.eval-memory-')),
+          isEmpty,
+        );
+      },
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
+
   test('M1 S8 公开原文和独立失败样本的汇总与实际渲染一致', () async {
     final root = Directory(
       'build/lang-smoke/outcomes-${DateTime.now().microsecondsSinceEpoch}',
@@ -375,6 +519,22 @@ void main() {
     expect(
       File('$slowOut/summary.csv').readAsStringSync(),
       contains('completed'),
+    );
+    final attempts = evalCsvRows(
+      File('$slowOut/turns.csv').readAsStringSync(),
+    ).toList();
+    expect(attempts.skip(1).map((r) => r[attempts.first.indexOf('status')]), [
+      'request_failed',
+      'completed',
+    ]);
+    expect(attempts.skip(1).map((r) => r[attempts.first.indexOf('attempt')]), [
+      '1',
+      '2',
+    ]);
+    expect(attempts.last[attempts.first.indexOf('reportedInputTokens')], '');
+    expect(
+      int.parse(attempts.last[attempts.first.indexOf('inputTokens')]),
+      greaterThan(0),
     );
     expect(AgentBudget().deadline, const Duration(minutes: 3));
     final normal = await run([slow.path, 'v2', '${root.path}/default']);
