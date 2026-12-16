@@ -117,9 +117,22 @@ jobs:
           PY
 
       - name: Build ARM64 and universal APKs
+        shell: bash
         run: |
-          python3 tool/build_editions.py --only "$EDITION" --update-config "$RUNNER_TEMP/update-config.json"
-          python3 tool/build_editions.py --only "$EDITION" --all-abi --update-config "$RUNNER_TEMP/update-config.json"
+          set -o pipefail
+          build_edition() {
+            local log="$RUNNER_TEMP/gradle-build.log"
+            for delay in 0 30 90; do
+              sleep "$delay"
+              if python3 tool/build_editions.py --only "$EDITION" --update-config "$RUNNER_TEMP/update-config.json" "$@" 2>&1 | tee "$log"; then
+                return 0
+              fi
+              grep -q 'status code 429' "$log" || return 1
+            done
+            return 1
+          }
+          build_edition
+          build_edition --all-abi
 
       - name: Verify release signature
         shell: bash

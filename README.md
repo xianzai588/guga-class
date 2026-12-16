@@ -190,7 +190,7 @@ iOS 只允许 App 在前台时开始和更新实时活动。下课后打开一�
 
 ## 开发与构建
 
-环境：Flutter 3.41.8、Dart 3.11.5、JDK 21。应用标识 `app.guga.schedule`，Android 最低 API 24，当前预发布版本 2.0.1-beta.1+2013。
+环境：Flutter 3.41.8、Dart 3.11.5、JDK 21。应用标识 `app.guga.schedule`，Android 最低 API 24，当前预发布版本 2.0.1-beta.2+2014。
 
 ```sh
 flutter pub get

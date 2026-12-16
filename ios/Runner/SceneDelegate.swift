@@ -3,9 +3,12 @@ import UIKit
 
 class SceneDelegate: FlutterSceneDelegate {
     private func destination(_ contexts: Set<UIOpenURLContext>) -> String? {
-        contexts.lazy.map { $0.url }.first {
-            $0.scheme == "gugaschedule" && ($0.host == "timetable" || $0.host == "exams")
-        }?.host
+        for context in contexts {
+            let url = context.url
+            guard url.scheme == "gugaschedule", let host = url.host else { continue }
+            if host == "timetable" || host == "exams" { return host }
+        }
+        return nil
     }
 
     override func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
