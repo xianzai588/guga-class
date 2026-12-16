@@ -373,3 +373,205 @@ review full outgoing payload n=100 p50=119us p95=270us
 - 当前消息协议没有独立“修改此图”按钮或带回复 ID 的引用字段。只使用现有输入能提供的定位线索。自然语言换题与编辑识别有边界。相同标题、无法唯一定位、越过可回溯范围或窗口太窄时，目标原文可能不可用。图号以可回溯话题为准，中文单字序号和英文序数词支持一至十。
 - 摘要有容量上限，不保证包含全部标注、长表格、表达式或数学关系。若公式只存在图源内，单凭摘要和读数未必能还原。交互帧留在本机内存，清空、淘汰或重启后只能从初值重新开始。旧存档首次求值是同步工作，密集图表可能影响首帧。未改 M3-B 记忆系统和行内公式。
 - 临时目录为忽略的 `build/m3a/`。其中 `flutter/` 是 SDK 副本，`baseline/` 为旧版，`isolated/` 为已复原的检测力副本，`probe/`、`tokens/`、`verify.py`、`count.py` 用于本地复核。`evidence/` 存放完整日志、前后 JSON 和 `font-before/`、`font-after/` 下的 PNG。上述临时文件均未列入提交范围。
+
+## 返工 1
+
+2026-12-17 · 监督方真机复现 · 基线 `e2999e071a727ea3418a14a2d751ea77cdd92a5c`。本节更新前文 S3、S6 的换题边界。使用公开样本和模拟 HTTP 响应，尚未在小米 14 或真实模型上复测。
+
+### 复现与修复
+
+原回归用 `So what's the period now?`，其中的直撇号不符合 `_nominal`。真机输入 `So what is the period now?` 的问号被 `subject` 去掉后，纯字母和空格通过了题名检查。`What is …` 还会命中 `_prefix`。两条路径都能使 `startsTopic` 为真，截掉原问题和整张图。
+
+- [TurnShape](../lib/features/ai/turn_shape.dart) 在去标点、去讲解前缀前检查英文疑问词、助动词、句首承接词和问号，覆盖中文的“那、那么、所以、然后”。保留中文裸题名带问号的既有行为。显式换题优先，也阻止相邻讲解带入上一题名。`_priorTurn` 未改动。
+- [TurnDecision.resolve](../lib/features/ai/turn_decision.dart) 只在自由对话推断题名，其他技能也响应明确换题。[TurnAnswer](../lib/features/ai/turn_answer.dart) 保留跨轮换题标记，业务请求不会仅因此获得讲解标记。工具权限未变。
+- [TurnHistory.prepare](../lib/features/ai/turn_history.dart) 对推断的新题仍截断普通历史。若[注册表](../lib/features/ai/generative_ui/state.dart)有真实交互，在同一会话、场景和清空边界内寻找最近带图回复的最后操作帧。只把这一图的摘要与读数插入历史。旧问答、同条回复其他图、源码与记忆召回不随之恢复。明确换题、新图未操作或来源受限时没有这项兜底。
+- [HistoryFigure.checkedSummary](../lib/features/ai/generative_ui/figure_context.dart) 让兜底复用首帧及实际显示内容审查，包含更早附件的保护值。仍由原有窗口选取和最终载荷校验把关。无额外模型或工具请求、网络往返、定时等待。推测新题且注册表有帧时增加本地回溯，最多加入一段 300 个 UTF-16 码元的历史。窗口不足时仍可裁去该段。
+
+### 真实入口及旧版失败
+
+[测试入口](../test/ai_lesson_test.dart) 引入 [ai_figure_history.dart](../test/ai_figure_history.dart)。每种问法均经 `TurnInput.prepare → TurnDecision.resolve → TurnHistory.prepare → runAgent → HttpClientRequest.add`。完整版另用 `AssistantPage` 的输入框和发送按钮，收到 `plot` 后实际拖动两个滑块，待页面显示 `T≈2.33` 后直问或隔一轮再问。检查已写出的消息中 A、k、派生读数、原始问题与公式同时保留，且无初始周期或旧图源码。
+
+先在原工作区运行首批 20 项，结果为 `00:04 +7 -13: Some tests failed.`。随后增加跨技能明确换题断言和更早附件用例。用 `git archive` 导出的基线 `lib/` 和最终相同的 21 项测试复跑。以下为 `before.log` 中的失败测试名、部分断言和末行。空串表示请求历史区为空。
+
+```text
+00:00 +0 -1: M3A 返工1 S3 真实决策到请求体，隔 0 轮 So what is the period now? [E]
+  Expected: contains 'T≈2.33'
+    Actual: ''
+00:00 +1 -2: M3A 返工1 S3 真实决策到请求体，隔 0 轮 What is the max slope now? [E]
+  Expected: contains 'T≈2.33'
+    Actual: ''
+00:00 +1 -3: M3A 返工1 S3 真实决策到请求体，隔 0 轮 And the amplitude? [E]
+  Expected: contains 'T≈2.33'
+    Actual: ''
+Expected: contains 'T≈2.33'
+  Actual: ''
+00:03 +3 -4: M3A 返工1 S3 聊天页拖动两个滑块，隔 0 轮 So what is the period now? [E]
+00:03 +3 -5: M3A 返工1 S3 真实决策到请求体，隔 1 轮 So what is the period now? [E]
+  Expected: contains 'T≈2.33'
+    Actual: ''
+00:03 +4 -6: M3A 返工1 S3 真实决策到请求体，隔 1 轮 What is the max slope now? [E]
+  Expected: contains 'T≈2.33'
+    Actual: ''
+00:04 +4 -7: M3A 返工1 S3 真实决策到请求体，隔 1 轮 And the amplitude? [E]
+  Expected: contains 'T≈2.33'
+    Actual: ''
+Expected: contains 'T≈2.33'
+  Actual: ''
+00:06 +6 -8: M3A 返工1 S3 聊天页拖动两个滑块，隔 1 轮 So what is the period now? [E]
+00:06 +6 -9: M3A 返工1 S3 疑问结构、承接词与独立题名分开判定 [E]
+  Expected: false
+00:06 +6 -10: M3A 返工1 S6 推测新题只传最后操作图的摘要与读数 Binary search [E]
+  Expected: contains 'T≈2.33'
+    Actual: ''
+00:06 +6 -11: M3A 返工1 S6 推测新题只传最后操作图的摘要与读数 Explain binary search [E]
+  Expected: contains 'T≈2.33'
+    Actual: ''
+00:06 +6 -12: M3A 返工1 S6 推测新题只传最后操作图的摘要与读数 二分查找 [E]
+  Expected: contains 'T≈2.33'
+    Actual: ''
+00:06 +6 -13: M3A 返工1 S6 仅真实交互可兜底，明确切换与新图阻断 [E]
+  Expected: empty
+  换个话题，明天有什么课
+00:06 +6 -14: M3A 返工1 S7 兜底仍检查保护值、载荷篡改与私密轮次 [E]
+  Expected: throws <Instance of 'AiEndpointException'>
+00:06 +7 -14: Some tests failed.
+```
+
+### 修复后原始输出
+
+```text
+flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded test/ai_lesson_test.dart --plain-name "M3A 返工1"
+Flutter assets will be downloaded from https://storage.flutter-io.cn. Make sure you trust this source!
+00:00 +0: loading E:/AI/guga-wt/m3/test/ai_lesson_test.dart
+00:00 +0: M3A 返工1 S3 真实决策到请求体，隔 0 轮 So what is the period now?
+00:00 +1: M3A 返工1 S3 真实决策到请求体，隔 0 轮 So what's the period now?
+00:00 +2: M3A 返工1 S3 真实决策到请求体，隔 0 轮 What is the max slope now?
+00:00 +3: M3A 返工1 S3 真实决策到请求体，隔 0 轮 And the amplitude?
+00:00 +4: M3A 返工1 S3 真实决策到请求体，隔 0 轮 Why did it get flatter?
+00:00 +5: M3A 返工1 S3 真实决策到请求体，隔 0 轮 那这时候周期是多少
+00:00 +6: M3A 返工1 S3 聊天页拖动两个滑块，隔 0 轮 So what is the period now?
+[GugaDecision] request #1 system=10558 messages=11100 schemas=3047
+[GugaDecision] {"skill":"free","newTopic":true,"systemChars":10558,"messagesChars":11100,"schemasChars":3047,"repairChars":0,"calls":1,"status":"completed"}
+[GugaDecision] request #1 system=10694 messages=11467 schemas=3047
+[GugaDecision] {"skill":"free","newTopic":false,"systemChars":10694,"messagesChars":11467,"schemasChars":3047,"repairChars":0,"calls":1,"status":"completed"}
+00:02 +7: M3A 返工1 S3 真实决策到请求体，隔 1 轮 So what is the period now?
+00:02 +8: M3A 返工1 S3 真实决策到请求体，隔 1 轮 So what's the period now?
+00:02 +9: M3A 返工1 S3 真实决策到请求体，隔 1 轮 What is the max slope now?
+00:02 +10: M3A 返工1 S3 真实决策到请求体，隔 1 轮 And the amplitude?
+00:02 +11: M3A 返工1 S3 真实决策到请求体，隔 1 轮 Why did it get flatter?
+00:02 +12: M3A 返工1 S3 真实决策到请求体，隔 1 轮 那这时候周期是多少
+00:02 +13: M3A 返工1 S3 聊天页拖动两个滑块，隔 1 轮 So what is the period now?
+[GugaDecision] request #1 system=10558 messages=11100 schemas=3047
+[GugaDecision] {"skill":"free","newTopic":true,"systemChars":10558,"messagesChars":11100,"schemasChars":3047,"repairChars":0,"calls":1,"status":"completed"}
+[GugaDecision] request #1 system=10694 messages=11448 schemas=3047
+[GugaDecision] {"skill":"free","newTopic":false,"systemChars":10694,"messagesChars":11448,"schemasChars":3047,"repairChars":0,"calls":1,"status":"completed"}
+[GugaDecision] request #1 system=10694 messages=11539 schemas=3047
+[GugaDecision] {"skill":"free","newTopic":false,"systemChars":10694,"messagesChars":11539,"schemasChars":3047,"repairChars":0,"calls":1,"status":"completed"}
+00:03 +14: M3A 返工1 S3 疑问结构、承接词与独立题名分开判定
+00:03 +15: M3A 返工1 S6 推测新题只传最后操作图的摘要与读数 Binary search
+00:03 +16: M3A 返工1 S6 推测新题只传最后操作图的摘要与读数 Explain binary search
+00:03 +17: M3A 返工1 S6 推测新题只传最后操作图的摘要与读数 二分查找
+00:03 +18: M3A 返工1 S6 仅真实交互可兜底，明确切换与新图阻断
+00:03 +19: M3A 返工1 S7 兜底仍检查保护值、载荷篡改与私密轮次
+00:03 +20: M3A 返工1 S7 兜底不得带回更早附件里的片段
+00:03 +21: All tests passed!
+```
+
+在独立副本中额外打印测试端截获的 `messages.skip(1)`，省去系统手册。`UI` 后的数字表示中间无图问答的轮数。`TITLE` 是推测新题，`SWITCH` 是明确换题。输出取自 `capture.log`。
+
+```text
+UI 0 [{"role":"user","content":"Explain how the amplitude A and frequency k affect y=A*sin(kx), with sliders."},{"role":"assistant","content":"〔提问时的图解状态，仅供参考，Sine wave，slider Amplitude(A) 0.5–2 初1，slider Frequency(k) 0.5–2.7 初1，T≈2.33，plot1，曲线1，当前图解控件读数〕{\"图1\":{\"A\":2.0,\"k\":2.7}}"},{"role":"user","content":"So what is the period now?"}]
+UI 1 [{"role":"user","content":"Explain how the amplitude A and frequency k affect y=A*sin(kx), with sliders."},{"role":"assistant","content":"〔提问时的图解状态，仅供参考，Sine wave，slider Amplitude(A) 0.5–2 初1，slider Frequency(k) 0.5–2.7 初1，T≈2.33，plot1，曲线1，当前图解控件读数〕{\"图1\":{\"A\":2.0,\"k\":2.7}}"},{"role":"user","content":"三加四等于几？"},{"role":"assistant","content":"七。"},{"role":"user","content":"So what is the period now?"}]
+TITLE [{"role":"assistant","content":"〔提问时的图解状态，仅供参考，Sine wave，slider Amplitude(A) 0.5–2 初1，slider Frequency(k) 0.5–2.7 初1，T≈2.33，plot1，曲线1，当前图解控件读数〕{\"图1\":{\"A\":2,\"k\":2.7}}"},{"role":"user","content":"Binary search"}]
+TITLE [{"role":"assistant","content":"〔提问时的图解状态，仅供参考，Sine wave，slider Amplitude(A) 0.5–2 初1，slider Frequency(k) 0.5–2.7 初1，T≈2.33，plot1，曲线1，当前图解控件读数〕{\"图1\":{\"A\":2,\"k\":2.7}}"},{"role":"user","content":"Explain binary search"}]
+TITLE [{"role":"assistant","content":"〔提问时的图解状态，仅供参考，Sine wave，slider Amplitude(A) 0.5–2 初1，slider Frequency(k) 0.5–2.7 初1，T≈2.33，plot1，曲线1，当前图解控件读数〕{\"图1\":{\"A\":2,\"k\":2.7}}"},{"role":"user","content":"二分查找"}]
+SWITCH 换个话题，讲讲光合作用 [{"role":"user","content":"换个话题，讲讲光合作用"}]
+SWITCH Switch topics: what is next? [{"role":"user","content":"Switch topics: what is next?"}]
+SWITCH 换个话题，明天有什么课 [{"role":"user","content":"换个话题，明天有什么课"}]
+```
+
+### 检测力与复原
+
+在 `build/m3a-r1/isolated/` 独立文件上先跑同一组对照。第一次恢复基线的英文判定，保留中文判定、明确换题与读数兜底。两条真实聊天页测试和六条请求体测试都检出原问题丢失，另有一条句法测试失败。第二次仅禁用推测新题时的读数回溯，三个题名用例和载荷篡改用例失败。修改前与每次按原字节复原后，按第 3 节方法核对整个 `lib/` 和 `test/`。
+
+```text
+original lib+test SHA256 862b7cebdcb7e5903887344058fe3da83bd6daa5c7b78e06db096260d101bb3e
+control exit 0 errors 0 00:04 +21: All tests passed!
+old-english lib/features/ai/turn_shape.dart initial 99c19b55029e786bbafb0726baa0916452a997659f9fe527e4cf55b006bbf6b2 changed 9a2259c9a3167a497074cee60e9e0c15ce3d76fc4c0698f9b963316e07543fb0
+modified tree 7f8b2709e823938415c59e75a0124bee7ae9dcd034868f0f9f74b6b0d9335c67
+old-english exit 3221225480 errors 9 00:03 +12 -9: Some tests failed.
+  00:02 +3 -4: M3A 返工1 S3 聊天页拖动两个滑块，隔 0 轮 So what is the period now? [E]
+restored 862b7cebdcb7e5903887344058fe3da83bd6daa5c7b78e06db096260d101bb3e workspace 862b7cebdcb7e5903887344058fe3da83bd6daa5c7b78e06db096260d101bb3e
+no-fallback lib/features/ai/turn_history.dart initial 791c2e1c469a4359d31c7a34843eaff7a777a6d2ed421dc6fed7a14c8a0a6c94 changed c1bc673d84304207b93acc2002f9ae655dc85e3354383ebc200579373b58a36b
+modified tree 27eff7b687bb84c19ff7822cf70bfd45b9cdd9e0a363ef8bcff59a471ac99f48
+no-fallback exit 3221225480 errors 4 00:03 +17 -4: Some tests failed.
+  00:03 +15 -1: M3A 返工1 S6 推测新题只传最后操作图的摘要与读数 Binary search [E]
+restored 862b7cebdcb7e5903887344058fe3da83bd6daa5c7b78e06db096260d101bb3e workspace 862b7cebdcb7e5903887344058fe3da83bd6daa5c7b78e06db096260d101bb3e
+```
+
+第一次破坏的实际差异如下。读数已经由兜底补回，错误截断首轮用户问题仍会触发失败。
+
+```text
+00:00 +0 -1: M3A 返工1 S3 真实决策到请求体，隔 0 轮 So what is the period now? [E]
+  Expected: {
+              'role': 'user',
+              'content': 'Explain how the amplitude A and frequency k affect y=A*sin(kx), with sliders.'
+            }
+    Actual: {
+              'role': 'assistant',
+              'content': '〔提问时的图解状态，仅供参考，Sine wave，slider Amplitude(A) 0.5–2 初1，slider Frequency(k) 0.5–2.7 初1，T≈2.33，plot1，曲线1，当前图解控件读数〕{"图1":{"A":2,"k":2.7}}'
+            }
+     Which: at location ['role'] is 'assistant' instead of 'user'
+```
+
+### 旧断言登记与讲解回归
+
+没有删除测试。两处旧断言曾将“介绍二分查找”视作必须去掉读数的明确切换。按本次裁定，保留同一输入并检查当前值，新增“换个话题，介绍二分查找”要求历史为空。继续检查无旧图源码和本机原文不变。
+
+- `ai_figure_history.dart` 的 S6 保留其他中英文明确换题用例和已发生换题后的回溯边界。
+- [ai_v2_history_regression_test.dart](../test/ai_v2_history_regression_test.dart) 的“连续两次追问沿用同一张图的读数，但新话题不携带”更名为“连续两次追问沿用同一张图的读数，明确换题不携带”。兜底后固定下标 1 指向本轮问题，因此改按助手角色取历史。修正取值后，旧断言的冲突可复现。
+
+```text
+00:04 +42 -1: M3A S6 明确换题阻断，含糊追问只承接读数 [E]
+  Expected: not contains '{"图1":{"A":3,"k":4}}'
+    Actual: '〔提问时的图解状态，仅供参考，波形实验，slider 振幅(A) 1–5 初1，slider 频率系数(k) 1–6 初2，峰谷差 6，plot1，曲线2，标注点1，当前图解控件读数〕{"图1":{"A":3,"k":4}}'
+
+00:00 +0 -1: 追问只读取当前图解 连续两次追问沿用同一张图的读数，但新话题不携带 [E]
+  Expected: not contains '{"图1":{"n":7}}'
+    Actual: '〔提问时的图解状态，仅供参考，读数7，slider 角度(n) 1–9 初3，当前图解控件读数〕{"图1":{"n":7}}'
+```
+
+完整版额外串行回归，节选单知识点、话题延续、相邻讲解链接和隔离检查。
+
+```text
+flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded --concurrency=1 test/ai_lesson_topic_test.dart test/ai_availability_test.dart test/ai_v2_history_regression_test.dart test/ai_lesson_test.dart
+00:00 +0: E:/AI/guga-wt/m3/test/ai_lesson_topic_test.dart: 只读取相邻、同会话且尚未被压缩的独立讲解
+00:00 +2: E:/AI/guga-wt/m3/test/ai_lesson_topic_test.dart: 只在连续讲解的原始题名上衔接，不跨失败、业务或压缩边界回找
+00:01 +7: E:/AI/guga-wt/m3/test/ai_availability_test.dart: 独立题名和指代追问分开处理，简答、纯代码不强求长推导
+00:06 +16: E:/AI/guga-wt/m3/test/ai_v2_history_regression_test.dart: 追问只读取当前图解 连续两次追问沿用同一张图的读数，明确换题不携带
+00:26 +131: E:/AI/guga-wt/m3/test/ai_lesson_test.dart: 新题后句指代本句变量时隔离旧图，明确追问当前控件则保留新参数
+00:34 +153: E:/AI/guga-wt/m3/test/ai_lesson_test.dart: 混排题名经连续短追问仍只把当前概念带给下一题
+00:35 +155: E:/AI/guga-wt/m3/test/ai_lesson_test.dart: 相邻教学只在首个实际请求带前一题名，下一次追问仍从本题开始
+00:36 +156: E:/AI/guga-wt/m3/test/ai_lesson_test.dart: 相邻教学遇到个人资料、指令、旧数据或业务轮次时不传题名
+00:36 +157: E:/AI/guga-wt/m3/test/ai_lesson_test.dart: 正式入口跨学科短标题按当前问题组织上下文，指代追问保留最近一轮
+00:47 +200: E:/AI/guga-wt/m3/test/ai_lesson_test.dart: 同一会话从日程切换到独立知识题，首轮使用同一手册，追问保留该题
+00:53 +217: All tests passed!
+```
+
+### 工程检查与临时文件
+
+三条命令退出码均为 0。商店版从 997 通过、2 跳过增至 1016 通过、2 跳过。完整版从 1097 增至 1118，多出两个仅在内置聊天可用时运行的页面测试。
+
+```text
+flutter analyze --no-pub
+Analyzing m3...
+No issues found! (ran in 71.1s)
+
+flutter test --no-pub --reporter expanded
+01:15 +1016 ~2: All tests passed!
+
+flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded
+01:13 +1118: All tests passed!
+```
+
+本次临时文件均在忽略目录 `build/m3a-r1/`。`flutter/` 为 SDK 副本。首次静态分析因副本缺少 `dev/` 中止，补齐后重跑，初次日志也已移入 `evidence/`。`baseline/` 为基线副本，`isolated/` 为已复原副本，`verify.py` 和 `capture.py` 为复核脚本。`evidence/` 保留完整测试、检测力、出站消息节选和工程日志。

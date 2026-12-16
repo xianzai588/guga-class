@@ -19,6 +19,7 @@ import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/ai/turn_history.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
+import 'package:guga_schedule/features/ai/turn_shape.dart';
 import 'package:guga_schedule/features/ai/research.dart' show SearchPrivacy;
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';

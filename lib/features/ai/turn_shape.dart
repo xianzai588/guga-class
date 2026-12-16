@@ -24,7 +24,7 @@ abstract final class TurnShape {
     r'今天|明天|昨天|这周|下周|下[个次]|现在|最近|当前|周[一二三四五六日末]|'
     r'我|我们|你|帮|替我|给我|请|要|想|需要|查|联网|搜索|找|看|做|写|列|生成|创建|安排|规划|调整|添加|新增|删除|更新|重试|保存|记录|记住|忘掉|打开|导入|输出|只|仅|别|不要|画|来[一个]|'
     r'有什么|有没有|能否|能不能|哪个|什么|多少|怎么|如何|为什么|几点|'
-    r'(?:ok|yes|no|thanks?|hello|hi|bye|good morning|my|our|i|we|you|can|could|would|please|show|draw|use|make|write|find|search|look|add|save|remember|forget|list|plan|change|give|generate|check|when|where|what|why|how|is|are|do)\b)|'
+    r'(?:ok|yes|no|thanks?|hello|hi|bye|good morning|my|our|i|we|you|please|show|draw|use|make|write|find|search|look|add|save|remember|forget|list|plan|change|give|generate|check)\b)|'
     r'课表|日程|空档|空闲|待办|考试时间|考试日期|考场|时间表|复习计划|任务清单|附件|记忆|我的|预览|规划器|天气|打卡|翻译|润色|'
     r'可以吗|怎么办|什么[呢啊]?$|几[点个]|多少[钱个]?|哪里|什么时间|(?:一下|一点|一些|一遍|就好|吧|嘛|啊|呀|哦|了)$',
     caseSensitive: false,
@@ -32,6 +32,15 @@ abstract final class TurnShape {
   static final _nominal = RegExp(
     r'^[\p{L}][\p{L}\p{M}\p{N} .+#·&/’()（）\-]{1,71}$',
     unicode: true,
+  );
+  // 在 subject 去掉句末标点、_prefix 去掉引导语之前区分疑问句和题名。
+  // 英文省略句可以只剩名词和问号。中文仍允许用「题名？」开启讲解。
+  static final _questionOrContinuation = RegExp(
+    r'^(?:那|所以|然后|[a-z][^\n]*[?？]|'
+    r'(?:so|and|then|what|how|why|which|who|whom|whose|when|where|'
+    r'am|is|are|was|were|do|does|did|have|has|had|can|could|will|would|'
+    r'shall|should|may|might|must)\b)',
+    caseSensitive: false,
   );
 
   static String subject(String input) =>
@@ -79,18 +88,26 @@ abstract final class TurnShape {
         ).hasMatch(text);
   }
 
-  static bool title(String input) {
-    final text = subject(input);
-    return _nominal.hasMatch(text) &&
-        !_otherGoal.hasMatch(text) &&
-        !_prefix.hasMatch(text) &&
-        !refersBack(text);
-  }
+  static bool title(String input) =>
+      !_questionOrContinuation.hasMatch(input.trimLeft()) &&
+      _title(subject(input));
+
+  static bool _title(String text) =>
+      _nominal.hasMatch(text) &&
+      !_otherGoal.hasMatch(text) &&
+      !_prefix.hasMatch(text) &&
+      !refersBack(text);
+
+  static bool switchesTopic(String input) => _switch.hasMatch(input.trimLeft());
 
   static bool startsTopic(String input) {
     final text = subject(input);
-    if (_switch.hasMatch(text)) return true;
-    if (text.isEmpty || refersBack(text)) return false;
+    if (switchesTopic(input)) return true;
+    if (text.isEmpty ||
+        _questionOrContinuation.hasMatch(input.trimLeft()) ||
+        refersBack(text)) {
+      return false;
+    }
     // 光靠字母/汉字和长度不能把含疑问成分的句子判成独立题名。
     if (FigureEdit.requested(text) ||
         RegExp(
@@ -98,7 +115,7 @@ abstract final class TurnShape {
         ).hasMatch(text)) {
       return false;
     }
-    if (title(text)) return true;
+    if (_title(text)) return true;
     final topic = text.replaceFirst(_prefix, '').trim();
     if (topic == text) return false;
     return topic.runes.length >= 2 &&
@@ -112,7 +129,9 @@ abstract final class TurnShape {
 
   /// 只允许无附加指令、无指代的单一名词短语作为相邻主题线索。
   static String? independentSubject(String input) {
-    if (input.length > 100 || !startsTopic(input)) return null;
+    if (input.length > 100 || switchesTopic(input) || !startsTopic(input)) {
+      return null;
+    }
     final name = subject(input).replaceFirst(_prefix, '').trim();
     if (!title(name) ||
         !RegExp(r'^[\p{L}\p{M}· -]{2,48}$', unicode: true).hasMatch(name)) {

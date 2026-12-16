@@ -361,6 +361,196 @@ void _figureHistoryTests() {
       expect(body, contains('"A":3'));
     });
 
+    group('返工1', () {
+      const prompt =
+          'Explain how the amplitude A and frequency k affect y=A*sin(kx), with sliders.';
+      const source = '''
+{@state A=1}
+{@state k=1}
+<card title="Sine wave">
+  <slider label="Amplitude" min={0.5} max={2} step={0.1} bind:value={A}/>
+  <slider label="Frequency" min={0.5} max={2.7} step={0.1} bind:value={k}/>
+  <text>T≈{(2*Math.PI/k).toFixed(2)}</text>
+  <plot x={[-4,4]} y={[-3,3]} curves={[x=>A*Math.sin(k*x)]}/>
+</card>
+''';
+      const original = 'So what is the period now?';
+      const intervening = '三加四等于几？';
+
+      void expectCurrent(List messages, String question, {bool topic = false}) {
+        expect(messages.last['content'], question);
+        final rows = messages.sublist(1, messages.length - 1);
+        final body = rows.map((m) => m['content']).join('\n');
+        expect(body, contains('T≈2.33'), reason: question);
+        expect(body, isNot(contains('T≈6.28')));
+        expect(body, isNot(contains('```guga')));
+        expect(body, isNot(contains('Math.sin')));
+        expect('提问时的图解状态'.allMatches(body), hasLength(1));
+        final row = rows.singleWhere(
+          (m) => m['role'] == 'assistant' && m['content'].contains('Sine wave'),
+        );
+        final summary = row['content'] as String;
+        expect(jsonDecode(summary.substring(summary.indexOf('{'))), {
+          '图1': {'A': 2, 'k': 2.7},
+        });
+        if (topic) {
+          expect(rows, hasLength(1));
+          expect(summary, startsWith('〔提问时的图解状态'));
+          expect(summary, isNot(contains('旧正文')));
+          expect(summary, isNot(contains('格子移动')));
+        } else {
+          // 就算读数兜底成功，误切话题仍会丢掉最初的公式和问题。
+          expect(rows.first, {'role': 'user', 'content': prompt});
+        }
+      }
+
+      for (final gap in [0, 1]) {
+        for (final q in [
+          original,
+          "So what's the period now?",
+          'What is the max slope now?',
+          'And the amplitude?',
+          'Why did it get flatter?',
+          '那这时候周期是多少',
+        ]) {
+          test('S3 真实决策到请求体，隔 $gap 轮 $q', () async {
+            chat.pair('sine', _block(source), question: prompt);
+            chat.move('sine', 0, source, {'A': 2, 'k': 2.7});
+            if (gap == 1) chat.pair('plain', '七。', question: intervening);
+            final messages = (await chat.send(q))['messages'] as List;
+            expectCurrent(messages, q);
+            if (gap == 1) expect(messages[3]['content'], intervening);
+          });
+        }
+        if (aiBuiltinEnabled) {
+          testWidgets('S3 聊天页拖动两个滑块，隔 $gap 轮 $original', (t) async {
+            final flow = _ChatFlow(
+              t,
+              List.generate(2 + gap, (_) => _Response(200)),
+              chat: _Chat(),
+            );
+            flow.store.book = Workbook.initial();
+            await flow.start();
+            await flow.send(prompt);
+            await flow.reply(0, _block(source));
+            await flow.waitForFigure();
+            for (final id in ['A', 'k']) {
+              final slider = find.byKey(ValueKey('guga-slider-$id'));
+              await t.ensureVisible(slider);
+              await t.pumpAndSettle();
+              await t.drag(slider, Offset(t.getSize(slider).width, 0));
+              await t.pumpAndSettle();
+            }
+            expect(find.text('T≈2.33'), findsOneWidget);
+            if (gap == 1) {
+              await flow.send(intervening);
+              await flow.reply(1, '七。');
+              await flow.waitForFigure();
+            }
+            await flow.send(original);
+            expect(flow.client.requests, hasLength(2 + gap));
+            final body = flow.client.requests.last.body;
+            expectCurrent(body['messages'] as List, original);
+            await flow.reply(1 + gap, 'T≈2.33');
+          });
+        }
+      }
+
+      test('S3 疑问结构、承接词与独立题名分开判定', () {
+        for (final q in [
+          original,
+          'What is left',
+          'How does tension vary',
+          'WHY does x rise',
+          'Which side wins',
+          'When is the next peak',
+          'Where to begin',
+          'Is energy conserved',
+          'Are both equal',
+          'Does the sign matter',
+          'Can we compare',
+          'The maximum?',
+          'The boundary？',
+          'So the limit',
+          'And the phase',
+          'Then the angle',
+          'What about speed',
+          'How about x',
+          '那结果',
+          '所以最终结果',
+          '然后下一步',
+          '那么变化量',
+        ]) {
+          expect(TurnShape.title(q), isFalse, reason: q);
+          expect(TurnShape.startsTopic(q), isFalse, reason: q);
+          expect(TurnShape.independentSubject(q), isNull, reason: q);
+        }
+        for (final q in ['Binary search', 'Explain binary search', '二分查找']) {
+          expect(TurnShape.startsTopic(q), isTrue, reason: q);
+          expect(TurnShape.independentSubject(q), isNotNull, reason: q);
+        }
+        expect(TurnShape.independentSubject('换个话题，讲讲光合作用'), isNull);
+      });
+
+      for (final q in ['Binary search', 'Explain binary search', '二分查找']) {
+        test('S6 推测新题只传最后操作图的摘要与读数 $q', () async {
+          chat.pair(
+            'one',
+            '旧正文\n${_block(source)}\n${_block(_grid)}\n旧正文',
+            question: prompt,
+          );
+          chat.move('one', 1, _grid, {'p': 2});
+          chat.move('one', 0, source, {'A': 2, 'k': 2.7});
+          final messages = (await chat.send(q))['messages'] as List;
+          expectCurrent(messages, q, topic: true);
+          expect(
+            chat.session.messages.last['content'],
+            contains(_block(source)),
+          );
+        });
+      }
+
+      test('S6 仅真实交互可兜底，明确切换与新图阻断', () async {
+        chat.pair('one', _block(source), question: prompt);
+        expect(await chat.history('Binary search'), isEmpty);
+        chat.move('one', 0, source, {'A': 2, 'k': 2.7});
+        for (final q in [
+          '换个话题，讲讲光合作用',
+          'Switch topics: what is next?',
+          '换个话题，明天有什么课',
+        ]) {
+          expect(await chat.history(q), isEmpty, reason: q);
+        }
+        chat.pair('two', _block(_grid));
+        expect(await chat.history('二分查找'), isEmpty);
+      });
+
+      test('S7 兜底仍检查保护值、载荷篡改与私密轮次', () async {
+        chat.pair('one', _block(source), question: prompt);
+        chat.move('one', 0, source, {'A': 2, 'k': 2.7});
+        const q = 'Binary search';
+        final privacy = SearchPrivacy()..protectValues(['Sine wave']);
+        expect(await chat.history(q, privacy: privacy), isEmpty);
+        await expectLater(
+          chat.send(
+            q,
+            beforeSend: (rows) => rows.first['content'] = _block(_grid),
+          ),
+          throwsA(isA<AiEndpointException>()),
+        );
+        chat.session.messages.first['hasAttachments'] = true;
+        expect(await chat.history(q), isEmpty);
+      });
+
+      test('S7 兜底不得带回更早附件里的片段', () async {
+        chat.pair('private', '已读。', question: 'Sine wave');
+        chat.session.messages.first['hasAttachments'] = true;
+        chat.pair('one', _block(source), question: prompt);
+        chat.move('one', 0, source, {'A': 2, 'k': 2.7});
+        expect(await chat.history('二分查找'), isEmpty);
+      });
+    });
+
     test('S4 同条多图按注册顺序，跨回复新图不借旧值', () async {
       chat.pair('one', '${_block(_wave)}\n${_block(_grid)}');
       chat.move('one', 1, _grid, {'p': 3});
@@ -473,10 +663,18 @@ void _figureHistoryTests() {
     test('S6 明确换题阻断，含糊追问只承接读数', () async {
       chat.pair('one', _block(_wave));
       chat.move('one', 0, _wave, {'A': 3, 'k': 4});
-      for (final q in ['介绍二分查找', '换个话题，讲讲火山', 'New topic: edit figure 1']) {
+      final inferred = await chat.history('介绍二分查找');
+      expect(inferred, contains(_moved));
+      expect(inferred, isNot(contains('Math.sin')));
+      for (final q in [
+        '换个话题，介绍二分查找',
+        '换个话题，讲讲火山',
+        'New topic: edit figure 1',
+      ]) {
         final body = await chat.history(q);
         expect(body, isNot(contains('Math.sin')), reason: q);
         expect(body, isNot(contains(_moved)));
+        expect(body, isEmpty, reason: q);
       }
       final uncertain = await chat.history('咦，怎么会变窄？');
       expect(uncertain, contains(_moved));

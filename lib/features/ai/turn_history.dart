@@ -42,9 +42,8 @@ class TurnHistory {
     SearchPrivacy? privacy,
     Set<String> credentials = const {},
   }) {
-    final lesson =
-        decision.startsTopic ||
-            TurnShape.refersBack(question) && !decision.story
+    final continuation = TurnShape.refersBack(question);
+    final lesson = decision.startsTopic || continuation && !decision.story
         ? session.lessonStart(newTopic: decision.startsTopic)
         : null;
     final scene = decision.scene.from;
@@ -53,8 +52,17 @@ class TurnHistory {
     final original = session.messages;
     final protected = privacy ?? SearchPrivacy();
     final recent = <String>[];
-    final continuation = TurnShape.refersBack(question);
-    for (var i = original.length - 1; i >= from; i--) {
+    final same = !decision.story && !contextualInput && term.id == session.term;
+    final allow =
+        same && !decision.noTools && !TurnShape.switchesTopic(question);
+    final edit =
+        allow && !decision.startsTopic && FigureEdit.requested(question);
+    // 题名推断只截断普通历史。若有真实操作，沿原场景回找一帧并核对保护值，
+    // 不放宽记忆召回、源码取回或其他历史的边界。
+    final figureFrom = decision.startsTopic && allow && figures.hasControlFrames
+        ? math.max(scene ?? 0, session.boundary)
+        : from;
+    for (var i = original.length - 1; i >= figureFrom; i--) {
       final m = original[i];
       if (m['role'] != 'user' || !ChatSession.inConversation(m)) continue;
       final body = m['content'];
@@ -64,6 +72,7 @@ class TurnHistory {
         continue;
       }
       if (decision.memory &&
+          i >= from &&
           recent.length < 4 &&
           continuation &&
           i < original.length - 1 &&
@@ -71,12 +80,9 @@ class TurnHistory {
         recent.add(body);
       }
     }
-    final same = !decision.story && !contextualInput && term.id == session.term;
-    final allow = same && !decision.noTools && !decision.startsTopic;
-    final edit = allow && FigureEdit.requested(question);
     final eligible = <({String text, List<HistoryFigure> figures})>[];
     ({HistoryFigure figure, GugaFigureSummary frame})? live;
-    for (var i = original.length - 2; allow && i > from; i -= 2) {
+    for (var i = original.length - 2; allow && i > figureFrom; i -= 2) {
       final a = original[i], q = original[i - 1];
       if (a['role'] != 'assistant' ||
           q['role'] != 'user' ||
@@ -119,20 +125,31 @@ class TurnHistory {
     }
     final source = edit ? _target(question, eligible) : null;
     var hasFigures = false;
+    bool permits(String value) {
+      hasFigures = true;
+      return same &&
+          RepairPrivacy.permitsFigure(
+            value,
+            credentials: credentials,
+            protected: protected,
+          );
+    }
+
     final rows = session.outbound(
       start: start != null && start >= from ? start : null,
-      live: source != null ? null : live,
+      live: decision.startsTopic || source != null ? null : live,
       source: source,
-      permits: (value) {
-        hasFigures = true;
-        return same &&
-            RepairPrivacy.permitsFigure(
-              value,
-              credentials: credentials,
-              protected: protected,
-            );
-      },
+      permits: permits,
     );
+    if (decision.startsTopic && live != null) {
+      final summary = live.figure.checkedSummary(
+        current: live.frame,
+        permits: permits,
+      );
+      if (summary != null) {
+        rows.insert(0, {'role': 'assistant', 'content': summary});
+      }
+    }
     rows.last['content'] = content;
     if (!same) {
       return TurnHistory._(rows, recent, null, hasFigures);

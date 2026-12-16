@@ -352,6 +352,8 @@ class GugaUiStateRegistry {
     return saved != null && saved.source == source ? saved.frame.values : const {};
   }
 
+  bool get hasControlFrames => _controls.isNotEmpty;
+
   ({int index, GugaFigureSummary frame})? latestFrame(
     String scope,
     List<String> sources,

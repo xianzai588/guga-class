@@ -72,6 +72,19 @@ class HistoryFigure {
     return result;
   }
 
+  /// 整条历史与单图兜底共用来源、首帧和实际可见内容的审查。
+  String? checkedSummary({
+    GugaFigureSummary? current,
+    bool Function(String)? permits,
+  }) {
+    if (!_safe) return null;
+    if (current == null && permits == null) return _summary;
+    final text = current == null ? _summary : describe(current);
+    return (permits?.call(text) ?? RepairPrivacy.permitsFigure(text))
+        ? text
+        : null;
+  }
+
   String describe([GugaFigureSummary? current]) {
     final first = initial;
     if (first == null) return '〔图解〕';
@@ -140,15 +153,16 @@ String figureContext(
       final b = f.block;
       out.write(text.substring(start, b.start));
       start = b.end;
-      final summary = live?.figure == f ? f.describe(live?.frame) : f._summary;
-      final projection = f == source ? text.substring(b.start, b.end) : summary;
-      bool safe(String value) =>
-          permits?.call(value) ?? RepairPrivacy.permitsFigure(value);
-      final include =
-          f._safe &&
-          (permits == null && live?.figure != f || safe(summary)) &&
-          (source != f || safe(projection));
-      out.write(include ? projection : '〔图解〕');
+      var projection = f.checkedSummary(
+        current: live?.figure == f ? live?.frame : null,
+        permits: permits,
+      );
+      if (projection != null && f == source) {
+        final raw = text.substring(b.start, b.end);
+        final safe = permits?.call(raw) ?? RepairPrivacy.permitsFigure(raw);
+        projection = safe ? raw : null;
+      }
+      out.write(projection ?? '〔图解〕');
     }
     out.write(text.substring(start));
     text = out.toString();

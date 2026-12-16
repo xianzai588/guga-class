@@ -217,7 +217,7 @@ class TurnAnswer {
           ],
       } else if (_attempted)
         'webQuery': true,
-      if (decision.startsTopic ||
+      if (decision.startsTopic && decision.skill == AiSkill.free ||
           continuedLessonRunId != null ||
           state.figures > 0 ||
           retry)

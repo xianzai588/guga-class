@@ -327,18 +327,23 @@ void main() {
         cards: () => null,
         allowAvailability: false,
       );
-      return history.messages.length == 1
-          ? ''
-          : history.messages[1]['content'] as String;
+      // 题名兜底时，历史只有一张图的摘要，下标 1 已经是本轮问题。
+      if (history.messages.length == 1) return '';
+      final answer = history.messages.firstWhere(
+        (m) => m['role'] == 'assistant',
+      );
+      return answer['content'] as String;
     }
 
-    test('连续两次追问沿用同一张图的读数，但新话题不携带', () {
+    test('连续两次追问沿用同一张图的读数，明确换题不携带', () {
       const value = '{"图1":{"n":7}}';
       expect(request('解释刚才的读数'), contains(value));
       session.record('assistant', '这是当前读数。')['uiLanguage'] = 'v2';
       expect(request('刚才的角度是怎么计算的？'), contains(value));
       session.record('assistant', '计算过程。')['uiLanguage'] = 'v2';
-      expect(request('介绍二分查找'), isNot(contains(value)));
+      expect(request('介绍二分查找'), contains(value));
+      session.messages.removeLast();
+      expect(request('换个话题，介绍二分查找'), isEmpty);
       expect(session.messages[1]['content'], _figure);
     });
 
