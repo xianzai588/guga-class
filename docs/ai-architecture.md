@@ -7,7 +7,7 @@
 1. [AssistantPage](../lib/features/ai/assistant.dart) 的 `request` 等待配置、权限与附件准备，检查当前草稿和会话，交给 [TurnInput.prepare](../lib/features/ai/turn_input.dart)。[TurnDecision.resolve](../lib/features/ai/turn_decision.dart) 根据用户本轮原话、技能、剧情与附件确定权限。`TurnShape` 只参与历史边界和追问。`Workbook.uiLanguage` 保留存档往返，不参与请求。
 2. `_runRequest` 绑定预算、当时的工作区修订、会话、服务商和取消信号。[ChatDispatch.execute](../lib/features/ai/chat_dispatch.dart) 启动 `ChatTurn`，安装 `AgentReply.configure` 与空档绑定，记录问题。[TurnHistory.prepare](../lib/features/ai/turn_history.dart) 只修改出站副本。普通无图问答之间可以承接同会话的控件读数，图源取回和追溯边界见[图解历史](#图解历史)。
 3. [TurnAnswer.finish](../lib/features/ai/turn_answer.dart) 依次检查身份、按权限召回记忆、经 `_complete` 调用 [runAgent](../lib/features/ai/agent.dart)。`model` 拼接提示，[AgentRuntime](../lib/features/ai/agent_runtime.dart) 调度工具。`validate` 拦截未授权操作。流式更新交给 `AgentReply.update` 和 `AgentRun.present`。
-4. `_checkEvidence` 核对联网证据，[AgentReply.finalize](../lib/features/ai/agent_reply.dart) 去除内部协议，经 [ReplyProtocol.present](../lib/features/ai/reply_protocol.dart) 处理业务块，再调用 [checkGugaReply](../lib/features/ai/generative_ui/lang/repair.dart)。`_record` 写入回答、来源及运行指标。启用且满足条件时还会进行周期记忆审查。页面接收消息、登记待确认项、解析提案并按会话策略持久化。
+4. `_checkEvidence` 核对联网证据，[AgentReply.finalize](../lib/features/ai/agent_reply.dart) 去除内部协议，经 [ReplyProtocol.present](../lib/features/ai/reply_protocol.dart) 处理业务块，再调用 [checkGugaReply](../lib/features/ai/generative_ui/lang/repair.dart)。`_record` 写入回答、来源及运行指标。页面接收消息、登记待确认项、解析提案并按会话策略持久化。回答交付并保存后，前台空闲时才调度已开启的周期整理。
 5. 单次检索有独立结果类型。自动模式下，`TurnInput.directSearch` 只接受明确、单一的公开检索意图。输入框的检索入口和自动直搜都经过检索词确认与提交前复核。`ChatDispatch.execute` 内的 `ChatTurn.searchOnce` 不发送聊天历史或记忆，返回来源记录。附件、卡片、角色扮演、禁用工具、禁止联网或检索词含隐私内容时不能走这条捷径。普通问答不为路由增加模型请求。
 
 商店版保留外部回复的粘贴预览与确认。内置模型、联网、工具、记忆和图解体验由发行版能力控制。未配置接口时预览已有文字不发模型请求。
@@ -126,7 +126,36 @@
 
 [回放模块](../lib/features/ai/generative_ui/replay.dart) 解释消息自己的版本。旧 JSONL 与简写使用受限解析器、状态注册表和本机组件，安全 SVG 由 `parseSafeSvg` 解析。旧 `kind=availability` 映射到本机空档组件，已存 `free_time` 也能筛选。旧卡使用内存状态，不安装提交、审批或保存回调。建议按钮最多回填空草稿。重新打开消息不调用生成或修复，也不从状态文字重建批准。旧明文文件的加密迁移在页面初始化时单独进行，按需改写存储，和打开一条已加密消息是两个操作。
 
-[executeMemoryTool](../lib/features/ai/memory/memory_tools.dart) 通过 `MemoryPolicy` 与 `MemoryService` 提议记忆操作。对话工具的写操作要求确认，`_queueConfirmation`、`_resolveMemory` 和 `MemoryService.confirm` 核对有效期与当前授权。`MemoryStore.undoChange` 校验修订。删除和清空覆盖恢复快照，遗忘标记约束周期审查。临时会话不读写长期记忆。旧 `memory_candidates` 载荷仅做兼容解析与隐藏，回答正文不直接入库。
+### 首次使用和授权
+
+完整版在第一次创建课表之前调用 [ChatStorage.initializeMemoryDefaults](../lib/features/ai/session.dart)。仅当应用支持目录没有旧数据或设置（忽略 Android 运行时的安装标记），且安全存储也为空时，写入一次 `auto_memory=true`。旧版本的关闭状态可能没有这个键。读取失败或只有部分数据都不推断为新装。参考聊天记录和周期整理初始关闭。首次进入对话页显示一次状态与管理入口。总开关关闭时，延至离开页面、退入后台或修改设置时保存引导标记，旧会话回放保持只读。
+
+临时对话、附件或卡片上下文、剧情、用户拒绝使用记忆等轮次不注入画像。首次向接口发送记忆的授权独立于切换聊天服务商的授权，自动记忆开着且库为空也要询问。本次允许只覆盖当前轮。每轮按 [MemoryPolicy](../lib/features/ai/security/memory_policy.dart) 复核接口来源、能力、工作区和会话。授权失效、记忆版本发生变化或来源对话被删时，停止发送失效的载荷。
+
+### 请求中的四层数据
+
+[ChatDispatch](../lib/features/ai/chat_dispatch.dart) 读取一次授权范围内的加密库快照。[TurnAnswer](../lib/features/ai/turn_answer.dart) 负责选取，`runAgent` 只把本轮要用的片段加入 L3。L1 和 L2 不随记忆改变。
+
+| 层 | 来源与取舍 |
+| --- | --- |
+| 核心画像 | [本机记忆](../lib/features/ai/memory/memory_recall.dart) 中无时限、无条件的本人背景和讲解风格。每个允许召回的回合都加入，按置顶优先、类别、固定 ID 排序，最多 6 条。更新时间、使用次数和查询词都不参与排序。超额时整条跳过并提示管理。 |
+| 相关记忆 | 同一快照中的项目、学科水平、目标和条件偏好。按本轮问题、连续追问的近期原话、BM25 和本机双语活动概念评分。置顶只能提高有相关性的条目排名。与核心合计最多 12 条、估算 1000 token。 |
+| 参考聊天记录 | 仅在独立开关开启且问题指向过往对话时，由 [ChatEvidence](../lib/features/ai/memory/chat_evidence.dart) 按最近写入时间筛选 12 个同课表、同授权来源的合格加密会话。排除当前会话、来源不明、跨接口、含敏感信息、私有上下文、工具、剧情或失败的记录。只选边界后的用户原句，逐条校验时间与删除指纹，整句装入 1200 token 的独立上限。消息保存来源 ID 和时间，当前界面用标题标注，重开用时间标注。引用片段不另存，不随该回答进入后续历史。 |
+| 实时数据 | 课表、考试、空档、任务状态由当前工具处理。召回、按 ID 或路径读取和聊天检索都过滤实时安排。 |
+
+核心画像上限 **512 token**。按 JSON 编码后整个片段的 UTF-8 字节数计上界，包含标题、分隔和转义。常见按字节编码的分词器每个 token 至少消耗一个字节。512 字节可放下标题和数条简短偏好，给历史、工具和图解保留空间。聊天证据使用同一保守算法。实际分词和计费以接口为准。
+
+同一对话中，带记忆来源的问答再次进入请求前要校验接口、授权、修订号和遗忘时间。仅附带核心画像的图解可以沿用 M3-A 的摘要和操作读数，其他私有图解仍按原规则隔离。
+
+### 从原话到提交
+
+- 自然对话从本轮正式回复的隐藏 `memory_candidates` 取得候选，经过 `TurnAnswer.finish → MemoryService.candidates`。无需额外请求。只接受输入框里本轮的完整个人陈述，排除重试、编辑、工具、附件、联网和角色扮演。
+- [显式工具](../lib/features/ai/memory/memory_tools.dart) 走 `applyToolOperations → confirm`。聊天内展示逐项差异，确认一次有效，五分钟到期。改写内容须有本人原话依据，移动、删除依据已确认的操作和原版本。
+- [周期整理](../lib/features/ai/memory/periodic_review.dart) 走 `schedule → runIfDue → MemoryService.candidates`。正式调度只允许纠正本次列给模型的已有、未锁定自动条目。原有直接调用接口保留从未整理原话提取事实的能力，仍走同一提交检查。
+
+三条路径都调用 [MemoryService._commit](../lib/features/ai/memory/memory_service.dart)。提交时按本人陈述、原句对齐、极性、引用、条件、时效、指令与范围复核，拒绝凭据、未授权信息和可见范围内的重复事实。自动路径禁止删除、覆盖手动或锁定条目。[MemoryStore.commitPreview](../lib/features/ai/memory/memory_store.dart) 串行比对修订及 `reviewAfter`，在 AES-GCM 加密文件替换前再次检查授权与来源。删除和撤销推进遗忘边界并清理旧快照。仅用户删除后亲自重新提供的完整新原话可以作为新来源。卡片的撤销调用 `undoChange`，修订不符即提示冲突。
+
+周期整理要求始终允许，达到轮次后等待前台空闲 400 毫秒，最多一个在途任务，沿用本轮剩余时间和请求预算。无可整理条目时不请求。新发送、切换会话、工作区或服务商、打开记忆管理、授权变更、退后台和页面退出会取消等待或在途调用。写入前重新检查来源行、授权、库变更及版本，过期结果丢弃。
 
 ## 对照版本
 

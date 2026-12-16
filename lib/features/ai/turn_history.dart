@@ -39,9 +39,11 @@ class TurnHistory {
     required GugaUiStateRegistry figures,
     required CardStateStore? Function() cards,
     required bool allowAvailability,
+    bool Function(Data)? memoryAllowed,
     SearchPrivacy? privacy,
     Set<String> credentials = const {},
   }) {
+    bool visible(int i) => session.inHistory(i, memoryAllowed: memoryAllowed);
     final continuation = TurnShape.refersBack(question);
     final lesson = decision.startsTopic || continuation && !decision.story
         ? session.lessonStart(newTopic: decision.startsTopic)
@@ -76,7 +78,7 @@ class TurnHistory {
           recent.length < 4 &&
           continuation &&
           i < original.length - 1 &&
-          session.inHistory(i)) {
+          visible(i)) {
         recent.add(body);
       }
     }
@@ -86,8 +88,8 @@ class TurnHistory {
       final a = original[i], q = original[i - 1];
       if (a['role'] != 'assistant' ||
           q['role'] != 'user' ||
-          !session.inHistory(i) ||
-          !session.inHistory(i - 1) ||
+          !visible(i) ||
+          !visible(i - 1) ||
           ChatSession.privateInput(q) ||
           a['story'] == true ||
           a['status'] != null) {
@@ -136,6 +138,7 @@ class TurnHistory {
     }
 
     final rows = session.outbound(
+      memoryAllowed: memoryAllowed,
       start: start != null && start >= from ? start : null,
       live: decision.startsTopic || source != null ? null : live,
       source: source,
@@ -167,8 +170,8 @@ class TurnHistory {
       final a = original[i], q = original[i - 1];
       if (a['role'] != 'assistant' ||
           q['role'] != 'user' ||
-          !session.inHistory(i) ||
-          !session.inHistory(i - 1) ||
+          !visible(i) ||
+          !visible(i - 1) ||
           ChatSession.privateInput(q) ||
           a['story'] == true ||
           a['status'] != null) {
@@ -302,6 +305,7 @@ class TurnHistory {
     for (var i = rows.length - 2; i >= from && found.length < 3; i--) {
       final m = rows[i];
       if (m['role'] != 'user' ||
+          !session.inHistory(i) ||
           !ChatSession.inConversation(m) ||
           ChatSession.privateInput(m) ||
           m['scene'] != null) {

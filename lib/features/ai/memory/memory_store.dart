@@ -66,9 +66,11 @@ class MemoryLoadResult {
     this.reviewAfter = 0,
     this.errorMessage,
     this.hasRecoverySnapshot = false,
+    this.generation = 0,
   });
 
   final MemoryStoreStatus status;
+  final int generation;
   final List<MemoryItem> items;
   final List<MemoryTombstone> tombstones;
 
@@ -118,6 +120,8 @@ class MemoryStore {
   String? _lastError;
   bool _readOnlyProtected = false;
 
+  int _generation = 0;
+  int get generation => _generation;
   MemoryStoreStatus get lastStatus => _lastStatus;
   String? get lastError => _lastError;
   bool get readOnlyProtected => _readOnlyProtected;
@@ -529,6 +533,7 @@ class MemoryStore {
         snap.deleteSync();
       }
       pending.renameSync(f.path);
+      _generation++;
     } finally {
       if (pending.existsSync()) pending.deleteSync();
       if (snapPending.existsSync()) snapPending.deleteSync();
@@ -552,6 +557,7 @@ class MemoryStore {
           reviewAfter: state.reviewAfter,
           errorMessage: state.errorMessage,
           hasRecoverySnapshot: hasSnap,
+          generation: _generation,
         );
       });
 
@@ -612,6 +618,7 @@ class MemoryStore {
     MemoryItem item, {
     DateTime? now,
     bool allowOverwriteLocked = true,
+    int? expectedRevision,
     String? reason,
   }) => _serialize(() async {
     if (containsForbiddenMemory(item.text)) {
@@ -621,6 +628,10 @@ class MemoryStore {
     final clock = now ?? DateTime.now();
     final ts = clock.millisecondsSinceEpoch;
     final idx = state.items.indexWhere((e) => e.id == item.id);
+    if (expectedRevision != null &&
+        (idx < 0 || state.items[idx].revision != expectedRevision)) {
+      throw const FormatException('记忆已修改或删除，请重新打开');
+    }
     MemoryItem updated;
     if (idx >= 0) {
       final prev = state.items[idx];
@@ -636,7 +647,7 @@ class MemoryStore {
               path: item.path,
               scope: item.scope,
               workspaceId: item.workspaceId,
-              source: item.source,
+              source: MemorySource.manual,
               updatedAt: ts,
               subject: item.subject,
               semanticKey: item.semanticKey,

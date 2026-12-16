@@ -61,6 +61,24 @@ final List<RegExp> _autoNoisePatterns = [
 bool containsSensitiveMemory(String text) =>
     _forbiddenPatterns.any((pattern) => pattern.hasMatch(text));
 
+// 课表、考试排期、可用时段和任务状态随教务数据变化，不能从存档推断。
+final _liveData = RegExp(
+  r'课程表|课表(?:显示|上|里|是|为|安排)|上课时间|考试(?:时间|日期|地点|安排)|空[闲档](?:时间|时段|是|为|从)|'
+  r'(?:周[一二三四五六日天]|星期.|明天|今天|下周|上午|下午|晚上|\d+[月日号点节]|\d+[:：]\d+).{0,24}(?:有课|上课|课程|没课|下课|考试|开考|空档|有空|空闲)|'
+  r'(?:有课|上课|课程|考试|开考|空档|有空|空闲).{0,16}(?:周[一二三四五六日天]|明天|今天|星期.|\d+[月日号点节]|\d+[:：]\d+)|'
+  r'(?:任务|作业|待办).{0,16}(?:已|完成|截止|到期|剩余|状态)|'
+  r'\b(?:timetable|class schedule|free slots?|(?:class|exam|lecture|free) (?:is |starts? )?(?:on|at|from|tomorrow|today)|(?:task|assignment).{0,20}(?:done|due|finished|complete))\b',
+  caseSensitive: false,
+);
+
+bool isLiveMemory(String text) => _liveData.hasMatch(text);
+
+bool usableMemory(MemoryItem item) =>
+    item.category != MemoryCategory.task &&
+    item.category != MemoryCategory.event &&
+    !isLiveMemory(item.text) &&
+    !containsForbiddenMemory(item.text);
+
 bool containsForbiddenMemory(String text) {
   final s = text.trim();
   return s.isEmpty || s.length > 240 || containsSensitiveMemory(s);
@@ -373,6 +391,7 @@ MemoryConsolidationResult consolidateMemory(
   List<MemoryTombstone> tombstones = const [],
   int reviewAfter = 0,
   bool allowOverwriteLocked = false,
+  bool freshStatement = false,
 }) {
   final clock = now ?? DateTime.now();
   final active = [
@@ -415,7 +434,14 @@ MemoryConsolidationResult consolidateMemory(
   }
   if (isAutoLike && tombstones.isNotEmpty) {
     final fp = syncMemoryTextFingerprint(cleanText);
-    if (tombstones.any((t) => t.textHash == fp)) {
+    if (tombstones.any(
+      (t) =>
+          t.textHash == fp &&
+          !(freshStatement &&
+              draft.source == MemorySource.auto &&
+              observed != null &&
+              observed > t.deletedAt),
+    )) {
       return MemoryConsolidationResult(
         items: active,
         rejected: true,

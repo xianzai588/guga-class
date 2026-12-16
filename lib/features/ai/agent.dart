@@ -88,6 +88,8 @@ Future<Completion> runAgent(
   AiCapabilityPolicy capabilities = AiCapabilityPolicy.allowAll,
   void Function(AiSkill)? onSkill,
   String memorySection = '',
+  bool automaticCandidates = false,
+  bool Function()? memoryCurrent,
   MemoryService? memoryService,
   String userText = '',
   DateTime? spokenAt,
@@ -403,9 +405,15 @@ Future<Completion> runAgent(
             functions,
             AiSkill.free,
             withMemory ? memorySection : '',
-            offered.contains('update_memory') &&
+            automaticCandidates &&
+                    withMemory &&
                     !webRequested &&
-                    !remoteRequested
+                    !remoteRequested &&
+                    round == 0
+                ? automaticCandidatePrompt
+                : offered.contains('update_memory') &&
+                      !webRequested &&
+                      !remoteRequested
                 ? '只能通过本轮开放的记忆工具提议修改，需用户确认后才生效。不要输出记忆 JSON，不保存敏感信息、课表或考试安排。'
                 : '',
             local ? gugaCardProtocolPrompt : '',
@@ -580,6 +588,10 @@ Future<Completion> runAgent(
         ...adapter.effort,
       };
       final payload = serializeStreamingRequest(e, fields);
+      if (withMemory && memoryCurrent?.call() == false) {
+        req.abort();
+        throw const AiEndpointException('记忆授权或内容已变化，请重新发送');
+      }
       if (figurePrivacy != null &&
           !figurePrivacy.permits(
             payload,

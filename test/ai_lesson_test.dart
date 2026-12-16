@@ -55,6 +55,7 @@ import 'fake_photo_library.dart';
 import 'fixtures/tcp_reassembly.dart';
 
 part 'ai_chat_flows.dart';
+part 'ai_memory_flows.dart';
 part 'ai_figure_history.dart';
 part 'ai_model_flows.dart';
 
@@ -239,6 +240,7 @@ void main() {
   _figureHistoryTests();
   _modelTests();
   if (aiBuiltinEnabled) _chatFlowTests();
+  if (aiBuiltinEnabled) _memoryFlows();
   test('本轮检索服务按发行版创建，商店版不会因旧配置开启联网', () async {
     final client = _Client([]);
     final previous = HttpOverrides.current;

@@ -7,7 +7,8 @@ extension _Panels on _AssistantState {
         builder: (ctx) => CupertinoAlertDialog(
           title: const Text('允许向此服务商发送长期记忆？'),
           content: Text(
-            '即将把相关长期记忆（个人偏好、作息习惯、学习目标与情景记忆）发送给 $host。\n'
+            '允许后，$host 可在每轮收到稳定背景、讲解偏好及相关记忆。自动记忆${autoMemory ? "已开启" : "已关闭"}，开启时本机会核对原话后保存，可撤销。\n'
+            '${referenceChats ? "已开启参考聊天记录，必要时也会发送本课表同一接口的近期用户原话。\n" : ""}'
             '本次允许仅限本轮及工具调用。周期整理需始终允许。可在记忆管理中重置授权。',
           ),
           actions: [
@@ -167,13 +168,16 @@ extension _Panels on _AssistantState {
       : '接口 ${i + 1}';
 
   Future<void> savePrefs() async {
+    if (memoryGuideSeen) _guidePrefs = null;
     try {
       await storage.savePrefs({
         'pet': pet,
         if (aiBuiltinEnabled && disabledSkills.isNotEmpty)
           'disabled_skills': [for (final s in disabledSkills) s.name],
         if (aiBuiltinEnabled && !memoryEnabled) 'memory_enabled': false,
-        if (aiBuiltinEnabled && autoMemory) 'auto_memory': true,
+        if (aiBuiltinEnabled) 'auto_memory': autoMemory,
+        if (aiBuiltinEnabled && referenceChats) 'reference_chats': true,
+        if (aiBuiltinEnabled && memoryGuideSeen) 'memory_guide_seen': true,
         if (aiBuiltinEnabled && periodicReviewTurns > 0)
           'periodic_review_turns': periodicReviewTurns,
         if (aiBuiltinEnabled && capabilityPolicy.disabled.isNotEmpty)
@@ -255,6 +259,12 @@ extension _Panels on _AssistantState {
           onMemoryEnabledChanged: saveMemoryEnabled,
           autoMemory: autoMemory,
           onAutoMemoryChanged: saveAutoMemory,
+          referenceChats: referenceChats,
+          onReferenceChatsChanged: (value) {
+            _invalidateMemory();
+            setState(() => referenceChats = value);
+            savePrefs();
+          },
           periodicReviewTurns: periodicReviewTurns,
           onPeriodicReviewChanged: savePeriodicReviewTurns,
           activeWorkspaceId: termId,
@@ -298,22 +308,36 @@ extension _Panels on _AssistantState {
     if (edited == null || edited.trim().isEmpty || !mounted) return;
     try {
       final next = item.item.copyWith(text: edited.trim());
-      await memory!.update(next);
+      final updated = await memory!.updateItem(
+        next,
+        expectedRevision: item.item.revision,
+      );
       if (!mounted) return;
-      setState(() => item.item = next);
+      setState(() {
+        item.item = updated;
+        _memoryById[updated.id] = updated;
+      });
       notice('已更新记忆');
     } on FormatException catch (e) {
       notice(e.message);
+    } catch (_) {
+      notice('记忆更新失败');
     }
   }
 
   Future<void> undoSavedMemory(SavedMemoryNotice item) async {
     if (!aiBuiltinEnabled || item.undone) return;
-    final ok = await memory!.undoChange(
-      itemId: item.item.id,
-      expectedRevision: item.item.revision,
-      previous: item.previous,
-    );
+    final bool ok;
+    try {
+      ok = await memory!.undoChange(
+        itemId: item.item.id,
+        expectedRevision: item.item.revision,
+        previous: item.previous,
+      );
+    } catch (_) {
+      notice('未能撤销记忆，请重试');
+      return;
+    }
     if (!mounted) return;
     if (!ok) {
       notice('该记忆已被后续修改，无法撤销旧变更');
@@ -961,6 +985,7 @@ extension _Panels on _AssistantState {
     }
     if (s.id == session.id) _abortTurn(rebuild: true);
     try {
+      _chatTitles.remove(s.id);
       await storage.save(s, delete: true);
       unawaited(storage.pruneImages().catchError((Object _) => 0));
       if (deleteDerivedMemories) {
@@ -977,6 +1002,7 @@ extension _Panels on _AssistantState {
 
   /// 右上角 ···（设计稿 7）：顶部写对话名，对话操作、上下文、外部 AI 各一组，删除标红放最后。
   Future<void> more() async {
+    _dismissMemoryGuide();
     final has = session.messages.isNotEmpty;
     final pct = (tokens / profiles.effectiveWindow * 100).clamp(0, 100);
     final v = await showAiMenu<String>(
@@ -1077,6 +1103,7 @@ extension _Panels on _AssistantState {
   /// ☰ 侧栏（设计稿 8）：整屏抽屉，主界面被推到右边露出一条；大标题、入口、分隔线、
   /// 本课表的对话（置顶在前、当前项灰底），底部是配置圆钮和黑色「新对话」。
   Future<void> sidebar() async {
+    _dismissMemoryGuide();
     List<ChatSession> items;
     try {
       items = [

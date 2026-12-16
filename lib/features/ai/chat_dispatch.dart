@@ -13,7 +13,7 @@ import 'generative_ui/lang/delivery_text.dart';
 import 'lesson_topic.dart';
 import 'mcp/mcp.dart';
 import 'memory/memory_service.dart';
-import 'memory/periodic_review.dart';
+import 'memory/memory_store.dart';
 import 'security/memory_policy.dart';
 import 'session.dart';
 import 'skills.dart';
@@ -33,6 +33,7 @@ class ChatDispatch {
     required this.term,
     required this.policy,
     required this.service,
+    this.archive,
     required this.figures,
     required this.cards,
   });
@@ -44,6 +45,7 @@ class ChatDispatch {
   final LocalTerm term;
   final MemoryPolicy policy;
   final MemoryService service;
+  final ChatStorage? archive;
   final GugaUiStateRegistry figures;
   final CardStateStore? Function() cards;
   ChatSession get session => turn.target;
@@ -72,7 +74,6 @@ class ChatDispatch {
     McpApproval? approveMcp,
     required void Function() onSent,
     required void Function(String message) notice,
-    required PeriodicMemoryReviewer Function() reviewer,
     required MemoryPolicy? Function() currentPolicy,
   }) async {
     _check();
@@ -154,7 +155,14 @@ class ChatDispatch {
     }
     _check();
     input.recordQuestion(
-      reviewOrigin: policy.evaluate(MemoryOperation.periodicReview).isAllowed
+      historyOrigin:
+          policy.evaluate(MemoryOperation.autoRecall).isAllowed &&
+              !input.keepDraft
+          ? origin
+          : null,
+      reviewOrigin:
+          !input.keepDraft &&
+              policy.evaluate(MemoryOperation.periodicReview).isAllowed
           ? origin
           : null,
     );
@@ -178,7 +186,41 @@ class ChatDispatch {
       return true;
     }
     run.diagnostics?.newTopic = decision.startsTopic;
+    onSent();
+    MemoryLoadResult? snapshot;
+    if (decision.memory &&
+        !input.contextual &&
+        policy.evaluate(MemoryOperation.autoRecall).isAllowed) {
+      turn.reply.stage('正在检索记忆');
+      snapshot = await service.store.loadDetailed();
+      _check();
+    }
+    final versions = {
+      if (snapshot != null && !snapshot.readOnlyProtected)
+        for (final m in snapshot.items)
+          if (policy.canAccessScope(
+                scope: m.scope.name,
+                itemWorkspaceId: m.workspaceId,
+                itemSessionId: m.sessionId,
+              ) &&
+              MemoryService.canShare(m, policy))
+            m.id: m.revision,
+    };
+    bool memoryAllowed(Data row) {
+      final revisions = row['memoryRevisions'], stamp = row['memoryAt'];
+      return snapshot != null &&
+          !snapshot.readOnlyProtected &&
+          row['memoryOrigin'] == policy.providerOrigin &&
+          stamp is int &&
+          stamp > snapshot.reviewAfter &&
+          revisions is Map &&
+          revisions.entries.every(
+            (entry) => entry.value is int && versions[entry.key] == entry.value,
+          );
+    }
+
     final prepared = TurnHistory.prepare(
+      memoryAllowed: memoryAllowed,
       session: session,
       decision: decision,
       term: term,
@@ -194,7 +236,6 @@ class ChatDispatch {
       privacy: turn.research?.privacy,
       credentials: settings.reservedTokens,
     );
-    onSent();
     _check();
     final extraTools = [
       ...input.fileTools(turn.active),
@@ -231,6 +272,7 @@ class ChatDispatch {
       history: prepared,
       continuedLessonRunId: continuing,
       retry: input.retry != null,
+      edited: input.edited,
       previousTopic:
           previousTopic != null &&
               !TurnInput.containsCredential(settings, previousTopic.name)
@@ -241,10 +283,11 @@ class ChatDispatch {
       spokenAt: input.spokenAt,
       policy: policy,
       service: service,
+      archive: archive,
+      memorySnapshot: snapshot,
     );
     message = await completion.finish(
       notice: notice,
-      reviewer: reviewer,
       currentPolicy: currentPolicy,
     );
     _check();

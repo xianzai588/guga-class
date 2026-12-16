@@ -315,7 +315,7 @@ class TurnInput {
   }
 
   /// 到这里所有异步授权已完成。此时才替换原失败轮次。
-  void recordQuestion({required String? reviewOrigin}) {
+  void recordQuestion({required String? reviewOrigin, String? historyOrigin}) {
     final rows = session.messages;
     if (retry != null) {
       if (rows.lastOrNull != retry || rows.length - session.boundary < 2) {
@@ -324,7 +324,8 @@ class TurnInput {
       rows.removeRange(rows.length - 2, rows.length);
     }
     final marker = decision.scene.marker(rows.length);
-    final message = session.record('user', text);
+    final message = session.record('user', text)
+      ..['sentAt'] = spokenAt.millisecondsSinceEpoch;
     if (fromCard) message['fromCard'] = true;
     if (marker != null) message['scene'] = marker;
     if (hasAttachments) message['hasAttachments'] = true;
@@ -345,10 +346,11 @@ class TurnInput {
         webQuery != null ||
         decision.avoidMemory ||
         decision.story ||
-        reviewOrigin == null) {
+        reviewOrigin == null && historyOrigin == null) {
       message['excludeFromReview'] = true;
     } else {
-      message['reviewOrigin'] = reviewOrigin;
+      if (reviewOrigin != null) message['reviewOrigin'] = reviewOrigin;
+      if (historyOrigin != null) message['historyOrigin'] = historyOrigin;
     }
   }
 }

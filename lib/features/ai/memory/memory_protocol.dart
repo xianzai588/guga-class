@@ -1,7 +1,8 @@
 import 'dart:convert';
 
 import '../answer.dart' show fences;
-import 'memory_filter.dart' show containsForbiddenMemory;
+import 'memory_filter.dart'
+    show containsForbiddenMemory, containsSensitiveMemory, isLiveMemory;
 import 'memory_model.dart';
 
 const _maxProtocolPayloadBytes = 32 * 1024;
@@ -355,8 +356,15 @@ String stripStreamingMemoryProtocol(String text) {
   return stripped;
 }
 
+const automaticCandidatePrompt =
+    '自然提到本人长期背景、讲解偏好、习惯、目标或进展时，正常回答后另附一个 json 围栏 '
+    '{"memory_candidates":[{"category":"preference","text":"逐字完整摘录本轮用户的第一人称陈述","scope":"workspace"}]}。'
+    'category 选 profile/preference/routine/goal/topic/project。保留条件，排除转述、否定、假设、临时要求、剧情、实时安排和隐私。不确定就省略。'
+    '不为自动记忆调用工具，不声称已保存。明确要求记忆操作时只用工具提议，须确认。';
+
 final _explicitRequest = RegExp(
-  r'^(?:请|麻烦你)?(?:帮我|你)?(?:记住|记一下|记下|帮我记|以后都|别忘了|更新我的偏好|保存到记忆)(?!吗|了吗|了没|不要|别)(?=.+)',
+  r'^(?:(?:请|麻烦你)?(?:帮我|你)?(?:记住|记一下|记下|帮我记|以后都|别忘了|更新我的偏好|保存到记忆)(?!吗|了吗|了没|不要|别)|(?:please\s+)?remember\s+(?:that\s+)?)(?=.+)',
+  caseSensitive: false,
 );
 
 bool explicitMemoryIntent(String text) =>
@@ -480,6 +488,76 @@ String _correctionForm(String text) => text
     .replaceAll('不再使用', '不再用')
     .replaceAll(RegExp(r'了(?=，|$)'), '');
 
+// 先确定主句的施事者。领属结构只有属性本身可以作主语，不能把其后的某个人当成用户。
+// 中文省略主语的后续分句由 evidenceQuote 按原有实体顺序校验，自动摘录还要整句一致。
+final _selfStatement = RegExp(
+  r'^(?:(?:工作日|周末|每天|平时|早上|晚上|通常|一般|一直|现在|\s)*我'
+  r'(?:的(?:母语|专业|名字|昵称|目标|项目|偏好|习惯|年级|职业|研究方向|第一语言|家乡|长期计划)|'
+  r'(?:是|叫|在|读|学|主修|就读|任职|从事|擅长|准备|希望|打算|计划|已经|工作|研究|偏[爱好向]|喜欢|惯于|习惯|爱|更|常|倾向|平[常时]|每|总|一直|经常|通常|长期|向来|往往|始终|大多|一般|比较|现在|刷|最|周末|睡|早上|晚上|固定|目前|改用|默认))|'
+  r"(?:i\b|i['’](?:m|ve)\b|my\s+(?:name|major|native language|first language|goal|project|background|preference|field|job|occupation|focus)\b))",
+  caseSensitive: false,
+);
+final _reported = RegExp(
+  r'(?:听|据|转|曾|提到|转告|表示|认为|告诉|问|写).{0,12}(?:说|道|他|她|人家)|说过|这么说|这样说|'
+  r'[，,](?:但[是]?|可[是]?|而)?(?:他|她|你|别人|同桌|我(?:的|家))|'
+  r"\b(?:i (?:heard|hear|think|guess|read|wrote|told|said|was told)|she|he|they|we|you)\b",
+  caseSensitive: false,
+);
+final _nonAssertion = RegExp(
+  r'[\x60“”‘’「」『』"《》]|(?:^|\s)‘?[\x27]|假如|假设|如果|倘若|要是|譬如|例如|比如|据说|引用|转述|原话|台词|扮演|设定|虚构|扮作|模仿|演一|小说|剧情|角色|故事里|举例说|翻译|代入|'
+  r'本次|这(?:一次|回|题|次|轮)|仅限|暂时|临时|今天|今晚|这几天|刚刚|昨天|昨日|上周|上一题|本轮|此刻|眼下|只用这次|刚才|过去|曾经|原来|以前|当年|一度|或许|也许|可能|并非|未必|'
+  r"\b(?:let['’]s (?:play|act)|in (?:a|the|my) (?:scene|story|script|novel)|the narrator)\b|"
+  r'\b(?:suppose|assuming|provided that|if|imagine|pretend|role[- ]?play|fictional|character|quote|quoted|example sentence|translate|used to|previously|once|formerly|today|tonight|this (?:time|answer|chat|session|turn)|for now|maybe|might|would|could|perhaps|temporarily|yesterday|just (?:this|for)|for (?:one|this) (?:turn|answer|round|task|question)|was|were|said|says)\b',
+  caseSensitive: false,
+);
+final _denial = RegExp(
+  r'不(?!仅|但|过|同|错|断)|没[有想在]|从未|绝非|讨厌|拒绝|无意|'
+  r"\b(?:not|never|no|neither|hardly|none)\b|n['’]t\b",
+  caseSensitive: false,
+);
+final _durable = RegExp(
+  r'习惯|喜欢|偏[爱好向]|主修|专业|经常|平[时常]|一直|惯于|一般|通常|总[是爱会]|向来|倾向|长期|最好|默认|每[天晚周次日]|工作日|周末|改[为用成]|目标|项目|进度|已[经完成]|计划|打算|准备|就读|从事|擅长|希望|母语|起床|睡觉|'
+  r'^我(?:是|叫|读|学|在读)|'
+  r"\b(?:prefer|like|love|enjoy|usually|always|generally|regularly|typically|study|often|learn best|tend to|major|goal|project|background|native language|first language|name|have been|work as|am a|am an)\b|^i['’]m an? ",
+  caseSensitive: false,
+);
+
+bool declinesMemoryStorage(String text) =>
+    _optOutPattern.hasMatch(text) ||
+    RegExp(
+      r'忘掉|忘记|删除记忆|清空记忆|别存|勿存|禁止保存|\b(?:forget|erase|delete)\b',
+      caseSensitive: false,
+    ).hasMatch(text);
+
+String? personalEvidence(
+  String fact,
+  String input,
+  DateTime at, {
+  bool verbatim = false,
+}) {
+  if (input.isEmpty ||
+      input.length > 8192 ||
+      declinesMemoryStorage(input) ||
+      containsSensitiveMemory(input) ||
+      _nonAssertion.hasMatch(input) ||
+      isLiveMemory(fact) ||
+      containsForbiddenMemory(fact)) {
+    return null;
+  }
+  final quote = evidenceQuote(fact, input, spokenAt: at);
+  if (quote == null ||
+      !_selfStatement.hasMatch(quote) ||
+      _reported.hasMatch(quote) ||
+      verbatim && quote != fact.trim().replaceFirst(RegExp(r'[。！!.]+$'), '') ||
+      !_durable.hasMatch(quote) ||
+      _denial.hasMatch(quote) ||
+      _denial.hasMatch(fact) ||
+      isLiveMemory(quote)) {
+    return null;
+  }
+  return quote;
+}
+
 /// 保守事实证据核验：支持原文精确匹配以及单句多事实、带条件/范围归纳的保守对齐，
 /// 严禁否定反转、跨分句实体拼凑或弱关键词重合，返回用户原始陈述句作为独立证据。
 bool supportedByUser(String candidate, String userText) =>
@@ -489,8 +567,9 @@ String? evidenceQuote(String candidate, String userText, {DateTime? spokenAt}) {
   String clean(String s) => s.trim().replaceAll(RegExp(r'[.。！!，,；;？?]+$'), '');
   final fact = clean(candidate);
   if (fact.length < 4) return null;
+  final lines = userText.replaceAll(RegExp(r'(?<=\.)\s+(?=[A-Z])'), '\n');
   final rawSentences = [
-    for (final m in RegExp(r'[^。！!；;\n？?]+[。！!；;\n？?]?').allMatches(userText))
+    for (final m in RegExp(r'[^。！!；;\n？?]+[。！!；;\n？?]?').allMatches(lines))
       m.group(0)!.trim(),
   ].where((s) => s.isNotEmpty).toList();
   final sentences = <String>[
@@ -616,12 +695,16 @@ MemoryDraft groundedDraft(
 /// 用户限定的可见范围不能被提案扩大。期限和路径不得由模型自行指定。
 bool withinMemoryRequest(MemoryScope scope, String userText, {int? days}) {
   if (RegExp(
-        r'(?:仅|只|限|本次|当前|这次|这个).{0,8}(?:会话|对话|聊天)|不要长期|临时记',
+        r'(?:仅|只|限|本次|当前|这次|这个).{0,8}(?:会话|对话|聊天)|不要长期|临时记|\b(?:this|current) (?:chat|conversation|session)\b',
+        caseSensitive: false,
       ).hasMatch(userText) &&
       scope != MemoryScope.session) {
     return false;
   }
-  if (RegExp(r'(?:仅|只|限|本|当前|这学期).{0,8}(?:课表|工作区|学期)').hasMatch(userText) &&
+  if (RegExp(
+        r'(?:仅|只|限|本|当前|这学期).{0,8}(?:课表|工作区|学期)|\b(?:this|current) (?:workspace|term|semester)\b',
+        caseSensitive: false,
+      ).hasMatch(userText) &&
       scope == MemoryScope.global) {
     return false;
   }
@@ -647,7 +730,11 @@ String? explicitMemoryText(
       .split(RegExp(r'[。；;！!\n]'))
       .first
       .trim();
-  if (source.isEmpty || _ungroundedSentencePattern.hasMatch(source)) {
+  if (source.isEmpty ||
+      _ungroundedSentencePattern.hasMatch(source) ||
+      _reported.hasMatch(source) ||
+      _nonAssertion.hasMatch(source) ||
+      _denial.hasMatch(source) && !_correction.hasMatch(source)) {
     return null;
   }
   final clean = candidate.trim().replaceFirst(RegExp(r'[。！!]+$'), '');

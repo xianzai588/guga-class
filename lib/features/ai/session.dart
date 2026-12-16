@@ -164,12 +164,18 @@ class ChatSession {
       m['fromCard'] == true;
 
   /// 图的授权按原始问答成对判断。不能在删掉来源后把相邻消息误配给一张图。
-  bool inHistory(int index) {
+  bool inHistory(int index, {bool Function(Data)? memoryAllowed}) {
     final m = messages[index];
     if (!inConversation(m)) return false;
     final i = m['role'] == 'user' ? index + 1 : index;
     if (i >= messages.length || messages[i]['role'] != 'assistant') return true;
     final a = messages[i], q = i > boundary ? messages[i - 1] : null;
+    // 省略已失效的整个问答，避免重发被遗忘的原话或用回答把它带出。
+    if (a['chatReferences'] != null ||
+        (a['memoryOrigin'] != null || a['memories'] != null) &&
+            memoryAllowed?.call(a) != true) {
+      return false;
+    }
     final restricted =
         q == null ||
         q['role'] != 'user' ||
@@ -184,7 +190,7 @@ class ChatSession {
         a['story'] == true ||
         a['status'] != null ||
         a['privateFigures'] == true ||
-        a['memories'] != null ||
+        a['memories'] != null && a['coreOnly'] != true ||
         (a['tools'] is List &&
             (a['tools'] as List).isNotEmpty &&
             a['publicFigureTools'] != true);
@@ -249,6 +255,7 @@ class ChatSession {
   List<Data> contextFrom([int? start]) => outbound(start: start);
 
   List<Data> outbound({
+    bool Function(Data)? memoryAllowed,
     int? start,
     HistoryFigure? source,
     ({HistoryFigure figure, GugaFigureSummary frame})? live,
@@ -257,7 +264,7 @@ class ChatSession {
     if (start == null && summary.isNotEmpty) _summary,
     for (var i = max(boundary, start ?? boundary); i < messages.length; i++)
       // 搜索是独立的一次性请求，网页及检索词不进入后续带工具权限的对话。
-      if (inHistory(i))
+      if (inHistory(i, memoryAllowed: memoryAllowed))
         _contextRow(messages[i], source: source, live: live, permits: permits),
   ];
 
@@ -568,6 +575,7 @@ class ChatStorage {
     bool delete = false,
     String Function(String)? stripInternalProtocol,
   }) {
+    if (delete) _deletions++;
     s.updated = DateTime.now().millisecondsSinceEpoch;
     if (!delete) {
       s.sanitize(stripInternalProtocol: stripInternalProtocol);
@@ -713,6 +721,48 @@ class ChatStorage {
     return removed;
   }
 
+  // 不把会话正文或课表归属另建明文索引。调用方取满合格会话后立即停止解密。
+  int _deletions = 0;
+  int get deletions => _deletions;
+  Stream<ChatSession> newestEncrypted() async* {
+    await _tail;
+    final dir = await directory();
+    if (!await dir.exists()) return;
+    final files = <({File file, DateTime modified})>[];
+    await for (final f in dir.list(followLinks: false)) {
+      if (f is File && f.path.endsWith('.json')) {
+        files.add((file: f, modified: (await f.stat()).modified));
+      }
+    }
+    files.sort((a, b) => b.modified.compareTo(a.modified));
+    // 文件系统可能把同一秒的多次写入记成相同时间。只解开当前这一组，
+    // 以密文里的会话更新时间复排，避免目录枚举顺序决定最近 12 条的边界。
+    var index = 0;
+    while (index < files.length) {
+      final modified = files[index].modified;
+      final batch = <ChatSession>[];
+      while (index < files.length && files[index].modified == modified) {
+        final file = files[index++].file;
+        try {
+          final parsed = await _decodeFile(file);
+          if (parsed != null &&
+              !parsed.wasLegacyPlaintext &&
+              file.uri.pathSegments.last == '${parsed.session.id}.json') {
+            batch.add(parsed.session);
+          }
+        } catch (_) {
+          // 无法认证的文件没有检索资格。
+        }
+      }
+      batch.sort(
+        (a, b) => a.updated != b.updated
+            ? b.updated.compareTo(a.updated)
+            : a.id.compareTo(b.id),
+      );
+      yield* Stream.fromIterable(batch);
+    }
+  }
+
   /// [term] 为空时列出所有课表的会话（侧栏按课表分组）。
   Future<List<ChatSession>> list(String? term) async {
     final scan = await _scanSessions(term);
@@ -746,6 +796,28 @@ class ChatStorage {
       }
     }
     return (sessions: items, complete: complete);
+  }
+
+  /// 在创建首份课表之前调用。旧版关掉自动记忆时会省略该键，所以缺键不能表示新装。
+  static Future<void> initializeMemoryDefaults(Directory support) async {
+    try {
+      if (await support.exists()) {
+        await for (final entry in support.list(followLinks: false)) {
+          // Android 在启动应用代码前写入的配置文件安装标记。
+          if (entry.uri.pathSegments.last !=
+              'profileinstaller_profileWrittenFor_lastUpdateTime.dat') {
+            return;
+          }
+        }
+      }
+      if ((await _sessionVault.readAll()).isNotEmpty) return;
+      final storage = ChatStorage(
+        root: Directory('${support.path}/ai_sessions'),
+      );
+      await storage.savePrefs({'auto_memory': true});
+    } catch (_) {
+      // 无法确认是全新安装时，保留旧版默认值。
+    }
   }
 
   /// AI 页自己的偏好（陪伴形象等），存在会话目录里，不进课表文件。
