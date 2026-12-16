@@ -220,7 +220,7 @@ enum AiSkill {
       return adjust;
     }
     if (RegExp('识别|导入|扫描').hasMatch(text) &&
-        RegExp('课表|课程|考表|截图|图片').hasMatch(text)) {
+        RegExp('课表|课程|考表|考试|截图|图片').hasMatch(text)) {
       return scan;
     }
     if (_exams.hasMatch(text) &&

@@ -15,6 +15,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
 import org.json.JSONObject
 import java.util.Calendar
 
@@ -96,7 +100,7 @@ object NextClass {
 
     /** 实时更新那段：[start]..[end] 是右侧圆环走的一圈。课前从开始升级的时刻走到上课，上课中从上课走到下课。
      *  [chip] 是状态栏胶囊和超级岛小岛上的短字：课前写去哪个教室，上课中写几点下课。 */
-    data class Live(val start: Long, val end: Long, val ongoing: Boolean, val color: Int, val chip: String)
+    data class Live(val start: Long, val end: Long, val ongoing: Boolean, val chip: String)
 
     /** [boundary] 是下一个上课、下课或升级实时更新的时刻；[nextChange] 是进程内刷新，有课的日子每分钟一次。
      *  实时更新只显示 [text] 的第一行，最要紧的放第一行。[publicTitle]/[publicText] 给锁屏，不出现课名和地点。 */
@@ -149,7 +153,6 @@ object NextClass {
         fun at(m: Int) = (now.clone() as Calendar).apply {
             set(Calendar.HOUR_OF_DAY, m / 60); set(Calendar.MINUTE, m % 60); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
         }.timeInMillis
-        fun color(o: JSONObject) = runCatching { ScheduleSystem.tint(Color.parseColor(o.optString("color"))) }.getOrDefault(Color.GRAY)
 
         // 下一次要换内容的时刻：今天下一个上课、下课或开始升级成实时更新的时间，没有就明天零点。
         val boundaries = today.flatMap { o -> listOfNotNull(start(o), start(o)?.minus(LEAD), ScheduleSystem.endMinute(o)) }
@@ -177,7 +180,7 @@ object NextClass {
             ).filter { it.isNotBlank() }.joinToString("\n")
             val endAt = at(e)
             val seconds = Build.VERSION.SDK_INT >= 36 && lastMinute(endAt)
-            val live = if (e > s) Live(at(s), endAt, true, color(current),
+            val live = if (e > s) Live(at(s), endAt, true,
                 if (seconds) "${secondsLeft(endAt)}秒下课" else "${hm(e)} 下课") else null
             val tick = if (seconds) 1_000L else 60_000L
             return Card("${hm(e)} 下课", text, minOf(next, now.timeInMillis + tick), live, next,
@@ -198,7 +201,7 @@ object NextClass {
                     .filter { it.isNotBlank() }.joinToString("\n")
                 val startAt = at(s)
                 val seconds = Build.VERSION.SDK_INT >= 36 && lastMinute(startAt)
-                val live = Live(at(s - LEAD), startAt, false, color(upcoming),
+                val live = Live(at(s - LEAD), startAt, false,
                     if (seconds) "${secondsLeft(startAt)}秒上课"
                     else if (place.isNotEmpty()) "去 $place" else "${hm(s)} 上课")
                 val tick = if (seconds) 1_000L else 60_000L
@@ -253,10 +256,6 @@ object NextClass {
         val number = if (seconds) ((remaining + 999) / 1_000).toInt().toString()
             else (remaining / 60_000).coerceAtLeast(if (remaining > 0) 1 else 0).toString()
         val done = ((now - live.start).toFloat() / (live.end - live.start).coerceAtLeast(1)).coerceIn(0f, 1f)
-        // 小米的超级岛和通知卡片按深色玻璃画透明白字圆环，不再额外铺底；其他系统跟随深浅色。
-        val night = (c.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
-            android.content.res.Configuration.UI_MODE_NIGHT_YES
-        val ink = if (hyperOs || night) Color.WHITE else Color.parseColor("#1C1C1E")
         val size = (48 * c.resources.displayMetrics.density).toInt().coerceAtLeast(96)
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -268,16 +267,18 @@ object NextClass {
         val cy = size * 0.585f
         val box = RectF(cx - d / 2 + stroke / 2, cy - d / 2 + stroke / 2, cx + d / 2 - stroke / 2, cy + d / 2 - stroke / 2)
         val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = stroke; strokeCap = Paint.Cap.ROUND }
-        canvas.drawArc(box, 0f, 360f, false, arc.apply { color = (ink and 0x00FFFFFF) or 0x2E000000 })
-        if (done > 0f) canvas.drawArc(box, -90f, 360f * done, false, arc.apply { color = live.color })
+        // 锁屏可能是浅色，超级岛展开永远是深色。圆环自带深色底，白字不依赖宿主背景。
+        canvas.drawCircle(cx, cy, d / 2 - stroke / 2, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = SURFACE })
+        canvas.drawArc(box, 0f, 360f, false, arc.apply { color = 0xFF454754.toInt() })
+        if (done > 0f) canvas.drawArc(box, -90f, 360f * done, false, arc.apply { color = 0xFF7169F8.toInt() })
         // 系统字（小米上是 MiSans）半粗、等宽数字，倒计时跳动时不左右晃。
         val digits = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = ink; textAlign = Paint.Align.CENTER; fontFeatureSettings = "tnum"
+            color = Color.WHITE; textAlign = Paint.Align.CENTER; fontFeatureSettings = "tnum"
             typeface = if (Build.VERSION.SDK_INT >= 28) Typeface.create(Typeface.DEFAULT, 600, false) else Typeface.DEFAULT_BOLD
             textSize = size * if (number.length >= 3) 0.23f else 0.29f
         }
         val unit = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = (ink and 0x00FFFFFF) or 0xB3000000.toInt(); textAlign = Paint.Align.CENTER; textSize = size * 0.12f
+            color = SECONDARY; textAlign = Paint.Align.CENTER; textSize = size * 0.12f
         }
         canvas.drawText(number, cx, cy + size * 0.03f, digits)
         canvas.drawText(if (seconds) "秒" else "分钟", cx, cy + size * 0.2f, unit)
@@ -290,11 +291,25 @@ object NextClass {
     private fun smallIcon(c: Context): Icon =
         Icon.createWithResource(c, if (hyperOs) R.mipmap.ic_launcher_main else R.drawable.ic_stat_guga)
 
+    private val SURFACE = 0xFF1B1E2B.toInt()
+    private val SECONDARY = 0xFFD7D9E6.toInt()
+    // 小米实时卡片和超级岛共用这两行字。支持富文本的模板同时指定底色和字色，
+    // 系统只取纯文本时保留原文，仍由系统负责卡片的整体背景。
+    private fun liveText(text: String, live: Live?, color: Int): CharSequence {
+        if (live == null || !hyperOs || Build.VERSION.SDK_INT < 36 || text.isBlank()) return text
+        return SpannableString(text).apply {
+            setSpan(BackgroundColorSpan(SURFACE), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(color), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
     fun notification(c: Context, card: Card): Notification {
         val builder = channelBuilder(c)
+        val live = card.live
+        val countdown = live?.let { ring(c, it) }
         builder.setSmallIcon(smallIcon(c))
-            .setContentTitle(card.title)
-            .setContentText(card.text.substringBefore('\n'))
+            .setContentTitle(liveText(card.title, live, Color.WHITE))
+            .setContentText(liveText(card.text.substringBefore('\n'), live, SECONDARY))
             // 有右侧圆环时只留一行正文，和视频里的卡片一样两行字；平时的卡片展开能看全部。
             .apply { if (card.live == null) setStyle(Notification.BigTextStyle().bigText(card.text)) }
             .setOngoing(true)
@@ -302,28 +317,26 @@ object NextClass {
             .setShowWhen(false)
             // 和课前提醒一样，锁屏不露课名；隐藏内容时显示 [publicVersion]。
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .setPublicVersion(publicVersion(c, card))
+            .setPublicVersion(publicVersion(c, card, countdown))
             .setContentIntent(ScheduleSystem.open(c))
             .apply { if (Build.VERSION.SDK_INT >= 31) setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE) }
-        val live = card.live
         if (live != null && Build.VERSION.SDK_INT >= 36) {
             // 实时更新：不能 setColorized、不能自定义视图、渠道不能是 MIN；用户在系统设置里关掉时照常显示为普通通知。
-            // 不设 setColor：HyperOS 会拿它给图标铺一块高饱和的圆底，课程色只留在进度条上。
+            // 不设 setColor：HyperOS 会拿它给图标铺一块高饱和的圆底。
             // 最后一分钟由服务逐秒更新状态栏短字，其余时间用分钟精度的圆环，避免频繁唤醒。
             // 不放副标题：HyperOS 会把副标题插到正文上面，顺序就反了。
             builder.setShortCriticalText(live.chip)
                 .addExtras(Bundle().apply { putBoolean(REQUEST_PROMOTED, true) })
         }
-        if (live != null) builder.setLargeIcon(ring(c, live))
+        if (countdown != null) builder.setLargeIcon(countdown)
         return builder.build()
     }
 
-    private fun publicVersion(c: Context, card: Card): Notification {
+    private fun publicVersion(c: Context, card: Card, countdown: Icon?): Notification {
         val builder = channelBuilder(c).setSmallIcon(smallIcon(c)).setOngoing(true).setShowWhen(false)
-            .setContentTitle(card.publicTitle)
-        if (card.publicText.isNotEmpty()) builder.setContentText(card.publicText)
-        val live = card.live
-        if (live != null) builder.setLargeIcon(ring(c, live))
+            .setContentTitle(liveText(card.publicTitle, card.live, Color.WHITE))
+        if (card.publicText.isNotEmpty()) builder.setContentText(liveText(card.publicText, card.live, SECONDARY))
+        if (countdown != null) builder.setLargeIcon(countdown)
         return builder.build()
     }
 }

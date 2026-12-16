@@ -10,6 +10,7 @@ import WidgetKit
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
     var navigation: FlutterMethodChannel?
+    var initialDestination: String?
     private let reminderDelegate = ReminderNotificationDelegate()
     private let calendar = CalendarSync()
     private let haptics = ChargeHaptics()
@@ -23,6 +24,14 @@ import WidgetKit
         guard let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "GugaTimetable") else { return }
         let messenger = registrar.messenger()
         navigation = FlutterMethodChannel(name: "guga/navigation", binaryMessenger: messenger)
+        navigation?.setMethodCallHandler { [weak self] call, result in
+            guard call.method == "initialDestination" else {
+                result(FlutterMethodNotImplemented)
+                return
+            }
+            result(self?.initialDestination)
+            self?.initialDestination = nil
+        }
         registrar.register(HtmlPreviewFactory(), withId: "guga/html_preview")
         registrar.register(SchoolViewFactory(messenger), withId: "guga/school")
         FlutterMethodChannel(name: "guga/platform", binaryMessenger: messenger)

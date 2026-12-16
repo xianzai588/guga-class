@@ -44,6 +44,8 @@ struct DayEntry: TimelineEntry {
 }
 
 struct Provider: TimelineProvider {
+    var examsOnly = false
+
     func placeholder(in context: Context) -> DayEntry { DayEntry(date: Date(), snapshot: nil) }
 
     func getSnapshot(in context: Context, completion: @escaping (DayEntry) -> Void) {
@@ -58,7 +60,13 @@ struct Provider: TimelineProvider {
         for offset in 0...7 {
             guard let day = cal.date(byAdding: .day, value: offset, to: midnight) else { continue }
             if offset > 0 { dates.insert(day) }
-            if offset <= 2, let data = data {
+            if examsOnly {
+                for exam in data?.exams ?? [] where exam.date == SchoolClock.key(day) {
+                    if let end = SchoolClock.at(exam.end, on: day) ?? SchoolClock.at(exam.start, on: day) {
+                        dates.insert(end)
+                    }
+                }
+            } else if offset <= 2, let data = data {
                 for lesson in data.lessons(on: day) {
                     dates.insert(lesson.start)
                     dates.insert(lesson.end)
@@ -93,14 +101,6 @@ private struct Headline {
                 room.isEmpty ? span(c.start, c.end) : room, Color(hex: c.color),
                 target: f.ongoing ? f.lesson.end : f.lesson.start, ongoing: f.ongoing
             )
-            return
-        }
-        if let nextExam = data.upcomingExams(at: entry.date).first {
-            let e = nextExam.exam
-            let when = nextExam.daysLeft == 0 ? "今天考试" : nextExam.daysLeft == 1 ? "明天考试" : "最近考试 · \(nextExam.daysLeft)天后"
-            let placeText = [e.location, e.seat].filter { !$0.isEmpty }.joined(separator: " ")
-            let detail = [e.start, placeText].filter { !$0.isEmpty }.joined(separator: " · ")
-            self.init(when, "pencil.and.list.clipboard", e.name, detail, Color(hex: e.color))
             return
         }
         let title = data.courses(on: entry.date).isEmpty ? "今天没有课" : "今天的课上完啦"
@@ -172,36 +172,15 @@ struct DayView: View {
         }
     }
 
-    /// 中号、大号：左边主角，右边今天的课程列表，已经下课的变淡；今天没课时若有近期考试则展示待考列表。
+    /// 中号、大号：左边主角，右边今天的课程列表，已经下课的变淡。
     private var split: some View {
         let today = entry.snapshot?.courses(on: entry.date) ?? []
         let lessons = entry.snapshot?.lessons(on: entry.date) ?? []
-        let exams = entry.snapshot?.upcomingExams(at: entry.date) ?? []
         let rows = family == .systemLarge ? 8 : 4
         return HStack(alignment: .top, spacing: 14) {
             hero.frame(maxWidth: .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: family == .systemLarge ? 10 : 6) {
-                if today.isEmpty && !exams.isEmpty {
-                    ForEach(Array(exams.prefix(rows).enumerated()), id: \.offset) { item in
-                        let e = item.element.exam
-                        let d = item.element.daysLeft
-                        let when = d == 0 ? "今天" : d == 1 ? "明天" : "\(d)天后"
-                        HStack(spacing: 7) {
-                            RoundedRectangle(cornerRadius: 1.5)
-                                .fill(Color(hex: e.color))
-                                .frame(width: 3, height: 26)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(e.name)
-                                    .font(.caption.weight(.semibold))
-                                    .lineLimit(1)
-                                Text([when, e.start, e.location].filter { !$0.isEmpty }.joined(separator: " · "))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundColor(.secondary)
-                                    .lineLimit(1)
-                            }
-                        }
-                    }
-                } else if today.isEmpty {
+                if today.isEmpty {
                     Text("今天没有课程").font(.caption).foregroundColor(.secondary)
                 }
                 ForEach(Array(today.prefix(rows).enumerated()), id: \.offset) { item in
@@ -240,6 +219,59 @@ struct CourseScheduleWidget: Widget {
         StaticConfiguration(kind: "GugaCourseWidget", provider: Provider()) { DayView(entry: $0) }
             .configurationDisplayName("今日课表")
             .description("查看今天的课程、上课时间和地点。")
+            .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    }
+}
+
+private struct ExamView: View {
+    @Environment(\.widgetFamily) private var family
+    let entry: DayEntry
+
+    var body: some View {
+        let exams = entry.snapshot?.upcomingExams(at: entry.date) ?? []
+        let rows = family == .systemLarge ? 6 : 2
+        VStack(alignment: .leading, spacing: 8) {
+            Text("近期考试").font(.headline)
+            if exams.isEmpty {
+                Text("近期没有考试")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            ForEach(Array(exams.prefix(rows).enumerated()), id: \.offset) { item in
+                let e = item.element.exam
+                let d = item.element.daysLeft
+                let when = d == 0 ? "今天" : d == 1 ? "明天" : "\(d)天后"
+                let date = e.date.split(separator: "-").dropFirst().joined(separator: "/")
+                let place = [e.location, e.seat].filter { !$0.isEmpty }.joined(separator: " ")
+                let details = family == .systemSmall ? "\(when) \(e.start)" :
+                    [when, "\(date) \(e.start)", place].filter { !$0.isEmpty }.joined(separator: " · ")
+                HStack(spacing: 7) {
+                    RoundedRectangle(cornerRadius: 1.5)
+                        .fill(Color(hex: e.color))
+                        .frame(width: 3, height: 28)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(e.name).font(.subheadline.weight(.semibold)).lineLimit(1)
+                        Text(details)
+                            .font(.caption2.monospacedDigit())
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .widgetURL(URL(string: "gugaschedule://exams"))
+        .widgetBackground { Color(UIColor.systemBackground) }
+    }
+}
+
+struct ExamScheduleWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "GugaExamWidget", provider: Provider(examsOnly: true)) { ExamView(entry: $0) }
+            .configurationDisplayName("近期考试")
+            .description("查看近期考试、开考时间和考场。")
             .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
@@ -484,6 +516,8 @@ struct ClassLiveActivity: Widget {
         ActivityConfiguration(for: ClassActivityAttributes.self) { context in
             let stage = Stage(context)
             LockBanner(stage: stage)
+                .environment(\.colorScheme, .dark)
+                .activityBackgroundTint(Color(hex: "#1B1E2B"))
                 .activitySystemActionForegroundColor(stage.tint)
                 .widgetURL(openToday)
         } dynamicIsland: { context in
@@ -559,6 +593,7 @@ struct ClassLiveActivity: Widget {
 struct GugaWidgets: WidgetBundle {
     var body: some Widget {
         CourseScheduleWidget()
+        ExamScheduleWidget()
         if #available(iOS 16.0, *) { LockScreenWidget() }
         if #available(iOS 16.2, *) { ClassLiveActivity() }
     }

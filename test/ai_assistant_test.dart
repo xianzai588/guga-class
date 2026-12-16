@@ -228,8 +228,16 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     FlutterSecureStorage.setMockInitialValues({});
     final store = _MemoryStore();
+    store.book.active.start = DateTime(2026, 12, 14);
+    DateTime? opened;
     await tester.pumpWidget(
-      MaterialApp(home: AssistantPage(store, storage: _MemoryChat())),
+      MaterialApp(
+        home: AssistantPage(
+          store,
+          storage: _MemoryChat(),
+          onOpenSchedule: (day) => opened = day,
+        ),
+      ),
     );
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -242,12 +250,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('打开预览'), findsOneWidget);
     expect(find.text('应用 1 项'), findsOneWidget);
+    expect(find.text('在课表查看'), findsNothing);
     expect(store.book.active.exams, isEmpty);
     await tester.ensureVisible(find.text('应用 1 项'));
     await tester.tap(find.text('应用 1 项'));
     await tester.pumpAndSettle();
     expect(store.book.active.exams.single.name, '数学');
     expect(find.text('应用 1 项'), findsNothing);
+    await tester.ensureVisible(find.text('在课表查看'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('在课表查看'));
+    expect(opened, DateTime.utc(2026, 12, 20));
     await tester.ensureVisible(find.text('撤销'));
     await tester.pumpAndSettle();
     expect(
@@ -257,6 +270,7 @@ void main() {
     await tester.tap(find.text('撤销'));
     await tester.pumpAndSettle();
     expect(store.book.active.exams, isEmpty);
+    expect(find.text('在课表查看'), findsNothing);
     expect(
       previewDocument('<script>1</script>'),
       contains('sandbox="allow-scripts"'),

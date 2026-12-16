@@ -16,6 +16,48 @@ import 'package:guga_schedule/today_page.dart';
 import 'fake_photo_library.dart';
 
 void main() {
+  testWidgets('输入卡连续收回底栏，中途点开能反向，草稿与焦点保留', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(400, 890);
+    addTearDown(tester.view.reset);
+    FlutterSecureStorage.setMockInitialValues({});
+    final store = WorkspaceStore(File('unused'))..book = Workbook.initial();
+    addTearDown(store.dispose);
+    await tester.pumpWidget(MaterialApp(home: SchedulePage(store)));
+    await tester.pumpAndSettle();
+    for (final key in ['guga-dock-ai', 'guga-dock-action', 'guga-ai-input']) {
+      await tester.tap(find.byKey(ValueKey(key)));
+      await tester.pumpAndSettle();
+    }
+    final card = find.byKey(const ValueKey('guga-composer-region'));
+    final field = find.byType(TextField);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 330);
+    await tester.pumpAndSettle();
+    await tester.enterText(field, '多行草稿\n下周考试');
+    await tester.pumpAndSettle();
+    final open = tester.getRect(card);
+    tester.view.resetViewInsets();
+    await tester.pump();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+    expect(card, findsOneWidget);
+    final middle = tester.getRect(card);
+    expect(middle.width, inExclusiveRange(296, open.width));
+    expect(middle.height, inExclusiveRange(64, open.height));
+    expect(middle.right, closeTo(open.right, .5));
+    expect(tester.getTopLeft(field).dx, greaterThan(middle.left));
+    await tester.tapAt(middle.center);
+    await tester.pump();
+    expect(tester.getRect(card).width, closeTo(middle.width, .5));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
+    expect(tester.widget<TextField>(field).controller!.text, '多行草稿\n下周考试');
+    await tester.tapAt(const Offset(200, 200));
+    await tester.pumpAndSettle();
+    expect(card, findsNothing);
+    expect(find.text('多行草稿 下周考试'), findsOneWidget);
+  });
+
   testWidgets('完整版冷启动分享先于首页就绪时也能进入 AI，附件只接收一次并能预览', (tester) async {
     if (!aiBuiltinEnabled) return;
     tester.view.devicePixelRatio = 1;
@@ -170,10 +212,15 @@ void main() {
     final composer = find.byKey(const ValueKey('guga-composer-region'));
     final oldToday = tester.widget(today);
     final oldAttachments = tester.widget(attachments);
-    for (final h in [80.0, 190.0, 330.0]) {
+    final restingBottom = tester.getBottomLeft(composer).dy;
+    for (final h in [14.0, 48.0, 80.0, 190.0, 330.0, 48.0]) {
       tester.view.viewInsets = FakeViewPadding(bottom: h);
       await tester.pump(const Duration(milliseconds: 16));
-      expect(tester.getBottomLeft(composer).dy, 890 - h - 8);
+      // 刚露出键盘、即将收起时，输入框都不能先往底栏下方跳。
+      expect(
+        tester.getBottomLeft(composer).dy,
+        (890 - h - 8).clamp(0, restingBottom),
+      );
       expect(tester.widget<TextField>(field).focusNode!.hasFocus, isTrue);
       expect(tester.widget(today), same(oldToday));
       expect(tester.widget(attachments), same(oldAttachments));

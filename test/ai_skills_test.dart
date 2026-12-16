@@ -86,6 +86,8 @@ void main() {
     }
     expect(AiSkill.fromMessage('今天有什么课\n[通知.txt]调课'), AiSkill.agenda);
     expect(AiSkill.route('/自由对话 调课'), AiSkill.free);
+    expect(AiSkill.route('帮我导入考试', image: true), AiSkill.scan);
+    expect(AiSkill.route('识别期末考试安排', image: true), AiSkill.scan);
     expect(
       AiSkill.fromMessage([
         {'type': 'image_url'},

@@ -27,10 +27,23 @@ class MainActivity : FlutterActivity() {
         getSharedPreferences("guga_pending_profiles", Context.MODE_PRIVATE)
     }
 
+    private fun destination(intent: Intent) = when (intent.action) {
+        ScheduleSystem.OPEN_TIMETABLE -> "timetable"
+        ScheduleSystem.OPEN_EXAMS -> "exams"
+        else -> null
+    }
+
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
         try { purgePendingProfiles() } catch (_: Exception) {}
         val messenger = engine.dartExecutor.binaryMessenger
+        var initial = destination(intent)
+        MethodChannel(messenger, "guga/navigation").setMethodCallHandler { call, result ->
+            if (call.method == "initialDestination") {
+                result.success(initial)
+                initial = null
+            } else result.notImplemented()
+        }
         engine.platformViewsController.registry.registerViewFactory("guga/school", SchoolViewFactory(messenger))
         engine.platformViewsController.registry.registerViewFactory("guga/html_preview", HtmlPreviewFactory())
         // 冷启动带进来的分享先存着，Dart 挂好后自己来取。
@@ -128,9 +141,14 @@ class MainActivity : FlutterActivity() {
                     }
                     "pinWidget" -> {
                         val manager = getSystemService(AppWidgetManager::class.java)
+                        val provider = when (call.arguments) {
+                            "examLarge" -> ExamWidget::class.java
+                            "examSmall" -> ExamWidgetSmall::class.java
+                            "small" -> CourseWidgetSmall::class.java
+                            else -> CourseWidget::class.java
+                        }
                         result.success(Build.VERSION.SDK_INT >= 26 && manager.isRequestPinAppWidgetSupported &&
-                            manager.requestPinAppWidget(ComponentName(this,
-                                if (call.arguments == "small") CourseWidgetSmall::class.java else CourseWidget::class.java),null,null))
+                            manager.requestPinAppWidget(ComponentName(this, provider), null, null))
                     }
                     "forgetProfile" -> {
                         forgetProfile(call.arguments as String)
@@ -174,10 +192,9 @@ class MainActivity : FlutterActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         images?.let { if (it.accept(intent)) it.notifyShared() }
-        if (intent.action == "app.guga.schedule.OPEN_TIMETABLE") {
-            flutterEngine?.dartExecutor?.binaryMessenger?.let {
-                MethodChannel(it, "guga/navigation").invokeMethod("timetable", null)
-            }
+        val target = destination(intent) ?: return
+        flutterEngine?.dartExecutor?.binaryMessenger?.let {
+            MethodChannel(it, "guga/navigation").invokeMethod(target, null)
         }
     }
 
