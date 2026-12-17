@@ -9,6 +9,7 @@
 |配置、提问、确认、撤销和历史回放|[助手使用说明](ai-user-guide.md)|
 |当前运行代码、协议、权限和存储|[正式架构](ai-architecture.md)、[附件与本地文档](ai-file-tools.md)、[远程 MCP 工具](ai-mcp.md)|
 |唯一实施计划|[AI 4.1 计划](ai-4.1-plan.md)|
+|下一阶段规划（草案）|[Agent Skills 与动态上下文计划](ai-next-plan.md)、[参考规范与文献](ai-next-references.md)|
 |唯一验收依据|[公开验收规范](ai-acceptance.md)|
 |监督方法与发布收口|[监督说明](ai-4.1-supervision.md)、[M4 工作单](ai-4.1-m4-workorder.md)、[工程证据及清理清单](ai-4.1-m4-evidence.md)|
 |评测输入、逐轮记录、独立验收|[评测工具](ai-evaluation.md)、[十维验收记录模板](ai-4.1-acceptance-record.md)|
