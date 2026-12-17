@@ -289,6 +289,12 @@ adb shell am instrument -w -e class app.guga.schedule.SchoolCaptureTest app.guga
 
 打开 `ios/Runner.xcworkspace`，为 Runner 和 CourseScheduleWidget 两个 target 选择同一开发团队，并启用 App Group `group.app.guga.schedule`。也可以推送到 `ios-ipa` 分支或手动运行 [`.github/workflows/ios.yml`](.github/workflows/ios.yml)，由 GitHub Actions（macOS 15）产出未签名 IPA。
 
+### 官网部署
+
+官网与使用文档：[zhouwu97.github.io/guga-class](https://zhouwu97.github.io/guga-class/)。
+
+推送 `main` 分支的 `site/` 改动后，[官网部署工作流](.github/workflows/pages.yml)会先检查下载版本选择逻辑与 JavaScript 语法，再将 `site/` 发布到 GitHub Pages。也可以在 Actions 中手动运行该工作流。
+
 ### 项目结构
 
 | 目录 | 内容 |
