@@ -7,6 +7,22 @@ const _reportFigure =
 const _completeReport =
     '## 一、总览\n$_reportFigure\n\n## 二、进步\n$_reportFigure\n\n## 三、目标\n$_reportFigure\n\n## 四、总结\n下一步先检查物理错题。';
 
+const _studyReportTail = '''## 二、三周复习计划
+```guga-card
+{"type":"study_plan","data":{"title":"三周复习","items":[{"id":"1","date":"2027-01-05","start":"09:00","end":"10:00","subject":"高数","task":"限时做题"}]}}
+```
+
+## 三、四门课怎么练
+| 科目 | 练习 |
+|---|---|
+| 高数 | 限时做题 |
+
+## 四、来不及时怎么调
+优先做错题。
+
+## 五、今天先做什么
+给两道错题标出出错步骤。''';
+
 _Response _reportResponse(String body) {
   final response = _Response(200)..delta(body);
   unawaited(response.finish());
@@ -207,7 +223,72 @@ void _reportTests() {
     expect(run.metrics['compatibilityRetries'], isNull);
     expect(run.state.activities, contains('报告未补充，保留首稿'));
   });
-  test('R4 只有不足四节或不足三图才补，代码示例和节内列表不充数', () async {
+  test('R4b 学习计划 guga-card 与一张图同在时不再补写', () async {
+    const draft = '''## 一、时间安排
+```guga
+<metric label="每周复习" value={10} unit="小时"/>
+```
+
+$_studyReportTail''';
+    final run = AgentRun('cards')..start();
+    addTearDown(run.finish);
+    final client = _Client([_reportResponse(draft), _reportResponse('多余的补写')]);
+    final result = await _reportRun(client, run, question: '帮我做一份期末三周学习规划');
+    expect(
+      client.requests.first.body['messages'].first['content'],
+      contains(ReportWriting.prompt),
+    );
+    expect(client.requests, hasLength(1), reason: '五节中学习计划卡应计入第二张图，不应在收尾后发起补写');
+    expect(result.text, draft);
+    expect(run.metrics['reportSupplements'], isNull);
+  });
+
+  test('R4b 课表卡兼容旧拼写，空卡、半截卡、示例和 Markdown 表格不计图', () {
+    const base = '## 一、课时\n$_reportFigure\n## 二、课程\n## 三、任务\n## 四、安排\n';
+    const data = '{"type":"schedule","data":{"date":"2027-01-05"}}';
+    const card = '~~~guga-card\n$data\n~~~';
+    for (final language in ['guga-card', 'guga_card']) {
+      expect(ReportWriting.supplement('$base~~~$language\n$data\n~~~'), isNull);
+    }
+    for (final ignored in [
+      '~~~guga-card\n \t\n~~~',
+      '~~~guga-card\n$data',
+      '~~~~markdown\n$card\n~~~~',
+      '~~~json\n$data\n~~~',
+      '| 科目 | 练习 |\n|---|---|\n| 英语 | 精读 |',
+    ]) {
+      expect(
+        ReportWriting.supplement('$base$ignored'),
+        isNotNull,
+        reason: ignored,
+      );
+    }
+  });
+
+  test('R4b 只依据末节标题识别收尾，不把正文、列举或示例当成末节', () {
+    for (final draft in [
+      '## 一、诊断\n## 二、总结\n1. 先做题\n2. 再检查',
+      '一、总览\n二、下一步',
+      '## 1. 总览\n## 2. **行动起点**',
+      '## 一、总览\n## 今天先做什么？\n整理错题。',
+      '## 一、总览\n## 本周先做一件事\n$_reportFigure',
+    ]) {
+      expect(ReportWriting.supplement(draft), contains('已收尾'), reason: draft);
+    }
+    for (final draft in [
+      '## 一、总结\n## 二、时间分配\n下一步要看负荷。',
+      '## 一、总览\n~~~markdown\n## 二、下一步\n~~~',
+      '## 一、总览\n## 二、安排\n1. 总结错因',
+      '## 一、总结\n## 科目对比',
+    ]) {
+      final prompt = ReportWriting.supplement(draft);
+      expect(prompt, isNotNull, reason: draft);
+      expect(prompt, isNot(contains('已收尾')), reason: draft);
+    }
+    expect(ReportWriting.supplement('## 一、总览\n## 总结'), contains('1 个编号小节'));
+  });
+
+  test('R4b 不足四节或不足两图才补，代码示例和节内列表不充数', () async {
     const charts = '$_reportFigure\n\n$_reportFigure\n\n$_reportFigure';
     const headings = '## 一、总览\n## 2. 诊断\n## （三）目标\n## 第四节 行动';
     const code =
@@ -217,8 +298,12 @@ void _reportTests() {
       ('## 1 总览\n## 2 诊断\n## 3 目标\n## 4 行动\n$charts', 1),
       ('一、总览\n二、诊断\n三、目标\n四、行动\n$charts', 1),
       ('## 一、总览\n## 二、变化\n## 三、行动\n$charts', 2),
-      ('$headings\n$_reportFigure\n\n$_reportFigure', 2),
-      ('$headings\n$_reportFigure\n\n$_reportFigure\n$code', 2),
+      ('$headings\n$_reportFigure\n\n$_reportFigure', 1),
+      ('$headings\n$_reportFigure\n\n$_reportFigure\n$code', 1),
+      ('$headings\n$_reportFigure\n$code', 2),
+      ('$headings\n$_reportFigure', 2),
+      (headings, 2),
+      ('$headings\n## 五、总结\n$_reportFigure', 2),
       ('## 一、总览\n$code\n$charts', 2),
       ('## 一、总览\n1. 周一\n2. 周二\n3. 周三\n$charts', 2),
       ('只给了结论。', 2),
@@ -347,6 +432,63 @@ void _reportTests() {
 }
 
 void _reportChatTests() {
+  testWidgets('R4b 五节一张计划卡已收尾，补写承接行动并保持工具位置', (t) async {
+    t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final chat = _Chat();
+    final flow = _ChatFlow(t, [
+      _Response(200),
+      _Response(200),
+      _Response(200),
+    ], chat: chat);
+    await flow.start(model: 'gpt-6.2-sol');
+    await flow.send('帮我做一份期末三周学习规划，每天能复习两小时。');
+    const intro = '## 一、时间安排\n先算每周能用的复习时间。';
+    const draft = '每天两小时，每周共 14 小时。\n\n$_studyReportTail';
+    const before = '$intro\n\n$draft';
+    flow.client.responses.first.delta(intro);
+    await flow.query(0, 'calculate', {
+      'expr': {
+        'op': 'mul',
+        'args': [2, 7],
+      },
+    });
+    await flow.reply(1, draft);
+    expect(flow.client.requests, hasLength(3));
+    final request = flow.client.requests.last.body['messages'] as List;
+    final prompt = request.last['content'] as String;
+    expect(prompt, contains('5 个编号小节'));
+    expect(prompt, contains('1 个图解'));
+    expect(prompt, contains('已收尾'));
+    expect(prompt, contains('新分析小节'));
+    expect(prompt, contains('新的简短收尾'));
+    void checkStream(String body) {
+      final answer = t
+          .widgetList<Answer>(find.byType(Answer))
+          .singleWhere((a) => a.streaming);
+      expect(answer.text, body);
+      expect(answer.toolSteps.single['at'], intro.length);
+    }
+
+    checkStream(before);
+    const analysis = '## 六、怎么用错因安排下一轮练习\n标完这两道题的错因，明天先闭卷重做。';
+    const ending = '\n\n两题都能独立做对再换题，否则回看出错的那一步。';
+    final response = flow.client.responses.last..delta(analysis);
+    await flow.flush();
+    checkStream('$before\n\n$analysis');
+    response.delta(ending);
+    await flow.flush();
+    checkStream('$before\n\n$analysis$ending');
+    unawaited(response.finish());
+    await flow.flush(8);
+    await t.pumpAndSettle();
+    final saved = chat.saved!.messages.last;
+    expect(saved['content'], '$before\n\n$analysis$ending');
+    expect(saved['toolSteps'].single['at'], intro.length);
+    expect(saved['runMetrics']['reportSupplements'], 1);
+    expect(flow.client.requests, hasLength(3));
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('R4 工具失败后允许答复，不再发起补充', (t) async {
     final chat = _Chat();
     final flow = _ChatFlow(t, [_Response(200), _Response(200)], chat: chat);

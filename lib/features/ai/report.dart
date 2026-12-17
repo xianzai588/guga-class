@@ -48,22 +48,35 @@ abstract final class ReportWriting {
   }
 
   static final _heading = RegExp(
-    r'^[ \t]{0,3}(#{1,6}[ \t]*)?(?:\*\*)?'
+    r'^[ \t]{0,3}(?<markdown>#{1,6}[ \t]*)?(?:\*\*)?'
     r'(?:第[一二三四五六七八九十\d]+(?:节|章|部分)|[（(][一二三四五六七八九十\d]+[）)]|'
-    r'[一二三四五六七八九十\d]{1,3}(?:[、.．:：)）](?!\d)|([ \t]+))|[①-⑩])[ \t]*\S',
+    r'[一二三四五六七八九十\d]{1,3}(?:[、.．:：)）](?!\d)|(?<space>[ \t]+))|[①-⑩])[ \t]*(?<title>\S[^\r\n]*)'
+    r'|^[ \t]{0,3}#{1,6}[ \t]+(?<unnumbered>\S[^\r\n]*)',
     multiLine: true,
+  );
+  static final _closing = RegExp(
+    r'^(?:\*\*|__)?(?:总结|小结|结语|结论|收尾|下一步|行动起点|(?:今天|今日|今晚|本周|这周)先)',
   );
 
   /// 只看本次回答的结构。代码示例、协议和图解内部的标题不计入正文。
   static String? supplement(String text) {
     var cursor = 0, titled = 0, plain = 0, figures = 0;
+    var lastTitle = '';
     void count(String prose) {
       for (final match in _heading.allMatches(prose)) {
-        if (match[1] != null) {
-          titled++;
-        } else if (match[2] == null) {
-          plain++;
+        // 未编号的标题能说明最后一节是否收尾，但不计入编号小节数。
+        if (match.namedGroup('unnumbered') case final title?) {
+          lastTitle = title;
+          continue;
         }
+        if (match.namedGroup('markdown') != null) {
+          titled++;
+        } else if (titled == 0 && match.namedGroup('space') == null) {
+          plain++;
+        } else {
+          continue;
+        }
+        lastTitle = match.namedGroup('title')!;
       }
     }
 
@@ -71,7 +84,7 @@ abstract final class ReportWriting {
       count(text.substring(cursor, block.start));
       if (!block.raw &&
           !block.incomplete &&
-          block.language == 'guga' &&
+          const {'guga', 'guga-card', 'guga_card'}.contains(block.language) &&
           block.source.trim().isNotEmpty) {
         figures++;
       }
@@ -80,9 +93,13 @@ abstract final class ReportWriting {
     count(text.substring(cursor));
     // 已有带编号的 Markdown 标题时，节内的普通有序列表不另算小节。
     final sections = titled == 0 ? plain : titled;
-    if (sections >= 4 && figures >= 3) return null;
+    if (sections >= 4 && figures >= 2) return null;
+    final bridge = _closing.hasMatch(lastTitle)
+        ? '上一节已收尾。承接其中的结论或行动，另开新分析小节说明如何落实或检验。最后给出新的简短收尾，用一句话点明下一步。'
+        : '';
     return '接着上文补齐报告，当前有 $sections 个编号小节、$figures 个图解围栏。'
         '沿用已有编号，补充缺少的分析和可执行建议，用独立 guga 围栏展示有依据的比较、结构或行动。'
+        '$bridge'
         '只输出新增内容，不重复已写段落，不重新写开头，不提续写过程。只用已有资料，不调用工具、不输出操作或记忆协议。';
   }
 }
