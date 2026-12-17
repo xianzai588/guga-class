@@ -5,12 +5,14 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:markdown/markdown.dart' as md;
 import 'package:share_plus/share_plus.dart';
 import '../../about_page.dart';
 import 'security/capabilities.dart';
 import '../../glass_dock.dart';
 import '../../ios.dart';
 import 'answer_format.dart';
+import 'answer_table.dart';
 import 'search_view.dart';
 import 'web_search.dart';
 import 'components/availability_binding.dart';
@@ -410,8 +412,8 @@ class Answer extends StatelessWidget {
       tableBody: body.copyWith(fontSize: 14.5, height: 1.4),
       tableBorder: TableBorder(top: line, bottom: line, horizontalInside: line),
       tableHeadAlign: TextAlign.left,
+      tableVerticalAlignment: TableCellVerticalAlignment.top,
       tableCellsPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-      tableColumnWidth: const FlexColumnWidth(),
       horizontalRuleDecoration: BoxDecoration(border: Border(top: line)),
     );
   }
@@ -424,10 +426,10 @@ class Answer extends StatelessWidget {
       s = prepareAnswerMath(s, streaming: streaming);
       if (s.trim().isEmpty) return;
       children.add(
-        MarkdownBody(
+        _AnswerMarkdown(
           data: s.trim(),
           inlineSyntaxes: [FormulaSyntax(), CjkStrongSyntax()],
-          builders: {'formula': FormulaBuilder()},
+          builders: {'formula': FormulaBuilder(), 'table': _LeftAlignedTable()},
           selectable: !streaming,
           styleSheet: style,
           sizedImageBuilder: (config) => Text(config.alt ?? '图片已阻止'),
@@ -670,6 +672,49 @@ class Answer extends StatelessWidget {
       ],
     );
   }
+}
+
+// 只清除表格解析出的对齐标记（如 ---:），不改可复制的原文。
+class _LeftAlignedTable extends MarkdownElementBuilder {
+  @override
+  void visitElementBefore(md.Element element) {
+    for (final child in element.children ?? const <md.Node>[]) {
+      if (child is! md.Element) continue;
+      if (child.tag == 'th' || child.tag == 'td') {
+        child.attributes.remove('align');
+      } else {
+        visitElementBefore(child);
+      }
+    }
+  }
+}
+
+// 沿用 Markdown 已构建的单元格，保留富文本、公式、链接和选择行为。
+class _AnswerMarkdown extends MarkdownBody {
+  const _AnswerMarkdown({
+    required super.data,
+    super.inlineSyntaxes,
+    super.builders,
+    super.selectable,
+    required super.styleSheet,
+    super.sizedImageBuilder,
+    super.onTapLink,
+  });
+
+  @override
+  Widget build(BuildContext context, List<Widget>? children) =>
+      super.build(context, [
+        for (final child in children!)
+          if (child is Table)
+            AnswerTable(
+              border: child.border,
+              horizontalPadding: (_) =>
+                  styleSheet!.tableCellsPadding!.horizontal,
+              children: child.children,
+            )
+          else
+            child,
+      ]);
 }
 
 /// 代码卡使用中性灰底，左上显示语言，右上提供复制，长代码可以展开。

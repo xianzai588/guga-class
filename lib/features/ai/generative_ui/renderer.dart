@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../ios.dart';
+import '../answer_table.dart';
 import '../security/capabilities.dart';
 import '../../workspaces/workspace.dart';
 import 'actions.dart';
@@ -971,19 +972,10 @@ Widget _buildTable(
     for (final row in rows) [for (final cell in row as List) formatCell(cell)],
   ];
 
-  // 4 列以内自适应屏宽并自动换行，避免手机竖屏右侧列被裁切。
   if (columns.isNotEmpty && columns.length <= 4) {
-    final weights = <int, TableColumnWidth>{};
-    for (var col = 0; col < columns.length; col++) {
-      var peak = columns[col].runes.length;
-      for (final r in formattedRows) {
-        if (col < r.length) {
-          peak = math.max(peak, r[col].runes.length);
-        }
-      }
-      weights[col] = FlexColumnWidth(peak.clamp(4, 18).toDouble());
-    }
     final border = BorderSide(color: ios.separator, width: .6);
+    EdgeInsets padding(int i, {bool header = false}) =>
+        EdgeInsets.fromLTRB(render.v2 && i == 0 ? 0 : 6, header ? 6 : 8, 8, 8);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -996,9 +988,8 @@ Widget _buildTable(
               style: TextStyle(fontSize: 13, color: ios.secondary),
             ),
           ),
-        Table(
-          columnWidths: weights,
-          defaultVerticalAlignment: TableCellVerticalAlignment.top,
+        AnswerTable(
+          horizontalPadding: (i) => padding(i).horizontal,
           border: TableBorder(
             horizontalInside: border,
             bottom: render.v2 ? BorderSide.none : border,
@@ -1008,14 +999,10 @@ Widget _buildTable(
               children: [
                 for (final (i, col) in columns.indexed)
                   Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      render.v2 && i == 0 ? 0 : 6,
-                      6,
-                      8,
-                      8,
-                    ),
+                    padding: padding(i, header: true),
                     child: Text(
                       col,
+                      textAlign: TextAlign.left,
                       style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: render.v2
@@ -1032,14 +1019,10 @@ Widget _buildTable(
                 children: [
                   for (var i = 0; i < columns.length; i++)
                     Padding(
-                      padding: EdgeInsets.fromLTRB(
-                        render.v2 && i == 0 ? 0 : 6,
-                        8,
-                        8,
-                        8,
-                      ),
+                      padding: padding(i),
                       child: Text(
                         i < r.length ? r[i] : '',
+                        textAlign: TextAlign.left,
                         style: const TextStyle(
                           fontSize: 13.5,
                           height: 1.4,
