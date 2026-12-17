@@ -216,6 +216,7 @@ class MemoryService {
     required MemoryPolicy policy,
     required bool Function() current,
     bool periodic = false,
+    int? currentIndex,
     Set<String>? correctionTargets,
     DateTime? now,
   }) async {
@@ -274,7 +275,8 @@ class MemoryService {
         now: now,
         tombstones: snapshot.tombstones,
         reviewAfter: snapshot.reviewAfter,
-        freshStatement: !periodic,
+        freshStatement:
+            !periodic && (currentIndex == null || p.index == currentIndex),
       );
       final saved = result.saved;
       if (saved == null ||
@@ -282,6 +284,20 @@ class MemoryService {
           correctionTargets != null && !correctionTargets.contains(saved.id) ||
           result.previous?.text == saved.text ||
           (result.previous != null && !_editable(result.previous!))) {
+        continue;
+      }
+      // 跨可见范围的重复候选只丢这一条，不能让最终事务把同轮的其他事实一起回滚。
+      final same = normalizeMemoryText(saved.text);
+      if (next.values.any(
+        (m) =>
+            m.id != saved.id &&
+            policy.canAccessScope(
+              scope: m.scope.name,
+              itemWorkspaceId: m.workspaceId,
+              itemSessionId: m.sessionId,
+            ) &&
+            normalizeMemoryText(m.text) == same,
+      )) {
         continue;
       }
       next[saved.id] = saved;
@@ -512,7 +528,12 @@ class MemoryService {
         final quote =
             !isExplicitUserRequest &&
                 policy.evaluate(MemoryOperation.autoWrite).isAllowed
-            ? personalEvidence(text, userText, spokenAt ?? clock)
+            ? personalEvidence(
+                text,
+                userText,
+                spokenAt ?? clock,
+                verbatim: false,
+              )
             : null;
         final auto = quote != null;
         if (!auto && !isExplicitUserRequest) ask = true;

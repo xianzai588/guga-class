@@ -315,7 +315,9 @@ class PeriodicMemoryReviewer {
             ? clock
             : DateTime.fromMillisecondsSinceEpoch(s.sentAt!);
         for (final d in parsed.auto.take(16)) {
-          if (personalEvidence(d.text, s.text, at) == null) continue;
+          if (personalEvidence(d.text, s.text, at, verbatim: true) == null) {
+            continue;
+          }
           proposals.add((
             index: s.index,
             input: s.text,

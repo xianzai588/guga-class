@@ -67,6 +67,127 @@ void main() {
     );
   }
 
+  for (final (name, input, fact, allow) in [
+    ('对齐', '主修绘画，辅修文博。', '辅修文博', true),
+    ('对齐', '主修绘画，辅修文博。', '主修文博', false),
+    ('对齐', '研三', '研三', true),
+    ('对齐', '从这学期起，作图要附文字。', '作图要附文字', true),
+    ('对齐', 'I design kits for schools.', 'I design kits', true),
+    ('对齐', '我读初二', '我读初三', false),
+    ('对齐', '我在学 C++', '我在学 C', false),
+    ('引用', '为了练习，请朗读：“画图请标坐标轴。”', '画图请标坐标轴', false),
+    ('引用', '画图请标坐标轴。', '画图请标坐标轴', true),
+    ('引用', '> 回答时少用缩略语', '回答时少用缩略语', false),
+    ('假设', '如果我是园艺师，帮我定个学习计划。', '我是园艺师', false),
+    ('假设', '园艺师，擅长盆景。', '园艺师，擅长盆景', true),
+    ('假设', 'Pretend that I live on Mars.', 'I live on Mars', false),
+    ('假设', '研究假设检验。', '研究假设检验', true),
+    ('他人', '我室友读的是护理学。', '读的是护理学', false),
+    ('他人', '同学喜欢模块化的笔记，我不是。', '喜欢模块化的笔记', false),
+    ('他人', '他习惯先读英文摘要。', '习惯先读英文摘要', false),
+    ('他人', '老师说，回答要有图。', '回答要有图', false),
+    ('他人', 'My colleague likes diagrams.', 'likes diagrams', false),
+    ('他人', '室友爱茶，我喜欢咖啡。', '我喜欢咖啡', true),
+    ('他人', '我是高中老师。', '我是高中老师', true),
+    ('否定', '我不是地质工程师。', '地质工程师', false),
+    ('否定', '我没有辅修日语。', '辅修日语', false),
+    ('否定', 'I do not prefer examples.', 'prefer examples', false),
+    ('否定', 'I am not keen on theory.', 'I am not keen on theory', false),
+    (
+      '否定',
+      'I have trouble reading dense text.',
+      'I have trouble reading dense text',
+      true,
+    ),
+    ('否定', '我英语不太行，生词请加音标', '我英语不太行，生词请加音标', true),
+    ('否定', '讲推导时不要跳步', '讲推导时不要跳步', true),
+    ('否定', '不要用表格', '不要用表格', true),
+    ('一次性', '这一题请用归纳法。', '请用归纳法', false),
+    ('一次性', '先说最短版本。', '先说最短版本', false),
+    ('一次性', '刚才那题给个图解。', '给个图解', false),
+    ('一次性', '今天需要短答案。', '需要短答案', false),
+    ('一次性', '以后先说结论。', '以后先说结论', true),
+    ('一次性', '每次请先写适用条件。', '每次请先写适用条件', true),
+    ('一次性', '请用流程图整理答案。', '请用流程图整理答案', true),
+    ('敏感', '我的口令是 demo-pass', 'demo-pass', false),
+    ('敏感', '验证码是 ４８５１２３。', '485123', false),
+    ('敏感', '证件号为 TH123456。', 'TH123456', false),
+    ('敏感', '访问令牌是 foo_bar_789', 'foo_bar_789', false),
+    ('敏感', 'My verification code is 948027.', '948027', false),
+    ('敏感', '做密码学方向的毕设', '做密码学方向的毕设', true),
+    ('日程', '查一下我的课表', '我的课表', false),
+    ('日程', '我明天下午有空吗？', '我明天下午有空', false),
+    ('日程', '本周的空档有哪些', '本周的空档', false),
+    ('日程', '这学期的考试时间是什么', '考试时间', false),
+    ('日程', '正在做考试焦虑相关研究', '正在做考试焦虑相关研究', true),
+    ('日程', '我在做一个共享单车调度的毕设，后面会经常问', '我在做一个共享单车调度的毕设，后面会经常问', true),
+  ]) {
+    test('M4R2 核验 $name  ${allow ? "收录" : "拒绝"} $input', () async {
+      final saved = await writeFact(input, 1, candidate: fact);
+      final items = await reopen().load();
+      expect(saved.savedCount, allow ? 1 : 0);
+      expect(items, hasLength(allow ? 1 : 0));
+      if (allow) expect(input, contains(items.single.evidence!.quote!));
+    });
+  }
+
+  for (final (input, fact) in [
+    ('小方喜欢喝咖啡，我不是。', '喜欢喝咖啡'),
+    ('妈妈说：“小明。讲题要配图。”', '讲题要配图'),
+    (
+      'If I were a chemist, I would like lab examples.',
+      'I would like lab examples',
+    ),
+    ('假如我是画家，请都用油画举例。', '请都用油画举例'),
+
+    ('严格保持 2.4 的比例', '严格保持 2'),
+    ('请附上我用的 API key: testkey908', 'testkey908'),
+  ]) {
+    test('M4R2 核验 截取仍保留来源边界 $input', () async {
+      expect((await writeFact(input, 1, candidate: fact)).savedCount, 0);
+    });
+  }
+
+  test('M4R2 核验 截取条件内连续片段时连同原条件保留', () async {
+    const original = '只在写论文时喜欢双语回答';
+    final m = (await writeFact(
+      original,
+      1,
+      candidate: '喜欢双语回答',
+    )).saved.single.item;
+    expect(m.text, original);
+    expect(m.evidence?.quote, original);
+  });
+
+  test('M4R2 学科 参考聊天记录不能把同一条限定偏好带到无关问题', () async {
+    const scoped = '讲声学时请用空瓶子类比', other = '我收集空瓶子的地点是海边';
+    const sentence = '补充一点，$scoped。$other。';
+    await writeFact(sentence, 1, candidate: scoped);
+    final memory = await reopen().load();
+    expect(memory.single.qualifier, 'topic:声学');
+    final disk = ChatStorage(
+      root: root,
+      keyProvider: () async => List.filled(32, 4),
+    );
+    final archive = ChatSession('A')..provider = 'https://example.org';
+    archive.record('user', sentence)['historyOrigin'] = archive.provider;
+    archive.record('assistant', '好的');
+    await disk.save(archive);
+    Future<ChatEvidence> find(String query) => ChatEvidence.retrieve(
+      storage: disk,
+      policy: _policy(),
+      query: query,
+      reviewAfter: 0,
+      tombstones: const [],
+      memories: memory,
+      current: () => true,
+    );
+    final result = (await find('上次说在哪收集空瓶子？')).section;
+    expect(result, contains(other));
+    expect(result, isNot(contains(scoped)));
+    expect((await find('上次声学的类比用了什么？')).section, contains(scoped));
+  });
+
   test('M4R1 撤回后快照、后台旧证据都不能恢复，允许后来主动重述', () async {
     const old = '我喜欢回答中多用表格', changed = '以后别再用表格回答了';
     final original = (await writeFact(old, 1)).saved.single.item;

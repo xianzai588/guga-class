@@ -38,43 +38,23 @@ String? studySubject(String text) {
   );
 }
 
-final _correctionIntro = RegExp(
-  r'^(?:(?:更正|纠正|改正)(?:一下)?|说错了|算了|我改主意了|correction|actually)\s*[，,：:]\s*',
-  caseSensitive: false,
-);
-
-String withoutCorrectionIntro(String text) =>
-    text.replaceFirst(_correctionIntro, '');
-
-final _background = RegExp(
-  '^我(?:其实|现在|目前|今年|已经|已|在读|读|是|升到|升上)*$schoolYear(?:了|学生|在读|\$|[，,])|'
-  r'^我的?(?:[\u4e00-\u9fff]{1,4}语|数学|物理|化学|编程)(?:基础|水平)?(?:一般|较弱|薄弱|很差|入门)(?:$|[，,])|'
-  r"^i(?: am|['’]m| have been) (?:now |currently )?(?:studying|learning) \S",
-  caseSensitive: false,
-);
-bool isPersonalBackground(String text) =>
-    _background.hasMatch(text) || studySubject(text) != null;
-
 bool switchesStudy(String text) =>
     RegExp(r'^我(?:现在|目前)?(?:改学|改为学|转而学)').hasMatch(text);
 
-final _recurring = RegExp(
-  r'以后|今后|往后|从今|从现在起|每次|每当|总是|一向|习惯|默认|一直|通常|平时|长期|'
-  r'(?:讲|解释|介绍|回答|回复|推导|解答|分析)[^，,]{0,16}?(?:的?时候|时)|'
-  r'\b(?:from now on|going forward|by default|always|every time|whenever|when (?:explaining|answering|teaching))\b',
+// 取条件里用户自己写的范围，不依赖学科词表或模型传来的 qualifier。
+final _subjectScope = RegExp(
+  r'(?:讲解|讲(?!解)|解释|介绍|分析|回答|(?:^|[，,\s])(?:我|每次|在)?(?:学习|学(?!习)))'
+  r'\s*(?!的时候|时候|时|请)([^，,。:：？！!?\n]{1,24}?)(?:的时候|时候|时|请)|'
+  r'\bwhen(?:ever)? (?:explaining|teaching|studying) (?:an? )?([^,，]{1,36})[,，]',
   caseSensitive: false,
 );
-final _requestStart = RegExp(
-  r'^(?:请|麻烦你|希望你|以后的?|今后|往后|从今|从现在起|每次|每当|默认|总是|'
-  r'讲|解释|介绍|回答|回复|推导|解答|分析|代码块|表格|列表|'
-  r'别用|不要用|别再|不要再|停止|(?:please|always|whenever|when|from now on|going forward|by default|stop)\b)',
-  caseSensitive: false,
-);
-final _styleAction = RegExp(
-  r'请|希望|务必|尽量|记得|麻烦|别|不要|少用|多用|多举|先给|加上|附上|写出|用|保持|控制在|简短|简洁|不超过|'
-  r'\b(?:please|keep|include|give|use|show|add|explain|avoid|stop|skip)\b',
-  caseSensitive: false,
-);
+
+String? replyTopic(String text) {
+  final match = _subjectScope.firstMatch(text);
+  final subject = (match?[1] ?? match?[2])?.trim().toLowerCase();
+  if (subject == null || subject.isEmpty || subject == '东西') return null;
+  return 'topic:$subject';
+}
 
 final _replyStyle = RegExp(
   r'回答|回复|讲解|讲东西|解释|说明|例子|举例|示例|类比|通俗|简洁|简短|步骤|图解|小结|先.{1,8}再|用.{1,5}语|'
@@ -93,48 +73,3 @@ bool isReplyStyle(String text) =>
     _replyStyle.hasMatch(text) ||
     _formatOnly.hasMatch(text) ||
     RegExp(r'(?:每次|以后|今后|别再|不要再|请).{0,10}用(?:表格|代码块|列表|中文|英文)').hasMatch(text);
-
-final _withdrawal = RegExp(
-  r'别再|不要再|^(?:请)?(?:别|不要)用.+了$|\bstop (?:using|giving|including)\b',
-  caseSensitive: false,
-);
-final _temporaryFirst = RegExp(r'(?:^|[，,]\s*|请|希望你)先');
-final _otherActor = RegExp(
-  r'同学|同事|室友|朋友|同桌|老师|家人|别人|他|她|转告|听说|据说|让我说|课表|请问|怎么|如何|'
-  r'\b(?:friend|teacher|tutor|roommate|colleague|classmate|schedule)\b',
-  caseSensitive: false,
-);
-
-/// 请求语气本身不证明长期性。需要持续/重复条件，或同句本人背景明确说明讲解需要。
-bool isStandingReplyRequest(String text, {required bool self}) {
-  if ((!self && !_requestStart.hasMatch(text)) ||
-      _otherActor.hasMatch(text) ||
-      !isReplyStyle(text) ||
-      !_styleAction.hasMatch(text)) {
-    return false;
-  }
-  return _recurring.hasMatch(text) ||
-      _withdrawal.hasMatch(text) ||
-      self &&
-          RegExp(
-            r'[，,].*(?:请|\bplease\b)',
-            caseSensitive: false,
-          ).hasMatch(text);
-}
-
-bool temporaryFirstRequest(String text) =>
-    _temporaryFirst.hasMatch(text) &&
-    !_recurring.hasMatch(text) &&
-    !text.contains('喜欢');
-
-/// 仅限已经判定为长期讲解要求的原句。保留其余否定词交给事实否定检查。
-final _negativeInstruction = RegExp(
-  r'不(?=超过)|(?:别|不要)(?:再)?(?=跳步|省略|省去|超过|跳过|用|使用|给出|给我|写成|列出|展开)|'
-  r"\b(?:do not|don['’]t|never) (?=skip|omit|use|include|exceed)\b",
-  caseSensitive: false,
-);
-
-String withoutStyleNegation(String text) =>
-    RegExp(r'^i\b', caseSensitive: false).hasMatch(text)
-    ? text
-    : text.replaceAll(_negativeInstruction, '');

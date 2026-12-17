@@ -102,6 +102,30 @@ final _conditional = RegExp(
   caseSensitive: false,
 );
 
+String? _topic(MemoryItem m) {
+  final q = m.qualifier;
+  if (q != null && q.startsWith('topic:')) return q.substring(6);
+  if (m.category != MemoryCategory.preference) return null;
+  return replyTopic(m.text)?.substring(6);
+}
+
+bool matchesMemoryTopic(MemoryItem item, String query) =>
+    _inTopic(_topic(item), query);
+
+final _latinTopic = RegExp(r'^[a-zA-Z0-9]');
+
+bool _inTopic(String? topic, String query) {
+  if (topic == null) return true;
+  // art 不能匹配 Earth，C 不能匹配 C++。中文不要求分词或空格。
+  if (_latinTopic.hasMatch(topic)) {
+    return RegExp(
+      r'(?<![a-z0-9_+#])' + RegExp.escape(topic) + r'(?![a-z0-9_+#])',
+      caseSensitive: false,
+    ).hasMatch(query);
+  }
+  return normalizeMemoryText(query).contains(normalizeMemoryText(topic));
+}
+
 bool _isCore(MemoryItem m) {
   if (m.type != MemoryType.user ||
       m.expires != null ||
@@ -111,15 +135,17 @@ bool _isCore(MemoryItem m) {
     return false;
   }
   if (m.category == MemoryCategory.profile) return true;
-  if (m.category != MemoryCategory.preference || !isReplyStyle(m.text)) {
+  if (m.category != MemoryCategory.preference) return false;
+  if (m.source != MemorySource.auto &&
+      m.source != MemorySource.periodic &&
+      !isReplyStyle(m.text)) {
     return false;
   }
   final slots = extractMemorySlots(m.text);
   return slots.qualifier == null &&
       (slots.semanticKey == null ||
           slots.semanticKey!.startsWith('reply_') ||
-          slots.semanticKey == 'major' &&
-              isStandingReplyRequest(m.text, self: true));
+          slots.semanticKey == 'major');
 }
 
 int _coreOrder(MemoryItem a, MemoryItem b) {
@@ -334,7 +360,9 @@ MemoryRecallResult recallMemoriesHierarchical(
         !usableMemory(m)) {
       continue;
     }
-    if (_isCore(m)) {
+    final topic = _topic(m);
+    if (!_inTopic(topic, query)) continue;
+    if (topic == null && _isCore(m)) {
       core.add(m);
     } else if (allowedCategories.contains(m.category)) {
       related.add(m);
@@ -361,7 +389,9 @@ MemoryRecallResult recallMemoriesHierarchical(
         ? const <int>{}
         : _intent(m.text);
     final current =
-        index.score(m.id, direct) + concepts.intersection(intent).length;
+        index.score(m.id, direct) +
+        concepts.intersection(intent).length +
+        (_topic(m) == null ? 0 : 1);
     final previous =
         index.score(m.id, prior) + concepts.intersection(earlier).length;
     final relevance = current + previous * .5;
@@ -411,6 +441,7 @@ List<MemoryItem> recallMemories(
       if (m.isActive &&
           !m.isExpired(clock) &&
           allowed.contains(m.category) &&
+          matchesMemoryTopic(m, query) &&
           _matchesScope(m, workspaceId: workspaceId, sessionId: sessionId))
         m,
   ];

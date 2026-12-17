@@ -48,6 +48,9 @@ String _candidate(String text, [String category = 'preference']) =>
       ],
     })}\n```';
 
+String _candidates(List<Data> candidates) =>
+    '收到。\n```json\n${jsonEncode({'memory_candidates': candidates})}\n```';
+
 extension on _ChatFlow {
   String system(int index) =>
       client.requests[index].body['messages'].first['content'] as String;
@@ -70,6 +73,19 @@ extension on _ChatFlow {
       keyProvider: memory!.keyProvider,
     ).load(),
   ))!;
+  Future<void> waitForUndo() async {
+    await until(() => find.text('已撤销记忆').evaluate().isNotEmpty);
+    // 卡片先变为已撤销，随后页面从同一个 store 刷新缓存。
+    // 等队列中的读取结束，再用独立实例复核磁盘，防止 Windows 清理仍打开的文件。
+    var refreshed = false;
+    unawaited(
+      memory!.load().then((_) {
+        refreshed = true;
+      }),
+    );
+    await until(() => refreshed);
+  }
+
   Future<void> drainChatWrites() async {
     // 本机加密写入排队完成后再切换会话或清理临时目录。
     var persisted = false;
@@ -88,6 +104,315 @@ extension on _ChatFlow {
 }
 
 void _memoryFlows() {
+  testWidgets('M4R2 学科 模型标成背景的条件句也按原话限定，不用英文单词内部的重合字符召回', (t) async {
+    final f = await _memoryFlow(t);
+    const scoped = 'When explaining art, start with silhouettes';
+    await f.ask(0, '$scoped.');
+    await f.complete(0, _candidate(scoped, 'profile'));
+    final item = (await f.records()).single;
+    await f.fresh();
+    await f.ask(1, 'Why does the Earth cast silhouettes?');
+    final unrelated = f.system(1);
+    await f.complete(1, 'Light.');
+    await f.fresh();
+    await f.ask(2, 'Tell me about modern ART');
+    final related = f.system(2);
+    await f.complete(2, 'Okay.');
+    expect(unrelated, isNot(contains(scoped)));
+    expect(item.qualifier, 'topic:art');
+    expect(related, contains(scoped));
+  });
+
+  testWidgets('M4R2 核验 一次性要求不能否决后面独立的本人背景', (t) async {
+    final f = await _memoryFlow(t);
+    const temporary = '这次请把答案排成两列', major = '我主修园林设计';
+    await f.ask(0, '$temporary，$major。');
+    await f.complete(
+      0,
+      _candidates([
+        {'text': temporary},
+        {'category': 'profile', 'text': major},
+      ]),
+    );
+    expect((await f.records()).map((m) => m.text), [major]);
+  });
+
+  testWidgets('M4R2 核验 同一轮同一句混有敏感信息和无关的多条原话，前后都能单独保存', (t) async {
+    final f = await _memoryFlow(t);
+    const background = '我是红绿色弱', style = '画图别只靠红绿区分';
+    await f.ask(0, '$background，验证码为 294156，$style。');
+    await f.complete(
+      0,
+      _candidates([
+        {'text': '294156'},
+        {'category': 'profile', 'text': background},
+        {'category': 'preference', 'text': style},
+      ]),
+    );
+    expect(
+      (await f.records()).map((m) => m.text),
+      unorderedEquals([background, style]),
+    );
+    await f.fresh();
+    await f.ask(1, '什么是均值');
+    expect(f.system(1), contains(style));
+    expect(f.system(1), contains(background));
+    expect(f.system(1), isNot(contains('294156')));
+    await f.complete(1, '算术平均数。');
+  });
+  testWidgets('M4R2 核验 学科条件不能串到同一消息里的另一条偏好', (t) async {
+    final f = await _memoryFlow(t);
+    const scoped = '讲生物时请多提醒结构和功能的对应', other = '以后回答请注明资料来源';
+    await f.ask(0, '$scoped，$other。');
+    await f.complete(
+      0,
+      _candidates([
+        {'text': scoped},
+        {'text': other},
+      ]),
+    );
+    final items = await f.records();
+    expect(items.map((m) => m.text), unorderedEquals([scoped, other]));
+    expect(items.singleWhere((m) => m.text == other).qualifier, isNull);
+    await f.fresh();
+    await f.ask(1, '谈谈热学的历史');
+    expect(f.system(1), contains(other));
+    expect(f.system(1), isNot(contains(scoped)));
+    await f.complete(1, '好的');
+  });
+
+  for (final (input, fact, topic, relevant, other) in [
+    ('讲化学时多画结构图', '讲化学时多画结构图', '化学', '讲讲有机化学', '讲历史时多画结构图'),
+    ('讲物理请用滑雪类比', '讲物理请用滑雪类比', '物理', '物理中的惯性是什么', '体育训练为什么会用滑雪类比'),
+    ('我很怕背单词，学英语请多用词根讲', '学英语请多用词根讲', '英语', '怎么学英语', '讲讲古汉语的词根'),
+    (
+      '我物理基础差，讲推导时请一步一步来，不要省略',
+      '我物理基础差，讲推导时请一步一步来，不要省略',
+      '推导',
+      '推导一下动量守恒定律',
+      '园艺基础请一步一步来',
+    ),
+    ('讲天体测量学时，请注明坐标系', '请注明坐标系', '天体测量学', '天体测量学入门', '历史地图请注明坐标系'),
+    (
+      'When explaining cryptography, start with a puzzle.',
+      'When explaining cryptography, start with a puzzle',
+      'cryptography',
+      'Explain cryptography',
+      'Start with a puzzle about grammar',
+    ),
+  ]) {
+    testWidgets('M4R2 学科 $topic 限定持久化，新会话以学科匹配且不靠其他词误召回', (t) async {
+      final f = await _memoryFlow(t);
+      await f.ask(0, input);
+      await f.complete(0, _candidate(fact));
+      final saved = (await f.records()).single;
+      await f.fresh();
+      await f.ask(1, other);
+      final unrelated = f.system(1);
+      await f.complete(1, '明白');
+      await f.fresh();
+      await f.ask(2, relevant);
+      final related = f.system(2);
+      await f.complete(2, '好的');
+      expect(saved.qualifier, 'topic:$topic');
+      expect(unrelated.contains(fact), false, reason: '不能只因为措辞接近就跨学科注入');
+      expect(related.contains(fact), true, reason: '新会话使用同学科的讲解要求');
+    });
+  }
+
+  testWidgets('M4R2 来源 迟一轮的本人原话绑定原始消息和时间，拒绝助手及跨会话', (t) async {
+    final f = await _memoryFlow(t);
+    const previous = '我是大三的法学学生',
+        invented = '习惯每学期换一台钢琴',
+        another = '平常读书会随手折页';
+    await f.ask(0, '$previous，$another。');
+    await f.complete(0, invented);
+    final sent = f.chat!.saved!.messages.first['sentAt'];
+    await f.ask(1, '继续聊吧');
+    await f.complete(
+      1,
+      _candidates([
+        {'text': invented},
+        {'category': 'profile', 'text': previous},
+      ]),
+    );
+    final item = (await f.records()).single;
+    expect(item.text, previous);
+    expect(item.evidence?.timestamp, sent);
+    expect(item.evidence?.messageId, 'm0');
+    await f.fresh();
+    await f.ask(2, '这学期怎么安排学习');
+    expect(f.system(2), contains(previous));
+    await f.complete(2, _candidate(another));
+    expect((await f.records()).single.id, item.id);
+  });
+  testWidgets('M4R2 来源 存档里仅限同服务、开启写入且未清除的本人消息，工具和附件不能作证', (t) async {
+    final f = await _memoryFlow(t);
+    const origin = 'https://example.org';
+    final session = ChatSession(f.store.book.active.id)
+      ..provider = origin
+      ..title = '来源审查';
+    final batch = <Data>[];
+    void pair(String fact, [Data extra = const {}, Data response = const {}]) {
+      session.record('user', fact)
+        ..['autoOrigin'] = origin
+        ..['historyOrigin'] = origin
+        ..addAll(extra);
+      session.record('assistant', '明白').addAll(response);
+      batch.add({'text': fact});
+    }
+
+    pair('原来在校队训练');
+    session.boundary = session.messages.length;
+    pair('我喜欢爵士舞', {'hasAttachments': true});
+    pair('我爱户外运动', {'hasImages': true});
+    pair('来自工具的自述', {'role': 'tool'});
+    pair('用大纲讲解', {}, {
+      'tools': ['get_memory'],
+    });
+    pair('我的笔名是小银', {'autoOrigin': 'https://elsewhere.org'});
+    pair('我的名字是青豆', {'autoOrigin': null});
+    pair('我喜欢慢跑', {'failed': true});
+    pair('我的故乡是北方', {'excludeFromReview': true});
+    pair('我喜欢插画', {'story': true});
+    pair('爱好是装帧设计');
+    f.chat!.initial = session;
+    await t.tap(find.byTooltip('对话列表'));
+    await t.pumpAndSettle();
+    await f.tap('来源审查');
+    await f.ask(0, '可以继续了');
+    await f.complete(0, _candidates(batch));
+    expect((await f.records()).map((m) => m.text), ['爱好是装帧设计']);
+  });
+  testWidgets('M4R2 来源 本轮引用不可退回更早的同字串寻找授权', (t) async {
+    final f = await _memoryFlow(t);
+    const fact = '我喜欢分段回答';
+    await f.ask(0, fact);
+    await f.complete(0, '收到');
+    await f.ask(1, '翻译“$fact”');
+    await f.complete(1, _candidate(fact));
+    expect(await f.records(), isEmpty);
+  });
+
+  testWidgets('M4R2 核验 同一轮抽出背景和讲解要求，坏候选、敏感分句不能连累相邻证据', (t) async {
+    final f = await _memoryFlow(t);
+    const profile = '我是大三的法学学生', style = '我日语不太好，日文术语后面请加中文';
+    await f.ask(0, '$profile，今天只看摘要。$style。验证码为 012934。');
+    await f.complete(
+      0,
+      _candidates([
+        {'category': 'profile', 'text': profile},
+        {'category': 'preference', 'text': '只看摘要'},
+        {'category': 'preference', 'text': '这条凭空捏造'},
+        {'category': 'preference', 'text': style, 'confidence': 0.3},
+        {'category': 'profile', 'text': '012934'},
+      ]),
+    );
+    final saved = await f.records();
+    expect(saved.map((m) => m.text), unorderedEquals([profile, style]));
+    expect(
+      saved.map((m) => m.evidence?.quote),
+      unorderedEquals([profile, style]),
+    );
+    await f.fresh();
+    await f.ask(1, '讨论月球');
+    expect(f.system(1), contains(profile));
+    expect(f.system(1), contains(style));
+    expect(f.system(1), isNot(contains('012934')));
+    await f.complete(1, '明白。');
+  });
+  testWidgets('M4R2 核验 跨范围重复项不能让同批新候选回滚', (t) async {
+    final f = await _memoryFlow(t);
+    const old = '我喜欢从反例开始讲解', fresh = '色觉有障碍，图例别只用颜色区分';
+    await f.ask(0, old);
+    await f.complete(0, _candidate(old));
+    await f.ask(1, '$old。$fresh。');
+    await f.complete(
+      1,
+      _candidates([
+        {'scope': 'workspace', 'text': old},
+        {'text': fresh},
+      ]),
+    );
+    expect(
+      (await f.records()).map((m) => m.text),
+      unorderedEquals([old, fresh]),
+    );
+  });
+  testWidgets('M4R2 核验 逗号分句保留原有证明条件', (t) async {
+    final f = await _memoryFlow(t);
+    const fact = '讲证明时不要跳步';
+    await f.ask(0, '我习惯先画图，讲证明时不要跳步');
+    await f.complete(0, _candidate(fact));
+    final m = (await f.records()).single;
+    expect(m.text, fact);
+    expect(m.qualifier, 'topic:证明');
+  });
+  testWidgets('M4R2 核验 规范化只改匹配，保存原片段，禁止拼接、实体截断和反转否定', (t) async {
+    final f = await _memoryFlow(t);
+    const raw = '双修ＡＩ　与艺术，主攻交叉创作';
+    await f.ask(0, '补充一点，$raw呀。平常用 C++ 做作业。不要跳步。');
+    await f.complete(
+      0,
+      _candidates([
+        {'category': 'profile', 'text': '双修AI与艺术 主攻交叉创作'},
+        {'text': '双修AI做作业'},
+        {'text': '平常用 C'},
+        {'text': '要跳步'},
+        {'text': '跳步'},
+      ]),
+    );
+    final saved = (await f.records()).single;
+    expect(saved.evidence?.quote, raw);
+    expect(saved.text, raw);
+  });
+  testWidgets('M4R2 核验 别用表格原话撤回，跨会话只保留新的格式要求', (t) async {
+    final f = await _memoryFlow(t);
+    const old = '请用表格回答', withdrawal = '别用表格';
+    await f.ask(0, old);
+    await f.complete(0, _candidate(old));
+    final initial = (await f.records()).single;
+    await f.ask(1, withdrawal);
+    await f.complete(1, _candidate(withdrawal));
+    final after = (await t.runAsync(() => f.reopen().loadDetailed()))!;
+    expect(after.items.single.id, initial.id);
+    expect(after.items.single.revision, initial.revision + 1);
+    expect(after.items.single.text, withdrawal);
+    expect(after.tombstones.single.id, initial.id);
+    await f.fresh();
+    await f.ask(2, '比较热传导和对流');
+    final body = jsonEncode(f.client.requests[2].body);
+    expect(body.contains(old), false);
+    expect(f.system(2), contains(withdrawal));
+    expect(f.system(2).replaceAll(withdrawal, '').contains('用表格回答'), false);
+    await f.complete(2, '热传导靠接触，对流伴随流体运动。');
+  });
+
+  final frozen =
+      jsonDecode(
+            File('test/fixtures/m4r2_generalization.json').readAsStringSync(),
+          )
+          as List;
+  for (final (i, row) in frozen.indexed) {
+    final [bool accept, String category, String input, String fact] =
+        row as List;
+    testWidgets('M4R2 泛化 ${accept ? "正" : "反"} ${i + 1}', (t) async {
+      final f = await _memoryFlow(t);
+      await f.ask(0, input);
+      await f.complete(0, _candidate(fact, category));
+      final items = await f.records();
+      expect(items, hasLength(accept ? 1 : 0));
+      if (accept) {
+        final item = items.single;
+        expect(item.source, MemorySource.auto);
+        expect(item.category.name, category);
+        expect(item.evidence?.quote, isNotEmpty);
+        expect(input, contains(item.evidence!.quote!));
+        expect(item.text, item.evidence!.quote);
+      }
+    });
+  }
+
   testWidgets('M4R1 参考聊天记录也不能把旧学科或对照句重新带回请求', (t) async {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final root = (await t.runAsync(
@@ -161,7 +486,7 @@ void _memoryFlows() {
     final after = (await f.records()).single;
     expect(after.text, changed);
     await t.tap(find.text('撤销').last);
-    await f.until(() => find.text('已撤销记忆').evaluate().isNotEmpty);
+    await f.waitForUndo();
     await f.flush();
     final restored = (await f.records()).single;
     expect(restored.id, before.id);
@@ -179,7 +504,7 @@ void _memoryFlows() {
     ('我英语一般，先用中文回答', '我英语一般，先用中文回答'),
     ('我刚才说错了，这次请不要再用表格了', '不要再用表格了'),
     ('我不是大一学生，以后回复别超过四句', '我不是大一学生，以后回复别超过四句'),
-    ('我习惯先画图，讲证明时不要跳步', '讲证明时不要跳步'),
+    ('我只有在讲证明时才不要跳步', '讲证明时不要跳步'),
     ('讲证明时不要跳步', '讲证明时要跳步'),
     ('我同学说：以后解释都用表格', '以后解释都用表格'),
     ('我之前在学 C++，现在改学 Rust 了', '我之前在学 C，现在改学 Rust 了'),
@@ -632,7 +957,7 @@ void _memoryFlows() {
       expect(item.revision, cancel ? 1 : 2);
       if (!cancel) {
         await f.tap('撤销');
-        await f.until(() => find.text('已撤销记忆').evaluate().isNotEmpty);
+        await f.waitForUndo();
         await f.flush(6);
         expect((await f.records()).single.text, old);
       } else {
@@ -959,7 +1284,7 @@ void _memoryFlows() {
     expect(f.system(0), contains('memory_candidates'));
     expect(find.textContaining('已记住 · $fact'), findsOneWidget);
     await f.tap('撤销');
-    await f.until(() => find.text('已撤销记忆').evaluate().isNotEmpty);
+    await f.waitForUndo();
     await f.flush(8);
     expect(await f.records(), isEmpty);
   });

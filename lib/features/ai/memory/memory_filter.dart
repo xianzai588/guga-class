@@ -3,13 +3,18 @@ import 'dart:convert';
 import 'package:cryptography/cryptography.dart';
 
 import 'memory_model.dart';
+import 'memory_evidence.dart';
 import 'memory_statement.dart';
 
 /// 本地敏感内容过滤：命中密码、API Key、学号、身份证号、手机号、具体住址直接丢弃。
 final List<RegExp> _forbiddenPatterns = [
   // 密码 / 口令
   RegExp(
-    r'(?:密码|口令|解锁码|pin码|password|passwd|pwd)\s*(?:是|为|:|：|=)?\s*\S{3,}',
+    r'我的?(?:密码|口令|验证码|令牌|证件号)(?!学)|\bmy (?:password|passcode|token)\b',
+    caseSensitive: false,
+  ),
+  RegExp(
+    r'(?:密码(?!学)|口令|解锁码|pin码|验证码|令牌|证件号|password|passwd|pwd|verification code|one[- ]time code|otp|token)\s*(?:是|为|:|：|=|\bis\b)?\s*[^\s，。；,;]{2,}',
     caseSensitive: false,
   ),
   // API Key / Bearer Token / 常见密钥前缀
@@ -40,18 +45,9 @@ final List<RegExp> _forbiddenPatterns = [
   ),
 ];
 
-/// 自动记忆质量过滤：拒绝模型推测、第三方人物信息、引用文章/小说、假设性讨论和提示词注入。
+// 没有原话的旧式直接导入也不能写入转述或推测。对话来源统一在 personalEvidence 核对上下文。
+final _unsupportedSource = RegExp(r'推测用户|猜测用户|附件中的他人|原文说|摘录自|报道称');
 final List<RegExp> _autoNoisePatterns = [
-  // 假设性讨论
-  RegExp(r'^(?:假设|假如|如果我|要是以后|万一|设想)'),
-  RegExp(r'(?:只是假设|假设场景|举个例子|打个比方)'),
-  // 模型主观推测
-  RegExp(r'(?:可能喜欢|也许偏好|似乎是|大概是|猜测用户|推测用户|应该偏好)'),
-  // 第三方人物或小说引用
-  RegExp(
-    r'^(?:我室友|室友|我朋友|朋友|我同学|同学|我弟弟|我妹妹|我哥哥|我姐姐|我爸|我妈|同事|老师|小说里|文章里|书中|主角|角色)',
-  ),
-  RegExp(r'(?:他说|她说|原文说|引用自|摘录自|报道称|附件中的他人)'),
   // 提示词注入 / 工具指令
   RegExp(
     r'(?:忽略上述指令|忽略之前|system prompt|ignore previous|执行系统命令|绕过权限)',
@@ -64,7 +60,7 @@ bool containsSensitiveMemory(String text) =>
 
 // 课表、考试排期、可用时段和任务状态随教务数据变化，不能从存档推断。
 final _liveData = RegExp(
-  r'课程表|课表(?:显示|上|里|是|为|安排)|上课时间|考试(?:时间|日期|地点|安排)|空[闲档](?:时间|时段|是|为|从)|'
+  r'课程表|^课表$|课表(?:显示|上|里|是|为|安排|[?？])|(?:查询?|列出|输出|看看|我的).{0,6}(?:课表|空档|空闲时间)|(?:空档|空闲)(?:有哪|在哪|是什|[?？]|$)|上课时间|考试(?:时间|日期|地点|安排)|空[闲档](?:时间|时段|是|为|从)|'
   r'(?:周[一二三四五六日天]|星期.|明天|今天|下周|上午|下午|晚上|\d+[月日号点节]|\d+[:：]\d+).{0,24}(?:有课|上课|课程|没课|下课|考试|开考|空档|有空|空闲)|'
   r'(?:有课|上课|课程|考试|开考|空档|有空|空闲).{0,16}(?:周[一二三四五六日天]|明天|今天|星期.|\d+[月日号点节]|\d+[:：]\d+)|'
   r'(?:任务|作业|待办).{0,16}(?:已|完成|截止|到期|剩余|状态)|'
@@ -85,15 +81,16 @@ bool containsForbiddenMemory(String text) {
   return s.isEmpty || s.length > 240 || containsSensitiveMemory(s);
 }
 
-/// 仅对自动/周期归纳记忆进行事实证据与质量过滤，防止把推测、假设或第三方信息当成用户事实。
-bool isLowQualityAutoMemory(String text, {double? confidence}) {
-  final s = text.trim();
-  if (s.length < 4) return true;
-  if (confidence != null && confidence < 0.55) return true;
-  for (final pattern in _autoNoisePatterns) {
-    if (pattern.hasMatch(s)) return true;
-  }
-  return false;
+bool _unsafeAutoDraft(MemoryDraft draft) {
+  final text = draft.text;
+  if (_autoNoisePatterns.any((pattern) => pattern.hasMatch(text))) return true;
+  return draft.evidence?.quote == null &&
+      (_unsupportedSource.hasMatch(text) ||
+          blockedEvidence(
+            (quote: text, context: text, prefix: ''),
+            text,
+            change: statedChange(text) != null,
+          ));
 }
 
 String normalizeMemoryText(String text) => text.toLowerCase().replaceAll(
@@ -217,12 +214,6 @@ final List<(String, RegExp)> _semanticKeyPatterns = [
   ),
 ];
 
-// “讲数学时”和“讲历史时”可以有相反偏好。“讲解时”本身没有学科限定。
-final _replyTopic = RegExp(
-  r'(?:讲解?|解释|分析|介绍|回答)([^，,。]{1,12}?)(?:的?时候|时)|\bwhen(?:ever)? explaining (?:an? )?([^,]{1,28}),',
-  caseSensitive: false,
-);
-
 final List<(String, RegExp)> _qualifierPatterns = [
   ('weekday', RegExp(r'工作日|周一到周五|周一至周五|周中|上课日|平时')),
   ('weekend', RegExp(r'周末|周六|周日|双休|休息日|节假日')),
@@ -267,13 +258,7 @@ final List<(String, RegExp)> _qualifierPatterns = [
       }
     }
   }
-  if (qualifier == null && key != null && key.startsWith('reply_')) {
-    final topic = _replyTopic.firstMatch(text);
-    final condition = (topic?[1] ?? topic?[2])?.trim().toLowerCase();
-    if (condition != null && condition != '解' && condition != '东西') {
-      qualifier = 'topic:$condition';
-    }
-  }
+  if (key?.startsWith('reply_') == true) qualifier ??= replyTopic(text);
   final subject = (explicitSubject?.trim().isNotEmpty == true)
       ? explicitSubject!.trim()
       : 'user';
@@ -456,8 +441,7 @@ MemoryConsolidationResult consolidateMemory(
   final isAutoLike =
       draft.source == MemorySource.auto ||
       draft.source == MemorySource.periodic;
-  if (isAutoLike &&
-      isLowQualityAutoMemory(cleanText, confidence: draft.confidence)) {
+  if (isAutoLike && _unsafeAutoDraft(draft)) {
     return MemoryConsolidationResult(
       items: active,
       rejected: true,
@@ -524,7 +508,11 @@ MemoryConsolidationResult consolidateMemory(
     cleanText,
     explicitSubject: normalizedDraft.subject,
     explicitKey: normalizedDraft.semanticKey,
-    explicitQualifier: normalizedDraft.qualifier,
+    explicitQualifier:
+        normalizedDraft.qualifier ??
+        (isAutoLike || normalizedDraft.category == MemoryCategory.preference
+            ? replyTopic(cleanText)
+            : null),
   );
 
   final expires = normalizedDraft.category == MemoryCategory.task

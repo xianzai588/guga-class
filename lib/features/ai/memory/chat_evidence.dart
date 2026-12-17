@@ -58,7 +58,8 @@ class ChatEvidence {
     final origin = policy.providerOrigin;
     final now = DateTime.now().millisecondsSinceEpoch;
     final removed = {for (final t in tombstones) t.textHash};
-    // 只屏蔽本范围已经更正的句子。其他历史（包括同一次聊天中的其他话题）仍可检索。
+    // 只屏蔽本范围已更正或不适用的原话，同一对话中的其他句子仍可检索。
+    final offTopic = <String>{};
     for (final item in memories) {
       if (!policy.canAccessScope(
         scope: item.scope.name,
@@ -73,6 +74,9 @@ class ChatEvidence {
         }
       }
       final quote = item.evidence?.quote;
+      if (!matchesMemoryTopic(item, query)) {
+        offTopic.add(normalizeMemoryText(quote ?? item.text));
+      }
       if (quote != null &&
           quote != item.text &&
           statedChange(quote)?.current == item.text) {
@@ -136,6 +140,8 @@ class ChatEvidence {
           final sentence = match[0]!.trim();
           if (sentence == query ||
               containsForbiddenMemory(sentence) ||
+              offTopic.isNotEmpty &&
+                  offTopic.any(normalizeMemoryText(sentence).contains) ||
               removed.contains(syncMemoryTextFingerprint(sentence))) {
             continue;
           }

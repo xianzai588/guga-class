@@ -10,6 +10,7 @@ import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/repair.dart';
 import 'lesson_topic.dart';
 import 'memory/chat_evidence.dart';
+import 'memory/memory_evidence.dart';
 import 'memory/memory_model.dart';
 import 'memory/memory_protocol.dart';
 import 'memory/memory_recall.dart';
@@ -271,6 +272,59 @@ class TurnAnswer {
     ].join('\n\n');
   }
 
+  // 只回看同会话内成功完成、当时已允许自动写入的纯文本轮次。摘要、工具与附件均不作证。
+  bool _eligibleEarlier(int i) {
+    final rows = _session.messages;
+    if (i < _session.boundary || i + 1 >= rows.length) return false;
+    final q = rows[i], a = rows[i + 1];
+    final stamp = q['sentAt'];
+    return q['role'] == 'user' &&
+        a['role'] == 'assistant' &&
+        q['autoOrigin'] != null &&
+        q['autoOrigin'] == policy.providerOrigin &&
+        stamp is int &&
+        stamp > memorySnapshot!.reviewAfter &&
+        stamp <= spokenAt.millisecondsSinceEpoch &&
+        q['content'] is String &&
+        !TurnInput.containsCredential(settings, q['content']) &&
+        !declinesMemoryStorage(q['content']) &&
+        !(a['tools'] is List && (a['tools'] as List).isNotEmpty) &&
+        [q, a].every(
+          (m) =>
+              ChatSession.inConversation(m) &&
+              !ChatSession.privateInput(m) &&
+              m['excludeFromReview'] != true &&
+              m['scene'] == null &&
+              m['story'] != true &&
+              m['status'] == null,
+        );
+  }
+
+  MemoryProposal _proposal(MemoryDraft draft, int index) {
+    final current = (
+      draft: draft,
+      input: question,
+      index: index,
+      spokenAt: spokenAt,
+    );
+    // 本轮有匹配但被否定、转述或引用时，不能翻找旧消息来绕过拦截。
+    if (alignEvidence(draft.text, question) != null) return current;
+    for (var i = index - 2; i >= _session.boundary; i--) {
+      if (!_eligibleEarlier(i)) continue;
+      final row = _session.messages[i];
+      final input = row['content'] as String;
+      if (alignEvidence(draft.text, input) != null) {
+        return (
+          draft: draft,
+          input: input,
+          index: i,
+          spokenAt: DateTime.fromMillisecondsSinceEpoch(row['sentAt'] as int),
+        );
+      }
+    }
+    return current;
+  }
+
   Data _record(String content, {required bool hadMemory}) {
     final run = turn.run;
     final state = run.state;
@@ -279,6 +333,12 @@ class TurnAnswer {
       if (_attempted) user['webQuery'] = true;
       if (_remote) user['externalTool'] = true;
       user['excludeFromReview'] = true;
+    }
+    if (_auto &&
+        !_insufficient &&
+        proposed.isEmpty &&
+        state.toolNames.isEmpty) {
+      _session.messages.last['autoOrigin'] = policy.providerOrigin;
     }
     final message = <String, dynamic>{
       'role': 'assistant',
@@ -431,6 +491,7 @@ class TurnAnswer {
         proposed.isEmpty &&
         turn.run.state.toolNames.isEmpty) {
       final index = _session.messages.length - 1;
+      final sources = <MemoryProposal>[];
       bool current() {
         final live = currentPolicy();
         final row = _session.messages.elementAtOrNull(index);
@@ -442,7 +503,15 @@ class TurnAnswer {
             live.evaluate(MemoryOperation.autoWrite).isAllowed &&
             row?['role'] == 'user' &&
             row?['content'] == question &&
-            row?['failed'] != true;
+            row?['failed'] != true &&
+            sources.every(
+              (p) =>
+                  p.index == index ||
+                  _eligibleEarlier(p.index) &&
+                      _session.messages[p.index]['content'] == p.input &&
+                      _session.messages[p.index]['sentAt'] ==
+                          p.spokenAt.millisecondsSinceEpoch,
+            );
       }
 
       try {
@@ -451,14 +520,15 @@ class TurnAnswer {
           allowAuto: true,
           workspaceId: term.id,
         ).auto;
+        for (final draft in proposals.take(16)) {
+          sources.add(_proposal(draft, index));
+        }
         final outcome = await service.candidates(
           snapshot: memorySnapshot!,
           policy: policy,
           current: current,
-          proposals: [
-            for (final d in proposals)
-              (draft: d, input: question, index: index, spokenAt: spokenAt),
-          ],
+          proposals: sources,
+          currentIndex: index,
         );
         saved = outcome.saved;
         _savedCount += saved.length;
