@@ -56,8 +56,9 @@ class AgentBudget {
   final TaskLimits policy;
   final _elapsed = Stopwatch()..start();
   int _spentMs = 0, _models = 0, _searches = 0, _pages = 0, _mcp = 0;
-  int _repairs = 0, _compatibility = 0;
+  int _repairs = 0, _compatibility = 0, _supplements = 0;
   int get repairRequests => _repairs;
+  bool get reportSupplemented => _supplements != 0;
   int _input = 0,
       _output = 0,
       _reportedIn = 0,
@@ -158,14 +159,19 @@ class AgentBudget {
     int input = 4096,
     int output = 4096,
     bool repair = false,
+    bool supplement = false,
     bool compatibility = false,
   }) {
     if (repair && _repairs != 0) throw const AiEndpointException('本轮已发起修订');
+    if (supplement && reportSupplemented) {
+      throw const AiEndpointException('本轮已发起报告补充');
+    }
     if (allocation(input, output) < output) {
       throw const AiEndpointException('本轮模型预算不足');
     }
     _models++;
     if (repair) _repairs++;
+    if (supplement) _supplements++;
     if (compatibility) _compatibility++;
     _input += input;
     _output += output;
@@ -204,6 +210,7 @@ class AgentBudget {
   Map<String, int> get counts => {
     'modelRequests': _models,
     if (_repairs > 0) 'repairRequests': _repairs,
+    if (reportSupplemented) 'reportSupplements': _supplements,
     if (_compatibility > 0) 'compatibilityRetries': _compatibility,
     'searchRequests': _searches,
     'pageRequests': _pages,
@@ -236,6 +243,7 @@ class AgentBudget {
     final b = AgentBudget(policy: policy)
       .._models = read('modelRequests')
       .._repairs = read('repairRequests')
+      .._supplements = read('reportSupplements')
       .._compatibility = read('compatibilityRetries')
       .._searches = read('searchRequests')
       .._pages = read('pageRequests')

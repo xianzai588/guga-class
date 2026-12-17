@@ -622,7 +622,10 @@ void _modelTests() {
       '请用一句话对比两个版本',
       '不要用工具，只要文字',
     ]) {
-      final client = _Client([_ok()]);
+      // 本项只比较首轮预留，报告用已满足篇幅要求的回答，避免触发补充。
+      final client = _Client([
+        question.contains('复盘') ? _reportResponse(_completeReport) : _ok(),
+      ]);
       // 统一上限下比较实际发包，另验无硬上限的普通轮不会新增参数探测。
       final run = AgentRun(
         'shape',

@@ -73,6 +73,33 @@ void _webRoundTests() {
     }
   }
 
+  testWidgets('R4 续写的无效引用不能覆盖已核验的正文和来源', (t) async {
+    const paths = [chatPath, 'responses', chatPath, chatPath];
+    final chat = _Chat();
+    final flow = _ChatFlow(
+      t,
+      [for (final _ in paths) _Response(200)],
+      chat: chat,
+      paths: paths,
+    );
+    await flow.start(model: 'gpt-6.2-sol');
+    await flow.send('帮我做一份甲馆展期的对比报告');
+    flow.requestTool(0, 'web_search', {'query': '甲馆 展期'});
+    await flow.flush(8);
+    await result(flow, 1, 'spring');
+    await flow.reply(2, middle);
+    expect(flow.client.requests, hasLength(4));
+    final extra = flow.client.responses.last..delta('乙馆闭馆 [9]。');
+    await flow.flush();
+    expect(words('甲馆五月'), findsOneWidget);
+    unawaited(extra.finish());
+    await flow.flush(8);
+    await t.pumpAndSettle();
+    expect(chat.saved!.messages.last['content'], middle);
+    expect(words('spring.example.org'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('R3 补充 三轮检索保留原判断和明确修正，收起过程、展开来源并回放', (t) async {
     const paths = [...sequence, 'responses', chatPath];
     final chat = _Chat();

@@ -206,7 +206,10 @@ class AgentRuntime {
     if (!active()) throw const AiEndpointException('已停止');
   }
 
-  Future<Completion> execute(List<Data> messages) async {
+  Future<Completion> execute(
+    List<Data> messages, {
+    Future<Completion> Function(List<Data>, Completion)? finish,
+  }) async {
     final history = [...messages];
     final limits = run?.budget ?? budget ?? AgentBudget();
     final mutations = <String>{};
@@ -412,7 +415,10 @@ class AgentRuntime {
       maxIterations: maxSteps,
     );
     final result = await executor.invoke({});
-    if (result['output'] case final Completion answer) return answer;
+    if (result['output'] case final Completion answer) {
+      if (finish != null) return finish(history, answer);
+      return answer;
+    }
     throw const AiEndpointException('已达到连续查询上限，请缩小范围');
   }
 }

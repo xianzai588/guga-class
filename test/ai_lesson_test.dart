@@ -22,6 +22,7 @@ import 'package:guga_schedule/features/ai/turn_history.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
 import 'package:guga_schedule/features/ai/turn_shape.dart';
 import 'package:guga_schedule/features/ai/research.dart' show SearchPrivacy;
+import 'package:guga_schedule/features/ai/report.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
 import 'package:guga_schedule/features/ai/components/cards.dart'
@@ -57,6 +58,7 @@ import 'fixtures/tcp_reassembly.dart';
 
 part 'ai_chat_flows.dart';
 part 'ai_web_rounds.dart';
+part 'ai_report_flows.dart';
 part 'ai_memory_flows.dart';
 part 'ai_figure_history.dart';
 part 'ai_model_flows.dart';
@@ -248,6 +250,7 @@ String _reading(WidgetTester t) => t
 void main() {
   _figureHistoryTests();
   _modelTests();
+  _reportTests();
   if (aiBuiltinEnabled) _chatFlowTests();
   if (aiBuiltinEnabled) _webRoundTests();
   if (aiBuiltinEnabled) _memoryFlows();
