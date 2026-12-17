@@ -3,6 +3,7 @@ package app.guga.schedule
 import android.app.*
 import android.content.*
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
@@ -17,7 +18,6 @@ import android.os.IBinder
 import android.os.Looper
 import android.text.SpannableString
 import android.text.Spanned
-import android.text.style.BackgroundColorSpan
 import android.text.style.ForegroundColorSpan
 import org.json.JSONObject
 import java.util.Calendar
@@ -256,6 +256,8 @@ object NextClass {
         val number = if (seconds) ((remaining + 999) / 1_000).toInt().toString()
             else (remaining / 60_000).coerceAtLeast(if (remaining > 0) 1 else 0).toString()
         val done = ((now - live.start).toFloat() / (live.end - live.start).coerceAtLeast(1)).coerceIn(0f, 1f)
+        val night = c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        val ink = if (night) Color.WHITE else Color.BLACK
         val size = (48 * c.resources.displayMetrics.density).toInt().coerceAtLeast(96)
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
@@ -267,18 +269,18 @@ object NextClass {
         val cy = size * 0.585f
         val box = RectF(cx - d / 2 + stroke / 2, cy - d / 2 + stroke / 2, cx + d / 2 - stroke / 2, cy + d / 2 - stroke / 2)
         val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = stroke; strokeCap = Paint.Cap.ROUND }
-        // 锁屏可能是浅色，超级岛展开永远是深色。圆环自带深色底，白字不依赖宿主背景。
-        canvas.drawCircle(cx, cy, d / 2 - stroke / 2, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = SURFACE })
-        canvas.drawArc(box, 0f, 360f, false, arc.apply { color = 0xFF454754.toInt() })
-        if (done > 0f) canvas.drawArc(box, -90f, 360f * done, false, arc.apply { color = 0xFF7169F8.toInt() })
+        // 锁屏和超级岛共用一张图标，圆盘自带底色，保证放到另一种明暗背景上仍可读。
+        canvas.drawCircle(cx, cy, d / 2 - stroke / 2, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (night) SURFACE else Color.WHITE })
+        canvas.drawArc(box, 0f, 360f, false, arc.apply { color = if (night) 0xFF454754.toInt() else 0xFFE5E5EF.toInt() })
+        if (done > 0f) canvas.drawArc(box, -90f, 360f * done, false, arc.apply { color = if (night) 0xFF918AFB.toInt() else 0xFF6559DF.toInt() })
         // 系统字（小米上是 MiSans）半粗、等宽数字，倒计时跳动时不左右晃。
         val digits = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE; textAlign = Paint.Align.CENTER; fontFeatureSettings = "tnum"
+            color = ink; textAlign = Paint.Align.CENTER; fontFeatureSettings = "tnum"
             typeface = if (Build.VERSION.SDK_INT >= 28) Typeface.create(Typeface.DEFAULT, 600, false) else Typeface.DEFAULT_BOLD
             textSize = size * if (number.length >= 3) 0.23f else 0.29f
         }
         val unit = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = SECONDARY; textAlign = Paint.Align.CENTER; textSize = size * 0.12f
+            color = if (night) SECONDARY else 0xFF626272.toInt(); textAlign = Paint.Align.CENTER; textSize = size * 0.12f
         }
         canvas.drawText(number, cx, cy + size * 0.03f, digits)
         canvas.drawText(if (seconds) "秒" else "分钟", cx, cy + size * 0.2f, unit)
@@ -293,13 +295,11 @@ object NextClass {
 
     private val SURFACE = 0xFF1B1E2B.toInt()
     private val SECONDARY = 0xFFD7D9E6.toInt()
-    // 小米实时卡片和超级岛共用这两行字。支持富文本的模板同时指定底色和字色，
-    // 系统只取纯文本时保留原文，仍由系统负责卡片的整体背景。
-    private fun liveText(text: String, live: Live?, color: Int): CharSequence {
+    // 超级岛展开态固定深色，显式指定白字；通知模板继续由系统按底色处理对比度。
+    private fun liveText(text: String, live: Live?): CharSequence {
         if (live == null || !hyperOs || Build.VERSION.SDK_INT < 36 || text.isBlank()) return text
         return SpannableString(text).apply {
-            setSpan(BackgroundColorSpan(SURFACE), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-            setSpan(ForegroundColorSpan(color), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            setSpan(ForegroundColorSpan(Color.WHITE), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }
 
@@ -308,8 +308,8 @@ object NextClass {
         val live = card.live
         val countdown = live?.let { ring(c, it) }
         builder.setSmallIcon(smallIcon(c))
-            .setContentTitle(liveText(card.title, live, Color.WHITE))
-            .setContentText(liveText(card.text.substringBefore('\n'), live, SECONDARY))
+            .setContentTitle(liveText(card.title, live))
+            .setContentText(liveText(card.text.substringBefore('\n'), live))
             // 有右侧圆环时只留一行正文，和视频里的卡片一样两行字；平时的卡片展开能看全部。
             .apply { if (card.live == null) setStyle(Notification.BigTextStyle().bigText(card.text)) }
             .setOngoing(true)
@@ -334,8 +334,8 @@ object NextClass {
 
     private fun publicVersion(c: Context, card: Card, countdown: Icon?): Notification {
         val builder = channelBuilder(c).setSmallIcon(smallIcon(c)).setOngoing(true).setShowWhen(false)
-            .setContentTitle(liveText(card.publicTitle, card.live, Color.WHITE))
-        if (card.publicText.isNotEmpty()) builder.setContentText(liveText(card.publicText, card.live, SECONDARY))
+            .setContentTitle(card.publicTitle)
+        if (card.publicText.isNotEmpty()) builder.setContentText(card.publicText)
         if (countdown != null) builder.setLargeIcon(countdown)
         return builder.build()
     }
