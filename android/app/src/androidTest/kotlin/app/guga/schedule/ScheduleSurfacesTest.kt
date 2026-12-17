@@ -64,11 +64,12 @@ class ScheduleSurfacesTest {
         }
     }
 
-    @Test fun countdownFollowsSystemThemeAndKeepsPrivateLockScreen() {
+    @Test fun countdownStaysNeutralAcrossThemesAndKeepsPrivateLockScreen() {
         val now = System.currentTimeMillis()
         val live = NextClass.Live(now - 1_800_000, now + 3_870_000, true, "21:10 下课")
         val card = NextClass.Card(live.chip, "大学外语3 · A-408\n后续课程", now + 60_000, live,
             publicTitle = "上课中", publicText = "还剩 64 分钟")
+        val badgeColors = mutableListOf<Int>()
         for (mode in listOf(Configuration.UI_MODE_NIGHT_NO, Configuration.UI_MODE_NIGHT_YES)) {
             val c = context.createConfigurationContext(Configuration().apply { uiMode = mode })
             val notification = NextClass.notification(c, card)
@@ -91,14 +92,15 @@ class ScheduleSurfacesTest {
                 val bitmap = (version.getLargeIcon().loadDrawable(c) as BitmapDrawable).bitmap
                 val sample = bitmap.getPixel(bitmap.width / 2, bitmap.height / 3)
                 assertEquals(255, Color.alpha(sample))
-                if (mode == Configuration.UI_MODE_NIGHT_NO) assertEquals(Color.WHITE, sample)
-                else assertTrue(Color.luminance(sample) < 0.1f)
+                badgeColors += sample
+                assertTrue(Color.luminance(sample) in 0.025f..0.1f)
+                assertTrue(listOf(Color.red(sample), Color.green(sample), Color.blue(sample)).let { it.max() - it.min() } < 16)
                 val centerX = bitmap.width / 2
                 val centerY = (bitmap.height * 0.585f).toInt()
                 val pixels = (centerX - bitmap.width / 4..centerX + bitmap.width / 4).flatMap { x ->
                     (centerY - bitmap.height / 5..centerY).map { y -> bitmap.getPixel(x, y) }
                 }
-                assertTrue(pixels.any { it == if (mode == Configuration.UI_MODE_NIGHT_NO) Color.BLACK else Color.WHITE })
+                assertTrue(pixels.any { it == Color.WHITE })
             }
             if (InstrumentationRegistry.getArguments().getString("capture") == "true") inst.runOnMainSync {
                 val view = Notification.Builder.recoverBuilder(c, notification).createContentView().apply(c, FrameLayout(c))
@@ -116,11 +118,13 @@ class ScheduleSurfacesTest {
                 java.io.File(context.getExternalFilesDir(null), "countdown-$name.png").outputStream().use {
                     ring.compress(Bitmap.CompressFormat.PNG, 100, it)
                 }
-                if (mode == Configuration.UI_MODE_NIGHT_NO && InstrumentationRegistry.getArguments().getString("publish") == "true") {
+                if (mode == (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) &&
+                    InstrumentationRegistry.getArguments().getString("publish") == "true") {
                     context.getSystemService(android.app.NotificationManager::class.java).notify(0x6E44, notification)
                 }
             }
         }
+        assertEquals(1, badgeColors.distinct().size)
     }
 
     @Test fun ordinaryCardsKeepSystemTextAndNoCountdown() {
