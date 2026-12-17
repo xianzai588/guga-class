@@ -59,9 +59,18 @@ class _SchedulePageState extends State<SchedulePage>
   final picture = GlobalKey();
   int reminderCount = 0;
 
-  /// 底栏标签：0 今天、1 课表、2 AI、3 设置。导入单独打开页面。打开先停在今天。
+  /// 底栏标签：0 今天、1 课表、2 AI（关掉「底部 AI 入口」时是导入）、3 设置。打开先停在今天。
   int tab = 0;
   late String dockEntry;
+
+  /// 第三个标签是导入页，AI 改从设置或「＋」打开。
+  bool get importTab => dockEntry == 'import';
+
+  /// 导入标签的底部搜索：搜索词交给学校目录筛选，底栏收成小圆托着搜索框。
+  final importQuery = TextEditingController();
+  final importFocus = FocusNode();
+  bool importSearching = false;
+  bool importVisited = false;
 
   /// AI、设置首次切到时才构建，之后保留滚动位置。
   final visited = {0, 1};
@@ -88,6 +97,9 @@ class _SchedulePageState extends State<SchedulePage>
   void initState() {
     super.initState();
     dockEntry = widget.store.book.dockEntry;
+    importFocus.addListener(() {
+      if (mounted) setState(() {});
+    });
     selected = term.id;
     firstDay = term.start;
     WidgetsBinding.instance.addObserver(this);
@@ -124,6 +136,8 @@ class _SchedulePageState extends State<SchedulePage>
     pages.dispose();
     selectedDay.dispose();
     ai.dispose();
+    importQuery.dispose();
+    importFocus.dispose();
     super.dispose();
   }
 
@@ -225,6 +239,7 @@ class _SchedulePageState extends State<SchedulePage>
     final entry = widget.store.book.dockEntry;
     if (entry != dockEntry) {
       dockEntry = entry;
+      endImportSearch(rebuild: false);
       if (tab == 2) {
         tab = 0;
         aiTabs = false;
@@ -385,8 +400,10 @@ class _SchedulePageState extends State<SchedulePage>
     }
   }
 
-  /// 课表页右上角圆钮和今天页「去导入」：推进原来的导入页，导入后回到课表。
+  /// 课表页右上角圆钮和今天页「去导入」：底栏是导入入口时直接切到导入标签；
+  /// 否则推进单独的导入页，导入后回到课表。
   Future<void> openImport() async {
+    if (importTab) return select(2);
     final saved = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
@@ -571,6 +588,11 @@ class _SchedulePageState extends State<SchedulePage>
       icon: Icons.add_rounded,
       label: '添加课程、考试、咕嘎 AI、课表与存档',
       onTap: () => guarded(addMenu),
+    ),
+    2 when importTab => DockAction(
+      icon: Icons.search_rounded,
+      label: '搜索学校或教务系统',
+      onTap: () => setState(() => importSearching = true),
     ),
     2 => DockAction(
       icon: Icons.edit_outlined,
@@ -1149,16 +1171,32 @@ class _SchedulePageState extends State<SchedulePage>
     } else if (index == 1 && tab == 1) {
       backToCurrentWeek();
     } else if (index == 2 && tab == 2) {
-      setState(() => aiTabs = false);
+      if (!importTab) setState(() => aiTabs = false);
     } else if (index != tab) {
       userScrolling = false;
       scrollTravel = 0;
+      endImportSearch(rebuild: false);
       setState(() {
-        visited.add(tab = index);
+        // 导入标签单独记首次打开：visited 里的 2 只表示 AI 页已构建。
+        if (index == 2 && importTab) {
+          importVisited = true;
+          tab = index;
+        } else {
+          visited.add(tab = index);
+        }
         dockCollapsed = false;
         aiTabs = index == 2 && !expandInput;
       });
     }
+  }
+
+  /// 收起导入标签的搜索：清空搜索词、收键盘，底栏展开回四个标签。
+  void endImportSearch({bool rebuild = true}) {
+    if (!importSearching) return;
+    importQuery.clear();
+    importFocus.unfocus();
+    importSearching = false;
+    if (rebuild) setState(() {});
   }
 
   /// 竖向列表正被手指拖着，或拖完的惯性还在走；程序滚动（定位到某一行等）不收展底栏。
@@ -1636,7 +1674,8 @@ class _SchedulePageState extends State<SchedulePage>
     // 键盘弹起时底栏留在键盘下面不跟着上移，列表底部改为让出键盘高度。
     // AI 页底栏收成小圆 + 一行输入框；打字时底栏让位，输入框由 AI 页贴在键盘上方。
     // 今天页、AI 页之外，底栏上方再托一条「下一节」，列表底部一并让出。
-    final compose = tab == 2 && !aiTabs,
+    final compose = tab == 2 && !importTab && !aiTabs,
+        searchOpen = tab == 2 && importTab && importSearching,
         next = tab == 0 || tab == 2 ? null : nextClassOf(term, DateTime.now()),
         pad = MediaQuery.viewPaddingOf(context).bottom,
         lift = pad + 12,
@@ -1646,8 +1685,9 @@ class _SchedulePageState extends State<SchedulePage>
             (next == null
                 ? 0
                 : GugaDock.accessoryHeight + GugaDock.accessoryGap),
-        // 收起时小条挪进底栏中间；列表底部仍按展开时让出，收展时内容不跳。
-        collapsed = dockCollapsed && tab != 2;
+            // 收起时小条挪进底栏中间；列表底部仍按展开时让出，收展时内容不跳。
+            collapsed =
+            dockCollapsed && tab != 2;
 
     // 只有当前列表需要让出键盘高度。不要让动画每一帧都重建整个 IndexedStack。
     Widget insetPage(int index, Widget Function(double) page) {
@@ -1658,6 +1698,54 @@ class _SchedulePageState extends State<SchedulePage>
             page(math.max(dock, MediaQuery.viewInsetsOf(context).bottom)),
       );
     }
+
+    final assistant = visited.contains(2) && _assistantRoute == null
+        ? AssistantPage(
+            widget.store,
+            key: _assistantKey,
+            dock: ai,
+            active: tab == 2 && !importTab,
+            fieldShown: compose,
+            bottomInset: lift + GugaDock.height,
+            onOpenExam: (e) => guarded(() => examEditor(exam: e)),
+            onOpenSchedule: _showSchedule,
+          )
+        : const SizedBox.shrink();
+
+    // 关掉「底部 AI 入口」时第三个标签：学校目录，搜索交给底栏。系统返回先退出搜索。
+    final importPage = PopScope(
+      canPop: !searchOpen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) endImportSearch();
+      },
+      child: ColoredBox(
+        color: ios.page,
+        child: SafeArea(
+          bottom: false,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              insetPage(
+                2,
+                (inset) => SchoolDirectory(
+                  widget.store,
+                  query: importQuery,
+                  bottomInset: inset,
+                  onImported: () => select(1),
+                  onImportFile: () => guarded(importFile),
+                ),
+              ),
+              // 搜索框弹着键盘时盖一层透明遮罩：点上方只收起键盘，不点到后面的学校。
+              if (searchOpen && importFocus.hasFocus)
+                Listener(
+                  behavior: HitTestBehavior.opaque,
+                  onPointerDown: (_) => importFocus.unfocus(),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
 
     // AI 页开侧栏、弹配置时，整页（含底栏）被推开或缩小；其他页面不受影响。
     return AiBackdrop(
@@ -1671,106 +1759,93 @@ class _SchedulePageState extends State<SchedulePage>
             child: Stack(
               fit: StackFit.expand,
               children: [
-                _TabEntrance(
+                _TabSwitcher(
                   tab: tab,
-                  child: IndexedStack(
-                    index: tab,
-                    children:
-                        [
-                              TodayBackdrop(
-                                store: widget.store,
-                                term: term,
-                                child: SafeArea(
-                                  bottom: false,
-                                  child: insetPage(
-                                    0,
-                                    (inset) => TodayPage(
-                                      store: widget.store,
-                                      day: selectedDay,
-                                      bottomInset: inset,
-                                      onImport: () => guarded(openImport),
-                                      onCourseTap: (c, w) => guarded(
-                                        () => detail(c, shownWeek: w),
-                                      ),
-                                      onExamTap: (e) =>
-                                          guarded(() => examEditor(exam: e)),
-                                      onAddExam: (d) =>
-                                          guarded(() => examEditor(day: d)),
-                                      onExamHistory: () => guarded(examHistory),
-                                    ),
-                                  ),
-                                ),
+                  canvas: [
+                    todayPageTone(context, term).color,
+                    scheduleCanvas(context, term),
+                    importTab || ios.dark ? ios.page : Colors.white,
+                    ios.page,
+                  ],
+                  children: [
+                    TodayBackdrop(
+                      store: widget.store,
+                      term: term,
+                      child: SafeArea(
+                        bottom: false,
+                        child: insetPage(
+                          0,
+                          (inset) => TodayPage(
+                            store: widget.store,
+                            day: selectedDay,
+                            bottomInset: inset,
+                            onImport: () => guarded(openImport),
+                            onCourseTap: (c, w) =>
+                                guarded(() => detail(c, shownWeek: w)),
+                            onExamTap: (e) =>
+                                guarded(() => examEditor(exam: e)),
+                            onAddExam: (d) => guarded(() => examEditor(day: d)),
+                            onExamHistory: () => guarded(examHistory),
+                          ),
+                        ),
+                      ),
+                    ),
+                    RepaintBoundary(
+                      key: picture,
+                      child: ScheduleBackdrop(
+                        store: widget.store,
+                        term: term,
+                        child: SafeArea(child: timetable(pages)),
+                      ),
+                    ),
+                    if (importTab)
+                      importVisited ? importPage : const SizedBox.shrink()
+                    else
+                      assistant,
+                    if (visited.contains(3))
+                      ColoredBox(
+                        color: ios.page,
+                        child: SafeArea(
+                          bottom: false,
+                          child: insetPage(
+                            3,
+                            (inset) => SettingsTab(
+                              store: widget.store,
+                              currentWeek: currentWeek,
+                              today: todayStatus(),
+                              guard: guarded,
+                              bottomInset: inset,
+                              actions: SettingsActions(
+                                aiSettings: aiBuiltinEnabled
+                                    ? _openAiSettings
+                                    : null,
+                                openAi: () => _pushAssistant(autofocus: false),
+                                manage: manage,
+                                startDate: startDate,
+                                removed: removed,
+                                toggleReminder: toggle,
+                                toggleCalendar: calendarBusy
+                                    ? null
+                                    : toggleCalendar,
+                                testReminder: testReminder,
+                                reminderSetup: reminderSetup,
+                                toggleKeepAlive: toggleKeepAlive,
+                                widgets: widgets,
+                                periods: periods,
+                                appearance: appearance,
+                                disconnect: disconnect,
+                                licenses: licenses,
                               ),
-                              RepaintBoundary(
-                                key: picture,
-                                child: ScheduleBackdrop(
-                                  store: widget.store,
-                                  term: term,
-                                  child: SafeArea(child: timetable(pages)),
-                                ),
-                              ),
-                              if (visited.contains(2) && _assistantRoute == null)
-                                AssistantPage(
-                                  widget.store,
-                                  key: _assistantKey,
-                                  dock: ai,
-                                  active: tab == 2,
-                                  fieldShown: compose,
-                                  bottomInset: lift + GugaDock.height,
-                                  onOpenExam: (e) =>
-                                      guarded(() => examEditor(exam: e)),
-                                  onOpenSchedule: _showSchedule,
-                                )
-                              else
-                                const SizedBox.shrink(),
-                              if (visited.contains(3))
-                                ColoredBox(
-                                  color: ios.page,
-                                  child: SafeArea(
-                                    bottom: false,
-                                    child: insetPage(
-                                      3,
-                                      (inset) => SettingsTab(
-                                        store: widget.store,
-                                        currentWeek: currentWeek,
-                                        today: todayStatus(),
-                                        guard: guarded,
-                                        bottomInset: inset,
-                                        actions: SettingsActions(
-                                          aiSettings: aiBuiltinEnabled
-                                              ? _openAiSettings
-                                              : null,
-                                          openAi: () =>
-                                              _pushAssistant(autofocus: false),
-                                          manage: manage,
-                                          startDate: startDate,
-                                          removed: removed,
-                                          toggleReminder: toggle,
-                                          toggleCalendar: calendarBusy
-                                              ? null
-                                              : toggleCalendar,
-                                          testReminder: testReminder,
-                                          reminderSetup: reminderSetup,
-                                          toggleKeepAlive: toggleKeepAlive,
-                                          widgets: widgets,
-                                          periods: periods,
-                                          appearance: appearance,
-                                          disconnect: disconnect,
-                                          licenses: licenses,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                )
-                              else
-                                const SizedBox.shrink(),
-                            ].indexed
-                            .map(
-                              (e) =>
-                                  TickerMode(enabled: e.$1 == tab, child: e.$2),
-                            )
-                            .toList(),
-                  ),
+                            ),
+                          ),
+                        ),
+                      )
+                    else
+                      const SizedBox.shrink(),
+                    // 导入模式下 AI 页从「＋」推成独立页面；收回时停在这个永不显示的位置，
+                    // 会话和草稿不丢，下次推出来还是同一个页面。
+                    if (importTab) assistant else const SizedBox.shrink(),
+                  ],
                 ),
               ],
             ),
@@ -1786,11 +1861,19 @@ class _SchedulePageState extends State<SchedulePage>
                 animation: ai.expansion,
                 child: child,
                 builder: (_, child) {
-                  final t = tab == 2 ? ai.expansion.value : 0.0;
+                  final t = tab == 2 && !importTab ? ai.expansion.value : 0.0;
                   final fade = AiDock.handoff.transform(t);
                   return IgnorePointer(
-                    ignoring: tab == 2 && (ai.typing || fade == 1),
-                    child: Opacity(opacity: 1 - fade, child: child),
+                    ignoring:
+                        tab == 2 && !importTab && (ai.typing || fade == 1),
+                    child: Opacity(
+                      opacity: 1 - fade,
+                      child: _KeyboardLift(
+                        active: searchOpen && importFocus.hasFocus,
+                        pad: pad,
+                        child: child!,
+                      ),
+                    ),
                   );
                 },
               ),
@@ -1798,27 +1881,25 @@ class _SchedulePageState extends State<SchedulePage>
                 valueListenable: selectedDay,
                 builder: (_, day, _) => DockSwipe(
                   collapsed: collapsed,
-                  enabled: !compose,
+                  enabled: !compose && !searchOpen,
                   onChanged: foldDock,
                   // 「下一节」交给底栏摆放：展开时托在上方，收起时同一块玻璃连贯地落进底栏中间。
                   child: GugaDock(
                     tab: tab,
                     importEntry: dockEntry == 'import',
-                    onTab: (index) {
-                      if (index == 2 && dockEntry == 'import') {
-                        guarded(openImport);
-                      } else {
-                        select(index);
-                      }
-                    },
+                    onTab: select,
                     action: dockAction(day),
                     field: compose
                         ? ListenableBuilder(
                             listenable: ai,
                             builder: (context, _) => ai.bar(context),
                           )
+                        : searchOpen
+                        ? SchoolSearchField(importQuery, importFocus)
                         : null,
-                    onFieldEnd: () => setState(() => aiTabs = true),
+                    onFieldEnd: searchOpen
+                        ? endImportSearch
+                        : () => setState(() => aiTabs = true),
                     collapsed: collapsed,
                     onExpand: () => foldDock(false),
                     onFold: foldDock,
@@ -1841,30 +1922,86 @@ class _SchedulePageState extends State<SchedulePage>
   }
 }
 
-/// 保留 IndexedStack 里的滚动位置、表单和课表截图边界，只在换标签时移动内容。
-class _TabEntrance extends StatefulWidget {
-  const _TabEntrance({required this.tab, required this.child});
-  final int tab;
+/// 导入标签搜索时，底栏托着搜索框停在键盘上方：弹键盘时紧跟系统高度，
+/// 失焦就自己滑下去，不等系统晚到的键盘高度，免得搜索框悬空后再跳回。
+/// 只有这一小块读键盘高度，键盘动画时不重建整页。
+class _KeyboardLift extends StatelessWidget {
+  const _KeyboardLift({
+    required this.active,
+    required this.pad,
+    required this.child,
+  });
+  final bool active;
+  final double pad;
   final Widget child;
+
   @override
-  State<_TabEntrance> createState() => _TabEntranceState();
+  Widget build(BuildContext context) {
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom;
+    return AnimatedPadding(
+      duration: active || MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 250),
+      curve: Curves.easeOutCubic,
+      padding: EdgeInsets.only(
+        bottom: active ? math.max(0.0, keyboard - pad) : 0,
+      ),
+      child: child,
+    );
+  }
 }
 
-class _TabEntranceState extends State<_TabEntrance>
-    with SingleTickerProviderStateMixin {
-  late final animation = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 290),
-    value: 1,
-  );
-  double direction = 0;
+/// 保留 IndexedStack 里的滚动位置、表单和课表截图边界，只在换标签时移动内容。
+/// 底栏切换：底色连续、内容交接。旧页 0–110ms 淡出，新页 70–290ms 淡入并上移 6px；
+/// 两页底下垫一层纯色，从旧页底色过渡到新页底色，任何一帧都不透出后面的底，不会闪。
+/// 不切换时和 IndexedStack 一样，只画当前页，其余页保留状态、停掉动画。
+class _TabSwitcher extends StatefulWidget {
+  const _TabSwitcher({
+    required this.tab,
+    required this.canvas,
+    required this.children,
+  });
+  final int tab;
+
+  /// 每个标签页看起来的底色，按下标对应 [children]。
+  final List<Color> canvas;
+  final List<Widget> children;
   @override
-  void didUpdateWidget(_TabEntrance old) {
+  State<_TabSwitcher> createState() => _TabSwitcherState();
+}
+
+class _TabSwitcherState extends State<_TabSwitcher>
+    with SingleTickerProviderStateMixin {
+  static const _quint = Cubic(.22, 1, .36, 1);
+  static const _out = Interval(0, 110 / 290);
+  static const _in = Interval(70 / 290, 1, curve: _quint);
+  static const _tint = Interval(0, 260 / 290, curve: _quint);
+
+  late final animation =
+      AnimationController(
+        vsync: this,
+        duration: const Duration(milliseconds: 290),
+        value: 1,
+      )..addStatusListener((s) {
+        if (s == AnimationStatus.completed && previous != null) {
+          setState(() => previous = null);
+        }
+      });
+
+  /// 正在淡出的旧页；没在切换时为空。
+  int? previous;
+
+  @override
+  void didUpdateWidget(_TabSwitcher old) {
     super.didUpdateWidget(old);
-    if (old.tab != widget.tab) {
-      direction = widget.tab > old.tab ? 1 : -1;
-      animation.forward(from: 0);
+    if (old.tab == widget.tab) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      previous = null;
+      animation.value = 1;
+      return;
     }
+    previous = old.tab;
+    animation.forward(from: 0);
   }
 
   @override
@@ -1874,18 +2011,44 @@ class _TabEntranceState extends State<_TabEntrance>
   }
 
   @override
-  Widget build(BuildContext context) {
-    if (MediaQuery.disableAnimationsOf(context)) return widget.child;
-    return AnimatedBuilder(
-      animation: animation,
-      child: widget.child,
-      builder: (_, child) {
-        final t = 1 - Curves.easeOutCubic.transform(animation.value);
-        return Transform.translate(
-          offset: Offset(direction * 38 * t, 0),
-          child: Transform.scale(scale: 1 - .025 * t, child: child),
-        );
-      },
-    );
-  }
+  Widget build(BuildContext context) => AnimatedBuilder(
+    animation: animation,
+    builder: (context, _) {
+      final t = animation.value, from = previous, tab = widget.tab;
+      final shown = from == null ? 1.0 : _in.transform(t);
+      return Stack(
+        key: const ValueKey('guga-tab-pages'),
+        fit: StackFit.expand,
+        children: [
+          // 层数固定，切换前后各页在 Stack 里的位置不变，状态不丢。
+          from == null
+              ? const SizedBox.shrink()
+              : ColoredBox(
+                  color: Color.lerp(
+                    widget.canvas[from],
+                    widget.canvas[tab],
+                    _tint.transform(t),
+                  )!,
+                ),
+          for (final (i, child) in widget.children.indexed)
+            Offstage(
+              offstage: i != tab && i != from,
+              child: TickerMode(
+                enabled: i == tab,
+                child: IgnorePointer(
+                  ignoring: i != tab,
+                  child: Opacity(
+                    opacity: i == tab ? shown : 1 - _out.transform(t),
+                    child: Transform.translate(
+                      offset: Offset(0, i == tab ? 6 * (1 - shown) : 0),
+                      child: child,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
+    },
+  );
 }

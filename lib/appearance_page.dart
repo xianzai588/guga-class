@@ -171,10 +171,7 @@ class ScheduleBackdrop extends StatelessWidget {
     final base = Theme.of(context).scaffoldBackgroundColor;
     // 深色模式下纯色背景不生效（固定深色底），图片背景盖黑色遮罩照常显示。
     if (kind != '图片' || image is! String) {
-      return ColoredBox(
-        color: dark ? base : scheduleBackgrounds[kind] ?? base,
-        child: child,
-      );
+      return ColoredBox(color: scheduleCanvas(context, term), child: child);
     }
     final tint = WallpaperTint.of(term, Theme.of(context).brightness);
     final veil = mask ?? tint?.mask ?? (dark ? defaultDarkMask : defaultMask);
@@ -219,6 +216,22 @@ class ScheduleBackdrop extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 课表页看起来的底色：纯色背景或「默认」（浅色和今天页同一个浅蓝灰），
+/// 图片背景取壁纸平均色叠遮罩。底栏切换时垫在两页之间过渡用。
+Color scheduleCanvas(BuildContext context, LocalTerm term) {
+  final theme = Theme.of(context);
+  final a = term.appearance, base = theme.scaffoldBackgroundColor;
+  if (theme.brightness == Brightness.dark) {
+    return a['background'] == '图片' && a['image'] is String
+        ? WallpaperTint.of(term, theme.brightness)?.backdrop ?? base
+        : base;
+  }
+  if (a['background'] == '图片' && a['image'] is String) {
+    return WallpaperTint.of(term, theme.brightness)?.backdrop ?? base;
+  }
+  return scheduleBackgrounds[a['background']] ?? _todayCanvas;
 }
 
 /// 今天页的底色：浅色跟随课表外观，深色无图时用分组页深灰底；
@@ -508,7 +521,9 @@ class _AppearancePageState extends State<AppearancePage> {
   Color backdropColor(WallpaperTint? tint) =>
       tint?.backdrop ??
       scheduleBackgrounds[term.appearance['background']] ??
-      Theme.of(context).scaffoldBackgroundColor;
+      (Theme.of(context).brightness == Brightness.dark
+          ? Theme.of(context).scaffoldBackgroundColor
+          : _todayCanvas);
 
   /// 摘要和对比度检查用的前 5 门课的块色。
   List<Color> sampleBlocks() {
@@ -666,7 +681,9 @@ class _AppearancePageState extends State<AppearancePage> {
     final blockOpacity =
         opacity ?? (term.appearance['opacity'] as num?)?.toDouble() ?? .55;
     final inkOpacity =
-        textOpacity ?? (term.appearance['textOpacity'] as num?)?.toDouble() ?? 1;
+        textOpacity ??
+        (term.appearance['textOpacity'] as num?)?.toDouble() ??
+        1;
     final colors = sampleBlocks();
     final names = <String>[];
     final rooms = <String>[];
@@ -970,7 +987,9 @@ class _AppearancePageState extends State<AppearancePage> {
                         _Choice(
                           label: '默认',
                           selected: selected == '默认',
-                          color: Theme.of(context).scaffoldBackgroundColor,
+                          color: Theme.of(context).brightness == Brightness.dark
+                              ? Theme.of(context).scaffoldBackgroundColor
+                              : _todayCanvas,
                           onTap: () => edit((a) => a.remove('background')),
                         ),
                         for (final e in scheduleBackgrounds.entries)

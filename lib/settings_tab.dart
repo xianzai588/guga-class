@@ -365,22 +365,16 @@ class SettingsTab extends StatelessWidget {
                 key: const ValueKey('guga-dock-entry-setting'),
                 icon: Icons.view_carousel_outlined,
                 tint: const Color(0xFF5E5CE6),
-                title: '底栏入口',
-                value: store.book.dockEntry == 'import' ? '导入' : 'AI',
-                chevron: true,
-                onTap: () => guard(() async {
-                  final choice = await showIosActions(
-                    context,
-                    title: '底栏入口',
-                    actions: ['AI', '导入'],
-                    selected: store.book.dockEntry == 'import' ? '导入' : 'AI',
-                  );
-                  if (choice != null) {
-                    await store.change(
-                      (b) => b.dockEntry = choice == '导入' ? 'import' : 'ai',
-                    );
-                  }
-                }),
+                title: '底部 AI 入口',
+                subtitle: '关闭后底栏换成导入入口',
+                trailing: IosSwitch(
+                  key: const ValueKey('guga-dock-entry-switch'),
+                  value: store.book.dockEntry != 'import',
+                  onChanged: (v) => guard(
+                    () =>
+                        store.change((b) => b.dockEntry = v ? 'ai' : 'import'),
+                  ),
+                ),
               ),
               if (store.book.dockEntry == 'import')
                 IosRow(

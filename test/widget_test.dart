@@ -699,15 +699,9 @@ void main() {
       alignment: .4,
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('guga-dock-entry-setting')));
-    await tester.pumpAndSettle();
+    expect(find.text('底部 AI 入口'), findsOneWidget);
     await tester.runAsync(() async {
-      await tester.tap(
-        find.descendant(
-          of: find.byType(CupertinoActionSheet),
-          matching: find.text('导入'),
-        ),
-      );
+      await tester.tap(find.byKey(const ValueKey('guga-dock-entry-switch')));
       await tester.pumpAndSettle();
       await Future<void>.delayed(const Duration(milliseconds: 300));
     });
@@ -723,8 +717,33 @@ void main() {
     await tester.tap(find.byKey(const ValueKey('guga-dock-import')));
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
-    expect(find.byType(ImportPage), findsOneWidget);
+    // 导入顶替 AI 成为第三个标签，不再推出二级页面。
+    expect(find.byType(ImportPage), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byKey(const ValueKey('guga-tab-pages')),
+        matching: find.byType(SchoolDirectory),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('guga-dock-search')), findsNothing);
+    // 学校目录在后台读，加载圈一直转，不能 pumpAndSettle。
+    await tester.tap(find.byKey(const ValueKey('guga-dock-action')));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byKey(const ValueKey('guga-dock-search')), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const ValueKey('guga-dock-search')),
+      '南京',
+    );
+    await tester.pump();
+    // 系统返回先退出搜索，标签留在导入。
     await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byKey(const ValueKey('guga-dock-search')), findsNothing);
+    expect(find.byType(SchoolDirectory), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('guga-dock-settings')));
     await tester.pumpAndSettle();
     await Scrollable.ensureVisible(
       tester.element(find.byKey(const ValueKey('guga-settings-open-ai'))),
@@ -1597,7 +1616,7 @@ void main() {
     await tester.tap(
       find
           .descendant(
-            of: find.byType(IndexedStack),
+            of: find.byKey(const ValueKey('guga-tab-pages')),
             matching: find.text('修改后的课程'),
           )
           .hitTestable(),

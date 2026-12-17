@@ -12,6 +12,7 @@ import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/preview_examples.dart';
 import 'package:guga_schedule/features/ai/generative_ui/svg_view.dart';
 import 'package:guga_schedule/features/school_import/import_page.dart';
+import 'package:guga_schedule/features/school_import/school_import.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'package:guga_schedule/glass_dock.dart';
 import 'package:guga_schedule/main.dart';
@@ -113,11 +114,15 @@ void main() {
     await capture('02-import-dock', 'import');
     await t.tap(find.byKey(const ValueKey('guga-dock-import')));
     await t.pumpAndSettle();
-    expect(find.byType(ImportPage), findsOneWidget);
+    // 导入顶替 AI 成为第三个标签，底栏留着，右下圆钮是搜索。
+    expect(find.byType(ImportPage), findsNothing);
+    expect(find.byType(SchoolDirectory), findsOneWidget);
     _appFonts(t);
     await savePreview(t, key, File('$_output/03-import-page.png'));
-    await t.tap(find.byKey(const ValueKey('guga-import-back')));
+    await t.tap(find.byKey(const ValueKey('guga-dock-action')));
     await t.pumpAndSettle();
+    _appFonts(t);
+    await savePreview(t, key, File('$_output/03b-import-search.png'));
     await t.runAsync(() => store.change((b) => b.dockEntry = 'ai'));
     await capture('04-ai-restored', 'ai');
     await t.tap(find.byKey(const ValueKey('guga-dock-ai')));

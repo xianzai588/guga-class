@@ -184,7 +184,7 @@ class _ImportPageState extends State<ImportPage>
                                       maxWidth: wide,
                                       child: IgnorePointer(
                                         ignoring: !searching,
-                                        child: _SearchField(query, focus),
+                                        child: SchoolSearchField(query, focus),
                                       ),
                                     ),
                                   ),
@@ -205,9 +205,9 @@ class _ImportPageState extends State<ImportPage>
   }
 }
 
-/// 拉长后的圆钮里的搜索框：点进去才聚焦，有字时右侧给清除。
-class _SearchField extends StatelessWidget {
-  const _SearchField(this.controller, this.focus);
+/// 拉长后的圆钮里的搜索框：点进去才聚焦，有字时右侧给清除。底栏的导入标签也用它。
+class SchoolSearchField extends StatelessWidget {
+  const SchoolSearchField(this.controller, this.focus, {super.key});
   final TextEditingController controller;
   final FocusNode focus;
 
