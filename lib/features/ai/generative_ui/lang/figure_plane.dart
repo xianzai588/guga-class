@@ -47,8 +47,22 @@ extension _PlaneDrawing on GugaFigurePainter {
 
     final screen = world.map((k, v) => MapEntry(k, project(v)));
     final edges = <(Offset, Offset)>{};
-    void edge(Offset a, Offset b) {
+    String? toneOf(List item, int count) =>
+        item.length > count ? item[count] as String : null;
+    void edge(Offset a, Offset b, [String? tone]) {
       if (a == b) throw const FormatException('线段两端不能重合');
+      if (tone != null) {
+        // 有颜色的边覆盖同一位置的普通边。
+        strokes.removeWhere(
+          (s) =>
+              s.points.length == 2 &&
+              ((s.points[0] == a && s.points[1] == b) ||
+                  (s.points[0] == b && s.points[1] == a)),
+        );
+        edges.add((a, b));
+        _path([a, b], _tone(tone), width: 2.4);
+        return;
+      }
       if (!edges.contains((b, a)) && edges.add((a, b))) _path([a, b], ink);
     }
 
@@ -59,11 +73,17 @@ extension _PlaneDrawing on GugaFigurePainter {
     }
     for (final key in ['segments', 'lengths']) {
       for (final pair in items(key)) {
-        edge(screen[pair[0]]!, screen[pair[1]]!);
+        edge(screen[pair[0]]!, screen[pair[1]]!, toneOf(pair, 2));
       }
     }
     for (final pair in items('vectors')) {
-      _arrow(screen[pair[0]]!, screen[pair[1]]!, _series(0), width: 2.4);
+      final tone = toneOf(pair, 2);
+      _arrow(
+        screen[pair[0]]!,
+        screen[pair[1]]!,
+        tone == null ? _series(0) : _tone(tone),
+        width: 2.4,
+      );
     }
     for (final c in items('circles')) {
       _dot(screen[c[0]]!, scale * c[1], _series(2), fill: false);
@@ -95,8 +115,10 @@ extension _PlaneDrawing on GugaFigurePainter {
         text: '${_reading(sweep.abs() * 180 / math.pi)}°',
       ));
     }
-    for (final point in screen.values) {
-      _dot(point, 3.5, _series(0));
+    final tones = p['tones'] as Map? ?? const {};
+    for (final e in screen.entries) {
+      final tone = tones[e.key] as String?;
+      _dot(e.value, tone == null ? 3.5 : 4.5, _tone(tone ?? 'blue'));
     }
     for (final a in angles) {
       _place(a.text, a.center, direction: a.direction, clearance: a.radius + 4);
@@ -109,6 +131,7 @@ extension _PlaneDrawing on GugaFigurePainter {
         (a + b) / 2,
         direction: (b - a).direction - math.pi / 2,
       );
+      _tintLast(toneOf(pair, 2));
     }
     for (final e in screen.entries) {
       _place(
@@ -116,6 +139,7 @@ extension _PlaneDrawing on GugaFigurePainter {
         e.value,
         direction: (e.value - viewBox.center(Offset.zero)).direction,
       );
+      _tintLast(tones[e.key] as String?);
     }
   }
 }

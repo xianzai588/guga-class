@@ -106,17 +106,37 @@ const _previewSources = {
   LearningExample.stairs: r'''
 {@state n = 5}
 {@const ways = [1,1,2,3,5,8,13,21]}
-<card title="爬楼梯有几种走法？" subtitle="每次走 1 级或 2 级。方块里的数字是到达每一级的走法数。">
-  <svg viewBox="0 0 340 100">
+<card title="爬楼梯有几种走法？" subtitle="每次走 1 级或 2 级。格子里是到达每一级的走法数。">
+  <svg viewBox="0 0 340 132">
+    <path d={`M${26+48*(n-3)},${70-6*(n-3)} C${26+48*(n-3)},${34-6*(n-3)} ${26+48*(n-1)},${34-6*(n-1)} ${26+48*(n-1)},${70-6*(n-1)}`}
+      stroke="purple" strokeWidth={1.8} fill="none"/>
+    <path d={`M${26+48*(n-2)},${70-6*(n-2)} C${26+48*(n-2)},${48-6*(n-2)} ${26+48*(n-1)},${48-6*(n-1)} ${26+48*(n-1)},${70-6*(n-1)}`}
+      stroke="blue" strokeWidth={1.8} fill="none"/>
     {#each ways.slice(1) as count,i}
-      <rect x={5+48*i} y={40-6*i} width="42" height="32" rx="6"
-        fill={i+1==n?"green":i+1<n && i+3>=n?"blue":"gray"} opacity={0.22}/>
-      <text x={26+48*i} y={62-6*i} fontSize={17} textAnchor="middle">{count}</text>
-      <text x={26+48*i} y="94" textAnchor="middle">{i+1} 级</text>
+      <rect x={5+48*i} y={70-6*i} width="42" height="32" rx="7"
+        fill={i+1==n?"green":i+2==n?"blue":i+3==n?"purple":"currentColor"}
+        fillOpacity={i+3>=n && i<n ? 0.13 : i>=n ? 0.015 : 0.04}
+        stroke={i+1==n?"green":i+2==n?"blue":i+3==n?"purple":"currentColor"}
+        strokeOpacity={i+3>=n && i<n ? 1 : i>=n ? 0.12 : 0.27}
+        strokeWidth={i+3>=n && i<n ? 1.8 : 1}/>
+      <text x={26+48*i} y={92-6*i} fontSize={17} textAnchor="middle"
+        fontWeight={i+1==n ? "bold" : "medium"}
+        fill={i+1==n?"green":i+2==n?"blue":i+3==n?"purple":"currentColor"}
+        opacity={i>=n ? 0.38 : 1}>{i>=n ? "?" : count}</text>
+      <text x={26+48*i} y="124" textAnchor="middle"
+        fontWeight={i+3>=n && i<n ? "semibold" : "normal"}
+        fill={i+1==n?"green":i+2==n?"blue":i+3==n?"purple":"currentColor"}
+        opacity={i+3>=n && i<n ? 1 : 0.55}>{i+1} 级</text>
     {/each}
   </svg>
   <slider label="台阶数" min={3} max={7} step={1} bind:value={n}/>
-  <text>最后一步从第 {n-1} 级或第 {n-2} 级出发，共 {ways[n-1]} + {ways[n-2]} = {ways[n]} 种走法。</text>
+  <row gap={3} wrap>
+    <text>最后一步从第</text><text color="blue" weight="semibold">{n-1}</text>
+    <text>级或第</text><text color="purple" weight="semibold">{n-2}</text>
+    <text>级出发，共</text><text color="blue" weight="semibold">{ways[n-1]}</text>
+    <text>+</text><text color="purple" weight="semibold">{ways[n-2]}</text>
+    <text>=</text><text color="green" weight="bold">{ways[n]}</text><text>种走法。</text>
+  </row>
 </card>
 ''',
   LearningExample.binary: r'''
@@ -137,11 +157,18 @@ const _previewSources = {
     <polyline points={Array.from({length:61},(_,i)=>[20+i*5,168-16*(i/10-3)*(i/10-3)])}
       stroke="blue" strokeWidth={3} fill="none"/>
     <line x1={170+50*x} x2={170+50*x} y1="168" y2={168-16*y}
-      stroke="green" strokeDasharray="4 3"/>
-    <circle cx={170+50*x} cy={168-16*y} r="6" fill="green"/>
+      stroke="orange" strokeDasharray="4 3"/>
+    <line x1={170-50*x} x2={170-50*x} y1="168" y2={168-16*y}
+      stroke="purple" strokeDasharray="4 3"/>
+    <circle cx={170-50*x} cy={168-16*y} r="6" fill="purple"/>
+    <circle cx={170+50*x} cy={168-16*y} r="6" fill="orange"/>
   </svg>
   <slider label="横坐标 x" min={-3} max={3} step={1} bind:value={x}/>
-  <text>当 x = {x} 时，y = {y}。</text>
+  <row gap={3} wrap>
+    <text>x =</text><text color="orange" weight="semibold">{x}</text>
+    <text>与 x =</text><text color="purple" weight="semibold">{-x}</text>
+    <text>时，y 都等于</text><text color="green" weight="bold">{y}</text>
+  </row>
 </card>
 ''',
 };

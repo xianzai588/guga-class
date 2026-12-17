@@ -479,8 +479,8 @@ void main() {
     );
     expect(after[1].labels.first.text, '3.16');
     expect(after[2].panels[2].pointer, isTrue);
-    expect(after[3].panels[2].highlighted, isTrue);
-    expect(after[3].panels[1].highlighted, isFalse);
+    expect(after[3].panels[2].tone, 'blue');
+    expect(after[3].panels[1].tone, isNull);
     expect(cx(), 70);
     expect(t.takeException(), isNull);
   });
@@ -691,7 +691,7 @@ void main() {
       for (final d in plots) {
         expect(d.panels, hasLength(4));
         for (final (i, p) in d.panels.indexed) {
-          expect(p.highlighted, i == k);
+          expect(p.tone == 'blue', i == k);
           expect(p.pointer, i == k);
           expect(p.rect.contains(d.labels[i].bounds.topLeft), isTrue);
           expect(p.rect.contains(d.labels[i].bounds.bottomRight), isTrue);
@@ -785,6 +785,7 @@ void main() {
     stdout.writeln(
       'L1 ${gugaHandbook.runes.length} chars ${estimateTokens(gugaHandbook)} tokens',
     );
-    expect(gugaHandbook.runes.length, lessThanOrEqualTo(9020));
+    // 数据色规则与 tiles/network 状态属性加入后放宽到 9100。
+    expect(gugaHandbook.runes.length, lessThanOrEqualTo(9100));
   });
 }

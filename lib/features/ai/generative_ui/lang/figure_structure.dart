@@ -1,13 +1,33 @@
 part of 'lang_view.dart';
 
 extension _StructureDrawing on GugaFigurePainter {
+  /// 单元格的数据色。优先级：结果 > 焦点 > 来源 > 指定色 > 高亮 > 指针，
+  /// 都没有时普通格用正文色，pending 中的格淡出。
+  String? _role(Map<String, Object?> p, int i) {
+    if (p['result'] == i) return 'green';
+    if (p['focus'] == i) return 'orange';
+    final from = p['from'] as List? ?? const [];
+    if (from.isNotEmpty && from.first == i) return 'blue';
+    if (from.length > 1 && from[1] == i) return 'purple';
+    final tones = p['tones'] as Map? ?? const {};
+    for (final e in tones.entries) {
+      if (num.tryParse('${e.key}') == i) return e.value as String;
+    }
+    if ((p['highlight'] as List? ?? const []).contains(i)) return 'blue';
+    if (p['pointer'] == i) return 'orange';
+    return null;
+  }
+
+  bool _muted(Map<String, Object?> p, int i) =>
+      _role(p, i) == null &&
+      (p['pending'] as List? ?? const []).contains(i);
+
   void _cell(Map<String, Object?> p, int i, Rect rect, String text) {
-    panels.add((
-      rect: rect,
-      highlighted: (p['highlight'] as List? ?? []).contains(i),
-      pointer: p['pointer'] == i,
-    ));
+    final tone = _role(p, i);
+    final muted = _muted(p, i);
+    panels.add((rect: rect, tone: tone, muted: muted, pointer: p['pointer'] == i));
     _label(text, rect.center + const Offset(0, 3));
+    _tintLast(tone ?? (muted ? 'muted' : null));
   }
 
   void tiles(Map<String, Object?> p) {
@@ -24,28 +44,68 @@ extension _StructureDrawing on GugaFigurePainter {
     const h = 44.0;
     final matrix = p['matrix'] == true;
     final pad = matrix ? 14.0 : 2.0;
-    viewBox = Size(w * columns + pad * 2, h * rows.length + 4);
+    final from = p['from'] as List? ?? const [];
+    final result = p['result'] as num?;
+    // 只在显式写 arcs 时画来源指向结果的弧线（递推一类）；
+    // 二分的左右边界等并非“推出结果的来源”，不能自动连线。
+    final arcs =
+        p['arcs'] == true &&
+        rows.length == 1 &&
+        result != null &&
+        from.isNotEmpty;
+    final lift = arcs ? 26.0 : 0.0;
+    final index = p['index'] == true;
+    final indexRow = index ? _measure('0').height + 6 : 0.0;
+    viewBox = Size(
+      w * columns + pad * 2,
+      lift + h * rows.length + 4 + indexRow,
+    );
+    Rect at(int i) => Rect.fromLTWH(
+      pad + w * (i % columns) + 2,
+      lift + h * (i ~/ columns) + 4,
+      w - 4,
+      h - 4,
+    );
     for (final (i, name) in names.indexed) {
-      _cell(
-        p,
-        i,
-        Rect.fromLTWH(
-          pad + w * (i % columns) + 2,
-          h * (i ~/ columns) + 4,
-          w - 4,
-          h - 4,
-        ),
-        name,
-      );
+      _cell(p, i, at(i), name);
+    }
+    if (index) {
+      final y = lift + h * rows.length + 4 + indexRow / 2;
+      for (var i = 0; i < names.length; i++) {
+        if (i ~/ columns != rows.length - 1) continue;
+        _label('${i % columns}', Offset(at(i).center.dx, y));
+        _tintLast(_role(p, i) ?? 'muted');
+      }
+    }
+    if (arcs) {
+      final end = at(result.toInt()).topCenter;
+      for (final (k, source) in from.indexed) {
+        final start = at((source as num).toInt()).topCenter;
+        if (start == end) continue;
+        // 三次贝塞尔的峰高约为控制点高度的 0.75，按距离分层避免两条弧重叠。
+        final peak = math.min(lift + 2, 10 + (end - start).distance * .12 + k * 6);
+        final c = peak / .75;
+        _path(
+          [
+            for (var k = 0; k <= 20; k++)
+              Offset(
+                _bezier(start.dx, start.dx, end.dx, end.dx, k / 20),
+                _bezier(start.dy, start.dy - c, end.dy - c, end.dy, k / 20),
+              ),
+          ],
+          _tone(k == 0 ? 'blue' : 'purple'),
+          width: 1.8,
+        );
+      }
     }
     if (matrix) {
       for (final sign in [1, -1]) {
         final x = sign == 1 ? 4.0 : viewBox.width - 4;
-        final y = viewBox.height - 3;
+        final y0 = lift + 3, y = lift + h * rows.length + 1;
         _path(
           [
-            Offset(x + sign * 7, 3),
-            Offset(x, 3),
+            Offset(x + sign * 7, y0),
+            Offset(x, y0),
             Offset(x, y),
             Offset(x + sign * 7, y),
           ],
@@ -56,11 +116,20 @@ extension _StructureDrawing on GugaFigurePainter {
     }
   }
 
+  double _bezier(double a, double b, double c, double d, double t) {
+    final u = 1 - t;
+    return u * u * u * a + 3 * u * u * t * b + 3 * u * t * t * c + t * t * t * d;
+  }
+
   void network(Map<String, Object?> p) {
     final names = (p['nodes'] as List).map(_short).toList();
     final edges = [
       for (final e in p['edges'] as List? ?? [])
-        ((e[0] as num).toInt(), (e[1] as num).toInt()),
+        (
+          (e[0] as num).toInt(),
+          (e[1] as num).toInt(),
+          (e as List).length > 2 ? e[2] as String : null,
+        ),
     ];
     final n = names.length;
     final w = math.max(
@@ -74,7 +143,7 @@ extension _StructureDrawing on GugaFigurePainter {
       // 叶子各占一列，父节点居于首末子节点之间，兄弟子树的列区间不相交。
       final children = List.generate(n, (_) => <int>[]);
       final roots = {for (var i = 0; i < n; i++) i};
-      for (final (a, b) in edges) {
+      for (final (a, b, _) in edges) {
         roots.remove(b);
         children[a].add(b);
       }
@@ -112,12 +181,14 @@ extension _StructureDrawing on GugaFigurePainter {
       return a + v * math.min(w / v.dx.abs(), h / v.dy.abs()) * .5;
     }
 
-    for (final (a, b) in edges) {
+    for (final (a, b, tone) in edges) {
       final u = centers[a], v = centers[b];
       final start = tree ? u + const Offset(0, h / 2) : port(u, v);
       final end = tree ? v - const Offset(0, h / 2) : port(v, u);
       if (p['directed'] == true) {
-        _arrow(start, end, _series(0));
+        _arrow(start, end, tone == null ? _series(0) : _tone(tone));
+      } else if (tone != null) {
+        _path([start, end], _tone(tone), width: 2.2);
       } else {
         _path([start, end], ink.withValues(alpha: .65));
       }

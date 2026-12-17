@@ -236,6 +236,14 @@ void _size(WidgetTester tester, Size size) {
   addTearDown(tester.view.resetDevicePixelRatio);
 }
 
+
+/// 示例把关键数字拆成彩色片段，按阅读顺序拼接全部文字后再比对。
+String _reading(WidgetTester t) => t
+    .widgetList<RichText>(find.byType(RichText))
+    .map((r) => r.text.toPlainText())
+    .join()
+    .replaceAll(' ', '');
+
 void main() {
   _figureHistoryTests();
   _modelTests();
@@ -639,7 +647,8 @@ void main() {
     expect(system, isNot(contains('不可泄露')));
     expect(system, isNot(contains('"kind"')));
     expect(system, startsWith('# 咕嘎图解手册'));
-    expect(system.length, lessThan(9000));
+    // 手册加入数据色规则后放宽到 9600。
+    expect(system.length, lessThan(9600));
   });
   test('连接测试不信任 200 中的错误、畸形选择项或工具参数，也不回显服务端原文', () async {
     _seed();
@@ -833,10 +842,10 @@ void main() {
     await tester.ensureVisible(demo);
     await tester.tap(demo);
     await tester.pumpAndSettle();
-    expect(find.textContaining('5 + 3 = 8'), findsOneWidget);
+    expect(_reading(tester), contains('共5+3=8种走法'));
     tester.widget<Slider>(find.byType(Slider)).onChanged!(6);
     await tester.pumpAndSettle();
-    expect(find.textContaining('8 + 5 = 13'), findsOneWidget);
+    expect(_reading(tester), contains('共8+5=13种走法'));
     for (final tab in {
       '二分查找': '<lookup method="binary"',
       '二次函数': '抛物线 y = x²',

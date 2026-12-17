@@ -51,7 +51,7 @@ typedef _Stroke = ({
   bool clipped,
 });
 typedef _Dot = ({Offset center, double radius, Color color, bool fill});
-typedef _Panel = ({Rect rect, bool highlighted, bool pointer});
+typedef _Panel = ({Rect rect, String? tone, bool muted, bool pointer});
 
 /// 每帧只布局一次。离屏探测和实际绘制共用同一组坐标、字体度量及边界。
 class GugaFigurePainter extends CustomPainter {
@@ -63,33 +63,32 @@ class GugaFigurePainter extends CustomPainter {
   final strokes = <_Stroke>[];
   final circles = <_Dot>[];
   final panels = <_Panel>[];
+  // 按 labels 下标记录文字颜色，未记录的用正文色。颜色不改变字形度量。
+  final labelTones = <int, String>{};
   late Size viewBox;
   Rect? plotArea;
   final _sizes = <String, Size>{};
 
-  Color _series(int i) => (dark
-      ? const [
-          Color(0xff80baff),
-          Color(0xffffaf68),
-          Color(0xff62dbc3),
-          Color(0xffc6a5ff),
-          Color(0xffff93b4),
-          Color(0xffccda75),
-        ]
-      : const [
-          Color(0xff2463cb),
-          Color(0xffb64a0b),
-          Color(0xff087868),
-          Color(0xff784bc0),
-          Color(0xffb32b65),
-          Color(0xff677606),
-        ])[i % 6];
+  // 前四色与《讲解组件 v2》数据色一致：蓝、橙、绿、紫；其后补两色用于多曲线。
+  Color _series(int i) => switch (i % 6) {
+    0 => _tone('blue'),
+    1 => _tone('orange'),
+    2 => _tone('green'),
+    3 => _tone('purple'),
+    4 => dark ? const Color(0xffff93b4) : const Color(0xffb32b65),
+    _ => dark ? const Color(0xffccda75) : const Color(0xff677606),
+  };
+  Color _tone(String token) => gugaSeriesColor(token, dark: dark);
+  Color _toneText(String token) => gugaTextColor(token, dark: dark);
+  void _tintLast(String? tone) {
+    if (tone != null && labels.isNotEmpty) labelTones[labels.length - 1] = tone;
+  }
 
-  TextPainter _text(String text) => TextPainter(
+  TextPainter _text(String text, [Color? color]) => TextPainter(
     text: TextSpan(
       text: text,
       style: labelStyle.copyWith(
-        color: ink,
+        color: color ?? ink,
         fontSize: 13,
         height: 1.2,
         fontWeight: FontWeight.w500,
@@ -270,19 +269,21 @@ class GugaFigurePainter extends CustomPainter {
     }
     for (final p in panels) {
       final box = RRect.fromRectAndRadius(p.rect, const Radius.circular(7));
-      final color = p.highlighted ? _series(0) : ink;
+      final tone = p.tone == null ? null : _tone(p.tone!);
       canvas.drawRRect(
         box,
         pen
           ..style = PaintingStyle.fill
-          ..color = color.withValues(alpha: p.highlighted ? .18 : .04),
+          ..color = tone != null
+              ? tone.withValues(alpha: dark ? .22 : .13)
+              : ink.withValues(alpha: p.muted ? .015 : .04),
       );
       canvas.drawRRect(
         box,
         pen
           ..style = PaintingStyle.stroke
-          ..strokeWidth = p.highlighted ? 2 : 1
-          ..color = p.highlighted ? color : color.withValues(alpha: .27),
+          ..strokeWidth = tone != null ? 1.8 : 1
+          ..color = tone ?? ink.withValues(alpha: p.muted ? .12 : .27),
       );
       if (p.pointer) {
         final tip = p.rect.topCenter + const Offset(0, 9);
@@ -298,8 +299,16 @@ class GugaFigurePainter extends CustomPainter {
         );
       }
     }
-    for (final l in labels) {
-      final t = _text(l.text);
+    for (final (i, l) in labels.indexed) {
+      final tone = labelTones[i];
+      final t = _text(
+        l.text,
+        tone == null
+            ? null
+            : tone == 'muted'
+            ? ink.withValues(alpha: .38)
+            : _toneText(tone),
+      );
       t.paint(canvas, l.bounds.topLeft);
       t.dispose();
     }

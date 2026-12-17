@@ -26,6 +26,21 @@ extension _Figures on _Runtime {
     }
   }
 
+  // 数据色只取固定含义的几种，不接受任意色值；卡片、按钮等容器不经此处上色。
+  String _tone(Object? v, int at) {
+    if (v is! String || !gugaFigureTones.contains(v)) {
+      fail(at, '数据色只能用 ${gugaFigureTones.join('、')}');
+    }
+    return v;
+  }
+
+  // 可选的末尾颜色：[A,B] 或 [A,B,"green"]。
+  List _colored(Object? item, int at, int count) {
+    final refs = _list(item, at, count + 1, count);
+    if (refs.length > count) _tone(refs.last, at);
+    return refs.take(count).toList();
+  }
+
   void _validateFigure(String type, Map<String, Object?> p, int at) {
     if (type == 'plane') {
       final points = p['points'];
@@ -49,7 +64,9 @@ extension _Figures on _Runtime {
         final count = key == 'angles' || key == 'polygons' ? 3 : 2;
         for (final item in _list(p[key] ?? [], at, 32)) {
           tick(at, 24);
-          final refs = _list(item, at, key == 'polygons' ? 32 : count, count);
+          final refs = const {'segments', 'vectors', 'lengths'}.contains(key)
+              ? _colored(item, at, count)
+              : _list(item, at, key == 'polygons' ? 32 : count, count);
           if (key == 'circles') {
             if (!points.containsKey(refs.first) ||
                 _coordinate(refs.last, at) <= 0) {
@@ -63,9 +80,15 @@ extension _Figures on _Runtime {
           }
         }
       }
+      final tones = p['tones'] ?? {};
+      if (tones is! Map || tones.length > 32) fail(at, 'tones 应为点名到颜色的映射');
+      for (final e in tones.entries) {
+        if (!points.containsKey(e.key)) fail(at, 'tones 需要已知点名');
+        _tone(e.value, at);
+      }
       return;
     }
-    for (final key in ['tree', 'directed', 'matrix']) {
+    for (final key in ['tree', 'directed', 'matrix', 'index', 'arcs']) {
       if (p.containsKey(key) && p[key] is! bool) fail(at, '$key 应为布尔值');
     }
     final int count;
@@ -94,15 +117,28 @@ extension _Figures on _Runtime {
       return v.toInt();
     }
 
-    if (p['pointer'] != null) index(p['pointer']);
-    for (final v in _list(p['highlight'] ?? [], at, count)) {
+    for (final key in ['pointer', 'result', 'focus']) {
+      if (p[key] != null) index(p[key]);
+    }
+    for (final key in ['highlight', 'pending']) {
+      for (final v in _list(p[key] ?? [], at, count)) {
+        index(v);
+      }
+    }
+    for (final v in _list(p['from'] ?? [], at, 2)) {
       index(v);
+    }
+    final tones = p['tones'] ?? {};
+    if (tones is! Map || tones.length > count) fail(at, 'tones 应为下标到颜色的映射');
+    for (final e in tones.entries) {
+      index(num.tryParse('${e.key}'));
+      _tone(e.value, at);
     }
     if (type != 'network') return;
     final parents = List.filled(count, -1);
     final seen = <(int, int)>{};
     for (final e in _list(p['edges'] ?? [], at, 64)) {
-      final pair = _list(e, at, 2, 2);
+      final pair = _colored(e, at, 2);
       final a = index(pair[0]), b = index(pair[1]);
       if (a == b || !seen.add((a, b)) || seen.contains((b, a))) {
         fail(at, '不支持自环或重复连边');

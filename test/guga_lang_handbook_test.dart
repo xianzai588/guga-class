@@ -26,9 +26,11 @@ const series =
 const samples = [
   '''
 <plot x={[-2,2]} y={[-3,3]} curves={[x=>x*x,{points:[[-2,1],[2,1]],fill:true}]} marks={[[1,1,"P"]]} guides={{x:[0],y:[0]}}/>
-<plane points={{A:[0,0],B:[4,0],C:[4,3]}} segments={[["A","B"]]} polygons={[["A","B","C"]]} circles={[["A",1]]} angles={[["A","B","C"]]} lengths={[["A","C"]]} vectors={[["A","C"]]}/>
+<plane points={{A:[0,0],B:[4,0],C:[4,3]}} segments={[["A","B","blue"]]} polygons={[["A","B","C"]]} circles={[["A",1]]} angles={[["A","B","C"]]} lengths={[["A","C","purple"]]} vectors={[["A","C"]]} tones={{C:"green"}}/>
 <tiles values={[[1,2]]} matrix highlight={[1]} pointer={0}/>
+<tiles values={[[1,1,2,"?"]]} index arcs from={[0,1]} result={2} focus={2} pending={[3]} tones={{1:"teal"}}/>
 <network nodes={["A","B"]} edges={[[0,1]]} tree directed highlight={[0]} pointer={1}/>
+<network nodes={["A","B","C"]} edges={[[0,1,"blue"],[1,2]]} from={[0]} result={1} focus={2} pending={[2]} tones={{0:"red"}}/>
 ''',
   '''
 <card title="标题" subtitle="说明" $flow>A</card>

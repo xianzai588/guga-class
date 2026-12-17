@@ -95,7 +95,7 @@ class GugaFigureSummary {
             );
             count('标注点', (p['marks'] as List?)?.length ?? 0);
             for (final m in p['marks'] as List? ?? const []) {
-              if (m.length == 3) read(_short(m[2]));
+              if (m.length >= 3 && m[2] != null) read(_short(m[2]));
             }
           case 'plane':
             count('plane');

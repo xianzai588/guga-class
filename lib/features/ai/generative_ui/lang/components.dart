@@ -14,10 +14,14 @@ const _svgText = 'x y dx dy $_textStyle';
 const gugaAttributeGroups = {'paint': _commonPaint, 'svgText': _textStyle};
 const _figures = {
   'plot': 'x y curves marks guides',
-  'plane': 'points segments polygons circles angles lengths vectors',
-  'tiles': 'values matrix highlight pointer',
-  'network': 'nodes edges tree directed highlight pointer',
+  'plane': 'points segments polygons circles angles lengths vectors tones',
+  'tiles': 'values matrix index arcs highlight pointer from result focus pending tones',
+  'network': 'nodes edges tree directed highlight pointer from result focus pending tones',
 };
+
+/// 图中数据元素可用的颜色，含义固定：蓝紫为两个来源或左右边界，绿为结果，
+/// 橙为当前焦点，红为错误或冲突，青为第三类数据。
+const gugaFigureTones = ['blue', 'purple', 'green', 'orange', 'red', 'teal'];
 final gugaFigureNames = Set<String>.unmodifiable(_figures.keys);
 const _tags = {
   'card': 'title subtitle $_layout',

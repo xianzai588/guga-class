@@ -23,6 +23,14 @@ class _OfflineChat extends ChatStorage {
   }
 }
 
+
+/// 示例把关键数字拆成彩色片段，按阅读顺序拼接全部文字后再比对。
+String _reading(WidgetTester t) => t
+    .widgetList<RichText>(find.byType(RichText))
+    .map((r) => r.text.toPlainText())
+    .join()
+    .replaceAll(' ', '');
+
 void main() {
   test('复制 v2 围栏、可识别的裸图解与未完成的围栏时只保留占位和正文', () {
     const source = '''图一
@@ -88,10 +96,10 @@ void main() {
       {
         expect(find.byType(GugaUiRenderer), findsNothing);
         expect(v2, findsOneWidget);
-        expect(find.textContaining('5 + 3 = 8'), findsOneWidget);
+        expect(_reading(tester), contains('共5+3=8种走法'));
         tester.widget<Slider>(find.byType(Slider)).onChanged!(6);
         await tester.pumpAndSettle();
-        expect(find.textContaining('8 + 5 = 13'), findsOneWidget);
+        expect(_reading(tester), contains('共8+5=13种走法'));
 
         await tester.tap(find.text('二分查找'));
         await tester.pumpAndSettle();
@@ -111,7 +119,7 @@ void main() {
         expect(v2, findsOneWidget);
         tester.widget<Slider>(find.byType(Slider)).onChanged!(-3);
         await tester.pumpAndSettle();
-        expect(find.text('当 x = -3 时，y = 9。'), findsOneWidget);
+        expect(_reading(tester), contains('x=-3与x=3时，y都等于9'));
       }
       await tester.tap(find.byTooltip('关闭图解'));
       await tester.pumpAndSettle();

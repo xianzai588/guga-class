@@ -25,7 +25,8 @@ extension _Curves on _Runtime {
 
     final marks = <List>[];
     for (final m in _list(p['marks'] ?? [], at, 16)) {
-      final point = _list(m, at, 3, 2);
+      final point = _list(m, at, 4, 2);
+      if (point.length == 4) _tone(point[3], at);
       final inX = inside(point[0], x), inY = inside(point[1], y);
       if (inX && inY) marks.add(point);
     }
@@ -38,11 +39,15 @@ extension _Curves on _Runtime {
       p['guides'] = Map.unmodifiable({
         for (final key in guides.keys)
           key: List.unmodifiable(
-            _list(
-              guides[key] ?? [],
-              at,
-              12,
-            ).where((v) => inside(v, key == 'x' ? x : y)),
+            _list(guides[key] ?? [], at, 12).where((v) {
+              // 参考线可写数值或 [数值,"颜色"]。
+              if (v is List) {
+                _list(v, at, 2, 2);
+                _tone(v.last, at);
+                return inside(v.first, key == 'x' ? x : y);
+              }
+              return inside(v, key == 'x' ? x : y);
+            }),
           ),
       });
     }

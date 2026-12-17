@@ -68,7 +68,10 @@ extension _PlotDrawing on GugaFigurePainter {
     _label('x', Offset(area.right + right / 2, area.center.dy));
     _label('y', Offset(area.left, _measure('y').height / 2 + 1));
     final marks = p['marks'] as List? ?? [];
-    final hasLabels = marks.any((m) => m.length == 3);
+    bool labeled(List m) =>
+        m.length >= 3 && m[2] != null && '${m[2]}'.trim().isNotEmpty;
+    String? toneOf(List m) => m.length > 3 ? m[3] as String : null;
+    final hasLabels = marks.any((m) => labeled(m));
     final grid = <(Offset, Offset)>[];
     void rule(Offset a, Offset b, bool zero) {
       if (!zero && hasLabels) {
@@ -100,7 +103,12 @@ extension _PlotDrawing on GugaFigurePainter {
     if (y0 > 0 || y1 < 0) rule(area.bottomLeft, area.bottomRight, true);
     final guides = p['guides'] as Map? ?? {};
     for (final key in ['x', 'y']) {
-      for (final value in guides[key] as List? ?? []) {
+      for (final item in guides[key] as List? ?? []) {
+        // 没有指定含义的参考线用中性灰，不占用数据色。
+        final value = item is List ? item.first as num : item as num;
+        final color = item is List
+            ? _tone(item.last as String)
+            : ink.withValues(alpha: .5);
         final start = key == 'x'
             ? Offset(x(value), area.top)
             : Offset(area.left, y(value));
@@ -109,7 +117,7 @@ extension _PlotDrawing on GugaFigurePainter {
         for (var i = 0.0; i < span; i += 8) {
           _path(
             [start + unit * i, start + unit * math.min(span, i + 4)],
-            _series(3),
+            color,
             width: 1.4,
             clipped: true,
           );
@@ -142,13 +150,28 @@ extension _PlotDrawing on GugaFigurePainter {
       _path(line.points, line.color, width: 2.2, clipped: true);
     }
     for (final m in marks) {
-      _dot(point(m), 4, _series(1));
+      final tone = toneOf(m);
+      _dot(point(m), tone == null ? 4 : 4.5, tone == null ? _series(1) : _tone(tone));
     }
     if (!hasLabels) return;
     final firstMark = labels.length;
     for (final m in marks) {
-      if (m.length == 3) {
+      if (labeled(m)) {
+        final before = labels.length, lines = strokes.length;
         _mark(m[2], point(m), log);
+        final tone = toneOf(m);
+        if (labels.length > before) _tintLast(tone);
+        // 引线跟随所标点的颜色。
+        if (tone != null && strokes.length > lines) {
+          final s = strokes.removeLast();
+          strokes.add((
+            points: s.points,
+            color: _tone(tone),
+            width: s.width,
+            fill: s.fill,
+            clipped: s.clipped,
+          ));
+        }
       }
     }
     _gridBehindLabels(grid, firstMark);
