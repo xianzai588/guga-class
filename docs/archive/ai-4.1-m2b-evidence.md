@@ -1,18 +1,18 @@
 # M2B-组件-001 交付证据
 
-2026-12-17 · [正式工作单](archive/ai-4.1-m2b-workorder.md) · 分支 `ai41/m2` · 实际起点 `c05a3adbefc246689f00b99b2e9fefe18f8e5cf8`。工作单页首标注 `54020d6`，本次按下发的 worktree 和 M2-A 返工验收基线执行。未提交、未推送。只使用仓库内公开夹具、回环接口和模拟服务。
+2026-12-17 · [正式工作单](ai-4.1-m2b-workorder.md) · 分支 `ai41/m2` · 实际起点 `c05a3adbefc246689f00b99b2e9fefe18f8e5cf8`。工作单页首标注 `54020d6`，本次按下发的 worktree 和 M2-A 返工验收基线执行。未提交、未推送。只使用仓库内公开夹具、回环接口和模拟服务。
 
 ## 1. 改动与机制
 
-[现行架构](ai-architecture.md#m2-b-自动布局与只读工具协作)记录调用链。[MCP 使用边界](ai-mcp.md#数据和运行边界)区分一次工具调用和底层协议请求。
+[现行架构](../ai-architecture.md#m2-b-自动布局与只读工具协作)记录调用链。[MCP 使用边界](../ai-mcp.md#数据和运行边界)区分一次工具调用和底层协议请求。
 
 |位置|改动|
 |---|---|
-|`lib/features/ai/generative_ui/lang/`|[components.dart](../lib/features/ai/generative_ui/lang/components.dart) 登记属性与用途，[handbook.dart](../lib/features/ai/generative_ui/lang/handbook.dart) 补说明和两个行内示例。原四个完整示例、SVG 和旧名兼容表保留。|
-|同目录|[guga_lang.dart](../lib/features/ai/generative_ui/lang/guga_lang.dart)、[runtime.dart](../lib/features/ai/generative_ui/lang/runtime.dart)、values.dart、[curves.dart](../lib/features/ai/generative_ui/lang/curves.dart)、[figures.dart](../lib/features/ai/generative_ui/lang/figures.dart) 负责非空叶节点、状态依赖、函数采样、线段裁剪与输入检查。|
-|同目录|[lang_view.dart](../lib/features/ai/generative_ui/lang/lang_view.dart) 从真实节点构建 [figure_view.dart](../lib/features/ai/generative_ui/lang/figure_view.dart) 的画布。figure_plot.dart、figure_plane.dart、figure_structure.dart 计算坐标和文字位置。[inspection.dart](../lib/features/ai/generative_ui/lang/inspection.dart) 登记输出类型和字面属性，原有事件抽样、离屏复查和修订路径不另起一套。|
-|`lib/features/ai/`|[mcp/mcp.dart](../lib/features/ai/mcp/mcp.dart) 传递授权目录的只读标记，[agent_runtime.dart](../lib/features/ai/agent_runtime.dart) 保留审批、去重和恢复保护，[agent.dart](../lib/features/ai/agent.dart) 限制同轮出口，[research.dart](../lib/features/ai/research.dart) 复用隐私保护集。|
-|`test/`|[guga_figures_test.dart](../test/guga_figures_test.dart)、[guga_replay_pixels_test.dart](../test/guga_replay_pixels_test.dart)、guga_lang_handbook_test.dart、ai_agent_runtime_test.dart、ai_mcp_test.dart、[公开冻结样本](../test/fixtures/m2b_public.md)。没有删除测试或放松原断言。|
+|`lib/features/ai/generative_ui/lang/`|[components.dart](../../lib/features/ai/generative_ui/lang/components.dart) 登记属性与用途，[handbook.dart](../../lib/features/ai/generative_ui/lang/handbook.dart) 补说明和两个行内示例。原四个完整示例、SVG 和旧名兼容表保留。|
+|同目录|[guga_lang.dart](../../lib/features/ai/generative_ui/lang/guga_lang.dart)、[runtime.dart](../../lib/features/ai/generative_ui/lang/runtime.dart)、values.dart、[curves.dart](../../lib/features/ai/generative_ui/lang/curves.dart)、[figures.dart](../../lib/features/ai/generative_ui/lang/figures.dart) 负责非空叶节点、状态依赖、函数采样、线段裁剪与输入检查。|
+|同目录|[lang_view.dart](../../lib/features/ai/generative_ui/lang/lang_view.dart) 从真实节点构建 [figure_view.dart](../../lib/features/ai/generative_ui/lang/figure_view.dart) 的画布。figure_plot.dart、figure_plane.dart、figure_structure.dart 计算坐标和文字位置。[inspection.dart](../../lib/features/ai/generative_ui/lang/inspection.dart) 登记输出类型和字面属性，原有事件抽样、离屏复查和修订路径不另起一套。|
+|`lib/features/ai/`|[mcp/mcp.dart](../../lib/features/ai/mcp/mcp.dart) 传递授权目录的只读标记，[agent_runtime.dart](../../lib/features/ai/agent_runtime.dart) 保留审批、去重和恢复保护，[agent.dart](../../lib/features/ai/agent.dart) 限制同轮出口，[research.dart](../../lib/features/ai/research.dart) 复用隐私保护集。|
+|`test/`|[guga_figures_test.dart](../../test/guga_figures_test.dart)、[guga_replay_pixels_test.dart](../../test/guga_replay_pixels_test.dart)、guga_lang_handbook_test.dart、ai_agent_runtime_test.dart、ai_mcp_test.dart、[公开冻结样本](../../test/fixtures/m2b_public.md)。没有删除测试或放松原断言。|
 
 ### 从属性到真实画面
 
@@ -130,7 +130,7 @@ flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded --conc
 
 ### S5 像素对照
 
-用 `git archive` 从实际 HEAD 导出独立副本，加入同一份回放测试。固定设备宽度 320、相同主题和 Flutter 测试字体，读取 [M0 原始 JSONL](../test/fixtures/replay_documents.json)，逐图等待稳定后对整个 RepaintBoundary 的原始像素计算 SHA-256。夹具文件 SHA-256 为 `57fb69311391a368ea52cbe18a156c5d03c0ee41924109437bab507dec82529f`。逐行对比 `base-pixels.log` 与 `targeted.log` 的 23 条尺寸和摘要，23 条完全相同。以下为两次共有的记录，摘要按 Base64 显示。
+用 `git archive` 从实际 HEAD 导出独立副本，加入同一份回放测试。固定设备宽度 320、相同主题和 Flutter 测试字体，读取 [M0 原始 JSONL](../../test/fixtures/replay_documents.json)，逐图等待稳定后对整个 RepaintBoundary 的原始像素计算 SHA-256。夹具文件 SHA-256 为 `57fb69311391a368ea52cbe18a156c5d03c0ee41924109437bab507dec82529f`。逐行对比 `base-pixels.log` 与 `targeted.log` 的 23 条尺寸和摘要，23 条完全相同。以下为两次共有的记录，摘要按 Base64 显示。
 
 ```text
 Shell: M0 [0] Size(320.0, 428.1) SHA256 LlUQW+dJbaVc02X5kAGgtF89ZI1gw6diDBImm1yG2Jo=
@@ -273,7 +273,7 @@ Shell: M2B 128 cells n=30 us p50=6186 p95=7290 max=8188
 
 ## 6. 公开冻结样本
 
-[八组配对样本](../test/fixtures/m2b_public.md)的本机文件 SHA-256 为 `2e7ade0a662e0409504674529d6a7fbe76d2ea4dc75b6cf475d8a2d62f034577`。每个需求各一份手算 SVG 和高层组件模拟输出，每份均不超过 512 估算输出 Token，窗口 32000，宽度 320。每份独立运行正式 `checkGugaReply`，读取 `audit.before`，不调用线上模型，不提供修订候选。
+[八组配对样本](../../test/fixtures/m2b_public.md)的本机文件 SHA-256 为 `2e7ade0a662e0409504674529d6a7fbe76d2ea4dc75b6cf475d8a2d62f034577`。每个需求各一份手算 SVG 和高层组件模拟输出，每份均不超过 512 估算输出 Token，窗口 32000，宽度 320。每份独立运行正式 `checkGugaReply`，读取 `audit.before`，不调用线上模型，不提供修订候选。
 
 ```text
 Shell: 公开 1 svg 解析与首次求值通过，抽样 0 次通过
@@ -310,7 +310,7 @@ Shell: M2B L1 SVG 4/8, native 0/8
 
 ### 外发检查与同类路径
 
-[SearchPrivacy.permitsRemote](../lib/features/ai/research.dart#L53) 递归遍历 Map 的每个条目。键与文本、数字值共用单项检查，并按遍历顺序合并。另查纯键和纯值拼接，防止公开值隔开拆分的键名，或公开键名隔开拆分的值。列表内的对象沿用相同规则。合并检查复用公开关键词规则和本轮保护集。[runAgent.validate](../lib/features/ai/agent.dart#L735) 在派发前返回「远程参数可能包含隐私内容或超出限制，已阻止外发」。
+[SearchPrivacy.permitsRemote](../../lib/features/ai/research.dart#L53) 递归遍历 Map 的每个条目。键与文本、数字值共用单项检查，并按遍历顺序合并。另查纯键和纯值拼接，防止公开值隔开拆分的键名，或公开键名隔开拆分的值。列表内的对象沿用相同规则。合并检查复用公开关键词规则和本轮保护集。[runAgent.validate](../../lib/features/ai/agent.dart#L735) 在派发前返回「远程参数可能包含隐私内容或超出限制，已阻止外发」。
 
 对参数树仍只递归一次，保留 32 层上限。额外两个本机缓冲区的总长度等于键值合并长度，合并超过 512 即停止，原有关键词和记忆过滤还会拒绝更短的内容。无新增请求、授权或等待步骤。公开键与保护词重合、拼接后命中规则或总长度过长时可能保守拒绝。
 
@@ -323,7 +323,7 @@ Shell: M2B L1 SVG 4/8, native 0/8
 
 ### 复现与检测力
 
-[ai_agent_runtime_test.dart](../test/ai_agent_runtime_test.dart#L453) 通过回环模型和真实 `runAgent` 触发工具调用。一级键启用搜索，列表内嵌套键关闭搜索。拒绝用例同时断言隐私原因、模拟 MCP 工具零派发、搜索零查询、工具记录为空。公开参数逐项核对原样派发一次。观测点位于工具执行入口，早于真实 MCP 的审批和网络连接。没有连接外部服务。
+[ai_agent_runtime_test.dart](../../test/ai_agent_runtime_test.dart#L453) 通过回环模型和真实 `runAgent` 触发工具调用。一级键启用搜索，列表内嵌套键关闭搜索。拒绝用例同时断言隐私原因、模拟 MCP 工具零派发、搜索零查询、工具记录为空。公开参数逐项核对原样派发一次。观测点位于工具执行入口，早于真实 MCP 的审批和网络连接。没有连接外部服务。
 
 先写 12 项测试，原实现得到 `00:00 +1 -11: Some tests failed.`（`red.log`）。随后增加目录已声明的英文键 `exam_id` 与本机考试编号 `exam-id` 的归一化碰撞对照。以下为最终 13 项在独立副本的命令与原始输出摘录（`control-final.log`）。
 
@@ -414,13 +414,13 @@ flutter test --no-pub --reporter expanded
 
 原实现把浅色网格也当成不能跨越的线条。标签宽于网格间距时，多试几个角度仍然放不下。`_place` 抛出的「标注过密」含有 viewBox 字样，交付检查会将它归入通用越界诊断。此外，求值时会直接拒绝范围外的标注或参考线。
 
-- [curves.dart](../lib/features/ai/generative_ui/lang/curves.dart#L8) 每次求值先验证标注点的两个坐标，再按当前闭区间筛选标注与参考线，越界的不画。一个序列移出视区时保留其色序。所有曲线都无可见线段、范围无效、标注坐标非有限仍会失败。轨迹断点、逐段裁剪和每段独立填充不变。
-- [figure_plot.dart](../lib/features/ai/generative_ui/lang/figure_plot.dart#L158) 先放点，再用实测字框按 3 档间距试 8 个方向，允许翻侧和向内移动。已有文字、点、轴、参考线和曲线参与避让，浅色网格按最终字框断开。无解时在绘图区上方留白放完整文字，引线避开已有字框和其他点。再不行就按字素试 16、10、6、3、1 字前缀加省略号，最后仅保留点。每次排字最多送入 256 个 UTF-16 码元。使用已有留白，图的尺寸、刻度和点的位置不随标签退路变化。
-- [figure_view.dart](../lib/features/ai/generative_ui/lang/figure_view.dart) 保留原有图元核验，几何图仍用原来的严格避让。[lang_view.dart](../lib/features/ai/generative_ui/lang/lang_view.dart) 记录非致命警告，[离屏探测](../lib/features/ai/generative_ui/lang/render_probe.dart) 通过[正式聊天入口](../lib/features/ai/assistant.dart#L2194)按轮对处理方式去重，过程记录不带标注原文。标注拥挤不会触发在线修订。参见[架构说明](ai-architecture.md#m2-b-自动布局与只读工具协作)。
+- [curves.dart](../../lib/features/ai/generative_ui/lang/curves.dart#L8) 每次求值先验证标注点的两个坐标，再按当前闭区间筛选标注与参考线，越界的不画。一个序列移出视区时保留其色序。所有曲线都无可见线段、范围无效、标注坐标非有限仍会失败。轨迹断点、逐段裁剪和每段独立填充不变。
+- [figure_plot.dart](../../lib/features/ai/generative_ui/lang/figure_plot.dart#L158) 先放点，再用实测字框按 3 档间距试 8 个方向，允许翻侧和向内移动。已有文字、点、轴、参考线和曲线参与避让，浅色网格按最终字框断开。无解时在绘图区上方留白放完整文字，引线避开已有字框和其他点。再不行就按字素试 16、10、6、3、1 字前缀加省略号，最后仅保留点。每次排字最多送入 256 个 UTF-16 码元。使用已有留白，图的尺寸、刻度和点的位置不随标签退路变化。
+- [figure_view.dart](../../lib/features/ai/generative_ui/lang/figure_view.dart) 保留原有图元核验，几何图仍用原来的严格避让。[lang_view.dart](../../lib/features/ai/generative_ui/lang/lang_view.dart) 记录非致命警告，[离屏探测](../../lib/features/ai/generative_ui/lang/render_probe.dart) 通过[正式聊天入口](../../lib/features/ai/assistant.dart#L2194)按轮对处理方式去重，过程记录不带标注原文。标注拥挤不会触发在线修订。参见[架构说明](../ai-architecture.md#m2-b-自动布局与只读工具协作)。
 
 ### 测试与原始输出
 
-先在 [guga_figures_test.dart](../test/guga_figures_test.dart#L191) 增加首批 10 项，原实现 7 项失败。第一段「拐点」在当前 Flutter 测试字体下原本即通过，未复现监督方的同一报错。四边、四角和第二段「最高点 / 纵轴交点」能区分修复前后。以下摘自 `red.log`，其中修订为模拟请求计数。
+先在 [guga_figures_test.dart](../../test/guga_figures_test.dart#L191) 增加首批 10 项，原实现 7 项失败。第一段「拐点」在当前 Flutter 测试字体下原本即通过，未复现监督方的同一报错。四边、四角和第二段「最高点 / 纵轴交点」能区分修复前后。以下摘自 `red.log`，其中修订为模拟请求计数。
 
 ```text
 Shell: R2 L1 解析与首次求值通过，抽样 3 次通过，离屏 4 帧，修订 0 次
@@ -488,7 +488,7 @@ workspace after lib+test e52b039e03e6adcd21d682d1893292b4536e853eb11ed130f1e8901
 
 ### 前缀与本机耗时
 
-[手册](../lib/features/ai/generative_ui/lang/handbook.dart#L47) 补充范围外不画及标签退路。完整档从 8439 增至 8474 字符，增加 35 字符、105 字节、约 44 Token。去范例档增加 35 字符、约 43 Token，核心档不变。同档跨输入的 `M2B S6 S8` 和实际两轮请求的 `M2A S5 S7` 前缀逐字节测试均通过。
+[手册](../../lib/features/ai/generative_ui/lang/handbook.dart#L47) 补充范围外不画及标签退路。完整档从 8439 增至 8474 字符，增加 35 字符、105 字节、约 44 Token。去范例档增加 35 字符、约 43 Token，核心档不变。同档跨输入的 `M2B S6 S8` 和实际两轮请求的 `M2A S5 S7` 前缀逐字节测试均通过。
 
 按第 5 节口径，`metrics_test.dart` 单线程预热 5 次后取 30 帧。dense 含 41 条竖直轨迹和 16 个标注，six 含 6 条函数、16 个标注及 16 条参考线。以下依次为修复前的 `before.log` 和修复后的 `after.log`。旧版失败帧在抛错时结束，耗时不能当成完整绘制速度。布局仅增加本机有限次候选与碰撞检查，无新增请求、等待步骤或交互抽样。未验证真机字体、GPU 性能和真实模型成功率。
 

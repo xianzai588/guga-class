@@ -1262,7 +1262,7 @@ extension _Panels on _AssistantState {
                       Padding(
                         padding: const EdgeInsets.fromLTRB(24, 8, 24, 4),
                         child: Text(
-                          term.name,
+                          '我的对话',
                           style: TextStyle(fontSize: 13, color: ios.secondary),
                         ),
                       ),

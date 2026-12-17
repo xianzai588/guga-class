@@ -4,9 +4,7 @@
   const CONFIG = {
     githubRepo: 'zhouwu97/guga-class',
     giteeRepo: 'chunhezi/guga-class',
-    fallbackVersion: '1.0.0',
     timeoutMs: 10000,
-    appTagPattern: /^[vV]?\d+\.\d+\.\d+$/,
   };
 
   const REDUCED_MOTION = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -619,7 +617,7 @@
       points: [
         ['本周日期条', '一眼看清每天有几节课，左右滑动可跨周末与跨学期浏览。'],
         ['液态玻璃底栏', '按住手机里的底栏胶囊左右拖动，透镜会鼓起、折射底下的画面，与 App 同一套着色器和弹簧。'],
-        ['右下角圆钮', '跟着页面换事做：今天、课表页是添加，AI 页回到输入框，设置页切换深浅色。'],
+        ['右下角圆钮', '跟着页面换事做：今天、课表页是添加，AI 页展开输入框，设置页切换深浅色。'],
       ],
     },
     week: {
@@ -636,14 +634,14 @@
     },
     ai: {
       img: shot('ai'),
-      alt: '咕嘎 AI 页面预览',
+      alt: '咕嘎 AI 学习助手页面预览',
       accessory: false,
-      heading: '咕嘎 AI：问课表、识图、按通知调课',
-      summary: '接上你自己的模型接口，就能直接问课表、识别课表截图或调课通知、找出空闲时间、按考试安排复习；改动课表前都会先请你确认。',
+      heading: '咕嘎 AI，陪你从读课件到排复习',
+      summary: '「周五考高数，第三章我还没看，来得及吗？」在完整版接入自己的模型，先带着课件问，再用课表找时间练习。',
       points: [
-        ['技能分只读与需确认', '查日程、找空闲、课时统计只读；识别课表、处理调课这类会改课表的技能，执行前先给你过目。'],
-        ['没有接口也能用', '复制课表提示词给任意外部 AI，再把它的回复粘贴回来导入。'],
-        ['数据去向写在明处', '输入框上方写明对话、附件和查询结果会发到哪个接口。'],
+        ['抓住考点', '附上 PDF，问「第三章哪几个定理容易混？各举一个反例，标出对应页码。」'],
+        ['对着图追问', '让 AI 画出函数曲线。拖到想看的位置再问「这里为什么是极小值？」提问会带上图里的当前读数。'],
+        ['把复习放进空档', '让 AI 避开上课时间安排练习。预览时可以调整冲突的时段，保存后在侧栏逐项打勾。'],
       ],
     },
     settings: {
@@ -655,7 +653,7 @@
       points: [
         ['圆形揭开', '先定格旧画面，再从圆钮处挖开一个越来越大的圆，露出新外观。'],
         ['课表与存档', '多张课表、开学第一周、教学周与作息、已删除的课程集中管理。'],
-        ['零账号纯本机', '全部课表和偏好只保存在本机，无账号、不上传任何数据。'],
+        ['课表保存在本机', '无需注册。使用 AI 对话时，消息与按需读取的数据会发给你配置的接口。'],
       ],
     },
     detail: {
@@ -679,7 +677,7 @@
         ? { icon: 'light', label: '切换到浅色' }
         : { icon: 'dark', label: '切换到深色' };
     }
-    if (tab === 'ai') return { icon: 'edit', label: '输入消息', toast: '在 App 里，点这里回到 AI 输入框' };
+    if (tab === 'ai') return { icon: 'edit', label: '展开 AI 输入框' };
     return { icon: 'add', label: '添加课程、考试或咕嘎 AI', toast: '在 App 里，点这里添加课程、考试或咕嘎 AI' };
   }
 
@@ -767,6 +765,8 @@
     const points = document.getElementById('theater-points');
     const extraActions = document.getElementById('story-extra-actions');
     const note = document.getElementById('theater-mode-note');
+    const hint = document.getElementById('dock-hint');
+    const defaultHint = hint?.textContent;
     const panel = document.getElementById('theater-panel');
     if (!phone || !row || !capsule || !mini || !tabsClip || !dock || !dockTabs.length || !img || !actionHost) return;
     const ICONS = (window.GugaGlass && window.GugaGlass.ICONS) || {};
@@ -777,9 +777,9 @@
     let peekScreen = null; // 'detail'
     let phoneTheme = 'light';
     let revealing = false;
-    // App 的 dockCollapsed / aiTabs：往下滚收起底栏；AI 页点左边小圆把标签展开。
+    // 切到 AI 时保留四个标签。只有右下角的铅笔能展开输入框。
     let collapsed = false;
-    let aiTabs = false;
+    let composerOpen = false;
 
     // 所有画面先载入，切标签、揭开深浅色时不等图。
     Object.values(STORY_DATA).forEach((d) => [d.img.light, d.img.dark].forEach((src) => { new Image().src = src; }));
@@ -788,6 +788,7 @@
     const TAB_ICONS = { today: 'today', week: 'week', ai: 'ai', settings: 'settings' };
     const TAB_NAMES = { today: '今天', week: '课表', ai: 'AI', settings: '设置' };
     dockTabs.forEach((tab) => {
+      tab.setAttribute('aria-label', TAB_NAMES[tab.dataset.screen]);
       const svg = tab.querySelector('.dock-icon');
       const d = ICONS[TAB_ICONS[tab.dataset.screen]];
       if (svg && d) {
@@ -806,8 +807,8 @@
       ai: { light: '#FFFFFF', dark: '#14161A' },
       settings: { light: '#F2F2F7', dark: '#14161A' },
     };
-    const stretched = () => activeTab === 'ai' && !aiTabs;
-    const folded = () => !stretched() && collapsed && activeTab !== 'ai';
+    const stretched = () => activeTab === 'ai' && composerOpen;
+    const folded = () => collapsed && activeTab !== 'ai';
     const hasAccessory = () => Boolean(STORY_DATA[activeTab]?.accessory) && !peekScreen;
 
     /* ---------- 液态玻璃（glass.js）；不支持 WebGL2 时退回 CSS 毛玻璃 ---------- */
@@ -1132,7 +1133,7 @@
 
     function expandFromMini() {
       if (stretched()) {
-        aiTabs = true;
+        composerOpen = false;
         syncDock();
         updateAction(false);
         renderExtras();
@@ -1349,6 +1350,8 @@
       const from = shownAction.icon;
       shownAction = next;
       actionHost.setAttribute('aria-label', stretched() ? '输入消息（演示）' : next.label);
+      if (activeTab === 'ai') actionHost.setAttribute('aria-expanded', String(stretched()));
+      else actionHost.removeAttribute('aria-expanded');
       if (squishRaf != null) cancelAnimationFrame(squishRaf);
       squishRaf = null;
       if (!animate || still) {
@@ -1389,8 +1392,7 @@
         return;
       }
       if (activeTab === 'ai') {
-        // 「输入消息」：标签收回小圆，圆钮重新拉长成输入框。
-        aiTabs = false;
+        composerOpen = true;
         syncDock();
         updateAction(false);
         renderExtras();
@@ -1518,10 +1520,11 @@
           extraActions.append(btn);
         };
         if (activeTab === 'ai') {
-          ghost(aiTabs ? '收回输入框' : '展开标签栏', aiTabs, () => {
-            if (aiTabs) runAction();
-            else expandFromMini();
-          });
+          const link = document.createElement('a');
+          link.className = 'story-ghost-btn';
+          link.href = '#learning';
+          link.textContent = '看 AI 学习实例 ↓';
+          extraActions.append(link);
         } else if (!peekScreen) {
           ghost(collapsed ? '展开底栏' : '收起底栏', collapsed, () => foldDock(!collapsed));
         }
@@ -1535,13 +1538,18 @@
           ghost(phoneTheme === 'dark' ? '切回浅色' : '切换深色', null, () => revealTheme(phoneTheme === 'dark' ? 'light' : 'dark'));
         }
       }
+      if (hint) {
+        hint.textContent = activeTab !== 'ai' ? defaultHint : stretched()
+          ? '点左侧 AI 圆钮，恢复四个标签'
+          : '点右下角铅笔圆钮，展开输入框';
+      }
       if (!note) return;
       if (peekScreen) {
         note.textContent = '当前在看课程详情，点底栏任意标签回到主页面。';
       } else if (activeTab === 'ai') {
-        note.textContent = aiTabs
-          ? '点右下角的铅笔，标签收回小圆、圆钮重新拉长成输入框。'
-          : '底栏收成左边的小圆、右边拉长成输入框；点小圆展开标签。';
+        note.textContent = stretched()
+          ? '这里演示输入框的展开和收起。在 App 里，点输入框的「＋」可以添加图片或课件。'
+          : '切到 AI 后可以直接浏览对话，准备提问时再点右下角的铅笔。';
       } else if (collapsed) {
         note.textContent = '底栏已收起：点左边小圆、往回滚动，或把「下一节」往上拖都能展开。';
       } else if (activeTab === 'settings') {
@@ -1593,8 +1601,6 @@
       if (idx < 0) return;
       const from = DOCK_SCREENS.indexOf(activeTab);
       if (tabKey === activeTab) {
-        // 再点当前标签：AI 页把输入框拉回来，课程详情回到主页面。
-        if (tabKey === 'ai' && aiTabs) runAction();
         if (peekScreen) {
           peekScreen = null;
           renderTheaterContent();
@@ -1605,7 +1611,7 @@
       activeTab = tabKey;
       peekScreen = null;
       collapsed = false;
-      aiTabs = false;
+      composerOpen = false;
       scrollTravel = 0;
       if (dockGlass) dockGlass.setSelected(idx);
       // 注意 LiquidGlassDynamics 里 tapTo 字段会盖住同名方法，这里用 releaseTo。
@@ -1756,24 +1762,8 @@
    * 5. Auto-Fetch Latest Release & Split Download Button (Default Gitee + Dropdown)
    * -------------------------------------------------------------------------- */
   let currentMirror = 'https://ghfast.top/';
-  let latestState = null;
-
-  function parseVersion(v) {
-    const plain = String(v || '').trim().replace(/^[vV]/, '').split('+')[0];
-    return plain.split('.').map((n) => parseInt(n, 10) || 0);
-  }
-
-  function compareVersions(a, b) {
-    const x = parseVersion(a);
-    const y = parseVersion(b);
-    const len = Math.max(x.length, y.length);
-    for (let i = 0; i < len; i += 1) {
-      const m = x[i] || 0;
-      const n = y[i] || 0;
-      if (m !== n) return m - n;
-    }
-    return 0;
-  }
+  let releaseFeeds = null;
+  const releaseOptions = document.getElementById('release-options');
 
   function formatBytes(bytes) {
     if (typeof bytes !== 'number' || Number.isNaN(bytes) || bytes <= 0) return '';
@@ -1810,51 +1800,6 @@
     if (!githubUrl) return '';
     const prefix = normalizeMirrorPrefix(currentMirror);
     return prefix ? `${prefix}${githubUrl}` : githubUrl;
-  }
-
-  function extractAssets(assets) {
-    const list = Array.isArray(assets) ? assets : [];
-    const apks = list.filter((a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.apk'));
-    const arm64 =
-      apks.find((a) => a.name.toLowerCase().includes('-full-arm64')) ||
-      apks.find((a) => a.name.toLowerCase().includes('arm64')) ||
-      null;
-    const universal =
-      apks.find((a) => a !== arm64 && a.name.toLowerCase().includes('-full-')) ||
-      apks.find((a) => a !== arm64) ||
-      null;
-    const ipa = list.find((a) => typeof a?.name === 'string' && a.name.toLowerCase().endsWith('.ipa')) || null;
-    const sums = list.find((a) => a?.name === 'SHA256SUMS.txt') || null;
-    return { arm64, universal, ipa, sums };
-  }
-
-  function pickLatestRelease(releases, source) {
-    if (!Array.isArray(releases)) return null;
-    let best = null;
-    for (const r of releases) {
-      if (!r || r.draft === true || r.prerelease === true) continue;
-      const tag = r.tag_name;
-      if (typeof tag !== 'string' || !CONFIG.appTagPattern.test(tag)) continue;
-      if (!best || compareVersions(tag, best.tag_name) > 0) {
-        best = r;
-      }
-    }
-    if (!best) return null;
-    const tag = best.tag_name;
-    const pageUrl =
-      source === 'GitHub'
-        ? best.html_url || `https://github.com/${CONFIG.githubRepo}/releases/tag/${encodeURIComponent(tag)}`
-        : `https://gitee.com/${CONFIG.giteeRepo}/releases/tag/${encodeURIComponent(tag)}`;
-
-    return {
-      source,
-      tag: tag.startsWith('v') || tag.startsWith('V') ? tag : `v${tag}`,
-      version: tag.replace(/^[vV]/, ''),
-      date: formatDate(best.published_at || best.created_at),
-      notes: String(best.body || '').trim(),
-      pageUrl,
-      assets: extractAssets(best.assets),
-    };
   }
 
   async function fetchJsonWithTimeout(url, headers = {}) {
@@ -1918,6 +1863,15 @@
     menu.setAttribute('role', 'menu');
     menu.hidden = true;
 
+    function setMenuText(element, item) {
+      for (const key of ['title', 'sub']) {
+        const span = document.createElement('span');
+        span.className = 'split-menu-' + key;
+        span.textContent = item[key];
+        element.append(span);
+      }
+    }
+
     menuItems.forEach((item) => {
       if (item.divider) {
         const div = document.createElement('div');
@@ -1931,7 +1885,7 @@
         btn.type = 'button';
         btn.className = 'split-menu-item';
         btn.setAttribute('role', 'menuitem');
-        btn.innerHTML = `<span class="split-menu-title">${item.title}</span><span class="split-menu-sub">${item.sub}</span>`;
+        setMenuText(btn, item);
         btn.addEventListener('click', () => {
           closeAllSplitMenus();
           copyUrlToClipboard(item.url, item.copyLabel || '下载链接');
@@ -1944,7 +1898,7 @@
         a.href = item.href;
         a.target = '_blank';
         a.rel = 'noopener noreferrer';
-        a.innerHTML = `<span class="split-menu-title">${item.title}</span><span class="split-menu-sub">${item.sub}</span>`;
+        setMenuText(a, item);
         a.addEventListener('click', () => closeAllSplitMenus());
         menu.append(a);
       }
@@ -1962,137 +1916,62 @@
     return wrap;
   }
 
-  function renderDownloadState(state) {
-    const heroVersion = document.getElementById('hero-version');
-    const heroStatus = document.getElementById('hero-release-status');
-    const heroLabel = document.getElementById('hero-download-label');
-    const dlVersion = document.getElementById('dl-version');
-    const dlDate = document.getElementById('dl-date');
-    const dlSource = document.getElementById('dl-source');
-    const notesBody = document.getElementById('release-notes-body');
+  function renderDownloadState() {
+    if (!releaseFeeds) return;
+    const channel = releaseOptions.querySelector('input[name="channel"]:checked').value;
+    const edition = releaseOptions.querySelector('input[name="edition"]:checked').value;
+    const channelName = channel === 'preview' ? '预览版' : '正式版';
+    const editionName = edition === 'full' ? '完整版' : '应用商店版';
+    const state = selectGugaRelease(releaseFeeds, channel, edition);
+    const label = channelName + ' · ' + editionName;
+    const status = state ? label : Object.keys(releaseFeeds).length
+      ? '暂未找到' + channelName + '，请查看发行页'
+      : '版本查询失败，请查看发行页';
+    const available = ['arm64', 'universal', 'ios'].some(key => state?.files[key]);
+    document.getElementById('hero-version').textContent = state?.tag || channelName;
+    document.getElementById('hero-release-status').textContent =
+      state && !available ? label + '暂无安装包' : status;
+    document.getElementById('dl-version').textContent = state?.tag || channelName;
+    document.getElementById('dl-date').textContent = state?.date ? '发布于 ' + formatDate(state.date) : '';
+    document.getElementById('dl-source').textContent = state && !available
+      ? label + '暂无安装包，请尝试其他组合或查看发行页。' : status;
+    document.getElementById('release-notes-body').textContent = state?.notes || '请前往发行页查看更新说明。';
+    document.getElementById('package-list').hidden = !available;
+    document.querySelector('.mirror-settings').hidden = !available ||
+      !Object.values(state.files).some(files => files.GitHub);
 
-    if (heroVersion) heroVersion.textContent = state.tag;
-    if (heroLabel) heroLabel.textContent = `下载 ${state.tag} 安装包`;
-    if (dlVersion) dlVersion.textContent = state.tag;
-    if (dlDate) dlDate.textContent = state.date ? `发布于 ${state.date}` : '以仓库发布页为准';
-    if (dlSource) dlSource.textContent = state.sourceText;
-    if (heroStatus) heroStatus.textContent = state.heroStatus;
-    if (notesBody) {
-      notesBody.textContent =
-        state.notes ||
-        '当前版本尚未填写详细更新说明，可前往 GitHub 或 Gitee 发行版页面查看完整记录。';
-    }
+    for (const key of ['arm64', 'universal', 'ios', 'sums']) {
+      const file = document.getElementById('file-' + key);
+      const links = document.getElementById('links-' + key);
+      links.replaceChildren();
+      const { GitHub: github, Gitee: gitee } = state?.files[key] || {};
+      const asset = gitee || github;
+      const size = formatBytes(asset?.size);
+      file.textContent = asset ? asset.name + (size ? ' (' + size + ')' : '') : '当前版本未提供此文件';
+      if (!asset || !available) continue;
 
-    const giteeTagUrl =
-      state.giteePage ||
-      `https://gitee.com/${CONFIG.giteeRepo}/releases/tag/${encodeURIComponent(state.tag)}`;
-    const githubFallback = state.githubPage || `https://github.com/${CONFIG.githubRepo}/releases/latest`;
-    const mirrorHost = mirrorDisplayName();
-
-    const rows = [
-      {
-        fileEl: document.getElementById('file-arm64'),
-        linksEl: document.getElementById('links-arm64'),
-        defaultName: `guga-${state.version}-full-arm64.apk`,
-        giteeAsset: state.gitee?.assets.arm64,
-        githubAsset: state.github?.assets.arm64,
-        isPrimary: true,
-        defaultChannel: 'gitee',
-      },
-      {
-        fileEl: document.getElementById('file-universal'),
-        linksEl: document.getElementById('links-universal'),
-        defaultName: `guga-${state.version}-full-universal.apk`,
-        giteeAsset: state.gitee?.assets.universal,
-        githubAsset: state.github?.assets.universal,
-        isPrimary: false,
-        defaultChannel: 'gitee',
-      },
-      {
-        fileEl: document.getElementById('file-ios'),
-        linksEl: document.getElementById('links-ios'),
-        defaultName: `guga-${state.version}-ios-unsigned.ipa`,
-        giteeAsset: state.gitee?.assets.ipa,
-        githubAsset: state.github?.assets.ipa,
-        isPrimary: false,
-        defaultChannel: state.gitee?.assets.ipa ? 'gitee' : 'mirror',
-      },
-      {
-        fileEl: document.getElementById('file-sums'),
-        linksEl: document.getElementById('links-sums'),
-        defaultName: 'SHA256SUMS.txt',
-        giteeAsset: state.gitee?.assets.sums,
-        githubAsset: state.github?.assets.sums,
-        isPrimary: false,
-        defaultChannel: 'gitee',
-      },
-    ];
-
-    rows.forEach((row) => {
-      if (row.fileEl) {
-        const asset = row.githubAsset || row.giteeAsset;
-        const name = asset?.name || row.defaultName;
-        const sizeText = formatBytes(asset?.size);
-        row.fileEl.textContent = sizeText ? `${name} (${sizeText})` : name;
+      const menuItems = [];
+      if (gitee) {
+        menuItems.push({ title: 'Gitee 下载', sub: 'Gitee 文件直链', href: gitee.browser_download_url });
       }
-
-      if (!row.linksEl) return;
-      row.linksEl.innerHTML = '';
-
-      const giteeUrl = row.giteeAsset?.browser_download_url || giteeTagUrl;
-      const ghDirect = row.githubAsset?.browser_download_url || '';
-      const mirrorUrl = ghDirect ? toMirrorUrl(ghDirect) : githubFallback;
-      const ghUrl = ghDirect || githubFallback;
-
-      const useGiteeMain = row.defaultChannel === 'gitee';
-      const mainLabel = useGiteeMain
-        ? 'Gitee 下载'
-        : ghDirect
-          ? 'GitHub 镜像'
-          : 'GitHub 下载';
-      const mainHref = useGiteeMain ? giteeUrl : mirrorUrl;
-
-      const menuItems = [
-        {
-          title: row.giteeAsset ? 'Gitee 国内高速直链' : 'Gitee 发行版页面',
-          sub: row.giteeAsset ? '默认推荐，国内网络直连下载' : '前往 Gitee 对应版本页获取附件',
-          href: giteeUrl,
-        },
-        {
-          title: `GitHub 镜像（${mirrorHost}）`,
-          sub: ghDirect ? '通过上方所选镜像节点直接下载' : '前往 GitHub 最新发行版页面',
-          href: mirrorUrl,
-        },
-        {
-          title: 'GitHub 官方原链',
-          sub: ghDirect ? '直连 GitHub Releases 文件源' : '查看 GitHub 仓库发布页',
-          href: ghUrl,
-        },
-      ];
-
-      const copyTarget = row.giteeAsset?.browser_download_url || (ghDirect ? mirrorUrl : '');
-      if (copyTarget) {
+      if (github) {
         menuItems.push(
-          { divider: true },
-          {
-            action: 'copy',
-            title: '复制下载直链',
-            sub: ghDirect ? `复制当前镜像直链（${mirrorHost}）` : '复制 Gitee 文件直链',
-            url: ghDirect ? mirrorUrl : copyTarget,
-            copyLabel: ghDirect ? '镜像下载直链' : 'Gitee 直链',
-          }
+          { title: 'GitHub 官方原链', sub: '直接下载发布附件', href: github.browser_download_url },
+          { title: 'GitHub 镜像（' + mirrorDisplayName() + '）', sub: '通过所选第三方镜像下载',
+            href: toMirrorUrl(github.browser_download_url) }
         );
       }
-
-      row.linksEl.append(
-        buildSplitDownloadButton({
-          isPrimary: row.isPrimary,
-          mainLabel,
-          mainHref,
-          menuItems,
-        })
-      );
-    });
+      menuItems.push({ divider: true }, {
+        action: 'copy', title: '复制下载直链', sub: '复制当前文件的原始地址',
+        url: asset.browser_download_url, copyLabel: '下载直链',
+      });
+      links.append(buildSplitDownloadButton({
+        isPrimary: key === 'arm64',
+        mainLabel: gitee ? 'Gitee 下载' : 'GitHub 下载',
+        mainHref: asset.browser_download_url,
+        menuItems,
+      }));
+    }
   }
 
   async function loadLatestReleases(isManual = false) {
@@ -2109,51 +1988,13 @@
       fetchJsonWithTimeout(githubUrl, { Accept: 'application/vnd.github+json' }),
     ]);
 
-    const gitee = giteeRes.status === 'fulfilled' ? pickLatestRelease(giteeRes.value, 'Gitee') : null;
-    const github = githubRes.status === 'fulfilled' ? pickLatestRelease(githubRes.value, 'GitHub') : null;
-
-    let chosen = null;
-    if (gitee && github) {
-      chosen = compareVersions(github.version, gitee.version) >= 0 ? github : gitee;
-    } else {
-      chosen = gitee || github;
-    }
-
-    if (chosen) {
-      const sources = [gitee ? 'Gitee' : null, github ? 'GitHub' : null].filter(Boolean).join(' 与 ');
-      latestState = {
-        tag: chosen.tag,
-        version: chosen.version,
-        date: chosen.date || gitee?.date || github?.date || '',
-        notes: chosen.notes || github?.notes || gitee?.notes || '',
-        sourceText: `数据源：已同步自 ${sources}`,
-        heroStatus: `最新正式版已同步自 ${sources}`,
-        giteePage: gitee?.pageUrl || `https://gitee.com/${CONFIG.giteeRepo}/releases/tag/${encodeURIComponent(chosen.tag)}`,
-        githubPage: github?.pageUrl || `https://github.com/${CONFIG.githubRepo}/releases/latest`,
-        gitee,
-        github,
-      };
-      if (isManual) showToast(`已同步最新正式版 ${chosen.tag}`);
-    } else {
-      const apiReachable = giteeRes.status === 'fulfilled' || githubRes.status === 'fulfilled';
-      latestState = {
-        tag: `v${CONFIG.fallbackVersion}`,
-        version: CONFIG.fallbackVersion,
-        date: '',
-        notes: apiReachable
-          ? '仓库尚未发布正式版本号（vX.Y.Z）的 Release，已自动回退到仓库发行版入口。'
-          : '当前网络暂时无法访问 Gitee 与 GitHub 接口，已保留直接前往两处仓库发布页的下载入口。',
-        sourceText: apiReachable ? '尚未检测到正式 Release，已提供发布页直达' : '接口暂不可达，已切换发布页直达',
-        heroStatus: apiReachable ? '仓库当前版本，发布正式标签后自动更新直链' : '支持 Gitee、GitHub 镜像与原链下载',
-        giteePage: `https://gitee.com/${CONFIG.giteeRepo}/releases`,
-        githubPage: `https://github.com/${CONFIG.githubRepo}/releases/latest`,
-        gitee: null,
-        github: null,
-      };
-      if (isManual) showToast('暂未获取到更新版本，已保留发布页入口');
-    }
-
-    renderDownloadState(latestState);
+    const feeds = {};
+    if (githubRes.status === 'fulfilled' && Array.isArray(githubRes.value)) feeds.GitHub = githubRes.value;
+    if (giteeRes.status === 'fulfilled' && Array.isArray(giteeRes.value)) feeds.Gitee = giteeRes.value;
+    releaseFeeds = feeds;
+    releaseOptions.hidden = false;
+    renderDownloadState();
+    if (isManual) showToast(Object.keys(feeds).length ? '已刷新发布信息' : '暂时无法获取发布信息');
     if (refreshBtn) refreshBtn.disabled = false;
   }
 
@@ -2162,12 +2003,14 @@
     const customInput = document.getElementById('custom-mirror-input');
     const refreshBtn = document.getElementById('refresh-release-btn');
 
+    releaseOptions.addEventListener('change', renderDownloadState);
+
     chips.forEach((chip) => {
       chip.addEventListener('click', () => {
         currentMirror = chip.dataset.mirror || '';
         chips.forEach((c) => c.setAttribute('aria-pressed', String(c === chip)));
         if (customInput) customInput.value = '';
-        if (latestState) renderDownloadState(latestState);
+        renderDownloadState();
         showToast(`镜像已切换为 ${mirrorDisplayName()}`);
       });
     });
@@ -2175,15 +2018,10 @@
     if (customInput) {
       customInput.addEventListener('input', () => {
         const val = customInput.value.trim();
-        if (val) {
-          currentMirror = val;
-          chips.forEach((c) => c.setAttribute('aria-pressed', 'false'));
-        } else {
-          const first = chips[0];
-          currentMirror = first?.dataset.mirror || '';
-          chips.forEach((c) => c.setAttribute('aria-pressed', String(c === first)));
-        }
-        if (latestState) renderDownloadState(latestState);
+        const custom = val && customInput.validity.valid;
+        currentMirror = custom ? val : chips[0].dataset.mirror;
+        chips.forEach((c) => c.setAttribute('aria-pressed', String(!custom && c === chips[0])));
+        renderDownloadState();
       });
     }
 
@@ -2522,6 +2360,102 @@
     );
   }
 
+  /* --------------------------------------------------------------------------
+   * 8. AI 场景与杠杆图解
+   * -------------------------------------------------------------------------- */
+  function initStudyScenes() {
+    const picker = document.querySelector('.study-picker');
+    if (!picker) return;
+    const scenes = Array.from(document.querySelectorAll('#learning [data-scene]'));
+    function selectScene(selected) {
+      scenes.forEach((scene, index) => {
+        scene.hidden = scene !== selected;
+        picker.children[index].setAttribute('aria-pressed', String(!scene.hidden));
+      });
+    }
+    scenes.forEach((scene) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = scene.dataset.scene;
+      button.setAttribute('aria-controls', scene.id);
+      button.addEventListener('click', () => selectScene(scene));
+      picker.append(button);
+    });
+    selectScene(scenes[0]);
+    picker.hidden = false;
+  }
+
+  function initStudyDemo() {
+    const f1Input = document.getElementById('demo-f1');
+    const l1Input = document.getElementById('demo-l1');
+    const l2Input = document.getElementById('demo-l2');
+    if (!f1Input || !l1Input || !l2Input) return;
+
+    const f1Val = document.getElementById('demo-f1-val');
+    const l1Val = document.getElementById('demo-l1-val');
+    const l2Val = document.getElementById('demo-l2-val');
+    const torqueEl = document.getElementById('demo-torque');
+    const f2El = document.getElementById('demo-f2');
+    const explanation = document.getElementById('demo-explanation');
+    const formulaEl = document.getElementById('demo-lever-formula');
+    const leftStem = document.getElementById('demo-left-stem');
+    const leftHead = document.getElementById('demo-left-head');
+    const leftLabel = document.getElementById('demo-left-label');
+    const rightStem = document.getElementById('demo-right-stem');
+    const rightHead = document.getElementById('demo-right-head');
+    const rightLabel = document.getElementById('demo-right-label');
+
+    function sync() {
+      const f1 = Number(f1Input.value);
+      const l1 = Number(l1Input.value);
+      const l2 = Number(l2Input.value);
+      const torque = f1 * l1;
+      const f2 = torque / l2;
+      const relation = l2 === l1 ? '两边力臂相等，所以用力相同。'
+        : l2 > l1 ? '右侧力臂更长，所以用力更小。' : '右侧力臂更短，所以要用更大的力。';
+      explanation.textContent = `左侧力矩是 ${f1} × ${l1.toFixed(1)} = ${torque.toFixed(1)} N·m。要平衡，右侧力矩也得一样。除以右侧力臂 ${l2.toFixed(1)} m，得到约 ${f2.toFixed(1)} N。${relation}`;
+
+      if (f1Val) f1Val.textContent = `${f1} N`;
+      if (l1Val) l1Val.textContent = `${l1.toFixed(1)} m`;
+      if (l2Val) l2Val.textContent = `${l2.toFixed(1)} m`;
+      if (torqueEl) torqueEl.textContent = `${torque.toFixed(1)} N·m`;
+      if (f2El) f2El.textContent = `${f2.toFixed(1)} N`;
+      if (formulaEl) formulaEl.textContent = `F₂ = ${f1} × ${l1.toFixed(1)} / ${l2.toFixed(1)} = ${f2.toFixed(1)} N`;
+
+      const lx = Math.round(170 - l1 * 32);
+      const rx = Math.round(170 + l2 * 32);
+      const ly1 = Math.max(18, Math.round(52 - f1 * 0.62));
+      const ry1 = Math.max(18, Math.round(52 - Math.min(55, f2) * 0.62));
+
+      if (leftStem) {
+        leftStem.setAttribute('x1', String(lx));
+        leftStem.setAttribute('x2', String(lx));
+        leftStem.setAttribute('y1', String(ly1));
+      }
+      if (leftHead) leftHead.setAttribute('points', `${lx - 5},56 ${lx},66 ${lx + 5},56`);
+      if (leftLabel) {
+        leftLabel.setAttribute('x', String(lx));
+        leftLabel.setAttribute('y', String(ly1 - 5));
+        leftLabel.textContent = `${f1} N`;
+      }
+
+      if (rightStem) {
+        rightStem.setAttribute('x1', String(rx));
+        rightStem.setAttribute('x2', String(rx));
+        rightStem.setAttribute('y1', String(ry1));
+      }
+      if (rightHead) rightHead.setAttribute('points', `${rx - 5},56 ${rx},66 ${rx + 5},56`);
+      if (rightLabel) {
+        rightLabel.setAttribute('x', String(rx));
+        rightLabel.setAttribute('y', String(ry1 - 5));
+        rightLabel.textContent = `${f2.toFixed(1)} N`;
+      }
+    }
+
+    [f1Input, l1Input, l2Input].forEach((el) => el.addEventListener('input', sync));
+    sync();
+  }
+
   initScrollChoreography();
   initCollapsibleHeader();
   initHeroCardSwap();
@@ -2529,6 +2463,8 @@
   initAmbientOrbs();
   initSoftSnap();
   initTheater();
+  initStudyScenes();
+  initStudyDemo();
   initSchoolFinder();
   initMirrorControls();
   loadLatestReleases(false);

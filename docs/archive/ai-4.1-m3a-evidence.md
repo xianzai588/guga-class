@@ -1,6 +1,6 @@
 # M3A-上下文-001 交付证据
 
-2026-12-17 · [工作单](archive/ai-4.1-m3a-workorder.md) · [现行架构](ai-architecture.md#图解历史) · 分支 `ai41/m3`。对照代码取下发的 HEAD `9535b1cf6207f71854c33e52c9b21c9308da00d5`，M2-B 验收基线为 `774423b`。使用仓库内公开样本、模拟 HTTP 响应与离屏绘制。未访问仓库外私有评测集。工作区未提交、未推送。
+2026-12-17 · [工作单](ai-4.1-m3a-workorder.md) · [现行架构](../ai-architecture.md#图解历史) · 分支 `ai41/m3`。对照代码取下发的 HEAD `9535b1cf6207f71854c33e52c9b21c9308da00d5`，M2-B 验收基线为 `774423b`。使用仓库内公开样本、模拟 HTTP 响应与离屏绘制。未访问仓库外私有评测集。工作区未提交、未推送。
 
 ## 1. 改动和调用链
 
@@ -8,13 +8,13 @@
 
 |位置|本次行为|
 |---|---|
-|`generative_ui/lang/` 下的 `guga_lang.dart`、[figure_summary.dart](../lib/features/ai/generative_ui/lang/figure_summary.dart)、`inspection.dart`、`repair.dart`，以及 `turn_answer.dart`|从 M1 首帧提取图解数据。用交付审查中实际保留的原块或采纳的修订块对应消息，记录必要的来源标记。|
-|[generative_ui/figure_context.dart](../lib/features/ai/generative_ui/figure_context.dart)、[session.dart](../lib/features/ai/session.dart)|复用回放的版本和围栏边界，逐块替换，保留前后正文与普通代码。历史、窗口计数和压缩共享出站表示。按消息缓存，正文或语言版本改变后失效。|
-|`generative_ui/lang/lang_view.dart`、`answer.dart`、[generative_ui/state.dart](../lib/features/ai/generative_ui/state.dart)|真实交互成功绘制后登记一帧。恢复界面所需的本机标量和可发给模型的可见字段分开保存。|
-|[turn_history.dart](../lib/features/ai/turn_history.dart)、[turn_shape.dart](../lib/features/ai/turn_shape.dart)|分别确定可承接的读数和可取回的唯一图块。保留旧 JSONL 和空档筛选已有路径。|
-|`chat_dispatch.dart`、`chat_turn.dart`、[security/repair_privacy.dart](../lib/features/ai/security/repair_privacy.dart)、[agent.dart](../lib/features/ai/agent.dart)|传入本轮凭据和保护值，过滤历史，窗口选择后核对实际写出的 JSON。|
-|[generative_ui/lang/figure_view.dart](../lib/features/ai/generative_ui/lang/figure_view.dart)|四个组件的测量与绘制沿用 SVG 的 `theme.textTheme.bodyMedium ?? DefaultTextStyle.of(context).style`。保留图内字号、行高和用色。没有新增字体。|
-|[test/ai_lesson_test.dart](../test/ai_lesson_test.dart)、[test/ai_figure_history.dart](../test/ai_figure_history.dart)、[test/ai_v2_history_regression_test.dart](../test/ai_v2_history_regression_test.dart)、[test/guga_figure_font_test.dart](../test/guga_figure_font_test.dart)|入口注册 29 项上下文测试，模拟请求可中止。两处旧源码预期迁移见第 2 节。新增 4 项截图检查。|
+|`generative_ui/lang/` 下的 `guga_lang.dart`、[figure_summary.dart](../../lib/features/ai/generative_ui/lang/figure_summary.dart)、`inspection.dart`、`repair.dart`，以及 `turn_answer.dart`|从 M1 首帧提取图解数据。用交付审查中实际保留的原块或采纳的修订块对应消息，记录必要的来源标记。|
+|[generative_ui/figure_context.dart](../../lib/features/ai/generative_ui/figure_context.dart)、[session.dart](../../lib/features/ai/session.dart)|复用回放的版本和围栏边界，逐块替换，保留前后正文与普通代码。历史、窗口计数和压缩共享出站表示。按消息缓存，正文或语言版本改变后失效。|
+|`generative_ui/lang/lang_view.dart`、`answer.dart`、[generative_ui/state.dart](../../lib/features/ai/generative_ui/state.dart)|真实交互成功绘制后登记一帧。恢复界面所需的本机标量和可发给模型的可见字段分开保存。|
+|[turn_history.dart](../../lib/features/ai/turn_history.dart)、[turn_shape.dart](../../lib/features/ai/turn_shape.dart)|分别确定可承接的读数和可取回的唯一图块。保留旧 JSONL 和空档筛选已有路径。|
+|`chat_dispatch.dart`、`chat_turn.dart`、[security/repair_privacy.dart](../../lib/features/ai/security/repair_privacy.dart)、[agent.dart](../../lib/features/ai/agent.dart)|传入本轮凭据和保护值，过滤历史，窗口选择后核对实际写出的 JSON。|
+|[generative_ui/lang/figure_view.dart](../../lib/features/ai/generative_ui/lang/figure_view.dart)|四个组件的测量与绘制沿用 SVG 的 `theme.textTheme.bodyMedium ?? DefaultTextStyle.of(context).style`。保留图内字号、行高和用色。没有新增字体。|
+|[test/ai_lesson_test.dart](../../test/ai_lesson_test.dart)、[test/ai_figure_history.dart](../../test/ai_figure_history.dart)、[test/ai_v2_history_regression_test.dart](../../test/ai_v2_history_regression_test.dart)、[test/guga_figure_font_test.dart](../../test/guga_figure_font_test.dart)|入口注册 29 项上下文测试，模拟请求可中止。两处旧源码预期迁移见第 2 节。新增 4 项截图检查。|
 
 ### 摘要与读数
 
@@ -307,7 +307,7 @@ flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded
 
 ### 七轮公开会话
 
-样本直接定义在 [S2 测试](../test/ai_figure_history.dart) 中。四张图依次是可调波形、120 点曲线、10 × 12 观测矩阵、15 节点 14 条边的树。点列用 `(i*i + 17*i) % 97` 生成，矩阵复用这 120 个值，树按 `(i-1) ~/ 2` 指向父节点。各轮留全历史，32K 窗口，每轮恰好写出一次请求。前后逐轮断言系统消息、工具定义、当轮用户消息相同，消息总数同为轮号的两倍。
+样本直接定义在 [S2 测试](../../test/ai_figure_history.dart) 中。四张图依次是可调波形、120 点曲线、10 × 12 观测矩阵、15 节点 14 条边的树。点列用 `(i*i + 17*i) % 97` 生成，矩阵复用这 120 个值，树按 `(i-1) ~/ 2` 指向父节点。各轮留全历史，32K 窗口，每轮恰好写出一次请求。前后逐轮断言系统消息、工具定义、当轮用户消息相同，消息总数同为轮号的两倍。
 
 |轮|当轮问题|已有图数|完整输入，前 → 后|减少|仅历史，前 → 后|应用窗口估算，前 → 后|
 |---:|---|---:|---:|---:|---:|---:|
@@ -382,14 +382,14 @@ review full outgoing payload n=100 p50=119us p95=270us
 
 原回归用 `So what's the period now?`，其中的直撇号不符合 `_nominal`。真机输入 `So what is the period now?` 的问号被 `subject` 去掉后，纯字母和空格通过了题名检查。`What is …` 还会命中 `_prefix`。两条路径都能使 `startsTopic` 为真，截掉原问题和整张图。
 
-- [TurnShape](../lib/features/ai/turn_shape.dart) 在去标点、去讲解前缀前检查英文疑问词、助动词、句首承接词和问号，覆盖中文的“那、那么、所以、然后”。保留中文裸题名带问号的既有行为。显式换题优先，也阻止相邻讲解带入上一题名。`_priorTurn` 未改动。
-- [TurnDecision.resolve](../lib/features/ai/turn_decision.dart) 只在自由对话推断题名，其他技能也响应明确换题。[TurnAnswer](../lib/features/ai/turn_answer.dart) 保留跨轮换题标记，业务请求不会仅因此获得讲解标记。工具权限未变。
-- [TurnHistory.prepare](../lib/features/ai/turn_history.dart) 对推断的新题仍截断普通历史。若[注册表](../lib/features/ai/generative_ui/state.dart)有真实交互，在同一会话、场景和清空边界内寻找最近带图回复的最后操作帧。只把这一图的摘要与读数插入历史。旧问答、同条回复其他图、源码与记忆召回不随之恢复。明确换题、新图未操作或来源受限时没有这项兜底。
-- [HistoryFigure.checkedSummary](../lib/features/ai/generative_ui/figure_context.dart) 让兜底复用首帧及实际显示内容审查，包含更早附件的保护值。仍由原有窗口选取和最终载荷校验把关。无额外模型或工具请求、网络往返、定时等待。推测新题且注册表有帧时增加本地回溯，最多加入一段 300 个 UTF-16 码元的历史。窗口不足时仍可裁去该段。
+- [TurnShape](../../lib/features/ai/turn_shape.dart) 在去标点、去讲解前缀前检查英文疑问词、助动词、句首承接词和问号，覆盖中文的“那、那么、所以、然后”。保留中文裸题名带问号的既有行为。显式换题优先，也阻止相邻讲解带入上一题名。`_priorTurn` 未改动。
+- [TurnDecision.resolve](../../lib/features/ai/turn_decision.dart) 只在自由对话推断题名，其他技能也响应明确换题。[TurnAnswer](../../lib/features/ai/turn_answer.dart) 保留跨轮换题标记，业务请求不会仅因此获得讲解标记。工具权限未变。
+- [TurnHistory.prepare](../../lib/features/ai/turn_history.dart) 对推断的新题仍截断普通历史。若[注册表](../../lib/features/ai/generative_ui/state.dart)有真实交互，在同一会话、场景和清空边界内寻找最近带图回复的最后操作帧。只把这一图的摘要与读数插入历史。旧问答、同条回复其他图、源码与记忆召回不随之恢复。明确换题、新图未操作或来源受限时没有这项兜底。
+- [HistoryFigure.checkedSummary](../../lib/features/ai/generative_ui/figure_context.dart) 让兜底复用首帧及实际显示内容审查，包含更早附件的保护值。仍由原有窗口选取和最终载荷校验把关。无额外模型或工具请求、网络往返、定时等待。推测新题且注册表有帧时增加本地回溯，最多加入一段 300 个 UTF-16 码元的历史。窗口不足时仍可裁去该段。
 
 ### 真实入口及旧版失败
 
-[测试入口](../test/ai_lesson_test.dart) 引入 [ai_figure_history.dart](../test/ai_figure_history.dart)。每种问法均经 `TurnInput.prepare → TurnDecision.resolve → TurnHistory.prepare → runAgent → HttpClientRequest.add`。完整版另用 `AssistantPage` 的输入框和发送按钮，收到 `plot` 后实际拖动两个滑块，待页面显示 `T≈2.33` 后直问或隔一轮再问。检查已写出的消息中 A、k、派生读数、原始问题与公式同时保留，且无初始周期或旧图源码。
+[测试入口](../../test/ai_lesson_test.dart) 引入 [ai_figure_history.dart](../../test/ai_figure_history.dart)。每种问法均经 `TurnInput.prepare → TurnDecision.resolve → TurnHistory.prepare → runAgent → HttpClientRequest.add`。完整版另用 `AssistantPage` 的输入框和发送按钮，收到 `plot` 后实际拖动两个滑块，待页面显示 `T≈2.33` 后直问或隔一轮再问。检查已写出的消息中 A、k、派生读数、原始问题与公式同时保留，且无初始周期或旧图源码。
 
 先在原工作区运行首批 20 项，结果为 `00:04 +7 -13: Some tests failed.`。随后增加跨技能明确换题断言和更早附件用例。用 `git archive` 导出的基线 `lib/` 和最终相同的 21 项测试复跑。以下为 `before.log` 中的失败测试名、部分断言和末行。空串表示请求历史区为空。
 
@@ -529,7 +529,7 @@ restored 862b7cebdcb7e5903887344058fe3da83bd6daa5c7b78e06db096260d101bb3e worksp
 没有删除测试。两处旧断言曾将“介绍二分查找”视作必须去掉读数的明确切换。按本次裁定，保留同一输入并检查当前值，新增“换个话题，介绍二分查找”要求历史为空。继续检查无旧图源码和本机原文不变。
 
 - `ai_figure_history.dart` 的 S6 保留其他中英文明确换题用例和已发生换题后的回溯边界。
-- [ai_v2_history_regression_test.dart](../test/ai_v2_history_regression_test.dart) 的“连续两次追问沿用同一张图的读数，但新话题不携带”更名为“连续两次追问沿用同一张图的读数，明确换题不携带”。兜底后固定下标 1 指向本轮问题，因此改按助手角色取历史。修正取值后，旧断言的冲突可复现。
+- [ai_v2_history_regression_test.dart](../../test/ai_v2_history_regression_test.dart) 的“连续两次追问沿用同一张图的读数，但新话题不携带”更名为“连续两次追问沿用同一张图的读数，明确换题不携带”。兜底后固定下标 1 指向本轮问题，因此改按助手角色取历史。修正取值后，旧断言的冲突可复现。
 
 ```text
 00:04 +42 -1: M3A S6 明确换题阻断，含糊追问只承接读数 [E]

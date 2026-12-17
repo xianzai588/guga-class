@@ -34,9 +34,11 @@ void main() {
     }
   });
   test('M4 S6 索引、文档相对链接和十维记录栏完整，独立验收栏目预留', () {
-    final record = File('docs/ai-4.1-acceptance-record.md').readAsStringSync();
+    final record = File(
+      'docs/archive/ai-4.1-acceptance-record.md',
+    ).readAsStringSync();
     final plan = File(
-      'docs/ai-4.1-plan.md',
+      'docs/archive/ai-4.1-plan.md',
     ).readAsStringSync().split('## 4. 正式验收标准').last.split('### 强制发布阻断条件').first;
     final dimensions = RegExp(
       r'^\| ([^| ]+) \|',
@@ -58,9 +60,13 @@ void main() {
     for (final name in [
       'README',
       'ai-architecture',
-      'ai-4.1-acceptance-record',
+      'ai-acceptance',
       'ai-user-guide',
       'ai-evaluation',
+      'ai-next-plan',
+      'ai-next-references',
+      'archive/README',
+      'archive/ai-4.1-acceptance-record',
     ]) {
       if (name != 'README') expect(index, contains('($name.md)'));
       final file = File('docs/$name.md');

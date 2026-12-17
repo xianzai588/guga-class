@@ -1,18 +1,18 @@
 # M2A-适配-001 交付证据
 
-2026-12-17 · [正式工作单](archive/ai-4.1-m2a-workorder.md) · 分支 `ai41/m2` · 代码基线 `2253961` · 首次交付前 HEAD `8a98520`。两者的差异仅为文档。第 2 至 5 节保留首次交付数据。基于 `a361c24` 的推理进度修正与复测见[返工 1](#返工-1)。真实模型与阶段验收见第 6 节。
+2026-12-17 · [正式工作单](ai-4.1-m2a-workorder.md) · 分支 `ai41/m2` · 代码基线 `2253961` · 首次交付前 HEAD `8a98520`。两者的差异仅为文档。第 2 至 5 节保留首次交付数据。基于 `a361c24` 的推理进度修正与复测见[返工 1](#返工-1)。真实模型与阶段验收见第 6 节。
 
 ## 1. 改动与机制
 
 |目录|文件与职责|
 |---|---|
 |`lib/`|`ai_settings.dart` 保存观测、显示窗口、用户主动复核。`ai_endpoint.dart`、`ai_import.dart` 接入非流式请求。|
-|`lib/features/ai/`|新增 [model_adapter.dart](../lib/features/ai/model_adapter.dart) 记录反馈、分配步数与输出，新增 [model_exchange.dart](../lib/features/ai/model_exchange.dart) 管连接和收包。`agent.dart`、`agent_runtime.dart`、`agent_budget.dart`、`agent_run.dart`、`completion.dart`、`web_search.dart` 负责组包、工具结果、预算、过程和流解析。|
+|`lib/features/ai/`|新增 [model_adapter.dart](../../lib/features/ai/model_adapter.dart) 记录反馈、分配步数与输出，新增 [model_exchange.dart](../../lib/features/ai/model_exchange.dart) 管连接和收包。`agent.dart`、`agent_runtime.dart`、`agent_budget.dart`、`agent_run.dart`、`completion.dart`、`web_search.dart` 负责组包、工具结果、预算、过程和流解析。|
 |`lib/features/ai/`|`chat_turn.dart`、`chat_dispatch.dart`、`assistant.dart`、`turn_answer.dart` 负责正式发送、停止快照和存档。`task_settings.dart` 复用有效窗口计算。|
 |`lib/features/ai/` 子目录|`generative_ui/lang/handbook.dart` 分层，`generative_ui/lang/repair.dart` 统计实际送修图数，`security/repair_privacy.dart` 核对修订信封，`memory/periodic_review.dart` 接入本轮适配与预算。|
-|`test/`|`ai_lesson_test.dart` 挂载新增的 [ai_model_flows.dart](../test/ai_model_flows.dart)。`ai_chat_flows.dart` 扩展正式入口和缩窗断言，`guga_lang_prompt_test.dart` 检查分档后的实际请求。|
+|`test/`|`ai_lesson_test.dart` 挂载新增的 [ai_model_flows.dart](../../test/ai_model_flows.dart)。`ai_chat_flows.dart` 扩展正式入口和缩窗断言，`guga_lang_prompt_test.dart` 检查分档后的实际请求。|
 |`tool/`|`eval_worker_test.dart` 接入适配和新计数，`eval_smoke_test.dart` 覆盖一轮修两张与旧表口径。|
-|`docs/`|[架构和时限依据](ai-architecture.md#m2-a-模型适配)、[任务预算](ai-acceptance.md#2-任务预算)、本记录。|
+|`docs/`|[架构和时限依据](../ai-architecture.md#m2-a-模型适配)、[任务预算](../ai-acceptance.md#2-任务预算)、本记录。|
 
 ### 画像与观测
 
@@ -301,7 +301,7 @@ Shell: 手册 7520 字符，估算 3016 token
 
 ## 返工 1
 
-基线 `a361c24`。修改 [completion.dart](../lib/features/ai/completion.dart)、[model_exchange.dart](../lib/features/ai/model_exchange.dart)、[ai_model_flows.dart](../test/ai_model_flows.dart)、[架构说明](ai-architecture.md#四种等待上限) 和本记录。未修改请求、费用或任务预算。
+基线 `a361c24`。修改 [completion.dart](../../lib/features/ai/completion.dart)、[model_exchange.dart](../../lib/features/ai/model_exchange.dart)、[ai_model_flows.dart](../../test/ai_model_flows.dart)、[架构说明](../ai-architecture.md#四种等待上限) 和本记录。未修改请求、费用或任务预算。
 
 ### 进度判断
 

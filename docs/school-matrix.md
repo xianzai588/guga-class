@@ -1,6 +1,8 @@
 # 学校适配与证据矩阵
 
-2026-12-04。内置目录含 329 个入口和 315 个不同脚本。其中 327 个入口通过 Android System WebView 离线启动冒烟，15 个入口另有合成课表结果断言；当天新增的湖南城市学院、湖北理工学院复用正方脚本，冒烟待补。当前「暂不支持」为 0。本机自定义学校复用现有正方、强智、青果、乘方脚本，独立于内置目录计数。本人账号与 iOS 真机的本轮验收待补。[学校目录](../assets/schools.json) · [许可证与版本](../assets/licenses/adapter-sources.txt)
+截至 2026-12-17，随包目录包含 333 个教务入口、298 个不同的学校名称和 319 个不同的适配脚本。同一学校的本科、研究生等入口分别计数，自定义学校不计入目录。
+
+2026-12-04 的 Android 离线启动汇总记载 327 个入口，逐项可查的通过记录有 326 条，其中 15 个另有合成课表结果断言。广州职业技术大学缺少逐项记录，另有 6 个入口待补冒烟测试。离线启动通过不代表本人账号已能登录或导入。[学校目录](../assets/schools.json) · [许可证与版本](../assets/licenses/adapter-sources.txt)
 
 | 来源 | 固定提交 | 入口 | 不同脚本 |
 | --- | --- | ---: | ---: |
@@ -9,8 +11,10 @@
 | 沈阳理工大学本科，自有适配 | `sylu.js` | 1 | 1 |
 | 遵义医科大学、河南工学院，自有适配 | `zmu.js`、`hait.js` | 2 | 2 |
 | 湖北师范大学文理学院、湖南城市学院、湖北理工学院，复用拾光 `wenhua_01.js` | — | 3 | 0 |
+| 沈阳化工大学本科、沈阳理工大学研究生 | `syuct.js`、`sylu_yjs.js` | 2 | 2 |
+| 浙江工商大学本科及研究生 | `zjgsu.js`、`zjgsu_yjs.js` | 2 | 2 |
 
-按学校名称去重有 296 个目录名称，329 个变体中的 14 个重复引用在包内共用对应脚本，设备按目录 ID 分别执行。已逐项对照上游学校入口 URL 和脚本路径，两个固定提交的工作区均干净，两份许可逐字节一致。上游核对
+同一脚本可供多个入口复用，设备按目录 ID 分别执行。
 
 ## 合成课表结果验证
 
@@ -36,7 +40,7 @@
 
 `node tool/audit_adapters.cjs` 解析包内 JS，检查每个脚本与实际桥接包装的组合语法。审计记录上游路径、四个桥接对象与别名、方法、自由标识符、显式 window 属性及计算属性。方法统计覆盖属性调用、解构与字符串分派，同一个入口调用同一方法只计一次。[逐入口 TSV](adapter-audit.tsv) · [审计代码](../tool/audit_adapters.cjs)
 
-`notifyTaskCompletion`（314）, `saveComboSchedule`（8）, `saveCourseConfig`（260）, `saveImportedCourses`（314）, `savePresetTimeSlots`（301）, `showAlert`（261）, `showPrompt`（83）, `showSingleSelection`（252）, `showToast`（312）。
+`notifyTaskCompletion`（320）, `saveComboSchedule`（8）, `saveCourseConfig`（266）, `saveImportedCourses`（320）, `savePresetTimeSlots`（306）, `showAlert`（261）, `showPrompt`（82）, `showSingleSelection`（258）, `showToast`（317）。
 
 | 使用方式 | 本机处理 |
 | --- | --- |
@@ -63,6 +67,10 @@ Android API 37 x86_64 模拟器，系统 WebView `145.0.7632.218`。测试为每
 | `hbnuwl/undergraduate` | 湖北师范大学文理学院正方教务 | [wenhua_01.js](../assets/adapters/wenhua_01.js) | 通过 · 未登录或未进入课表 · 导入失败: 课表页请求失败: 401 | 已合成验证 |
 | `hncu/undergraduate` | 湖南城市学院本科教务 | [wenhua_01.js](../assets/adapters/wenhua_01.js) | 待冒烟 | 有适配脚本·待实测 |
 | `hbpu/undergraduate` | 湖北理工学院本科教务 | [wenhua_01.js](../assets/adapters/wenhua_01.js) | 待冒烟 | 有适配脚本·待实测 |
+| `syuct/undergraduate` | 沈阳化工大学本科教务 | [syuct.js](../assets/adapters/syuct.js) | 待冒烟 | 有适配脚本·待实测 |
+| `sylu/postgraduate` | 沈阳理工大学研究生教务 | [sylu_yjs.js](../assets/adapters/sylu_yjs.js) | 待冒烟 | 有适配脚本·待实测 |
+| `zjgsu/undergraduate` | 浙江工商大学本科教务 | [zjgsu.js](../assets/adapters/zjgsu.js) | 待冒烟 | 有适配脚本·待实测 |
+| `zjgsu/postgraduate` | 浙江工商大学研究生教务 | [zjgsu_yjs.js](../assets/adapters/zjgsu_yjs.js) | 待冒烟 | 有适配脚本·待实测 |
 | `sg/BBGU_01` | 北部湾大学教务系统 | [sg-bbgu--bbgu.js](../assets/adapters/sg-bbgu--bbgu.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
 | `sg/BUPT_01` | 北京邮电大学本科教务 | [sg-bupt--bupt_01.js](../assets/adapters/sg-bupt--bupt_01.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
 | `sg/CQU` | 重庆大学教务 | [sg-cqu--cqu.js](../assets/adapters/sg-cqu--cqu.js) | 通过 · 未登录或未进入课表 · 未检测到登录状态 | 有适配脚本·待实测 |
@@ -366,6 +374,7 @@ Android API 37 x86_64 模拟器，系统 WebView `145.0.7632.218`。测试为每
 | `sg/ZSC_01` | 电子科技大学中山学院强智教务系统 | [sg-zsc--zsc_01.js](../assets/adapters/sg-zsc--zsc_01.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
 | `sg/WIT_01` | 武汉工程大学强智教务 | [sg-wit--wit_01.js](../assets/adapters/sg-wit--wit_01.js) | 通过 · 未登录或未进入课表 · 导入停止：教务请求失败：401 | 有适配脚本·待实测 |
 | `sg/GXSTNU_01` | 广西科技师范学院强智教务 | [sg-gxstnu--gxstnu_01.js](../assets/adapters/sg-gxstnu--gxstnu_01.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
+| `sg/GZPYP_01` | 广州职业技术大学（强智） | [sg-gzpyp--gzpyp.js](../assets/adapters/sg-gzpyp--gzpyp.js) | 待补逐项记录 | 有适配脚本·待实测 |
 | `sg/HUWAI` | 湖南外国语职业学院教务系统 | [sg-huwai--huwai.js](../assets/adapters/sg-huwai--huwai.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
 | `sg/FSPT_01` | 佛山职业技术学院综合教务（强智） | [sg-fspt--fspt_01.js](../assets/adapters/sg-fspt--fspt_01.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
 | `sg/JLUCT_01` | 吉林化工大学乘方教务 | [sg-jluct--jluct_01.js](../assets/adapters/sg-jluct--jluct_01.js) | 通过 · 提示交互 alert | 有适配脚本·待实测 |
@@ -387,7 +396,3 @@ Android API 37 x86_64 模拟器，系统 WebView `145.0.7632.218`。测试为每
 | `nju/12` | 复旦大学研究生选课系统 | [nju-fduyjsxk.js](../assets/adapters/nju-fduyjsxk.js) | 通过 · 未登录或未进入课表 · 无法导入复旦研究生已选课程 | 有适配脚本·待实测 |
 
 本人学校验收时按入口 ID、平台、网络条件、登录和验证码、学期与课表核对结果补证。记录脱敏步骤，账号、Cookie 与真实课表不进入矩阵。
-
-## 沈阳理工大学研究生
-
-目录暂未收录。现有沈理客户端协议需要确认 WebView 完成本人登录后的会话路径和实际响应。协议支持普通 JSON 及 AES 加密响应，研究生课表按学校行序与节次标签显示。客户端研究生协议

@@ -295,8 +295,8 @@ class _DirectoryState extends State<SchoolDirectory> {
                     if (list != null && list.isNotEmpty)
                       IosHeader(
                         search.isEmpty
-                            ? '学校与教务 · ${list.length} 所'
-                            : '找到 ${list.length} 个',
+                            ? '学校与教务 · ${list.length} 个入口'
+                            : '找到 ${list.length} 个入口',
                       ),
                   ],
                 ),

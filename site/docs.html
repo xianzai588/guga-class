@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>使用文档：咕嘎课程表帮助与技术说明</title>
-  <meta name="description" content="咕嘎课程表完整使用文档：安装与 iOS 重签指南、教务导入与文件格式、调课与分季作息、小组件与系统日历、隐私与安全架构、常见问题排查。">
+  <title>使用文档：咕嘎课程表与 AI 学习助手指南</title>
+  <meta name="description" content="咕嘎课程表完整使用文档：双发行版说明、咕嘎 AI 互动教学图解与课件研读、复习规划与长期记忆、安装与 iOS 重签指南、教务导入与文件格式、调课与分季作息、提醒小组件及常见问题排查。">
   <link rel="icon" type="image/png" href="./assets/icon.png">
   <link rel="preconnect" href="https://fonts.loli.net" crossorigin>
   <link rel="preconnect" href="https://gstatic.loli.net" crossorigin>
@@ -24,9 +24,9 @@
       <nav aria-label="主导航">
         <ul class="nav-links">
           <li><a href="./index.html">官网首页</a></li>
+          <li><a href="./index.html#learning">AI 学习</a></li>
           <li><a href="./index.html#schools">查学校</a></li>
           <li><a href="./docs.html" aria-current="page">使用文档</a></li>
-          <li><a href="https://github.com/zhouwu97/guga-class/issues" target="_blank" rel="noopener noreferrer">学校适配</a></li>
           <li><a href="https://github.com/zhouwu97/guga-class" target="_blank" rel="noopener noreferrer">源代码</a></li>
           <li><a href="./index.html#download">下载最新版</a></li>
         </ul>
@@ -55,7 +55,7 @@
             <img class="docs-hero-icon" src="./assets/icon.png" alt="咕嘎课程表图标" width="56" height="56">
             <h1 id="docs-title">咕嘎使用文档</h1>
           </div>
-          <p class="hero-lead">涵盖安装指南、教务与文件导入、调课恢复、提醒小组件、隐私架构及常见问题排查。</p>
+          <p class="hero-lead">涵盖双发行版说明、咕嘎 AI 互动图解与课件研读、复习规划、教务与文件导入、调课恢复、提醒小组件、隐私架构及常见问题排查。</p>
         </div>
 
         <div class="docs-search-area">
@@ -66,17 +66,19 @@
                 <path d="m21 21-4.3-4.3"></path>
               </svg>
               <label class="visually-hidden" for="docs-search-input">搜索文档关键词</label>
-              <input class="search-input" id="docs-search-input" type="search" placeholder="按 / 快速搜索，如：iOS、校园网、调课、备份…">
+              <input class="search-input" id="docs-search-input" type="search" placeholder="按 / 快速搜索，如：互动图解、PDF、复习计划、iOS、调课…">
             </div>
           </div>
 
           <div class="docs-quick-tags" aria-label="热门搜索词">
             <span class="docs-tag-label">常用主题</span>
+            <button class="filter-pill" type="button" data-doc-tag="互动图解" aria-pressed="false">互动图解</button>
+            <button class="filter-pill" type="button" data-doc-tag="PDF" aria-pressed="false">课件研读</button>
+            <button class="filter-pill" type="button" data-doc-tag="复习计划" aria-pressed="false">复习计划</button>
+            <button class="filter-pill" type="button" data-doc-tag="长期记忆" aria-pressed="false">长期记忆</button>
             <button class="filter-pill" type="button" data-doc-tag="iOS" aria-pressed="false">iOS 自签</button>
-            <button class="filter-pill" type="button" data-doc-tag="WakeUp" aria-pressed="false">WakeUp 迁移</button>
             <button class="filter-pill" type="button" data-doc-tag="调课" aria-pressed="false">调课恢复</button>
             <button class="filter-pill" type="button" data-doc-tag="校园网" aria-pressed="false">校园网排查</button>
-            <button class="filter-pill" type="button" data-doc-tag="日历" aria-pressed="false">日历同步</button>
           </div>
         </div>
       </div>
@@ -87,7 +89,8 @@
         <div class="docs-nav-card">
           <span class="docs-nav-heading">章节目录</span>
           <ul class="docs-nav" id="docs-nav">
-            <li><a href="#quickstart" aria-current="location">安装与快速上手</a></li>
+            <li><a href="#quickstart" aria-current="location">安装与双发行版</a></li>
+            <li><a href="#ai-study">咕嘎 AI 与学习工具</a></li>
             <li><a href="#daily">今天与周课表</a></li>
             <li><a href="#import">导入与文件格式</a></li>
             <li><a href="#widgets">提醒、小组件与日历</a></li>
@@ -114,7 +117,7 @@
         <!-- 1. Quickstart -->
         <article class="doc-section" id="quickstart">
           <h2>安装与快速上手</h2>
-          <p>咕嘎课程表提供 Android 与 iOS 两个平台的开源构建，所有正式版均由仓库自动构建流程产出。升级新版本时直接覆盖安装即可，本机课表不会丢失。</p>
+          <p>本文按 2.0.1-beta.3 预览版介绍功能。正式版 1.0.0 未包含全部新功能。升级前请先导出课表备份。</p>
 
           <h3>选择适合你的安装包</h3>
           <div class="doc-table-wrap">
@@ -122,24 +125,24 @@
               <thead>
                 <tr>
                   <th scope="col">平台</th>
-                  <th scope="col">安装包文件名</th>
+                  <th scope="col">文件名后缀（完整版 / 应用商店版）</th>
                   <th scope="col">安装说明</th>
                 </tr>
               </thead>
               <tbody>
                 <tr>
                   <td>Android 7.0+</td>
-                  <td><code>guga-&lt;版本&gt;-full-arm64.apk</code></td>
+                  <td><code>*-full-arm64.apk</code> / <code>*-store-arm64.apk</code></td>
                   <td>绝大多数现代手机选这个，体积更小，已正式签名。</td>
                 </tr>
                 <tr>
                   <td>Android 通用</td>
-                  <td>含全部架构的完整版 APK</td>
+                  <td><code>*-full-universal.apk</code> / <code>*-store-universal.apk</code></td>
                   <td>仅在较老机型或非 arm64 设备安装失败时选用。</td>
                 </tr>
                 <tr>
                   <td>iOS</td>
-                  <td><code>guga-&lt;版本&gt;-ios-unsigned.ipa</code></td>
+                  <td><code>*-full-ios-unsigned.ipa</code> / <code>*-store-ios-unsigned.ipa</code></td>
                   <td>未签名 IPA，需使用 AltStore、SideStore 或 Sideloadly 自行重签安装。</td>
                 </tr>
               </tbody>
@@ -148,13 +151,98 @@
 
           <h3>GitHub 完整版与应用商店版的区别</h3>
           <ul class="doc-list">
-            <li><strong>GitHub 完整版</strong>：可在应用内填写你自己的 OpenAI 兼容接口地址和密钥，选课表或调课截图直接识别；在「关于」里支持检查 Gitee 与 GitHub 新版本。</li>
-            <li><strong>应用商店版</strong>：识图采用复制提示词给外部对话工具、再粘回结果的方式，包内不含模型调用代码；版本更新交给应用商店。</li>
+            <li><strong>GitHub 完整版（AI 学习版）</strong>：面向把咕嘎当成日常学习工具的用户。填入你自己的兼容 Chat Completions 的 HTTPS 接口地址与 API Key，即可使用本机互动教学图解、PDF/Office/源码课件研读、结合考试与空档排复习、双层加密长期记忆、识图录课与调课、联网搜索及远程 MCP 工具；在「关于」里可检查 Gitee 与 GitHub 新版并手动更新学校适配资源。</li>
+            <li><strong>应用商店版（纯粹课表版）</strong>：面向只想清爽看课表的用户。包内不含任何模型调用、记忆或生成式界面代码；需要 AI 识图或整理课表时，通过复制提示词给外部任意对话工具再粘回结果即可；版本更新交由应用商店。</li>
           </ul>
 
           <div class="doc-callout">
-            需要立即获取最新版安装包？前往 <a class="inline-link" href="./index.html#download">官网自动最新版下载中心</a>，默认 Gitee 下载，也支持切换国内 GitHub 镜像加速与核对 SHA-256 校验清单。
+            前往 <a class="inline-link" href="./index.html#download">下载中心</a>，先选正式版或预览版，再选发行版。各版本附件以发布页为准，旧版 iOS 文件名可能不含发行版。下载后可用同一版本的 SHA256SUMS.txt 核对文件。
           </div>
+        </article>
+
+        <!-- 1.5 AI Learning Workspace -->
+        <article class="doc-section" id="ai-study">
+          <h2>咕嘎 AI 与学习工具</h2>
+          <p>点底栏「AI」，四个标签会留在原位。准备提问时，点右下角的铅笔圆钮展开输入框。点框内的「＋」添加课件或图片，点左侧 AI 圆钮恢复四个标签。</p>
+          <p>也可以从今天或课表页点「＋ → 咕嘎 AI」直接提问。在「设置 → 外观」关闭「底部 AI 入口」后，底栏会显示「导入」，仍可从「＋」进入 AI。</p>
+          <p>想先试试手感？打开新对话的「体验互动图解 → 二分查找」，一步步找到 13。也可以在<a class="inline-link" href="./index.html#learning">官网学习实例</a>里调整杠杆，看看追问如何带上当前读数。</p>
+
+          <h3>配置接口、思考强度与上下文</h3>
+          <ul class="doc-list">
+            <li><strong>接口与测试连接</strong>：完整版进入「设置 → 咕嘎 AI → 管理接口与 API Key」填写 HTTPS 服务地址、模型与密钥（存在系统钥匙串，不进课表备份）。点「测试连接」可核对首字或整段响应时间（最多等待 5 秒）。</li>
+            <li><strong>思考强度</strong>：点输入框上的模型名可在小窗切换思考强度（轻度、中、高、极高、Ultra，默认轻度），实际生效档位取决于接口与模型支持。</li>
+            <li><strong>上下文与自动压缩</strong>：会话按课表加密保存在本机，点右上角「··· → 上下文」可调整窗口上限、清空上下文（保留本地记录）或开启自动压缩（触发阈值 25%–95%，默认 75%）。</li>
+          </ul>
+
+          <div class="app-shots">
+            <a href="./assets/screenshots/ai-home.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/ai-home.png" width="1080" height="2424" alt="新对话，点击查看大图" loading="lazy">
+              <span>新对话</span>
+            </a>
+            <a href="./assets/screenshots/ai-settings.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/ai-settings.png" width="1080" height="2424" alt="AI 设置，点击查看大图" loading="lazy">
+              <span>AI 设置</span>
+            </a>
+            <a href="./assets/screenshots/ai-memory.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/ai-memory.png" width="1080" height="2424" alt="记忆选项，点击查看大图" loading="lazy">
+              <span>记忆选项</span>
+            </a>
+          </div>
+
+          <h3>互动教学图解与生成式界面（Guga Lang）</h3>
+          <ul class="doc-list">
+            <li><strong>免配置离线体验</strong>：点新对话页的「体验互动图解」，无需接口即可直接试玩爬楼梯（动态规划）、二分查找和二次函数，不发送消息也不保存记录。</li>
+            <li><strong>本机交互与联动追问</strong>：正常提问时模型按需要配图，支持函数曲线、平面几何、网格/矩阵、树与图、步骤演示与 LaTeX 公式。拖动滑块或点步进器只在手机本地重算；例如固定质量为 2 kg，把速率从 2 调到 4 m/s，再问「动能为什么从 4 J 变成 16 J？」提问会自动附上当前控件读数。</li>
+            <li><strong>业务卡片与离线 HTML</strong>：内置 <code>guga-card</code> 原生卡片（空闲时段、考试倒计时、当日课表、复习计划、任务清单、课时统计）与限制联网的离线沙盒 HTML 预览。</li>
+          </ul>
+
+          <div class="app-shots">
+            <a href="./assets/screenshots/ai-search.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/ai-search.png" width="540" height="1212" alt="二分查找，点击查看大图" loading="lazy">
+              <span>二分查找</span>
+            </a>
+            <a href="./assets/screenshots/ai-plot.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/ai-plot.png" width="540" height="1212" alt="二次函数，点击查看大图" loading="lazy">
+              <span>二次函数</span>
+            </a>
+            <a href="./assets/screenshots/ai-dp.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/ai-dp.png" width="540" height="1212" alt="动态规划填表，点击查看大图" loading="lazy">
+              <span>动态规划填表</span>
+            </a>
+            <a href="./assets/screenshots/ai-physics.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/ai-physics.png" width="540" height="1212" alt="动能变化，点击查看大图" loading="lazy">
+              <span>动能变化</span>
+            </a>
+          </div>
+
+          <h3>课件与本地文档研读</h3>
+          <ul class="doc-list">
+            <li><strong>支持格式</strong>：输入框点「＋」最多添加 10 个附件，支持相机/相册图片（单张上限 4 MiB），以及在本机解析的 <strong>PDF（最多 200 页文字层）、Word DOCX、Excel XLSX、CSV/TSV、Markdown、HTML 与 30+ 种常见源码/文本文件</strong>（单份上限 8 MiB）。</li>
+            <li><strong>按需分段读取</strong>：模型首轮只收到文件名与结构目录（页数、分段数、工作表名、列数），再通过 <code>read_file</code>、<code>search_file</code>、<code>file_stats</code> 按需读取片段、字面检索或统计数值列，小文件可能一次读完。附件轮次自动禁用公开搜索、远程 MCP 与自动记忆。</li>
+          </ul>
+
+          <h3>复习规划、8 项技能与课表协同</h3>
+          <ul class="doc-list">
+            <li><strong>结合考试与空档排复习</strong>：直接问「查一下近期考试，按空档安排复习计划」，空闲按 08:00–22:00 计算。点「预览与调整」可微调日期、起止时间与时长，保存后在侧栏「复习计划」勾选进度，并实时检测计划内部及与真实课表之间的冲突。</li>
+            <li><strong>8 项内置技能与独立权限</strong>：内置自由对话、识别课表、处理调课、查询日程、查找空闲、考试助手、复习规划、课时统计，按提问在本地自动匹配。在「··· → 技能」可独立控制各项技能与能力权限；新增、调整或取消课程/考试均须逐项核对确认，最近一次应用可在当前会话撤销。</li>
+          </ul>
+
+          <div class="app-shots">
+            <a href="./assets/screenshots/ai-pdf.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/ai-pdf.png" width="1080" height="2424" alt="发送前核对 PDF 和问题，点击查看大图" loading="lazy">
+              <span>发送前核对 PDF 和问题</span>
+            </a>
+            <a href="./assets/screenshots/study-plan.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/study-plan.png" width="1080" height="2424" alt="复习计划与冲突提醒，点击查看大图" loading="lazy">
+              <span>复习计划与冲突提醒</span>
+            </a>
+          </div>
+
+          <h3>双层加密记忆、联网搜索与远程 MCP</h3>
+          <ul class="doc-list">
+            <li><strong>双层长期记忆</strong>：区分核心用户画像与情景任务记忆，支持全局、当前课表与会话作用域隔离，使用 AES-256-GCM 加密存在本机。首次向某服务商发送记忆会请求授权；在「管理记忆」可查看、编辑、锁定或导出独立口令加密的 <code>.gugamem</code> 文件跨设备迁移。点「··· → 临时对话」可开启不读记忆、不写记忆、不存记录的临时会话。</li>
+            <li><strong>联网搜索与远程 MCP</strong>：按 2.0.1-beta.3 发布说明，当前仅开放 Responses 搜索，每次检索需确认，已发出的请求可能计费。暂未开放 Tavily、直接读取网页原文与页内定位。另可连接自定义 HTTPS 远程 MCP 服务，使用前逐项审查工具。</li>
+          </ul>
         </article>
 
         <!-- 2. Daily & Timetable -->
@@ -168,6 +256,21 @@
             <li><strong>快捷返回</strong>：左右滑动可跨周末或跨学期相邻周浏览，离开今天页时底栏上方会浮出「下一节」快捷条，点一下即可回到今天。</li>
           </ul>
 
+          <div class="app-shots">
+            <a href="./assets/screenshots/today.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/today.png" width="1080" height="2424" alt="今天的课程，点击查看大图" loading="lazy">
+              <span>今天的课程</span>
+            </a>
+            <a href="./assets/screenshots/week.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/week.png" width="1080" height="2424" alt="一周安排，点击查看大图" loading="lazy">
+              <span>一周安排</span>
+            </a>
+            <a href="./assets/screenshots/exams.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/exams.png" width="1080" height="2424" alt="考试日历，点击查看大图" loading="lazy">
+              <span>考试日历</span>
+            </a>
+          </div>
+
           <h3>周课表、调课与分季作息</h3>
           <ul class="doc-list">
             <li><strong>多张课表并存</strong>：在「设置」里的「课表与存档」可新建、复制、删除课表，左滑删除提供 5 秒撤销。</li>
@@ -180,15 +283,30 @@
         <!-- 3. Import & Formats -->
         <article class="doc-section" id="import">
           <h2>导入与文件格式</h2>
-          <p>所有导入方式（学校教务、自定义网址、文件、截图识图）都会先进入「导入预览」页，列出解析出的课程、排课、学期、作息、开学日期和解析提示，核对无误后再写入当前课表或新建一张课表。</p>
+          <p>学校教务、自定义网址和文件导入都会先进入「导入预览」页，列出解析出的课程、排课、学期、作息、开学日期和解析提示，核对无误后再写入当前课表或新建一张课表。</p>
 
           <h3>四种导入入口</h3>
           <ul class="doc-list">
-            <li><strong>内置高校教务</strong>：内置 333 个高校教务入口，支持按校名、简称或教务类型搜索。可在 <a class="inline-link" href="./index.html#schools">首页学校检索区</a> 提前查询。</li>
+            <li><strong>内置高校教务</strong>：内置 333 个教务入口，按学校名称去重为 298 个。同校本科、研究生等入口分别计数。支持按校名、简称或教务类型搜索。可在 <a class="inline-link" href="./index.html#schools">首页学校检索区</a> 提前查询。</li>
             <li><strong>自定义教务网址</strong>：列表里没有的学校，直接填写正方、强智、青果或乘方教务的 HTTPS 登录页地址，保存为自定义学校即可导入。</li>
             <li><strong>文件导入</strong>：统一按 UTF-8 编码读取，兼容下表所示全部格式。</li>
-            <li><strong>截图识图</strong>：截取课表图片或教务调课通知，识别后自动新增课程，或按通知精准匹配唯一课程生成停课、调课与换教室规则。完整版配置密钥存在系统钥匙串（iOS Keychain / Android Keystore），绝不写入课表或备份文件。</li>
+            <li><strong>截图识图</strong>：把课程表或调课通知交给助手识别。核对课程、周次和时间后，手动确认需要应用的变更。</li>
           </ul>
+
+          <div class="app-shots">
+            <a href="./assets/screenshots/import.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/import.png" width="1080" height="2424" alt="选择教务入口，点击查看大图" loading="lazy">
+              <span>选择教务入口</span>
+            </a>
+            <a href="./assets/screenshots/import-preview.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/import-preview.png" width="1080" height="2424" alt="核对导入内容，点击查看大图" loading="lazy">
+              <span>核对导入内容</span>
+            </a>
+            <a href="./assets/screenshots/course-detail.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/course-detail.png" width="1080" height="2424" alt="调整课程，点击查看大图" loading="lazy">
+              <span>调整课程</span>
+            </a>
+          </div>
 
           <h3>支持导入与导出的文件格式</h3>
           <div class="doc-table-wrap">
@@ -230,11 +348,21 @@
           <h2>提醒、小组件与系统日历</h2>
           <ul class="doc-list">
             <li><strong>课前提醒</strong>：支持自定义提前提醒分钟数。Android 申请通知权限并引导开启精确闹钟授权（未授权时由系统弹性调度）；iOS 自动预排最近 64 条本地通知，并在打开或切换课表时更新。</li>
-            <li><strong>Android 常驻通知与实时胶囊</strong>：开启常驻开关后在通知栏常驻今日课程卡片；在 Android 16 上，课前 15 分钟至下课期间自动升级为状态栏实时胶囊倒计时，上课中附带课程色进度条。</li>
+            <li><strong>Android 常驻通知与实时胶囊</strong>：在「设置 → 课程提醒」打开「常驻通知栏」。支持实时更新的 Android 16 及以上设备，课前 15 分钟至下课期间自动升级为状态栏实时胶囊倒计时，上课中附带课程色进度条。</li>
             <li><strong>iOS 锁屏实时活动与灵动岛</strong>：受系统机制限制，仅能在 App 回到前台时开启和更新实时活动。每次打开咕嘎会挂上正在上或下一节课，到上课时刻自动切为「上课中」，下课后再次打开即可切到下一节。</li>
-            <li><strong>桌面小组件</strong>：Android 提供「今日课表」桌面小组件；iOS 提供主屏「今日课表」与锁屏「下一节课」小组件。</li>
+            <li><strong>桌面小组件</strong>：在「设置 → 桌面小组件 → 添加到桌面」选择「今日课表」或「近期考试」，点按直达本周课表或本学期考试。Android 各提供 4×2 与 2×2 两种尺寸，iOS 另提供锁屏「下一节课」小组件。</li>
             <li><strong>系统日历同步</strong>：开启后写入应用独立创建的「咕嘎课程表」日历，切换或保存课表自动增量同步，关闭同步即整本删除该日历，绝不改动你的其他个人日程。</li>
           </ul>
+          <div class="app-shots">
+            <a href="./assets/screenshots/home-widgets.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/home-widgets.png" width="1080" height="2424" alt="今日课表与近期考试，点击查看大图" loading="lazy">
+              <span>今日课表与近期考试</span>
+            </a>
+            <a href="./assets/screenshots/live-notice.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/live-notice.png" width="1080" height="2424" alt="安卓实时倒计时，点击查看大图" loading="lazy">
+              <span>安卓实时倒计时</span>
+            </a>
+          </div>
         </article>
 
         <!-- 5. Appearance, Privacy & Security -->
@@ -243,16 +371,27 @@
           <h3>外观自定义</h3>
           <p>支持深浅色手动切换或跟随系统，界面主色可选；课表背景支持自定义图片、位置裁切、遮罩浓度、高斯模糊与壁纸取色；课程块的颜色、透明度、行高、文字颜色和字号均可精细调节。</p>
 
-          <h3>纯本机数据与会话隔离</h3>
+          <div class="app-shots">
+            <a href="./assets/screenshots/today-dark.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/today-dark.png" width="1080" height="2424" alt="深色今天，点击查看大图" loading="lazy">
+              <span>深色今天</span>
+            </a>
+            <a href="./assets/screenshots/week-dark.png" target="_blank" rel="noopener">
+              <img src="./assets/screenshots/week-dark.png" width="1080" height="2424" alt="深色课表，点击查看大图" loading="lazy">
+              <span>深色课表</span>
+            </a>
+          </div>
+
+          <h3>本机存储与会话隔离</h3>
           <ul class="doc-list">
             <li><strong>原子快照存储</strong>：课表数据仅保存在应用私有目录的 <code>guga-workspaces-v1.json</code>，写入成功后再替换旧文件；Android 显式禁用系统自动云备份，避免课表被意外上传。</li>
-            <li><strong>不碰教务密码</strong>：教务登录在系统 WebView 中完成，密码和 Cookie 由系统隔离托管。每张课表的学校会话相互隔离，可随时在设置中点击「断开学校连接」清理网页登录态，已导入课表继续保留。</li>
+            <li><strong>教务登录</strong>在系统 WebView 内完成。自愿开启自动填入后，应用把学号和密码保存在系统安全存储中。可在「设置 → 学校 → 学号密码」清除凭据，或用「断开学校连接」清理网页登录状态。已导入的课表会保留。</li>
             <li><strong>严格证书校验</strong>：遇到过期、域名不符或不受信任证书时坚决拒绝放行，不向不安全连接妥协。</li>
             <li><strong>透明的网络请求</strong>：联网仅发生在打开教务页面、读取学校官网图标、完整版检查更新或手动下载适配、以及使用完整版的识图、对话、接口测试和记忆整理等功能时。完整版自动检查更新默认在首次安装启动跳过，之后成功检查间隔 24 小时、失败后 6 小时可重试，仅提示不静默下载，随时可关闭。</li>
             <li><strong>完整版对话</strong>使用你填写的第三方接口。输入、附件、历史摘要和按需查询的课表数据可能发送给所选服务商。会话和记忆在本机加密保存，删除本机数据无法清除服务商已保存的内容。临时对话仍会联网，但不保存聊天记录，也不读写长期记忆。</li>
             <li><strong>记忆授权</strong>按服务商地址独立管理。「本次允许」仅覆盖本轮及工具调用。全局记忆可跨课表使用，其他记忆仅在对应课表或会话中召回。你可以在「记忆」中重置授权。</li>
-            <li><strong>自动记忆和周期整理</strong>默认关闭，可分别开启。周期整理仅在前台达到设定轮数并始终授权后，向当前接口额外发送符合条件的用户原文和相关记忆，可能产生费用。模型提出的删除、合并等操作需查看变更并确认，5 分钟后失效。</li>
-            <li><strong>签名与摘要验校</strong>：完整版远程适配资源须通过客户端内置维护者 Ed25519 公钥签名及 SHA-256 摘要双重校验；镜像源仅负责传输，不参与信任决策。</li>
+            <li><strong>自动记忆和周期整理</strong>：完整版全新安装默认开启自动记忆（升级沿用原设置），首次向某个服务商发送长期记忆前会弹窗询问授权，可选择仅本次允许、始终允许或拒绝；自动记忆与周期整理可分别开关。周期整理默认关闭，仅在前台达到设定轮数并始终授权后，向当前接口额外发送符合条件的用户原文和相关记忆，可能产生费用。模型提出的编辑、合并或删除记忆需查看差异并确认，5 分钟后失效。</li>
+            <li><strong>签名与摘要校验</strong>：完整版远程适配资源须通过客户端内置维护者 Ed25519 公钥签名及 SHA-256 摘要双重校验；镜像源仅负责传输，不参与信任决策。</li>
           </ul>
         </article>
 
@@ -294,18 +433,26 @@
 
             <details class="doc-faq-item">
               <summary>
-                <span>换新手机怎么无损迁移全部课表和设置？</span>
+                <span>换新手机怎么无损迁移全部课表和长期记忆？</span>
                 <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
               </summary>
-              <p>在旧手机打开「分享课表」导出「完整备份」文件，发到新手机后在咕嘎里选择「导入」里的「从文件导入」即可原样恢复为一张新课表。</p>
+              <p>课表请在旧手机打开「分享课表」导出「完整备份」文件，发到新手机后在咕嘎里选择「导入 → 从文件导入」即可原样恢复。完整版的长期记忆不进课表备份，可在「管理记忆」里导出独立口令加密的 <code>.gugamem</code> 文件，再到新手机导入合并。</p>
             </details>
 
             <details class="doc-faq-item">
               <summary>
-                <span>识图导入功能收费吗？</span>
+                <span>咕嘎 AI 收费吗？发 PDF 或 Word 课件会整份上传吗？</span>
                 <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
               </summary>
-              <p>咕嘎本身完全免费开源，不提供也不代收任何模型服务费用。应用商店版配合你日常使用的任意对话工具免费粘贴使用；完整版调用你自己填写的接口与密钥，费用按对应服务商标准计算。</p>
+              <p>咕嘎本身完全免费开源，不提供也不代收任何模型服务费用。应用商店版配合你日常使用的任意对话工具粘贴使用；完整版调用你自己填写的接口与密钥，费用由对应服务商按量计费。发送本地文档时，首轮仅发送文件名与结构目录，模型再通过工具按需读取所需分段（小文件可能在单次读取内覆盖全文），图片则随当前轮发送给接口做视觉理解。</p>
+            </details>
+
+            <details class="doc-faq-item">
+              <summary>
+                <span>应用商店版和 GitHub 完整版怎么选？</span>
+                <svg class="faq-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg>
+              </summary>
+              <p>只想要纯粹、轻量的本机课程表，选应用商店版（包内不含模型调用代码，但仍支持复制提示词配合外部 AI）。想把咕嘎当成日常学习工具，使用互动教学图解、课件文档研读、复习规划与长期记忆，请下载 GitHub 完整版并配置自己的接口。</p>
             </details>
           </div>
         </article>
@@ -329,7 +476,7 @@
         </article>
 
         <div class="docs-empty" id="docs-empty" hidden>
-          未在文档中找到匹配关键词，试试搜索「导入」「调课」「iOS」「WakeUp」「日历」或「校园网」。
+          未在文档中找到匹配关键词，试试搜索「互动图解」「PDF」「复习计划」「长期记忆」「导入」「调课」「iOS」或「校园网」。
         </div>
       </div>
     </div>
@@ -343,7 +490,7 @@
             <img class="footer-icon" src="./assets/icon.png" alt="咕嘎课程表图标" width="40" height="40">
             <span class="footer-brand-title">咕嘎课程表</span>
           </div>
-          <p class="footer-brand-desc">不用注册、不连服务器的本机课程表，基于 Flutter 构建，以 MIT 许可开源。</p>
+          <p class="footer-brand-desc">课表保存在本机，无需注册。基于 Flutter 开发，按 MIT 许可开源。</p>
         </div>
 
         <div class="footer-col">
@@ -358,7 +505,8 @@
         <div class="footer-col">
           <h3>使用文档</h3>
           <ul>
-            <li><a href="#quickstart">安装与 iOS 重签指南</a></li>
+            <li><a href="#quickstart">安装与双发行版</a></li>
+            <li><a href="#ai-study">咕嘎 AI 与学习工具</a></li>
             <li><a href="#import">教务与文件导入格式</a></li>
             <li><a href="#faq">常见问题排查</a></li>
           </ul>

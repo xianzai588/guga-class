@@ -1,6 +1,6 @@
 # M4 发布收口工程证据
 
-[工作单](ai-4.1-m4-workorder.md) · [评测工具](ai-evaluation.md) · [验收记录模板](ai-4.1-acceptance-record.md)
+[工作单](ai-4.1-m4-workorder.md) · [评测工具](../ai-evaluation.md) · [验收记录模板](ai-4.1-acceptance-record.md)
 
 2026-12-17 · `ai41/m3` · 工作树基点 `6ca048a45af5651d63ec5646781ca7c8d06ee0b3`。它与工作单标注的 `a193078` 之间只增加工作单。以下记录只使用仓库公开样本、回环服务和 Flutter 离屏测试。正式签名构建未完成，S7 尚有阻断。源码未提交，基点 SHA 不代表本次改动后的候选。
 
@@ -10,12 +10,12 @@
 
 |文件或入口|处置与依据|回归或替代测试|
 |---|---|---|
-|[ai_settings.dart](../lib/ai_settings.dart) 的 `loadAiEndpoint`|删除。原调用者 `ai_import.dart` 已直接加载 `AiProfiles`，保留分键读取、模型和窗口规则。同步纠正注释。|S3 早期分键、两套接口及自定义窗口往返，原有导入回归|
-|[lookup_anchor.dart](../lib/features/ai/generative_ui/lookup_anchor.dart) 的 `mentionsLookup`|删除。仅退役的按文字触发旧图修复使用。保留 `fromTask`、`followUp`、`allowsParameters`、`matches` 和下标校验。|[明确改单个目标时可沿用序列，变更下标和遇到歧义时不偷换含义](../test/ai_agent_runtime_test.dart)|
+|[ai_settings.dart](../../lib/ai_settings.dart) 的 `loadAiEndpoint`|删除。原调用者 `ai_import.dart` 已直接加载 `AiProfiles`，保留分键读取、模型和窗口规则。同步纠正注释。|S3 早期分键、两套接口及自定义窗口往返，原有导入回归|
+|[lookup_anchor.dart](../../lib/features/ai/generative_ui/lookup_anchor.dart) 的 `mentionsLookup`|删除。仅退役的按文字触发旧图修复使用。保留 `fromTask`、`followUp`、`allowsParameters`、`matches` 和下标校验。|[明确改单个目标时可沿用序列，变更下标和遇到歧义时不偷换含义](../../test/ai_agent_runtime_test.dart)|
 |同文件的 `consistentWith`|删除。曾给旧补图器和旧回答判据检查散文。当前查找工具和旧图回放均无该调用。|同组「回放查找图和计算工具保留用户下标，拒绝错例」「随机数据查找轨迹与原生图解共用参数，非法运算、超预算和乱序拒绝执行」|
-|[memory_protocol.dart](../lib/features/ai/memory/memory_protocol.dart) 的 `memoryProtocolPrompt`|删除。旧提示要求直接输出记忆写入协议，正式路径已按授权提供工具及候选说明。历史协议隐藏和解析原样保留。|[M3B S1 空库自动记忆也先征得接口授权，拒绝后无候选写入、S5 显式工具确认再落盘](../test/ai_memory_flows.dart)，S2 旧会话，S4 回环|
+|[memory_protocol.dart](../../lib/features/ai/memory/memory_protocol.dart) 的 `memoryProtocolPrompt`|删除。旧提示要求直接输出记忆写入协议，正式路径已按授权提供工具及候选说明。历史协议隐藏和解析原样保留。|[M3B S1 空库自动记忆也先征得接口授权，拒绝后无候选写入、S5 显式工具确认再落盘](../../test/ai_memory_flows.dart)，S2 旧会话，S4 回环|
 |同文件的 `supportedByUser`|删除。无调用的布尔包装。原句证据函数 `evidenceQuote` 及其条件、否定和极性判断保留。|同组 M3B S6 隐藏候选不可截去条件、错认转述或扮演者，英语陈述可接问题|
-|[answer_format.dart](../lib/features/ai/answer_format.dart) 的 `FormulaBuilder`|修复。Markdown 会将裸组件与后文分成不同的 Wrap 子项。仅行内改为可合并的 `WidgetSpan`，保留数学样式、字号、颜色、水平滚动、块级边距、背景与对齐。|[S8 正文、列表、流式及块级](../test/ai_inline_formula_test.dart)、[原有公式回归](../test/ai_visual_answer_test.dart)|
+|[answer_format.dart](../../lib/features/ai/answer_format.dart) 的 `FormulaBuilder`|修复。Markdown 会将裸组件与后文分成不同的 Wrap 子项。仅行内改为可合并的 `WidgetSpan`，保留数学样式、字号、颜色、水平滚动、块级边距、背景与对齐。|[S8 正文、列表、流式及块级](../../test/ai_inline_formula_test.dart)、[原有公式回归](../../test/ai_visual_answer_test.dart)|
 
 ### 保留清单
 
@@ -44,9 +44,9 @@
 
 ### 其他改动
 
-- [eval_run.dart](../tool/eval_run.dart)、[eval_csv.dart](../tool/eval_csv.dart)、[eval_session.dart](../tool/eval_session.dart)、[eval_worker_test.dart](../tool/eval_worker_test.dart)、[eval_smoke_test.dart](../tool/eval_smoke_test.dart) 只属于评测工具。应用没有引用它们。
-- 新增 [公开夹具](../test/fixtures/m4_archive.dart)、[迁移测试](../test/ai_archive_roundtrip_test.dart)、[布局测试](../test/ai_inline_formula_test.dart)、[清理与文档契约](../test/ai_release_contract_test.dart)、[成本探针](../test/benchmarks/m4_release.dart)。复用原 M2-B 回放测试及 23 份 JSONL。
-- 更新架构、用户指南、索引与规范中的记录指向。新增评测说明、验收模板和本证据。M0 至 M3-B 六份旧工作单移到 [archive](archive/)，逐份标注归档并修正相对链接。计划、监督说明、M0 对照表、M1 至 M3-A 的既有证据同步更新指向，保留历史记录和现行判定边界。
+- [eval_run.dart](../../tool/eval_run.dart)、[eval_csv.dart](../../tool/eval_csv.dart)、[eval_session.dart](../../tool/eval_session.dart)、[eval_worker_test.dart](../../tool/eval_worker_test.dart)、[eval_smoke_test.dart](../../tool/eval_smoke_test.dart) 只属于评测工具。应用没有引用它们。
+- 新增 [公开夹具](../../test/fixtures/m4_archive.dart)、[迁移测试](../../test/ai_archive_roundtrip_test.dart)、[布局测试](../../test/ai_inline_formula_test.dart)、[清理与文档契约](../../test/ai_release_contract_test.dart)、[成本探针](../../test/benchmarks/m4_release.dart)。复用原 M2-B 回放测试及 23 份 JSONL。
+- 更新架构、用户指南、索引与规范中的记录指向。新增评测说明、验收模板和本证据。M0 至 M3-B 六份旧工作单移到 [archive](README.md)，逐份标注归档并修正相对链接。计划、监督说明、M0 对照表、M1 至 M3-A 的既有证据同步更新指向，保留历史记录和现行判定边界。
 
 ## 2. S1–S6 与 S8 的测试和原始输出
 
@@ -86,8 +86,8 @@ Expected: be in range from 5.83336 (inclusive) to 19.16664 (inclusive)
 
 ### 迁移、回放与设置
 
-- [历史夹具](../test/fixtures/m4_archive.dart)直接用旧字段和独立的 AES-256-GCM 写入器构造密文，使用公开合成密钥。会话 v2 的 AAD 为 `guga-session-v2:early-01`，记忆 v1 不带 AAD。样本包含无版本内容、旧协议标记、正文和带引用的回复。旧图取自 [M2-B 公开归档](../test/fixtures/replay_documents.json)，来源为 M0 以前的 `0482b7e`。未读取用户存档。
-- [往返测试](../test/ai_archive_roundtrip_test.dart)经 `ChatStorage.list → initializeMemoryDefaults → migrateLegacySessions → list`，实测扫描、迁移、失败为 1、1、0。用 `Answer`、`replayFigure`、`SvgDiagramCard` 和 `GugaCardRenderer` 离屏回放，确认 23 张图实际渲染、SVG 和清单内容出现，回放前后磁盘字节不变。随后 `saveWithSanitizer → list`，再次迁移为 0。逐条比较 52 条消息、顺序和会话字段。
+- [历史夹具](../../test/fixtures/m4_archive.dart)直接用旧字段和独立的 AES-256-GCM 写入器构造密文，使用公开合成密钥。会话 v2 的 AAD 为 `guga-session-v2:early-01`，记忆 v1 不带 AAD。样本包含无版本内容、旧协议标记、正文和带引用的回复。旧图取自 [M2-B 公开归档](../../test/fixtures/replay_documents.json)，来源为 M0 以前的 `0482b7e`。未读取用户存档。
+- [往返测试](../../test/ai_archive_roundtrip_test.dart)经 `ChatStorage.list → initializeMemoryDefaults → migrateLegacySessions → list`，实测扫描、迁移、失败为 1、1、0。用 `Answer`、`replayFigure`、`SvgDiagramCard` 和 `GugaCardRenderer` 离屏回放，确认 23 张图实际渲染、SVG 和清单内容出现，回放前后磁盘字节不变。随后 `saveWithSanitizer → list`，再次迁移为 0。逐条比较 52 条消息、顺序和会话字段。
 - 会话允许的变化只有旧引用去掉 `memories[].text` 而保留编号和类别，主动保存刷新 `updated`，加密重写刷新随机数、密文和认证码。迁移时仍核对原时间。完整版沿用 `visibleReply`，本样本没有额外应隐藏的协议。比较解密节点时不依赖 JSON 键次序。
 - `MemoryStore.loadDetailed → commitImported → loadDetailed` 用固定时点 `archiveDate + 10000` 毫秒。记忆升级到 v2 后补齐 `schemaVersion=2`、`type=user`、`path=user/preferences`、`scope=global`、`confidence=1.0`、`revision=1`。逐项核对旧偏好原文、来源、时间、置顶及墓碑的 `id/textHash/deletedAt`。缺省 `reviewAfter` 由墓碑补为 `archiveDate`，再读保持一致。
 - S3 在真实文件目录和模拟系统安全存储上两次初始化、读写和重开。旧 `auto_memory` 为开、关、缺键分别保持原状，缺键时有效值为关。完整版另从 `AssistantPage` 核对引导读到的状态和仅新增的 `memory_guide_seen`。核对原授权、接口、模型、密钥占位值、思考档、48000 配置窗及 40000 有效窗、第二接口自定义 32000，允许首接口新增 `observations` 缓存。早期分键可写为 `ai.profiles`，重开后端点逐字段一致。没有调整既有的非自定义窗口规则。
@@ -124,7 +124,7 @@ flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded --conc
 
 ### 像素核对
 
-用同一个 [M2-B 像素测试](../test/guga_replay_pixels_test.dart)在 M0 独立副本和工作树运行。按序号比较 `bench-m0.log` 与 `targeted.log` 中的宽高和像素 SHA-256，23/23 相同。下列原始行两侧共用。SVG 与清单另做类型、内容和存档断言，没有将它们计入 23 张图。
+用同一个 [M2-B 像素测试](../../test/guga_replay_pixels_test.dart)在 M0 独立副本和工作树运行。按序号比较 `bench-m0.log` 与 `targeted.log` 中的宽高和像素 SHA-256，23/23 相同。下列原始行两侧共用。SVG 与清单另做类型、内容和存档断言，没有将它们计入 23 张图。
 
 ```text
 Shell: M0 [0] Size(320.0, 428.1) SHA256 LlUQW+dJbaVc02X5kAGgtF89ZI1gw6diDBImm1yG2Jo=
@@ -174,7 +174,7 @@ flutter test --no-pub --reporter expanded tool/eval_smoke_test.dart
 03:06 +10: All tests passed!
 ```
 
-[CSV 契约及字段](ai-evaluation.md)保留原四列，可追加“新会话”和“记忆”。同题沿用真实 `TurnInput.prepare → ChatDispatch.execute → TurnAnswer.finish`，换会话清空消息与图解状态。每题使用独立的临时加密记忆库，只有显式选择才授权该题的模拟用户。撤销可用性由密文副本上的实际 `undoChange` 验证，不影响后续轮次。
+[CSV 契约及字段](../ai-evaluation.md)保留原四列，可追加“新会话”和“记忆”。同题沿用真实 `TurnInput.prepare → ChatDispatch.execute → TurnAnswer.finish`，换会话清空消息与图解状态。每题使用独立的临时加密记忆库，只有显式选择才授权该题的模拟用户。撤销可用性由密文副本上的实际 `undoChange` 验证，不影响后续轮次。
 
 回环端点捕获实际请求。检查 `none` 时没有 `thinking` 和 `reasoning_effort`、`high` 和默认 `low` 的字段、同会话上下文、新会话只有系统消息和新问题、记忆命中和跨题隔离。核对 `metrics.md` 头部、逐轮汇总、回复、写入原文、引用、撤销、输入用量、首字、整轮与请求数。S5 另扫描 `lib/` 没有引用评测代码、环境变量和工具模块。S6 从计划提取十维，检查模板结构、索引和链接。
 
@@ -266,11 +266,11 @@ source after 1b4e8eb1ab9b261c4077280850a033fd64e6911e1ea501ff749c2ce5c4ed668b
 |`flutter test --no-pub --reporter expanded`|1062 通过，2 跳过|`01:01 +1076 ~2: All tests passed!`|0|
 |`flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded`|1183 通过|`01:33 +1200: All tests passed!`|0|
 
-原日志为 `analyze.log`、`store.log`、`full.log`。商店版增加 14 项，即 3 项清理、隔离和文档检查，6 项存储与设置检查，5 项排版检查。完整版另有 3 项对话页引导，共增加 17 项。商店版无内置助手入口，原有 [联网调度与强制检索两项](../test/ai_agent_runtime_test.dart) 仍按 `!aiBuiltinEnabled` 跳过。直接测试存储和渲染部件不表示商店版启用了内置助手。
+原日志为 `analyze.log`、`store.log`、`full.log`。商店版增加 14 项，即 3 项清理、隔离和文档检查，6 项存储与设置检查，5 项排版检查。完整版另有 3 项对话页引导，共增加 17 项。商店版无内置助手入口，原有 [联网调度与强制检索两项](../../test/ai_agent_runtime_test.dart) 仍按 `!aiBuiltinEnabled` 跳过。直接测试存储和渲染部件不表示商店版启用了内置助手。
 
 ### 正式构建阻断
 
-[打包脚本](../tool/build_editions.py) 在分版前统一校验公开更新配置。两条均退出 1。README 示例路径也不存在，显式提供该路径时退出 1。
+[打包脚本](../../tool/build_editions.py) 在分版前统一校验公开更新配置。两条均退出 1。README 示例路径也不存在，显式提供该路径时退出 1。
 
 ```text
 > python -B tool/build_editions.py --only store
@@ -320,7 +320,7 @@ Gradle task assembleRelease failed with exit code 1
 
 ## 5. 公开样本性能与成本
 
-[测量代码](../test/benchmarks/m4_release.dart)使用本机 HTTP 回环 SSE，题目“用滑块演示长方形面积怎样随宽度变化。”，固定返回一张可交互的宽度滑块图。完整版本、空白学期、无历史与记忆、32000 上下文预算、`low`、320 宽浅色渲染检查。每次实走 `runAgent` 和 `AgentReply.finalize`，检查交付内容、无送修、仅 1 个请求。
+[测量代码](../../test/benchmarks/m4_release.dart)使用本机 HTTP 回环 SSE，题目“用滑块演示长方形面积怎样随宽度变化。”，固定返回一张可交互的宽度滑块图。完整版本、空白学期、无历史与记忆、32000 上下文预算、`low`、320 宽浅色渲染检查。每次实走 `runAgent` 和 `AgentReply.finalize`，检查交付内容、无送修、仅 1 个请求。
 
 用 `git archive 67e6b227296f2bee6fcddb04883ab1e764d19197` 解到 `build/m4/m0`，放入相同的公开夹具、像素测试和测量代码。M0 副本中仅为旧版 `finalize` 的必填形参补 `privateInput: false`，不改两侧生产代码。同环境下运行以下命令，M0 在命令末尾另加 `test/guga_replay_pixels_test.dart`。两侧均退出 0。
 

@@ -1,10 +1,10 @@
-# 咕嘎 AI 4.1 公开验收规范
+# 咕嘎 AI 公开验收规范
 
-本规范是 AI 4.1 唯一有效的验收依据，适用于商店版与完整版的正式聊天入口，供开发和独立验收共同使用。实施路线见 [ai-4.1-plan.md](ai-4.1-plan.md)，监督方法见 [ai-4.1-supervision.md](ai-4.1-supervision.md)。
+本规范是咕嘎助手现行正式聊天入口的公开验收依据（起自 AI 4.1 统一架构），适用于商店版与完整版，供开发与独立验收共同使用。现行代码实现见 [正式架构](ai-architecture.md)，下一阶段演进规划见 [下一阶段计划](ai-next-plan.md)。
 
 本文取代 Runtime 1.0 的旧规范（已归档至 [archive/ai-agent-acceptance.md](archive/ai-agent-acceptance.md)）。旧文件中仍然有效的条款已迁入本文；旧文件只作历史追溯，不再具有验收效力。
 
-各阶段的验收结论由监督方独立记录。离线回归、界面截图、模型演示和开发方的自述都不能单独证明通过。M4 使用[验收记录模板](ai-4.1-acceptance-record.md)。
+各阶段的验收结论应独立记录，离线回归、界面截图、模型演示和开发方的自述都不能单独证明通过。AI 4.1 历史计划、监督记录与十维验收记录已归档至 [archive/ai-4.1-plan.md](archive/ai-4.1-plan.md)、[archive/ai-4.1-supervision.md](archive/ai-4.1-supervision.md) 与 [archive/ai-4.1-acceptance-record.md](archive/ai-4.1-acceptance-record.md)。
 
 ## 1. 范围
 

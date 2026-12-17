@@ -1,6 +1,6 @@
 # 助手正式架构
 
-本文描述当前代码。实施范围由 [4.1 计划](ai-4.1-plan.md)规定，判定依据是[公开验收规范](ai-acceptance.md)。[函数与回归对照](ai-4.1-m0-map.md)记录迁移去向。[用户说明](ai-user-guide.md)介绍实际操作。
+本文描述当前代码。安全与验收边界见[公开验收规范](ai-acceptance.md)，日常操作见[用户说明](ai-user-guide.md)，下一阶段演进规划见[下一阶段计划](ai-next-plan.md)。AI 4.1 历史重构计划与迁移去向已归档至 [4.1 计划](archive/ai-4.1-plan.md) 和 [函数与回归对照](archive/ai-4.1-m0-map.md)。
 
 ## 一次发送
 

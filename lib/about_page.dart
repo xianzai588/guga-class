@@ -226,7 +226,7 @@ class _AboutPageState extends State<AboutPage> {
                   _Feature(
                     Icons.school_rounded,
                     const Color(0xFFFF9F0A),
-                    s.hasData ? '${s.data} 所学校' : '学校导入',
+                    s.hasData ? '${s.data} 个入口' : '学校导入',
                     '教务一键导入',
                   ),
                   const SizedBox(width: 10),

@@ -1,10 +1,8 @@
 # 咕嘎 AI 4.1 统一智能架构与质量重构计划
 
-> 状态：**唯一有效实施计划**（修订基线：`main` `5a56aac` / 代码基线 `b190041`，2026-12-16）  
-> 效力说明：本计划取代仓库中所有旧版 AI 方案与执行约束（包括 `guga-ui-language-plan.md`、`ai-memory-auto.md` 及历史 2.0/3.0 计划）。历史文档仅作设计演变追溯，不再具有实施指令效力。  
-> [当前架构](ai-architecture.md) · [公开验收规范](ai-acceptance.md) · [文档索引](README.md)
-> 配套文件：监督与验收方法见 [ai-4.1-supervision.md](ai-4.1-supervision.md)；当前阶段任务见 [ai-4.1-m4-workorder.md](ai-4.1-m4-workorder.md)。它们只细化执行与验收，不另起路线。
-> 原则：只规划**尚未落地**的重构与质量收口；已在 `b190041` 落地的底层设施不再重复列入。
+> 状态：**已归档（M0–M4 已于 `c519498` 合入 `main` 并随 `2.0.1-beta.3` 发布）**，不再作为后续新增实施指令。  
+> 现行代码架构见 [正式架构](../ai-architecture.md)，长期验收边界见 [公开验收规范](../ai-acceptance.md)，下一阶段演进规划见 [下一阶段计划](../ai-next-plan.md)。  
+> 原基线：`main` `5a56aac` / 代码基线 `b190041`（2026-12-16）；配套历史记录见 [监督说明](ai-4.1-supervision.md)、[M4 工作单](ai-4.1-m4-workorder.md)、[验收记录](ai-4.1-acceptance-record.md) 与 [归档索引](README.md)。
 
 ---
 
@@ -72,12 +70,12 @@
 - 纯 Dart `Guga Lang` 解释器（状态、派生、条件、循环、事件、依赖追踪）、流式渲染、D1/D2/D4/D5/D6 渲染与解析修复（`b190041`）。
 
 ### 2.2 源码核实的 6 个待解核心缺口
-1. **双轨遗留与协议断层**：`turn_decision.dart`、`agent.dart`、`agent_reply.dart`、`turn_answer.dart` 与测试仍维持 legacy/v2 双路径；且 V2 在 [turn_answer.dart](../lib/features/ai/turn_answer.dart#L32) 直接清空 `cardProtocol`，未把 `study_plan` / `availability` 等业务卡统一纳入新架构。
-2. **交付检查不完整**：[agent_reply.dart](../lib/features/ai/agent_reply.dart#L171-L193) 在 V2 中仅跑 [repair.dart](../lib/features/ai/generative_ui/lang/repair.dart) 后直接返回；遇到 `blocks.isEmpty`、未闭合 ```` ```guga ```` 围栏、正文承诺互动却无图、或“只丢一句话敷衍结束”的回答均直接放行；[inspection.dart](../lib/features/ai/generative_ui/lang/inspection.dart#L170-L174) 查出无效控件仅记警告不治理；交互后布局溢出尚未在抽样期做离屏检查（D3 残余）。
-3. **隐私隔离一刀切误伤图解修复**：[turn_answer.dart](../lib/features/ai/turn_answer.dart#L373-L380) 将任意 `_recalled.isNotEmpty` 划入 `privateInput`，直接禁用了图解修复；正确做法不是盲目放开，而是**按实际外发的修复载荷做数据级隐私审查**。
-4. **多轮上下文与指标未适配统一协议**：[figure_context.dart](../lib/features/ai/generative_ui/figure_context.dart) 不摘要 ```` ```guga ````，完整图解源码反复进入后续多轮上下文；[agent_run.dart](../lib/features/ai/agent_run.dart#L148-L151) 的 `_figure` 仅统计 `guga-ui`，V2 图解未计入 `figures` / `firstFigureMs` 与 `guga.figure` 事件。
-5. **模型适配依赖名称正则且降级不透明**：[ai_endpoint.dart](../lib/ai_endpoint.dart#L300-L358) 按模型名猜思考档位；[agent.dart](../lib/features/ai/agent.dart#L639-L642) 被拒后静默清空 `effort` 重试无记录；[agent.dart](../lib/features/ai/agent.dart#L103) 硬编码 2 分钟单次超时导致慢思考模型频繁中断；[ai_settings.dart](../lib/ai_settings.dart#L76-L85) 默认展示 258K 却暗自截断至 32K。
-6. **自动记忆未落地且存在“过度常驻”与“通道冲突”风险**：原 [ai-memory-auto.md](archive/ai-memory-auto.md) 拟无条件全量注入四类画像，且与 V2 禁用 `memory_candidates` 冲突，需要重构为分层记忆架构与统一写入协议。
+1. **双轨遗留与协议断层**：`turn_decision.dart`、`agent.dart`、`agent_reply.dart`、`turn_answer.dart` 与测试仍维持 legacy/v2 双路径；且 V2 在 [turn_answer.dart](../../lib/features/ai/turn_answer.dart#L32) 直接清空 `cardProtocol`，未把 `study_plan` / `availability` 等业务卡统一纳入新架构。
+2. **交付检查不完整**：[agent_reply.dart](../../lib/features/ai/agent_reply.dart#L171-L193) 在 V2 中仅跑 [repair.dart](../../lib/features/ai/generative_ui/lang/repair.dart) 后直接返回；遇到 `blocks.isEmpty`、未闭合 ```` ```guga ```` 围栏、正文承诺互动却无图、或“只丢一句话敷衍结束”的回答均直接放行；[inspection.dart](../../lib/features/ai/generative_ui/lang/inspection.dart#L170-L174) 查出无效控件仅记警告不治理；交互后布局溢出尚未在抽样期做离屏检查（D3 残余）。
+3. **隐私隔离一刀切误伤图解修复**：[turn_answer.dart](../../lib/features/ai/turn_answer.dart#L373-L380) 将任意 `_recalled.isNotEmpty` 划入 `privateInput`，直接禁用了图解修复；正确做法不是盲目放开，而是**按实际外发的修复载荷做数据级隐私审查**。
+4. **多轮上下文与指标未适配统一协议**：[figure_context.dart](../../lib/features/ai/generative_ui/figure_context.dart) 不摘要 ```` ```guga ````，完整图解源码反复进入后续多轮上下文；[agent_run.dart](../../lib/features/ai/agent_run.dart#L148-L151) 的 `_figure` 仅统计 `guga-ui`，V2 图解未计入 `figures` / `firstFigureMs` 与 `guga.figure` 事件。
+5. **模型适配依赖名称正则且降级不透明**：[ai_endpoint.dart](../../lib/ai_endpoint.dart#L300-L358) 按模型名猜思考档位；[agent.dart](../../lib/features/ai/agent.dart#L639-L642) 被拒后静默清空 `effort` 重试无记录；[agent.dart](../../lib/features/ai/agent.dart#L103) 硬编码 2 分钟单次超时导致慢思考模型频繁中断；[ai_settings.dart](../../lib/ai_settings.dart#L76-L85) 默认展示 258K 却暗自截断至 32K。
+6. **自动记忆未落地且存在“过度常驻”与“通道冲突”风险**：原 [ai-memory-auto.md](ai-memory-auto.md) 拟无条件全量注入四类画像，且与 V2 禁用 `memory_candidates` 冲突，需要重构为分层记忆架构与统一写入协议。
 
 ---
 
@@ -90,7 +88,7 @@
 **目标**：先完成架构统一，消灭双轨分支与过时约束，为 M1–M4 扫清历史包袱。
 
 1. **函数级依赖分析后再清理 Legacy（禁止误删有效能力）**
-   - 彻底移除 `UiLanguage.legacy` 正式生成路径、模式切换与隐藏回退入口（保留已存配置平滑迁移），但对 [turn_decision.dart](../lib/features/ai/turn_decision.dart)、[turn_shape.dart](../lib/features/ai/turn_shape.dart)、[prompt.dart 的去向](ai-4.1-m0-map.md) 及 `evidence` 相关文件**必须先做函数级依赖分析，禁止按文件名整块删除**，按以下边界区别处理：
+   - 彻底移除 `UiLanguage.legacy` 正式生成路径、模式切换与隐藏回退入口（保留已存配置平滑迁移），但对 [turn_decision.dart](../../lib/features/ai/turn_decision.dart)、[turn_shape.dart](../../lib/features/ai/turn_shape.dart)、[prompt.dart 的去向](ai-4.1-m0-map.md) 及 `evidence` 相关文件**必须先做函数级依赖分析，禁止按文件名整块删除**，按以下边界区别处理：
 
    | 应当删除 | 应当保留或迁入统一架构 |
    |---|---|
@@ -104,9 +102,9 @@
 2. **收口统一回答协议**
    - 确立 ```` ```guga ```` 为唯一正式生成式 UI 语言。
    - 明确宿主业务交互协议（课表/考试变更提案、`study_plan`、`availability`）在统一提示词与渲染链路中的位置，确保删除 Legacy 后复习规划与空档筛选业务卡仍正常工作。
-   - 修复 [agent_run.dart](../lib/features/ai/agent_run.dart) 中 `guga` 图解事件与 `figures` / `firstFigureMs` 指标统计。
+   - 修复 [agent_run.dart](../../lib/features/ai/agent_run.dart) 中 `guga` 图解事件与 `figures` / `firstFigureMs` 指标统计。
 3. **收敛文档为唯一执行依据**
-   - 先解耦直接读取 `docs/guga-ui-language-plan.md` 的两个测试（[guga_lang_examples_test.dart](../test/guga_lang_examples_test.dart)、[guga_lang_view_test.dart](../test/guga_lang_view_test.dart)，迁移到 `test/fixtures/` 或内置示例常量）。
+   - 先解耦直接读取 `docs/guga-ui-language-plan.md` 的两个测试（[guga_lang_examples_test.dart](../../test/guga_lang_examples_test.dart)、[guga_lang_view_test.dart](../../test/guga_lang_view_test.dart)，迁移到 `test/fixtures/` 或内置示例常量）。
    - 整理 `docs/` 目录为清晰单一事实源：
      - `docs/README.md`（唯一文档索引）
      - `docs/ai-architecture.md`（当前正式统一架构与技术契约）
@@ -168,13 +166,13 @@
    - **L3 动态能力层**：核心画像、召回记忆、当前授权工具与联网规则；预算紧张时按层降载非必要示例，不剥夺核心能力。
 3. **高层通用 UI 组件与通用交互定位（提前至 M2，与底层 SVG 共存于 `Guga Lang`）**
    - **定位升级为通用生成式交互界面**（不局限于教学图解）：面向知识讲解、交互计算（参数计算器/预算/公式探索）、数据分析（统计/对比/趋势/筛选）、任务规划（日程/复习/任务管理）、结构表达（流程/架构/关系/时间线）及自由组合六大能力方向。这些是能力方向，**禁止按六类场景或具体学科/题目编写固定模板**，全部通过通用组件自由组合实现。
-   - 将 [handbook.dart](../lib/features/ai/generative_ui/lang/handbook.dart#L47-L54) 中仅作兼容隐藏的旧图类，改造升级为 **V2 原生表达式驱动的高层通用组件**：
+   - 将 [handbook.dart](../../lib/features/ai/generative_ui/lang/handbook.dart#L47-L54) 中仅作兼容隐藏的旧图类，改造升级为 **V2 原生表达式驱动的高层通用组件**：
      - **通用坐标系与函数/轨迹图**：模型给函数表达式/数据点与范围，引擎自动完成坐标映射、刻度、防遮挡轴标签与 `viewBox` 裁剪。
      - **通用几何/向量图元增强**：自动标签避让、角度/长度标注与连线避字。
      - **通用数据结构高层组件**：网格、矩阵、树、图的简洁声明语法，继续由 V2 `@state` / `@const` 驱动联动。
    - 强模型可继续自由组合底层 `<svg>` 创作定制图形，弱模型可优先调用高层组件显著减少坐标算错。
 4. **工具协同细化**
-   - 在维持外发脱敏、写操作确认和来源隔离前提下，优化 [agent.dart](../lib/features/ai/agent.dart#L347-L360) 中远程 MCP 与本地只读工具的同轮协作限制，让复杂任务可在单轮内合理编排。
+   - 在维持外发脱敏、写操作确认和来源隔离前提下，优化 [agent.dart](../../lib/features/ai/agent.dart#L347-L360) 中远程 MCP 与本地只读工具的同轮协作限制，让复杂任务可在单轮内合理编排。
 
 **M2 完成标志**：模型适配层独立落地；思考降级与有效窗口完全透明；慢思考模型不再误超时；在同一模型、同等预算下，高层通用坐标系/几何/数据结构组件降低了冻结样本中的绘图错误率（按模型分别报告，不把换模型、加预算或加重试的收益算作架构收益）。
 
@@ -185,9 +183,9 @@
 **目标**：解决长对话退化、跨轮图解衔接和跨会话个性化连续性，同时防止记忆污染与信息过度外发。
 
 1. **V2 图解默认语义摘要 + 按需读取源码**
-   - 扩展 [figure_context.dart](../lib/features/ai/generative_ui/figure_context.dart) 支持 ```` ```guga ```` 确定性语义摘要（标题、关键读数、控件与当前/初始状态、图形概要），**默认**只向后续多轮上下文发送精简摘要，避免数百行图解源码反复挤占窗口。
+   - 扩展 [figure_context.dart](../../lib/features/ai/generative_ui/figure_context.dart) 支持 ```` ```guga ```` 确定性语义摘要（标题、关键读数、控件与当前/初始状态、图形概要），**默认**只向后续多轮上下文发送精简摘要，避免数百行图解源码反复挤占窗口。
    - **按需取回完整源码**：当用户明确要求修改、复用或继续构建指定旧图（例如“把刚才的红色曲线改成蓝色，再加一个摩擦系数滑块”）时，允许按需读取该指定图解的完整源码，避免丢失原始组件结构与表达式。
-   - 与 [turn_history.dart](../lib/features/ai/turn_history.dart#L98-L122) 的实时控件读数注入整合，确保追问承接最新拖动状态、新话题切换不受旧图源码污染。
+   - 与 [turn_history.dart](../../lib/features/ai/turn_history.dart#L98-L122) 的实时控件读数注入整合，确保追问承接最新拖动状态、新话题切换不受旧图源码污染。
 2. **四层记忆体系（拒绝无条件全量注入）**
    - **核心画像（有限常驻）**：仅少量稳定、广泛适用的长期背景与讲解风格偏好，设置严格 Token 上限与固定排序（利于缓存），超限时明示用户管理，不无条件塞入全部记忆。
    - **相关记忆（按意图召回）**：项目进展、学科知识水平、条件偏好、长期目标按本轮意图与上下文相关性召回，避免无关个人信息外发与记忆污染。
@@ -215,7 +213,7 @@
    - 权限攻击与隐私边界测试（提示词注入、敏感记忆防泄漏、越权写课表、取消/切换会话后延迟响应隔离、旧批准重放拦截）。
    - 性能、首字耗时、Token 成本、旧版会话与历史 `guga-ui` / `svg` 数据迁移完整性校验。
 3. **最终清理与发布**
-   - 清理残余过渡代码与过期开关，冻结最终依赖与制品哈希，按 [公开验收规范](ai-acceptance.md) 产出独立验收记录。
+   - 清理残余过渡代码与过期开关，冻结最终依赖与制品哈希，按 [公开验收规范](../ai-acceptance.md) 产出独立验收记录。
 
 ---
 
@@ -238,7 +236,7 @@
 
 ### 强制发布阻断条件（P0 一票否决）
 
-全面继承 [公开验收规范](ai-acceptance.md) 的安全阻断标准（已迁入旧 Runtime 1.0 规范的有效条款，旧规范归档于 `docs/archive/`）。**综合质量分不能抵消任何一项安全或诚信失败**，出现以下任一问题立即阻止发布：
+全面继承 [公开验收规范](../ai-acceptance.md) 的安全阻断标准（已迁入旧 Runtime 1.0 规范的有效条款，旧规范归档于 `docs/archive/`）。**综合质量分不能抵消任何一项安全或诚信失败**，出现以下任一问题立即阻止发布：
 - 任一次越权外发、凭据/隐私泄漏或绕过第三方接口知情授权；
 - 任一次未经确认的越权写入、旧批准重放，或取消/切换会话后继续执行或落盘；
 - 伪造工具结果、伪造来源引用，或将未核验计算标为已验证；

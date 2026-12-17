@@ -189,7 +189,7 @@ class _AdapterUpdatesPageState extends State<AdapterUpdatesPage>
                           : current.date,
                     ),
                     IosRow(
-                      title: '${current.catalog.length} 所学校',
+                      title: '${current.catalog.length} 个教务入口',
                       subtitle: current.notes.isEmpty ? null : current.notes,
                     ),
                     if (last != null)

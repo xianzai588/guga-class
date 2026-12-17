@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>咕嘎课程表：不用注册、不连服务器的本机课程表</title>
-  <meta name="description" content="咕嘎课程表是一款开源、纯本机的校园课程表应用。内置 333 个学校教务入口，液态玻璃底栏，调课保留原值。支持自动获取 GitHub、Gitee 与国内镜像最新版安装包。">
+  <title>咕嘎课程表：不用注册的本机课程表与 AI 校园学习工具</title>
+  <meta name="description" content="咕嘎课程表是一款开源校园学习工具，课表保存在本机。内置 333 个高校教务入口与液态玻璃底栏，提供纯粹课表版与带互动教学图解、PDF/Office 课件研读、复习规划及双层加密记忆的 AI 完整版。">
   <link rel="icon" type="image/png" href="./assets/icon.png">
   <link rel="preconnect" href="https://fonts.loli.net" crossorigin>
   <link rel="preconnect" href="https://gstatic.loli.net" crossorigin>
@@ -23,11 +23,11 @@
       <nav aria-label="主导航">
         <ul class="nav-links">
           <li><a href="#theater">交互预览</a></li>
+          <li><a href="#learning">AI 学习</a></li>
           <li><a href="#schools">查学校</a></li>
           <li><a href="./docs.html">使用文档</a></li>
-          <li><a href="https://github.com/zhouwu97/guga-class/issues" target="_blank" rel="noopener noreferrer">学校适配</a></li>
           <li><a href="https://github.com/zhouwu97/guga-class" target="_blank" rel="noopener noreferrer">源代码</a></li>
-          <li><a href="#download">下载最新版</a></li>
+          <li><a href="#download">选择安装包</a></li>
         </ul>
       </nav>
 
@@ -63,12 +63,12 @@
             <img class="hero-app-icon" id="hero-app-icon" src="./assets/icon.png" alt="咕嘎课程表应用图标" width="112" height="112">
             <div class="hero-icon-meta">
               <h1 id="hero-title">咕嘎课程表</h1>
-              <span class="hero-icon-tag">Android 正式版与 iOS 开源构建</span>
+              <span class="hero-icon-tag">本机课程表 · AI 校园学习工具（双发行版）</span>
             </div>
           </div>
 
-          <p class="hero-tagline">打开就是今天的课</p>
-          <p class="hero-lead">不用注册、不连服务器的开源本机课程表，内置 333 个高校教务入口，课表只存在你自己的手机上。</p>
+          <p class="hero-tagline">打开就是今天的课，也能陪你把知识学透</p>
+          <p class="hero-lead">课表存在手机上，无需注册。支持 333 个教务入口。用预览版的 <a class="inline-link" href="#learning">咕嘎 AI</a> 读课件、逐步推演算法，再把复习安排到没课的时间。</p>
 
           <div class="hero-actions">
             <a class="btn btn--primary" id="hero-download-btn" href="#download">
@@ -77,13 +77,13 @@
                 <path d="m7 10 5 5 5-5"></path>
                 <path d="M5 20h14"></path>
               </svg>
-              <span id="hero-download-label">下载最新版</span>
+              <span id="hero-download-label">选择安装包</span>
             </a>
             <a class="hero-secondary-link" href="./docs.html">阅读使用文档</a>
           </div>
 
           <div class="hero-meta-line" aria-live="polite">
-            <span class="version-pill" id="hero-version">v1.0.0</span>
+            <span class="version-pill" id="hero-version">正式版</span>
             <span id="hero-release-status">正在同步 Gitee 与 GitHub 最新正式版</span>
           </div>
         </div>
@@ -91,10 +91,10 @@
         <div class="hero-visual-col" id="hero-visual-col">
           <div class="hero-fan" id="hero-fan">
             <figure class="phone-card is-front" id="hero-card-today" tabindex="0" role="button" aria-label="点击切换今天与周课表卡片前后顺序" title="点击切换前后展示">
-              <img src="./assets/screenshots/today.png?v=2" alt="咕嘎课程表今天视图，展示当日课程小结、时间轴与空档提醒" width="304" height="676">
+              <img src="./assets/screenshots/today.png" alt="咕嘎课程表今天视图，展示正在上的课、近期考试和课程时间轴" width="1080" height="2424">
             </figure>
             <figure class="phone-card is-back" id="hero-card-week" tabindex="0" role="button" aria-label="点击将周课表切到前面展示" title="点击切到前面">
-              <img src="./assets/screenshots/week.png" alt="咕嘎课程表周视图，完整呈现整周排课与底部玻璃导航栏" width="304" height="676">
+              <img src="./assets/screenshots/week.png" alt="咕嘎课程表周视图，完整呈现整周排课与底部玻璃导航栏" width="1080" height="2424">
             </figure>
           </div>
           <span class="hero-swap-hint" id="hero-swap-hint">点击卡片切换「今天」与「周课表」前后展示</span>
@@ -115,7 +115,7 @@
         <div class="theater-head" data-reveal>
           <div>
             <h2 id="theater-title">液态玻璃底栏，按住拖动试试</h2>
-            <p class="theater-lead">底栏内置与 App 同源的果冻弹簧动力学：按住左右拖动或轻点切换「今天、课表、AI、设置」；右下角的玻璃圆钮跟着页面换事做，在「设置」页点它切换深浅外观。</p>
+            <p class="theater-lead">轻点或按住底栏左右拖动，切换今天、课表、AI 和设置。试试右下角的圆钮，在 AI 页点铅笔展开输入框，在设置页点月亮切换深色外观。</p>
           </div>
         </div>
 
@@ -131,7 +131,7 @@
               <img class="inphone-pet" id="dock-pet" src="./assets/theater/pet.png" alt="" aria-hidden="true" width="89" height="89">
 
               <!-- 底栏一整行（lib/glass_dock.dart GugaDock）：左边标签胶囊、右边圆钮、上方「下一节」小条。
-                   往下滚收起时胶囊收成小圆、小条落进中间；AI 页胶囊收成小圆、圆钮拉长成输入框。 -->
+                   往下滚收起时胶囊收成小圆、小条落进中间；AI 页点铅笔后胶囊收成小圆、圆钮拉长成输入框。 -->
               <div class="inphone-dockrow" id="dock-row">
                 <div class="dock-capsule" id="dock-capsule">
                   <div class="dock-mini" id="dock-mini" role="button" tabindex="-1" aria-label="展开标签栏">
@@ -171,15 +171,15 @@
                     </div>
                   </div>
                 </div>
-                <!-- 底栏右侧的玻璃圆钮：跟着标签换事做（＋ / 回到输入框 / 深浅色），AI 页拉长成输入框 -->
+                <!-- 底栏右侧的玻璃圆钮：跟着标签换事做（＋ / 展开输入框 / 深浅色） -->
                 <div class="inphone-action" id="dock-action" role="button" tabindex="0" aria-label="添加课程、考试或咕嘎 AI">
                   <svg class="action-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d=""></path></svg>
                   <div class="dock-field" id="dock-field" aria-hidden="true">
                     <div class="field-row">
                       <svg class="field-plus" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>
                       <span class="field-hint">问问课表</span>
-                      <span class="field-model">DeepSeek…</span>
-                      <span class="field-effort">低</span>
+                      <span class="field-model">DeepSeek</span>
+                      <span class="field-effort">轻度</span>
                       <span class="field-send"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"></path></svg></span>
                     </div>
                   </div>
@@ -192,7 +192,7 @@
                 </div>
               </div>
             </figure>
-            <p class="dock-hint">点底栏切换页面；在手机上滚动滚轮可收起、展开底栏</p>
+            <p class="dock-hint" id="dock-hint" aria-live="polite">点底栏切换页面，在手机上滚动可收起或展开底栏</p>
           </div>
 
           <div class="theater-story" id="theater-panel" role="tabpanel" aria-labelledby="dock-today">
@@ -207,6 +207,187 @@
 
             <div class="story-extra-actions" id="story-extra-actions"></div>
             <p class="theater-note" id="theater-mode-note">当前手机为浅色外观，点击底栏「设置」即可切换深色模式。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Section 2.5: AI Learning Workspace Showcase -->
+    <section class="section section--alt snap-section" id="learning" aria-labelledby="learning-title">
+      <div class="container">
+        <div class="section-head" data-reveal>
+          <div>
+            <h2 id="learning-title">咕嘎 AI，带着课表一起学</h2>
+            <p class="section-desc">拖动图解看变化，读完课件出题自测，按考试时间找空档。选一个场景试试。</p>
+          </div>
+          <a class="inline-link" href="./docs.html#ai-study">配置模型与使用指南 →</a>
+        </div>
+
+        <div class="study-picker" role="group" aria-label="选择 AI 使用场景" hidden></div>
+        <div class="study-card">
+          <article class="study-grid" id="study-lever" data-scene="互动图解">
+            <div class="study-card-head">
+              <span class="study-badge">网页试玩 · 本机计算</span>
+              <h3>“画个杠杆给我看，力臂越长就越省力吗？”</h3>
+              <p>保持左侧 20 牛、力臂 2 米，把右侧力臂从 3 米拉到 4 米。要保持平衡，右侧用力会从约 13.3 牛降到 10 牛。</p>
+              <p>在 App 里，拖动滑块只在本机重算。发出追问时，模型会一起收到当前读数，你可以直接问“为什么是这个数？”</p>
+              <details class="study-followup">
+                <summary>按当前读数解释一下</summary>
+                <p id="demo-explanation" aria-live="polite"></p>
+              </details>
+              <small>网页用公式演示，不调用模型。安装完整版预览包后，点「体验互动图解」可离线试玩 3 个示例。用自己的题目生成图解需配置模型。</small>
+            </div>
+
+            <div class="study-demo" aria-label="杠杆平衡交互图解示例">
+              <div class="study-demo-top">
+                <span class="study-demo-title">示例图解 · 杠杆平衡</span>
+                <span class="study-demo-formula" id="demo-lever-formula">F₂ = 20 × 2.0 / 3.0 = 13.3 N</span>
+              </div>
+              <svg class="study-demo-svg" viewBox="0 0 340 128" role="img" aria-label="可交互杠杆平衡示意图">
+                <rect x="18" y="68" width="304" height="7" rx="3.5" fill="currentColor" opacity="0.22"></rect>
+                <polygon points="158,104 170,75 182,104" fill="currentColor" opacity="0.34"></polygon>
+                <line id="demo-left-stem" x1="110" y1="22" x2="110" y2="62" stroke="#2f7cf6" stroke-width="2.6" stroke-linecap="round"></line>
+                <polygon id="demo-left-head" points="105,56 110,66 115,56" fill="#2f7cf6"></polygon>
+                <text id="demo-left-label" x="110" y="15" text-anchor="middle" font-size="11.5" font-weight="700" fill="#2f7cf6">20 N</text>
+                <line id="demo-right-stem" x1="260" y1="22" x2="260" y2="62" stroke="#16a34a" stroke-width="2.6" stroke-linecap="round"></line>
+                <polygon id="demo-right-head" points="255,56 260,66 265,56" fill="#16a34a"></polygon>
+                <text id="demo-right-label" x="260" y="15" text-anchor="middle" font-size="11.5" font-weight="700" fill="#16a34a">13.3 N</text>
+                <text x="170" y="120" text-anchor="middle" font-size="11" fill="currentColor" opacity="0.58">支点 O · 拖动下方滑块实时重算</text>
+              </svg>
+              <div class="study-demo-controls">
+                <label class="study-slider">
+                  <span>左侧作用力 <strong id="demo-f1-val">20 N</strong></span>
+                  <input id="demo-f1" type="range" min="10" max="50" step="5" value="20">
+                </label>
+                <label class="study-slider">
+                  <span>左侧力臂 <strong id="demo-l1-val">2.0 m</strong></span>
+                  <input id="demo-l1" type="range" min="1" max="4" step="0.5" value="2">
+                </label>
+                <label class="study-slider">
+                  <span>右侧力臂 <strong id="demo-l2-val">3.0 m</strong></span>
+                  <input id="demo-l2" type="range" min="1" max="4" step="0.5" value="3">
+                </label>
+              </div>
+              <div class="study-demo-metrics">
+                <div class="study-metric">
+                  <span>左侧力矩</span>
+                  <strong id="demo-torque">40.0 N·m</strong>
+                </div>
+                <div class="study-metric study-metric--accent">
+                  <span>平衡所需力 F₂</span>
+                  <strong id="demo-f2">13.3 N</strong>
+                </div>
+              </div>
+            </div>
+          </article>
+          <article class="study-grid" id="study-algorithm" data-scene="算法推演">
+            <div class="study-card-head">
+              <span class="study-badge">对话生成 · 离线体验</span>
+              <h3>“这张动态规划表，能一格一格填给我看吗？”</h3>
+              <p>让咕嘎演示 ABCB 和 BDCAB 的最长公共子序列。进度停在第 11 格，C 和 B 不匹配，这一格取上方和左方较大的值，得到 1。</p>
+              <p>接着问“为什么不能沿对角线加一？”或者打开离线的二分查找，试着预测下一次会在哪个位置找 13。</p>
+              <small>无需接口也能试玩爬楼梯、二分查找和二次函数。生成自己的题目和追问需要配置模型。</small>
+            </div>
+            <div class="app-shots">
+              <a href="./assets/screenshots/ai-dp.png" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/ai-dp.png" width="540" height="1212" alt="逐格推演 · 对话生成，点击查看大图" loading="lazy">
+                <span>逐格推演 · 对话生成</span>
+              </a>
+              <a href="./assets/screenshots/ai-search.png" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/ai-search.png" width="540" height="1212" alt="二分查找 · 离线体验，点击查看大图" loading="lazy">
+                <span>二分查找 · 离线体验</span>
+              </a>
+            </div>
+          </article>
+          <article class="study-grid" id="study-physics" data-scene="函数与物理">
+            <div class="study-card-head">
+              <span class="study-badge">调参数 · 看变化</span>
+              <h3>“速度翻倍，动能也翻倍吗？”</h3>
+              <p>把质量固定在 2 kg，速率从 2 m/s 调到 4 m/s，动能就从 4 J 变成了 16 J。动能和速率的平方成正比。</p>
+              <p>再看 y = x²，把 x 从 2 拖到 −2。两个点高度一样，为什么？试着用图上的对称性解释。</p>
+              <small>模型还可以用平面几何、树、图和矩阵演示推理过程，配合公式逐步讲解。</small>
+            </div>
+            <div class="app-shots">
+              <a href="./assets/screenshots/ai-physics.png" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/ai-physics.png" width="540" height="1212" alt="动能实验 · 对话生成，点击查看大图" loading="lazy">
+                <span>动能实验 · 对话生成</span>
+              </a>
+              <a href="./assets/screenshots/ai-plot.png" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/ai-plot.png" width="540" height="1212" alt="二次函数 · 离线体验，点击查看大图" loading="lazy">
+                <span>二次函数 · 离线体验</span>
+              </a>
+            </div>
+          </article>
+          <article class="study-grid" id="study-review" data-scene="课件与复习">
+            <div class="study-card-head">
+              <span class="study-badge">读文档 · 查考试 · 排计划</span>
+              <h3>“按第三章出三道自测题，再帮我找时间做。”</h3>
+              <p>点输入框的「＋」添加 PDF。先让 AI 按章节整理考点和练习，标出页码，再问“考前哪天有一小时空档？”它会结合本机的课程和考试找时间。</p>
+              <p>点「预览与调整」。图中 18 日 10 点的高数复习和概率论撞了时间，可以换个空档再保存。之后在侧栏勾选进度。</p>
+              <small>支持 PDF、DOCX、XLSX 和源码。文件在本机解析，接口按需读取内容，短文件可能一次读完。</small>
+            </div>
+            <div class="app-shots">
+              <a href="./assets/screenshots/ai-pdf.png" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/ai-pdf.png" width="1080" height="2424" alt="附上课件再提问，点击查看大图" loading="lazy">
+                <span>附上课件再提问</span>
+              </a>
+              <a href="./assets/screenshots/study-plan.png" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/study-plan.png" width="1080" height="2424" alt="预览计划并检查冲突，点击查看大图" loading="lazy">
+                <span>预览计划并检查冲突</span>
+              </a>
+            </div>
+          </article>
+          <article class="study-grid" id="study-schedule" data-scene="查课与调课">
+            <div class="study-card-head">
+              <span class="study-badge">日程卡片 · 变更预览</span>
+              <h3>“周五的课调到周三下午，和考试冲突吗？”</h3>
+              <p>粘贴调课通知或发截图，先查当天的课程和考试，再让 AI 列出原课次、新时间和地点。逐项核对后点「应用」，变更才会写进课表。</p>
+              <p>也可以直接问“下周哪天能空出两小时？”在空档卡片里筛选日期和时长，或让它统计这学期每门课的总课时。</p>
+              <small>图片会发给所选模型。课表没有其他变更时，可在当前会话撤销最近一次应用。</small>
+            </div>
+            <div class="app-shots">
+              <a href="./assets/screenshots/week.png" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/week.png" width="1080" height="2424" alt="核对原来的上课时间，点击查看大图" loading="lazy">
+                <span>核对原来的上课时间</span>
+              </a>
+              <a href="./assets/screenshots/exams.png" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/exams.png" width="1080" height="2424" alt="查看近期考试安排，点击查看大图" loading="lazy">
+                <span>查看近期考试安排</span>
+              </a>
+            </div>
+          </article>
+          <article class="study-grid" id="study-memory" data-scene="记忆与权限">
+            <div class="study-card-head">
+              <span class="study-badge">全局 · 当前课表 · 当前会话</span>
+              <h3>“讲算法时先给个小例子，别直接贴代码。”</h3>
+              <p>把讲题偏好保存为全局记忆，把“这学期只在下午复习”留给当前课表。你可以置顶、锁定或删除记忆，也可以用临时对话单独问一次。</p>
+              <p>在「··· → 技能」里单独控制读取课表、查看考试、提出变更和读写记忆。需要外部资料时，还可以配置联网搜索或远程 MCP 工具。</p>
+              <small>聊天和记忆在本机加密保存。临时对话不保留记录、不读写记忆，问题仍会发给所选模型。</small>
+            </div>
+            <div class="app-shots">
+              <a href="./assets/screenshots/ai-memory.png" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/ai-memory.png" width="1080" height="2424" alt="设置记忆的适用范围，点击查看大图" loading="lazy">
+                <span>设置记忆的适用范围</span>
+              </a>
+              <a href="./assets/screenshots/ai-settings.png" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/ai-settings.png" width="1080" height="2424" alt="管理接口与记忆，点击查看大图" loading="lazy">
+                <span>管理接口与记忆</span>
+              </a>
+            </div>
+          </article>
+        </div>
+
+        <div class="study-capabilities" data-reveal>
+          <span class="study-cap-label">根据问题在本机匹配 8 项技能，权限可单独设置</span>
+          <div class="study-cap-pills">
+            <span class="study-pill">自由对话</span>
+            <span class="study-pill">识别课表</span>
+            <span class="study-pill">处理调课</span>
+            <span class="study-pill">查询日程</span>
+            <span class="study-pill">查找空闲</span>
+            <span class="study-pill">考试助手</span>
+            <span class="study-pill">复习规划</span>
+            <span class="study-pill">课时统计</span>
           </div>
         </div>
       </div>
@@ -282,7 +463,7 @@
             <div class="bento-card">
               <div class="big-stat">0</div>
               <h3>无账号，无自建服务器</h3>
-              <p class="bento-body">课表只存在手机私有目录里，应用不收集任何个人数据。教务登录在系统 WebView 中完成，密码和 Cookie 由系统管理。</p>
+              <p class="bento-body">课表默认保存在手机里，无需注册咕嘎账号。使用 AI 对话时，消息和按需读取的内容会发送到你配置的接口。</p>
             </div>
 
             <div class="bento-card">
@@ -301,7 +482,7 @@
 
           <div class="bento-card">
             <h3>提醒、小组件与日历</h3>
-            <p class="bento-body">Android 通知栏常驻倒计时与桌面小组件，iOS 灵动岛与锁屏实时活动；同步到系统日历时单独建本，关闭同步整本清理。</p>
+            <p class="bento-body">Android 通知栏常驻倒计时与「今日课表 / 近期考试」桌面小组件，iOS 灵动岛与锁屏实时活动；同步到系统日历时单独建本，关闭同步整本清理。</p>
           </div>
 
           <div class="bento-card">
@@ -315,20 +496,23 @@
             <thead>
               <tr>
                 <th scope="col">发行版</th>
-                <th scope="col">识图导入方式</th>
-                <th scope="col">版本更新渠道</th>
+                <th scope="col">定位</th>
+                <th scope="col">AI 学习与识图能力</th>
+                <th scope="col">更新与适配</th>
               </tr>
             </thead>
             <tbody>
               <tr>
                 <td>GitHub 完整版</td>
-                <td>填入你自己的接口地址与密钥后，选课表或调课截图直接识别并进入导入预览。</td>
-                <td>支持应用内自动检查 Gitee 与 GitHub 正式版，不自动静默下载。</td>
+                <td>课表 + AI 学习助手</td>
+                <td>自填兼容接口与 API Key，完整支持互动教学图解、PDF/Office 课件研读、结合考试排复习、双层加密记忆、识图录课/调课、联网搜索与远程 MCP。</td>
+                <td>支持应用内检查 Gitee 与 GitHub 新版（不静默下载），并可手动更新经签名校验的学校适配资源。</td>
               </tr>
               <tr>
                 <td>应用商店版</td>
-                <td>复制提示词发给常用对话工具再粘回结果，安装包内不含模型调用代码。</td>
-                <td>交由应用商店负责分发与更新。</td>
+                <td>纯粹本机课程表</td>
+                <td>包内不含任何模型调用、记忆或生成式界面代码；需要 AI 协助整理课表时，复制提示词发给外部任意对话工具再粘回结果即可。</td>
+                <td>随包内置完整学校适配，版本分发与更新交由应用商店负责。</td>
               </tr>
             </tbody>
           </table>
@@ -341,18 +525,30 @@
       <div class="container">
         <div class="section-head">
           <div>
-            <h2 id="download-title">下载最新正式版</h2>
-            <p class="section-desc">页面自动查询 Gitee 与 GitHub 正式发布接口，实时匹配安装包并生成国内镜像加速直链。</p>
+            <h2 id="download-title">下载咕嘎课程表</h2>
+            <p class="section-desc">日常使用可选正式版。体验本页的 AI 学习功能，请选「预览版」和「完整版」，升级前先备份课表。</p>
           </div>
         </div>
 
         <div class="download-hub" data-reveal>
+          <div class="release-options" id="release-options" hidden>
+            <fieldset>
+              <legend>发布渠道</legend>
+              <label><input type="radio" name="channel" value="stable" checked>正式版</label>
+              <label><input type="radio" name="channel" value="preview">预览版</label>
+            </fieldset>
+            <fieldset>
+              <legend>发行版</legend>
+              <label><input type="radio" name="edition" value="full" checked>完整版</label>
+              <label><input type="radio" name="edition" value="store">应用商店版</label>
+            </fieldset>
+          </div>
           <div class="download-hero-bar">
             <div class="download-identity">
               <img class="download-app-icon" src="./assets/icon.png" alt="咕嘎课程表图标" width="84" height="84">
-              <div class="download-version-block">
+              <div class="download-version-block" aria-live="polite">
                 <div class="download-version-row">
-                  <span class="release-version" id="dl-version">v1.0.0</span>
+                  <span class="release-version" id="dl-version">正式版</span>
                   <span class="release-date" id="dl-date">等待同步发布时间</span>
                 </div>
                 <span class="release-source" id="dl-source">数据源：正在并发查询 Gitee 与 GitHub</span>
@@ -362,32 +558,30 @@
             <button class="btn btn--secondary btn--sm" type="button" id="refresh-release-btn">刷新最新版</button>
           </div>
 
-          <div class="mirror-bar">
-            <span class="mirror-label">GitHub 加速镜像</span>
-            <div class="mirror-chips" role="group" aria-label="选择 GitHub 镜像加速节点">
-              <button class="mirror-chip" type="button" data-mirror="https://ghfast.top/" aria-pressed="true">ghfast.top</button>
-              <button class="mirror-chip" type="button" data-mirror="https://gh-proxy.com/" aria-pressed="false">gh-proxy.com</button>
-              <button class="mirror-chip" type="button" data-mirror="https://mirror.ghproxy.com/" aria-pressed="false">mirror.ghproxy.com</button>
+          <details class="mirror-settings" hidden>
+            <summary class="mirror-label">选择 GitHub 加速镜像</summary>
+            <div class="mirror-bar">
+              <div class="mirror-chips" role="group" aria-label="选择 GitHub 镜像加速节点">
+                <button class="mirror-chip" type="button" data-mirror="https://ghfast.top/" aria-pressed="true">ghfast.top</button>
+                <button class="mirror-chip" type="button" data-mirror="https://gh-proxy.com/" aria-pressed="false">gh-proxy.com</button>
+                <button class="mirror-chip" type="button" data-mirror="https://mirror.ghproxy.com/" aria-pressed="false">mirror.ghproxy.com</button>
+              </div>
+              <label class="visually-hidden" for="custom-mirror-input">自定义镜像前缀</label>
+              <input class="mirror-custom-input" id="custom-mirror-input" type="url" pattern="https://.+" placeholder="或输入 HTTPS 镜像前缀">
             </div>
-            <label class="visually-hidden" for="custom-mirror-input">自定义镜像前缀</label>
-            <input class="mirror-custom-input" id="custom-mirror-input" type="url" placeholder="或输入自定义镜像前缀 https://…">
-          </div>
+          </details>
 
-          <div class="package-list" id="package-list">
+          <div class="package-list" id="package-list" hidden>
             <div class="package-row">
               <div class="package-info">
                 <div class="package-name-row">
-                  <span class="package-name">Android 7.0+ 正式版（arm64）</span>
+                  <span class="package-name">Android 7.0+（arm64）</span>
                   <span class="recommend-tag">绝大多数手机推荐</span>
                 </div>
-                <div class="package-file" id="file-arm64">guga-1.0.0-full-arm64.apk</div>
-                <div class="package-desc">由构建流程自动正式签名，支持覆盖升级且保留本机课表。</div>
+                <div class="package-file" id="file-arm64"></div>
+                <div class="package-desc">大多数安卓手机选择此安装包。</div>
               </div>
-              <div class="channel-links" id="links-arm64">
-                <a class="btn btn--primary btn--sm" href="https://gitee.com/chunhezi/guga-class/releases" target="_blank" rel="noopener noreferrer">Gitee 下载</a>
-                <a class="btn btn--secondary btn--sm" href="https://github.com/zhouwu97/guga-class/releases/latest" target="_blank" rel="noopener noreferrer">GitHub 镜像</a>
-                <a class="btn btn--secondary btn--sm" href="https://github.com/zhouwu97/guga-class/releases/latest" target="_blank" rel="noopener noreferrer">GitHub 原链</a>
-              </div>
+              <div class="channel-links" id="links-arm64"></div>
             </div>
 
             <div class="package-row">
@@ -395,14 +589,10 @@
                 <div class="package-name-row">
                   <span class="package-name">Android 通用版（全架构）</span>
                 </div>
-                <div class="package-file" id="file-universal">含全部架构的完整版 APK</div>
+                <div class="package-file" id="file-universal"></div>
                 <div class="package-desc">适合老旧设备或非 arm64 架构设备安装使用。</div>
               </div>
-              <div class="channel-links" id="links-universal">
-                <a class="btn btn--secondary btn--sm" href="https://gitee.com/chunhezi/guga-class/releases" target="_blank" rel="noopener noreferrer">Gitee 下载</a>
-                <a class="btn btn--secondary btn--sm" href="https://github.com/zhouwu97/guga-class/releases/latest" target="_blank" rel="noopener noreferrer">GitHub 镜像</a>
-                <a class="btn btn--secondary btn--sm" href="https://github.com/zhouwu97/guga-class/releases/latest" target="_blank" rel="noopener noreferrer">GitHub 原链</a>
-              </div>
+              <div class="channel-links" id="links-universal"></div>
             </div>
 
             <div class="package-row">
@@ -410,13 +600,10 @@
                 <div class="package-name-row">
                   <span class="package-name">iOS 未签名安装包（IPA）</span>
                 </div>
-                <div class="package-file" id="file-ios">guga-1.0.0-ios-unsigned.ipa</div>
+                <div class="package-file" id="file-ios"></div>
                 <div class="package-desc">安装前需使用 AltStore、SideStore 或 Sideloadly 自行重签。</div>
               </div>
-              <div class="channel-links" id="links-ios">
-                <a class="btn btn--secondary btn--sm" href="https://github.com/zhouwu97/guga-class/releases/latest" target="_blank" rel="noopener noreferrer">GitHub 镜像</a>
-                <a class="btn btn--secondary btn--sm" href="https://github.com/zhouwu97/guga-class/releases/latest" target="_blank" rel="noopener noreferrer">GitHub 原链</a>
-              </div>
+              <div class="channel-links" id="links-ios"></div>
             </div>
 
             <div class="package-row">
@@ -424,23 +611,24 @@
                 <div class="package-name-row">
                   <span class="package-name">文件校验清单</span>
                 </div>
-                <div class="package-file" id="file-sums">SHA256SUMS.txt</div>
+                <div class="package-file" id="file-sums"></div>
                 <div class="package-desc">用于核对安装包 SHA-256 摘要，确认文件完整可靠。</div>
               </div>
-              <div class="channel-links" id="links-sums">
-                <a class="btn btn--secondary btn--sm" href="https://gitee.com/chunhezi/guga-class/releases" target="_blank" rel="noopener noreferrer">Gitee 原文</a>
-                <a class="btn btn--secondary btn--sm" href="https://github.com/zhouwu97/guga-class/releases/latest" target="_blank" rel="noopener noreferrer">GitHub 原文</a>
-              </div>
+              <div class="channel-links" id="links-sums"></div>
             </div>
           </div>
 
+          <div class="release-pages">
+            <a class="inline-link" href="https://github.com/zhouwu97/guga-class/releases">GitHub 全部版本</a>
+            <a class="inline-link" href="https://gitee.com/chunhezi/guga-class/releases">Gitee 发行页</a>
+          </div>
           <details class="release-notes-box" id="release-notes-box">
             <summary>查看本版本更新说明</summary>
-            <div class="release-notes-body" id="release-notes-body">正在读取最新正式版更新说明…</div>
+            <div class="release-notes-body" id="release-notes-body">正在读取更新说明…</div>
           </details>
 
           <div class="download-doc-bar">
-            <span>需要查看安装引导、iOS 自签方法、CSV 导入格式或常见问题排查？</span>
+            <span>想了解双发行版区别、咕嘎 AI 配置、互动图解、课件研读、iOS 自签或常见问题？</span>
             <a class="inline-link" href="./docs.html">阅读完整使用文档</a>
           </div>
         </div>
@@ -456,7 +644,7 @@
             <img class="footer-icon" src="./assets/icon.png" alt="咕嘎课程表图标" width="40" height="40">
             <span class="footer-brand-title">咕嘎课程表</span>
           </div>
-          <p class="footer-brand-desc">不用注册、不连服务器的本机课程表，基于 Flutter 构建，以 MIT 许可开源。</p>
+          <p class="footer-brand-desc">课表保存在本机，无需注册。基于 Flutter 开发，按 MIT 许可开源。</p>
         </div>
 
         <div class="footer-col">
@@ -472,6 +660,7 @@
           <h3>文档与支持</h3>
           <ul>
             <li><a href="./docs.html">完整使用文档</a></li>
+            <li><a href="./docs.html#ai-study">咕嘎 AI 与学习工具</a></li>
             <li><a href="./docs.html#import">导入与文件格式说明</a></li>
             <li><a href="./docs.html#faq">常见问题与校园网排查</a></li>
           </ul>
@@ -503,6 +692,10 @@
       <span class="rail-dot-label">液态玻璃</span>
       <span class="rail-dot-bar" aria-hidden="true"></span>
     </a>
+    <a class="rail-dot" href="#learning">
+      <span class="rail-dot-label">AI 学习</span>
+      <span class="rail-dot-bar" aria-hidden="true"></span>
+    </a>
     <a class="rail-dot" href="#schools">
       <span class="rail-dot-label">查学校</span>
       <span class="rail-dot-bar" aria-hidden="true"></span>
@@ -518,6 +711,7 @@
   <script src="./schools-data.js" defer></script>
   <script src="./assets/theater/scenes.js" defer></script>
   <script src="./glass.js" defer></script>
+  <script src="./releases.js" defer></script>
   <script src="./app.js" defer></script>
 </body>
 </html>
