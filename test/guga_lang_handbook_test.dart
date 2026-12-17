@@ -25,6 +25,14 @@ const series =
     'series={[{label:"A",value:1,color:"#3b82f6"},{label:"B",value:2,color:"rgba(3,80,36,0.5)"},{label:"C",value:3,color:"warning"}]}';
 const samples = [
   '''
+<grid><grid-item icon="cpu" title="模型适配">能力与超时</grid-item><grid-item icon="globe">联网</grid-item></grid>
+<list connector="divider"><list-item label="v2" current title="检查" tag="本机">说明</list-item></list>
+<list connector="arrow"><text>输入</text><list-item>核对</list-item></list>
+<progress label="覆盖率" before={70} value={85} showMax={false}/>
+<callout inline tone="success" value="已完成"/>
+<bar_chart labels={["甲","乙"]} series={[{label:"旧",values:[1,2]},{label:"新",values:[2,3]}]}/>
+''',
+  '''
 <plot x={[-2,2]} y={[-3,3]} curves={[x=>x*x,{points:[[-2,1],[2,1]],fill:true}]} marks={[[1,1,"P"]]} guides={{x:[0],y:[0]}}/>
 <plane points={{A:[0,0],B:[4,0],C:[4,3]}} segments={[["A","B","blue"]]} polygons={[["A","B","C"]]} circles={[["A",1]]} angles={[["A","B","C"]]} lengths={[["A","C","purple"]]} vectors={[["A","C"]]} tones={{C:"green"}}/>
 <tiles values={[[1,2]]} matrix highlight={[1]} pointer={0}/>

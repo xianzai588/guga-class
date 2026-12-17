@@ -14,6 +14,8 @@ part 'runtime.dart';
 part 'builtins.dart';
 part 'values.dart';
 part 'components.dart';
+part 'icon_paths.dart';
+part 'visual_properties.dart';
 part 'figures.dart';
 part 'curves.dart';
 part 'inspection.dart';
@@ -164,6 +166,8 @@ class GugaResult {
         return [
               'title',
               'subtitle',
+              if (node.type == 'grid-item') 'icon',
+              if (node.type == 'list-item') ...['label', 'tag'],
               'background',
               'border',
               'height',

@@ -10,6 +10,7 @@ import '../../../../ios.dart';
 import '../../security/capabilities.dart';
 import '../../../workspaces/workspace.dart';
 import '../actions.dart';
+import '../expression.dart' show formatGugaNumber;
 import '../parser.dart' show GugaUiStreamParser;
 import '../protocol.dart';
 import '../registry.dart';
@@ -30,6 +31,7 @@ part 'figure_structure.dart';
 part 'lang_motion.dart';
 part 'lang_layout.dart';
 part 'lang_native.dart';
+part 'grouped_bars.dart';
 
 class GugaLangDiagnostics {
   GugaLangDiagnostics({this.checkBounds = false, this.onPlotWarning});

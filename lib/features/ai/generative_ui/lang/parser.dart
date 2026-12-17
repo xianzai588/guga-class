@@ -381,6 +381,7 @@ class _Parser extends _Lexer {
   // 旧回答把手册的属性组写成了对象。只展开当前图元已支持的字面量键，
   // 让每个字段仍沿用普通属性的求值、依赖追踪和绘制限制。
   Map<String, _Expr>? _svgGroup(String tag, String key, _Expr? expr) {
+    if (key != 'paint' && key != 'svgText') return null;
     final group = gugaAttributeGroups[key];
     final allowed = gugaComponentProperties[tag];
     if (group == null || allowed == null) return null;

@@ -209,6 +209,8 @@ GugaInspection inspectGuga(
             if (gugaFigureNames.contains(block.type) ||
                 const {
                   'metric',
+                  'progress',
+                  'callout',
                   'svg',
                   'lookup',
                   'table',
@@ -243,6 +245,10 @@ GugaInspection inspectGuga(
               'values',
               'rows',
               'series',
+              if (block.type == 'bar_chart') 'labels',
+              if (block.type == 'progress') 'before',
+              if (block.type == 'progress' || block.type == 'bar_chart') 'max',
+              if (block.type == 'list-item') 'tag',
               'points',
               'target',
               'indexFrom',
@@ -282,7 +288,7 @@ GugaInspection inspectGuga(
     visit(template._body);
     if (syntax != null) return finish(error: syntax);
     stage = '首次求值';
-    final run = _Runtime(template);
+    final run = _Runtime(template, delivery: true);
     final first = run.render(const {});
     for (final entry in first.state.entries) {
       if (readings.length == 6) break;

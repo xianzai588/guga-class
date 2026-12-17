@@ -121,6 +121,29 @@ class GugaFigureSummary {
             count('边', (p['edges'] as List? ?? const []).length);
           case 'metric':
             read('${_short(p['label'])} $text${_short(p['unit'])}'.trim());
+          case 'progress':
+            final before = p['before'] == null
+                ? ''
+                : '${_short(p['before'])} → ';
+            final max =
+                p['showMax'] == false ||
+                    before.isNotEmpty && p['showMax'] != true
+                ? ''
+                : '/${_short(p['max'] ?? 100)}';
+            count(type);
+            read(
+              '${_short(p['label'])} $before$text$max${_short(p['unit'])}'
+                  .trim(),
+            );
+          case 'bar_chart' when p['labels'] is List:
+            count(type);
+            for (final s in p['series'] as List) {
+              final row = (s['values'] as List)
+                  .take(6)
+                  .map((v) => _short(v))
+                  .join(',');
+              read('${_short(s['label'])} $row${_short(p['unit'])}');
+            }
           case '#text' || 'title' || 'text' || 'caption' || 'label' || 'math':
             read(text);
           default:

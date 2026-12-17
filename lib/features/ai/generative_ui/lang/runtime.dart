@@ -91,7 +91,9 @@ class _Runtime {
   final Map<String, _Initial>? initial;
   int _draws = 0;
 
-  _Runtime(this.template, {this.previous, this.initial});
+  // 新交付内容使用语义色。历史消息没有版本标记，直接重放仍识别旧色值。
+  final bool delivery;
+  _Runtime(this.template, {this.previous, this.initial, this.delivery = false});
 
   double _draw() {
     _draws++;
@@ -297,6 +299,7 @@ class _Runtime {
       props['value'] = _state[binding];
       deps['value'] = Set.unmodifiable({binding});
     }
+    if (!_inSvg) _validateVisual(tag.type, props, tag.at);
     final events = <String, GugaEvent>{};
     for (final key in {...tag.events.keys, if (binding != null) 'onChange'}) {
       events[key] = ([value]) {
@@ -317,7 +320,8 @@ class _Runtime {
           }
         }
         if (!probing) return _result.update(changes);
-        final next = _Runtime(template, previous: _result)..probing = true;
+        final next = _Runtime(template, previous: _result, delivery: delivery)
+          ..probing = true;
         return next.render(changes);
       };
     }

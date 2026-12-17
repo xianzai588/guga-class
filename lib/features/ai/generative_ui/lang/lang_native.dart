@@ -198,6 +198,21 @@ class _RegisteredState extends State<_Registered> {
       }
     }
     switch (node.type) {
+      case 'progress':
+        for (final key in ['before', 'showMax']) {
+          if (node.props.containsKey(key)) p[key] = node.props[key];
+        }
+      case 'bar_chart':
+        // 原协议要求每项有 color。Lang 单条默认蓝，分组图按系列取色。
+        if (p['series'] case final List rows) {
+          p['series'] = [
+            for (final row in rows)
+              if (row is Map && !row.containsKey('color'))
+                {...row, 'color': 'blue'}
+              else
+                row,
+          ];
+        }
       case 'cells':
         // 解释器只有一种 JS number，树形布局要求整数下标。
         if (p['parents'] case final List parents) {
@@ -278,6 +293,12 @@ class _RegisteredState extends State<_Registered> {
 
   @override
   Widget build(BuildContext context) {
+    if (node.type == 'bar_chart' && node.props.containsKey('labels')) {
+      return _GroupedBars(node, locked: widget.locked);
+    }
+    if (node.type == 'callout' && node.props['inline'] == true) {
+      return _status(context, node);
+    }
     final spec = defaultGugaComponentRegistry.lookup(node.type);
     if (spec == null) return const SizedBox.shrink();
     try {
@@ -365,4 +386,42 @@ class _RegisteredState extends State<_Registered> {
       );
     }
   }
+}
+
+Widget _status(BuildContext context, GugaNode node) {
+  final (icon, tone) = switch (node.str('tone')) {
+    'success' => ('check-circle', 'green'),
+    'danger' => ('alert-circle', 'red'),
+    'warning' => ('alert-circle', 'orange'),
+    _ => ('info', 'blue'),
+  };
+  final ink = gugaTextColor(tone, dark: IosColors.of(context).dark);
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    mainAxisSize: MainAxisSize.min,
+    spacing: 4,
+    children: [
+      if (node.str('title').isNotEmpty)
+        Text(
+          node.str('title'),
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+      Row(
+        spacing: 4,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: _icon(icon, ink, 15),
+          ),
+          Expanded(
+            child: Text(
+              node.content,
+              style: TextStyle(color: ink, fontSize: 12.5, height: 1.5),
+            ),
+          ),
+        ],
+      ),
+    ],
+  );
 }

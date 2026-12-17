@@ -728,8 +728,10 @@ Widget _buildMetric(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(label, style: TextStyle(fontSize: 12.5, color: ios.secondary)),
-        const SizedBox(height: 1),
+        if (!render.v2 || label.isNotEmpty) ...[
+          Text(label, style: TextStyle(fontSize: 12.5, color: ios.secondary)),
+          const SizedBox(height: 1),
+        ],
         Text.rich(
           TextSpan(
             children: [
@@ -780,42 +782,66 @@ Widget _buildProgress(
     node.props['color'] as String? ?? 'blue',
     dark: dark,
   );
+  final before = node.props['before'] as num?;
+  final showMax = node.props['showMax'] ?? (before == null);
+  String reading(num n) =>
+      '${_numberLabel(render, node, n, digits)}${unit.isEmpty ? '' : ' $unit'}';
+  final value = [
+    if (before != null) '${reading(before)} → ',
+    reading(val),
+    if (showMax == true) ' / ${reading(maxV)}',
+  ].join();
+  Widget track(double fraction, Color color) => LinearProgressIndicator(
+    value: fraction,
+    minHeight: before == null ? 8 : 5,
+    borderRadius: BorderRadius.circular(5),
+    stopIndicatorRadius: 0,
+    trackGap: 0,
+    backgroundColor: ios.fill,
+    color: color,
+  );
 
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
     children: [
       Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        spacing: 8,
         children: [
           Expanded(
             child: Text(
               label,
-              style: const TextStyle(
-                fontSize: 14.5,
-                fontWeight: FontWeight.w500,
+              style: TextStyle(
+                fontSize: 14,
+                color: before != null || showMax != true ? null : ios.secondary,
               ),
             ),
           ),
-          Text(
-            '${_numberLabel(render, node, val, digits)}${unit.isEmpty ? '' : ' $unit'} / ${_numberLabel(render, node, maxV, digits)}${unit.isEmpty ? '' : ' $unit'}',
-            style: TextStyle(
-              fontSize: 13.5,
-              color: ios.secondary,
-              fontFeatures: _tabularFigures,
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: showMax == true && node.props['color'] != 'gray'
+                    ? FontWeight.w600
+                    : FontWeight.w400,
+                color: showMax == true && node.props['color'] != 'gray'
+                    ? Theme.of(context).colorScheme.onSurface
+                    : ios.secondary,
+                fontFeatures: _tabularFigures,
+              ),
             ),
           ),
         ],
       ),
-      const SizedBox(height: 6),
-      ClipRRect(
-        borderRadius: BorderRadius.circular(5),
-        child: LinearProgressIndicator(
-          value: ratio,
-          minHeight: 8,
-          backgroundColor: ios.fill,
-          color: barColor,
-        ),
-      ),
+      const SizedBox(height: 5),
+      if (before != null) ...[
+        track(before / maxV, gugaSeriesColor('gray', dark: dark)),
+        const SizedBox(height: 3),
+      ],
+      track(ratio, barColor),
     ],
   );
 }
@@ -832,7 +858,8 @@ Widget _buildCallout(
   final title = node.props['title'] as String?;
   final value = render.controller.evaluate(node.props['value']);
   final val = render.v2 ? gugaDisplay(value, digits: 4) : '$value';
-  if (render.v2) {
+  // 普通说明留白。显式指定语气的旧提示框保留原有底色。
+  if (render.v2 && node.props.containsKey('tone')) {
     final role = switch (tone) {
       'success' => 'green',
       'danger' => 'red',
@@ -956,18 +983,28 @@ Widget _buildTable(
         Table(
           columnWidths: weights,
           defaultVerticalAlignment: TableCellVerticalAlignment.top,
-          border: TableBorder(horizontalInside: border, bottom: border),
+          border: TableBorder(
+            horizontalInside: border,
+            bottom: render.v2 ? BorderSide.none : border,
+          ),
           children: [
             TableRow(
               children: [
-                for (final col in columns)
+                for (final (i, col) in columns.indexed)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(6, 6, 8, 8),
+                    padding: EdgeInsets.fromLTRB(
+                      render.v2 && i == 0 ? 0 : 6,
+                      6,
+                      8,
+                      8,
+                    ),
                     child: Text(
                       col,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: render.v2
+                            ? FontWeight.w700
+                            : FontWeight.w600,
                         height: 1.35,
                       ),
                     ),
@@ -979,7 +1016,12 @@ Widget _buildTable(
                 children: [
                   for (var i = 0; i < columns.length; i++)
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(6, 8, 8, 8),
+                      padding: EdgeInsets.fromLTRB(
+                        render.v2 && i == 0 ? 0 : 6,
+                        8,
+                        8,
+                        8,
+                      ),
                       child: Text(
                         i < r.length ? r[i] : '',
                         style: const TextStyle(
