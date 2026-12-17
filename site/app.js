@@ -2367,7 +2367,12 @@
     const picker = document.querySelector('.study-picker');
     if (!picker) return;
     const scenes = Array.from(document.querySelectorAll('#learning [data-scene]'));
+    function loadSceneImages(scene) {
+      // Hidden panels can leave native lazy images pending after a tab switch.
+      scene.querySelectorAll('img').forEach((image) => { image.loading = 'eager'; });
+    }
     function selectScene(selected) {
+      loadSceneImages(selected);
       scenes.forEach((scene, index) => {
         scene.hidden = scene !== selected;
         picker.children[index].setAttribute('aria-pressed', String(!scene.hidden));
@@ -2383,6 +2388,19 @@
     });
     selectScene(scenes[0]);
     picker.hidden = false;
+
+    // Start nearby panels before the user selects them, including on browsers
+    // that do not resume native lazy loading when a hidden panel is revealed.
+    if ('IntersectionObserver' in window) {
+      const observer = new IntersectionObserver((entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        scenes.forEach(loadSceneImages);
+        observer.disconnect();
+      }, { rootMargin: '800px 0px' });
+      observer.observe(picker.closest('section'));
+    } else {
+      scenes.forEach(loadSceneImages);
+    }
   }
 
   function initStudyDemo() {
