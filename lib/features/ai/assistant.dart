@@ -185,6 +185,7 @@ class AssistantPage extends StatefulWidget {
     this.studyPlanStore,
     this.photoLibrary,
     this.allowTavily = false,
+    this.readPage,
     this.onOpenSchedule,
     this.onOpenExam,
     this.dock,
@@ -204,6 +205,8 @@ class AssistantPage extends StatefulWidget {
 
   /// 可选供应商需由宿主显式开放。正式入口仅使用 Responses，旧配置不能启用它。
   final bool allowTavily;
+  @visibleForTesting
+  final Future<String> Function(SearchSource)? readPage;
   final void Function(DateTime? day)? onOpenSchedule;
   final void Function(LocalExam exam)? onOpenExam;
   final WorkspaceStore store;
@@ -755,8 +758,7 @@ class _AssistantState extends State<AssistantPage>
           if (!initial &&
               (endpoint != p.endpoint ||
                   profiles.webMode != p.webMode ||
-                  profiles.searchRecipient != p.searchRecipient ||
-                  profiles.approvedSearch != p.approvedSearch ||
+                  profiles.useTavily != p.useTavily ||
                   profiles.tavilyKey != p.tavilyKey)) {
             _invalidateMemory();
           }
@@ -2052,20 +2054,7 @@ class _AssistantState extends State<AssistantPage>
                     question,
                     profiles.webMode,
                   ))) {
-        final before = session;
-        final policy = profiles;
-        webQuery = await askWebQuery(
-          context,
-          profiles.searchHost(allowTavily: widget.allowTavily),
-          question.trim(),
-        );
-        if (!currentDraft() ||
-            webQuery == null ||
-            endpoint != current ||
-            profiles != policy ||
-            session != before) {
-          return false;
-        }
+        webQuery = question.trim();
       }
       if (search && webQuery == null) return false;
       final prepared = TurnInput.prepare(
@@ -2302,20 +2291,11 @@ class _AssistantState extends State<AssistantPage>
             autoCompact &&
             tokens > profiles.effectiveWindow * autoCompactThreshold / 100 &&
             session.split > session.boundary,
-        approveQuery: (host, draft) => askWebQuery(
-          context,
-          host,
-          draft,
-          agent: true,
-          onTaskConsent: turn.research?.allowForTask,
-        ),
+        informRecipient: () => showTavilyNotice(context),
+        readPage: widget.readPage,
         approveMcp: (request) => askMcp(context, request),
         approveContext: (access) =>
             confirm(access.title, access.description(Uri.parse(e.url).host)),
-        approvePage: (source) => confirm(
-          '读取这个来源？',
-          '${source.uri}\n\n将直接访问该网址，网站可见你的网络地址。仅提取公开文字片段交给当前模型。遇到重定向会重新确认，不附带聊天记录、课表或密钥。',
-        ),
         onSent: () {
           sent = true;
           _keepImages(prepared.attachments);
@@ -3472,6 +3452,11 @@ class _AssistantState extends State<AssistantPage>
           Answer(
             partial,
             uiLanguage: stopped.uiLanguage,
+            toolSteps: stopped.toolSteps,
+            sources: stopped.sources,
+            verifiedLinks: stopped.sources.isEmpty
+                ? null
+                : _verifiedLinks(stopped.sources),
             term: stopped.localFigures ? term : null,
             capabilities: capabilityPolicy,
           ),
@@ -3548,6 +3533,7 @@ class _AssistantState extends State<AssistantPage>
     final m = session.messages[i];
     final language = savedUiLanguage(m['uiLanguage']);
     final user = m['role'] == 'user';
+    final steps = m['toolSteps'] is List ? m['toolSteps'] as List : const [];
     final researched = m['agentSearch'] == true && m['webSources'] is List;
     final String text = m['content'];
     final ios = IosColors.of(context);
@@ -3578,6 +3564,8 @@ class _AssistantState extends State<AssistantPage>
                   ? _displayReply(i, m, text)
                   : withoutPayload(text),
               uiLanguage: language,
+              toolSteps: steps,
+              sources: researched ? m['webSources'] as List : const [],
               firstFigureKey: i == session.messages.length - 1 && _turn == null
                   ? _finishedFigure
                   : null,
@@ -3612,7 +3600,7 @@ class _AssistantState extends State<AssistantPage>
                         )
                   : null,
             ),
-          if (aiBuiltinEnabled && researched)
+          if (aiBuiltinEnabled && researched && steps.isEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 14),
               child: SearchReply('', m['webSources'] as List),
@@ -3864,9 +3852,11 @@ class _AssistantState extends State<AssistantPage>
             open: _runOpen,
             onChanged: (open) => _runOpen = open,
           ),
-          if (progress.body.isNotEmpty)
+          if (progress.body.isNotEmpty || progress.toolSteps.isNotEmpty)
             Answer(
               progress.body,
+              toolSteps: progress.toolSteps,
+              sources: progress.sources,
               streaming: true,
               firstFigureKey: _streamFigure,
               onRenderError: _turn?.reply.recordRenderError,
@@ -3884,6 +3874,27 @@ class _AssistantState extends State<AssistantPage>
               verifiedLinks: researched
                   ? _verifiedLinks(progress.sources)
                   : null,
+            ),
+          if (progress.pendingWeb && progress.body.isNotEmpty)
+            Padding(
+              key: const ValueKey('pending-web'),
+              padding: const EdgeInsets.only(top: 8),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.travel_explore_rounded,
+                    size: 16,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                  const SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      progress.stage,
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ],
+              ),
             ),
         ],
       );

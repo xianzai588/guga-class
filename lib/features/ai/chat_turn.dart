@@ -63,14 +63,14 @@ class ChatTurn {
 
   bool active() => !_closed && run.budget.active && isCurrent();
 
-  /// 单独准备检索不代表允许发请求，只有工具或用户最终确认的单次查询可以发送。
+  /// 自动检索和单次搜索共用当前轮的联网设置、隐私检查和接收方提示。
   void start({
     required AiProfiles profiles,
     required String question,
     required bool allowTavily,
     required bool enableResearch,
-    required Future<String?> Function(String host, String draft) approveQuery,
-    required Future<bool> Function(SearchSource source) approvePage,
+    required Future<bool> Function() informRecipient,
+    Future<String> Function(SearchSource)? readPage,
   }) {
     reply.start();
     review = NoticeReview(question, schoolToday().year);
@@ -107,27 +107,27 @@ class ChatTurn {
         reply.refresh();
       },
     );
-    // 只有在本轮检索结束并核对引用后，才允许对话模型的正文进入可见状态。
-    reply.withhold = () => review.needsReview || research?.attempted == true;
+    // 需核对通知或引用不匹配时暂缓当前段；此前核实的段落保留。
+    reply.withhold = (text) =>
+        review.needsReview ||
+        (research?.attempted == true &&
+            !WebSearchResult(text, research!.sources).referencesMatch());
     if (!enableResearch ||
         profiles.webMode == WebSearchMode.off ||
         declinesWeb(question)) {
       return;
     }
-    final host = profiles.searchHost(allowTavily: allowTavily);
     _research = AgentResearch(
-      publicTopic:
-          profiles.approvedSearch &&
-              (!allowTavily || profiles.useTavily || profiles.tavilyKey.isEmpty)
-          ? question
+      allowRecipient: _provider is TavilySearchProvider
+          ? () => profiles.informTavily(informRecipient, active)
           : null,
+      credentials: profiles.reservedTokens,
+      readPage: readPage,
       review: review,
       mode: explicitlyRequestsWeb(question)
           ? WebSearchMode.required
           : profiles.webMode,
       provider: _provider,
-      approveQuery: (draft) => approveQuery(host, draft),
-      approvePage: approvePage,
       active: active,
       onStage: reply.stage,
       run: run,
@@ -137,6 +137,10 @@ class ChatTurn {
   Future<void> searchOnce(String query) async {
     if (!aiBuiltinEnabled) throw const AiEndpointException('当前发行版不提供内置联网');
     if (!active()) throw const AiEndpointException('已停止');
+    final web = research;
+    if (web == null || !await web.prepareSearch(query, direct: true)) {
+      throw const AiEndpointException('未发送检索，请仅使用简短公开关键词');
+    }
     run.beginTool('web_search');
     final result = await run.budget.wait(
       _provider.search(query, onStage: reply.stage, active: active),
@@ -266,9 +270,9 @@ class ChatTurn {
       uiLanguage: UiLanguage.v2,
       reason: run.budget.stopReason,
       localFigures: reply.localFigures,
-      partial: research?.attempted == true
-          ? ''
-          : interruptedReply(reply.visible.trim()).text,
+      partial: interruptedReply(reply.visible.trim()).text,
+      toolSteps: run.state.toolSteps,
+      sources: run.state.sources,
     );
   }
 
@@ -344,6 +348,8 @@ class StoppedTurn {
     required this.uiLanguage,
     required this.localFigures,
     required this.partial,
+    this.toolSteps = const [],
+    this.sources = const [],
   });
 
   final MessageEdit edit;
@@ -353,6 +359,7 @@ class StoppedTurn {
   final UiLanguage uiLanguage;
   final bool localFigures;
   final String partial;
+  final List<Data> toolSteps, sources;
   final String? reason;
   String get sessionId => edit.target.id;
   String get text => edit.text;

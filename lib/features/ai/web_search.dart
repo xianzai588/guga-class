@@ -6,7 +6,7 @@ import 'completion.dart';
 import 'session.dart' show Data;
 
 enum WebSearchMode {
-  auto('自动判断'),
+  auto('自动联网'),
   required('强制联网'),
   off('禁止联网');
 
@@ -17,7 +17,7 @@ enum WebSearchMode {
 }
 
 bool declinesWeb(String input) => RegExp(
-  r'(?:不要|别|不许|不需要|无需|不用|禁止|不)\s*(?:再|去|使用)?\s*(?:联网|上网|搜索|查网|搜网|查阅网页|浏览网页)|仅用本地|离线回答|\b(?:do not|don.t|never|no) (?:browse|search|web|internet)\b',
+  r'(?:不要|别|不准|不许|不需要|无需|不用|禁止|不)\s*(?:再|去|使用)?\s*(?:联网|上网|搜索|查网|搜网|查阅网页|浏览网页)|(?:仅|只)(?:用|看)本地|离线回答|\b(?:do not|don.t|never|no) (?:browse|search|web|internet)\b',
   caseSensitive: false,
 ).hasMatch(input);
 
@@ -27,7 +27,7 @@ bool explicitlyRequestsWeb(String input) => RegExp(
   caseSensitive: false,
 ).hasMatch(input.trimLeft());
 
-/// 独立的一次性网页查询。只有用户确认的文字可以跨过该边界。
+/// 独立的一次性网页查询。只发送通过隐私检查的公开关键词。
 /// 不接受会话、记忆、附件、工作区、通用工具或模型指定的请求地址。
 Uri searchResponsesUri(String url) {
   final root = chatCompletionsUri(url);
@@ -136,18 +136,8 @@ class WebSearchResult {
         return false;
       }
     }
-    final prose = text.replaceAll(
-      RegExp(r'\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]*\x60'),
-      '',
-    );
-    for (final marker in RegExp(
-      r'[\[【]\s*(?:(?:来源|source)\s*[:：]?\s*)?(\d+(?:\s*[,、，–-]\s*\d+)*)\s*[\]】]',
-      caseSensitive: false,
-    ).allMatches(prose)) {
-      for (final n in RegExp(r'\d+').allMatches(marker[1]!)) {
-        final id = int.tryParse(n[0]!);
-        if (id == null || id < 1 || id > sources.length) return false;
-      }
+    for (final id in citationNumbers(text)) {
+      if (id < 1 || id > sources.length) return false;
     }
     return true;
   }
@@ -156,7 +146,23 @@ class WebSearchResult {
   final Map<Uri, String> excerpts;
 }
 
-/// 检索边界只接收用户确认的字符串。供应商实例独立管理地址和凭证。
+/// 交付核对和段落来源共用同一语法。无效编号返回 0，不能映射为来源。
+Iterable<int> citationNumbers(String text) sync* {
+  final prose = text.replaceAll(
+    RegExp(r'\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]*\x60'),
+    '',
+  );
+  for (final marker in RegExp(
+    r'[\[【]\s*(?:(?:来源|source)\s*[:：]?\s*)?(\d+(?:\s*[,、，–-]\s*\d+)*)\s*[\]】]',
+    caseSensitive: false,
+  ).allMatches(prose)) {
+    for (final n in RegExp(r'\d+').allMatches(marker[1]!)) {
+      yield int.tryParse(n[0]!) ?? 0;
+    }
+  }
+}
+
+/// 检索边界只接收通过本地检查的公开关键词。供应商实例独立管理地址和凭证。
 abstract interface class SearchProvider {
   String get host;
   Future<WebSearchResult> search(

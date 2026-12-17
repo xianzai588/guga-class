@@ -11,6 +11,8 @@ import 'security/capabilities.dart';
 import '../../glass_dock.dart';
 import '../../ios.dart';
 import 'answer_format.dart';
+import 'search_view.dart';
+import 'web_search.dart';
 import 'components/availability_binding.dart';
 import 'generative_ui/svg_diagram.dart';
 import 'generative_ui/replay.dart';
@@ -334,6 +336,8 @@ class Answer extends StatelessWidget {
     this.term,
     this.capabilities = AiCapabilityPolicy.allowAll,
     this.verifiedLinks,
+    this.toolSteps = const [],
+    this.sources = const [],
   });
 
   final UiLanguage? uiLanguage;
@@ -345,6 +349,7 @@ class Answer extends StatelessWidget {
 
   /// 联网综合回答只允许打开本轮检索返回的结构化来源。
   final Set<String>? verifiedLinks;
+  final List toolSteps, sources;
   final bool streaming;
   final String text;
   final Widget Function(String body, WidgetBuilder fallback)? cardBuilder;
@@ -401,7 +406,7 @@ class Answer extends StatelessWidget {
   Widget build(BuildContext context) {
     final children = <Widget>[];
     final style = sheet(context);
-    void markdown(String s) {
+    void markdownBlock(String s) {
       s = prepareAnswerMath(s, streaming: streaming);
       if (s.trim().isEmpty) return;
       children.add(
@@ -419,6 +424,81 @@ class Answer extends StatelessWidget {
           },
         ),
       );
+    }
+
+    final steps = toolSteps
+        .whereType<Map>()
+        .where((s) => s['at'] is int && s['label'] is String)
+        .toList();
+    final known = <int>{};
+    var stepIndex = 0;
+    void prose(String s) {
+      if (known.isEmpty) {
+        markdownBlock(s);
+        return;
+      }
+      var start = 0;
+      for (final part in s.split(RegExp(r'\n\s*\n'))) {
+        final end = s.indexOf(part, start) + part.length;
+        final refs = citationNumbers(part).where(known.contains).toSet();
+        if (part.contains('https://')) {
+          for (final id in known) {
+            final row = sources[id - 1];
+            if (row is Map &&
+                row['url'] is String &&
+                part.contains('](${row['url']})')) {
+              refs.add(id);
+            }
+          }
+        }
+        if (refs.isNotEmpty) {
+          markdownBlock(s.substring(start, end));
+          children.add(
+            SourceDisclosure(
+              sources,
+              refs,
+              key: ValueKey('cite-${children.length}-$refs'),
+            ),
+          );
+          start = end;
+        }
+      }
+      markdownBlock(s.substring(start));
+    }
+
+    // 保留一条回答的图解序号与状态，只在围栏外分段。工具位置以清理后的正文为准。
+    void markdown(String s, int start) {
+      var cursor = 0;
+      while (stepIndex < steps.length) {
+        final step = steps[stepIndex];
+        final at = (step['at'] as int).clamp(0, text.length);
+        if (at > start + s.length) break;
+        final cut = (at - start).clamp(cursor, s.length);
+        prose(s.substring(cursor, cut));
+        cursor = cut;
+        final refs = step['refs'] is List
+            ? (step['refs'] as List)
+                  .whereType<int>()
+                  .where((n) => n > 0 && n <= sources.length && n <= 16)
+                  .toSet()
+            : <int>{};
+        known.addAll(refs);
+        final status = step['query'] is String
+            ? '已搜索 · ${step['query']} · ${refs.length} 个来源'
+            : refs.isNotEmpty
+            ? '已读取 · 来源 ${refs.join("、")}'
+            : '已完成 · ${step['label']}';
+        children.add(
+          SourceDisclosure(
+            sources,
+            refs,
+            status: status,
+            key: ValueKey('tool-$stepIndex'),
+          ),
+        );
+        stepIndex++;
+      }
+      prose(s.substring(cursor));
     }
 
     var uiBlockIndex = 0;
@@ -491,7 +571,7 @@ class Answer extends StatelessWidget {
           final figure = isGugaFigure(block, uiLanguage);
           if (block.raw && !figure) continue;
           if (block.incomplete && !figure) break;
-          markdown(text.substring(start, block.start));
+          markdown(text.substring(start, block.start), start);
           if (figure) {
             final controls = figureControls;
             final scope = controls == null
@@ -534,7 +614,7 @@ class Answer extends StatelessWidget {
         }
       } else {
         for (final match in fences.allMatches(text)) {
-          markdown(text.substring(start, match.start));
+          markdown(text.substring(start, match.start), start);
           code(match[1]!.trim().toLowerCase(), match[2]!);
           start = match.end;
         }
@@ -544,21 +624,21 @@ class Answer extends StatelessWidget {
           ? _openComponent.firstMatch(tail)
           : null;
       if (open != null) {
-        markdown(tail.substring(0, open.start));
+        markdown(tail.substring(0, open.start), start);
         code(
           'guga-${open[1]!.toLowerCase()}',
           open[2]!,
           blockStreaming: streaming,
         );
       } else {
-        markdown(tail);
+        markdown(tail, start);
       }
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (final (i, c) in children.indexed) ...[
-          if (i > 0) const SizedBox(height: 16),
+          if (i > 0) SizedBox(height: c is SourceDisclosure ? 6 : 16),
           c,
         ],
       ],

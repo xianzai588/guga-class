@@ -11,6 +11,7 @@ class _ChatFlow {
     this.plans,
     this.memory,
     this.photos,
+    this.readPage,
     List<String>? paths,
   }) : store = workspace ?? _Store(),
        client = _Client(responses, paths: paths);
@@ -21,6 +22,7 @@ class _ChatFlow {
   final StudyPlanStore? plans;
   final MemoryStore? memory;
   final FakePhotoLibrary? photos;
+  final Future<String> Function(SearchSource)? readPage;
   final WorkspaceStore store;
   final ChatStorage? disk;
 
@@ -33,19 +35,26 @@ class _ChatFlow {
         studyPlanStore: plans,
         memoryStore: memory,
         photoLibrary: photos,
+        readPage: readPage,
       ),
     ),
   );
 
-  Future<void> start({int? limit, String? model, int? outputCap}) async {
+  Future<void> start({
+    int? limit,
+    String? model,
+    int? outputCap,
+    Data? profile,
+  }) async {
     _size(tester, const Size(393, 940));
-    if (limit == null && outputCap == null) {
+    if (limit == null && outputCap == null && profile == null) {
       _seed(model: model);
     } else {
       FlutterSecureStorage.setMockInitialValues({
         'ai.profiles': jsonEncode([
           {
             ..._profile,
+            ...?profile,
             if (model != null) 'model': model,
             if (limit != null) 'limit': limit,
             if (outputCap != null)
@@ -226,10 +235,7 @@ void _editSearchTests() {
       await flow.tap('重新发送');
       if (direct) {
         expect(flow.client.requests, isEmpty);
-        expect(find.byTooltip('关闭搜索'), findsOneWidget);
-        await tester.tap(find.byTooltip('关闭搜索'));
-        await tester.pumpAndSettle();
-        expect(flow.client.requests, isEmpty);
+        expect(find.byTooltip('关闭搜索'), findsNothing);
       } else {
         expect(find.byTooltip('关闭搜索'), findsNothing);
         final request = flow.client.requests.single.body;
@@ -1418,7 +1424,7 @@ void _lifecycleTests() {
     await flow.reply(0, '没有读取权限。');
     expect(chat.saved?.messages, hasLength(2));
   });
-  testWidgets('查询确认弹窗跨页面失效，即使回到原页面也不能沿用', (tester) async {
+  testWidgets('独立接收方首次告知跨页面失效，即使回到原页面也不能沿用', (tester) async {
     final chat = _Chat();
     final flow = _ChatFlow(
       tester,
@@ -1426,14 +1432,16 @@ void _lifecycleTests() {
       chat: chat,
       paths: ['responses'],
     );
-    await flow.start();
+    await flow.start(
+      profile: {'search_provider': 'tavily', 'tavily_key': 'tvly-demo'},
+    );
     await flow.send('联网搜索公开的博物馆开放公告');
-    expect(find.text('搜索一次'), findsOneWidget);
+    expect(find.text('知道了'), findsOneWidget);
     await flow.mount(active: false);
     await flow.mount(active: true);
     await flow.flush();
-    if (find.text('搜索一次').evaluate().isNotEmpty) {
-      await flow.tap('搜索一次');
+    if (find.text('知道了').evaluate().isNotEmpty) {
+      await flow.tap('知道了');
     }
     expect(flow.client.requests, isEmpty);
     expect(chat.saved, isNull);
@@ -1517,8 +1525,7 @@ void _turnLifecycleTests() {
           question: '',
           allowTavily: false,
           enableResearch: false,
-          approveQuery: (_, _) async => null,
-          approvePage: (_) async => false,
+          informRecipient: () async => fail('该入口不应使用独立接收方'),
         );
     addTearDown(turn.stop);
     return turn;
@@ -1674,9 +1681,8 @@ void _webEvidenceTests() {
       );
       unawaited(first.finish());
       await flow.flush(6);
-      expect(flow.client.requests, hasLength(1));
-      await tester.tap(find.text('允许本次检索'));
-      await flow.flush();
+      expect(flow.client.requests, hasLength(2));
+      expect(find.text('允许本次检索'), findsNothing);
       expect(flow.client.requests[1].body['input'], '近期 公开展览 展期');
       const url = 'https://catalog.example.org/season';
       web.chunk('data: {"type":"response.web_search_call.completed"}\n\n');
@@ -2768,10 +2774,7 @@ void _availabilityGateTests() {
     await query(flow);
     const keywords = '近期 公开展览 展期';
     flow.requestTool(1, 'web_search', {'query': keywords});
-    await flow.until(
-      () => find.text('允许本次检索').hitTestable().evaluate().isNotEmpty,
-    );
-    await tester.tap(find.text('允许本次检索'));
+    expect(find.text('允许本次检索'), findsNothing);
     await flow.until(() => flow.client.requests.length == 3);
     expect(flow.client.requests[2].body['input'], keywords);
     const url = 'https://catalog.example.org/season';

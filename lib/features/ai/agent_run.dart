@@ -16,6 +16,8 @@ class AgentRunView {
     this.body = '',
     this.stage = '正在准备',
     this.tools = const [],
+    this.toolSteps = const [],
+    this.pendingWeb = false,
     this.seconds = 0,
     this.figures = 0,
     this.sources = const [],
@@ -28,8 +30,9 @@ class AgentRunView {
 
   final String body, stage;
   final Map<String, int> metrics;
-  final bool awaitingApproval;
+  final bool awaitingApproval, pendingWeb;
   final List<String> tools;
+  final List<Map<String, dynamic>> toolSteps;
   final int seconds, figures;
   final List<Map<String, dynamic>> sources;
   final String reasoning;
@@ -41,6 +44,9 @@ class AgentRunState {
   String _stage = '正在准备';
   final _body = StringBuffer();
   final _tools = <String>[];
+  // 位置和公开检索词只用于本地消息，不写入工具事件或计量日志。
+  final _toolSteps = <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> get toolSteps => List.unmodifiable(_toolSteps);
   final _toolNames = <String>[];
   final _activities = <String>[];
   final _reasoning = StringBuffer();
@@ -139,20 +145,25 @@ class AgentRunState {
     }
   }
 
-  AgentRunView snapshot(int seconds, [Map<String, int> metrics = const {}]) =>
-      AgentRunView(
-        metrics: metrics,
-        awaitingApproval: awaitingApproval,
-        body: body,
-        stage: _stage,
-        tools: tools,
-        figures: _figures,
-        seconds: seconds,
-        sources: sources,
-        reasoning: reasoning,
-        thinking: _openReasoning != null,
-        activities: activities,
-      );
+  AgentRunView snapshot(
+    int seconds, [
+    Map<String, int> metrics = const {},
+    bool pendingWeb = false,
+  ]) => AgentRunView(
+    metrics: metrics,
+    awaitingApproval: awaitingApproval,
+    body: body,
+    stage: _stage,
+    tools: tools,
+    toolSteps: toolSteps,
+    pendingWeb: pendingWeb,
+    figures: _figures,
+    seconds: seconds,
+    sources: sources,
+    reasoning: reasoning,
+    thinking: _openReasoning != null,
+    activities: activities,
+  );
 }
 
 /// 使用 AG-UI 的事件类型组织本机运行。既有模型适配器仍负责供应商协议，
@@ -191,7 +202,11 @@ class AgentRun {
 
   bool _started = false;
   Stream<ag.BaseEvent> get events => _events.stream;
-  AgentRunView get view => state.snapshot(_elapsed.elapsed.inSeconds, metrics);
+  bool get pendingWeb =>
+      _toolId != null &&
+      const {'web_search', 'fetch_url'}.contains(state._toolNames.lastOrNull);
+  AgentRunView get view =>
+      state.snapshot(_elapsed.elapsed.inSeconds, metrics, pendingWeb);
 
   void _emit(ag.BaseEvent event) {
     if (state.ended) return;
@@ -369,12 +384,41 @@ class AgentRun {
     _emit(ag.ToolCallStartEvent(toolCallId: _toolId!, toolCallName: name));
   }
 
+  Map<String, dynamic>? _webStep;
+  void webStep(Iterable<int> refs, {String? query}) {
+    if (_toolId != null) {
+      _webStep = {if (query != null) 'query': query, 'refs': refs.toList()};
+    }
+  }
+
+  /// 图解修复会改变围栏长度。用下一段原文定位边界，不把标记混进交付正文。
+  void alignSteps(String before, String after) {
+    if (before == after || state._toolSteps.isEmpty) return;
+    final old = replyBlocks(before).toList(),
+        current = replyBlocks(after).toList();
+    for (final (i, step) in state._toolSteps.indexed) {
+      final at = step['at'] as int;
+      var offset = at;
+      for (
+        var j = 0;
+        j < old.length && j < current.length && old[j].end <= at;
+        j++
+      ) {
+        offset = at + current[j].end - old[j].end;
+      }
+      state._toolSteps[i] = {...step, 'at': offset.clamp(0, after.length)};
+    }
+  }
+
   void finishTool([String? label]) {
     final id = _toolId;
     if (state.ended || id == null) return;
     endReasoning();
     _emit(ag.ToolCallEndEvent(toolCallId: id));
+    final web = _webStep;
+    _webStep = null;
     if (label != null) {
+      state._toolSteps.add({'at': state.body.length, 'label': label, ...?web});
       _emit(
         ag.ToolCallResultEvent(
           messageId: '$runId-r${_sequence++}',

@@ -584,6 +584,9 @@ void _modelTests() {
       '难点',
       '纯文字',
       '静态图',
+      '内容多可长答',
+      '总览、分项、建议和行动清单',
+      '默认每节一张',
       '交互',
       '单个知识点',
       '双轴',
@@ -605,6 +608,8 @@ void _modelTests() {
       '请写完整代码',
       '给我一个交互演示',
       '请分多步研究并比较来源',
+      '请做一份期末成绩复盘',
+      '请用一句话对比两个版本',
       '不要用工具，只要文字',
     ]) {
       final client = _Client([_ok()]);
@@ -624,6 +629,8 @@ void _modelTests() {
     for (final n in outputs.skip(1).take(3)) {
       expect(n, greaterThan(outputs.first));
     }
+    expect(outputs[4], 8192);
+    expect(outputs[5], outputs.first);
     expect(steps[3], greaterThan(steps.first));
     expect(steps.last, 1);
     expect(steps.every((n) => n <= 5), isTrue);

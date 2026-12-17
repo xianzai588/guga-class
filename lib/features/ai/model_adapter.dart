@@ -5,6 +5,7 @@ import 'package:cryptography/dart.dart';
 
 import '../../ai_endpoint.dart';
 import 'reply_intent.dart';
+import 'turn_shape.dart';
 
 /// 本轮只持有白名单字段。索引包括兼容网关的路径，不包括密钥或会话。
 class ModelAdapter {
@@ -218,7 +219,15 @@ class ModelPlan {
           r'(?:请|要|做|进行|分)(?:多步|分步|深入|多轮|多来源)(?:检索|研究|调查|查询|核对)|\b(?:research in depth|compare sources|multi-step research)\b',
           caseSensitive: false,
         ).hasMatch(question);
-    output = code || interactive
+    // 多节图文报告沿用长输出档，不增加工具轮数或绕过用户的费用、输出与上下文限制。
+    final report =
+        !TurnShape.concise(question) &&
+        !ReplyIntent.declined(question) &&
+        RegExp(
+          r'报告|复盘|梳理|对比|发展历程|发展阶段|\b(?:report|retrospective|comparison|timeline)\b',
+          caseSensitive: false,
+        ).hasMatch(question);
+    output = code || interactive || report
         ? 8192
         : multiple
         ? 6144

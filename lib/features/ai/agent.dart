@@ -105,7 +105,7 @@ Future<Completion> runAgent(
   AgentRun? run,
   AgentBudget? budgetOverride,
   AgentResearch? research,
-  void Function()? onToolRound,
+  void Function(Completion)? onToolRound,
   void Function(LookupAnchor)? onLookup,
   LookupAnchor? previousLookup,
   LessonTopic? previousTopic,
@@ -157,7 +157,7 @@ Future<Completion> runAgent(
   }
 
   // 正式入口按发行版创建并注入本轮服务。执行器只消费传入的授权，
-  // 仍须检查对话状态、用户意愿和每次请求的确认。
+  // 仍须检查对话状态、用户意愿和本地数据隔离。
   final web =
       !noTools &&
           !story &&
@@ -171,26 +171,7 @@ Future<Completion> runAgent(
   final privacy = web?.privacy ?? SearchPrivacy();
   if (web != null || remoteTools.isNotEmpty) {
     if (memorySection.isNotEmpty) privacy.protectText(memorySection);
-    if ((local || approveContext != null) &&
-        capabilities.allows(AiCapability.readSchedule)) {
-      for (final course in term.courses) {
-        privacy.protectValues([
-          course.name,
-          course.teacher,
-          course.courseCode,
-          for (final meeting in course.meetings) ...[
-            meeting.teacher,
-            meeting.room,
-          ],
-        ]);
-      }
-    }
-    if ((local || approveContext != null) &&
-        capabilities.allows(AiCapability.readExams)) {
-      for (final exam in term.exams) {
-        privacy.protectValues([exam.name, exam.location, exam.id]);
-      }
-    }
+    privacy.protectTerm(term);
   }
   var functions =
       fileTools.isNotEmpty ||
@@ -278,7 +259,7 @@ Future<Completion> runAgent(
         if (name == 'find_free_time') {
           onFreeTime?.call(result);
         }
-        if (remoteTools.isNotEmpty) privacy.protectText(result);
+        if (web != null || remoteTools.isNotEmpty) privacy.protectText(result);
         return result;
       }, textFallback: true),
     if (withMemory &&
@@ -771,7 +752,10 @@ Future<Completion> runAgent(
         memoryRequested = true;
       }
       if (web != null && requested.contains('web_search')) webRequested = true;
-      onToolRound?.call();
+      if (changePayload(answer.text) != null) {
+        throw const AiEndpointException('工具查询期间不能生成课表变更');
+      }
+      onToolRound?.call(answer);
       return;
     }
     final raw = changePayload(answer.text);

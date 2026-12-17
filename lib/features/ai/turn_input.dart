@@ -97,7 +97,7 @@ bool isExplanation(Data message) =>
     (message['explanation'] == true ||
         LearningExample.stored(message['lesson']) != null);
 
-/// 只接受输入框文字作为本轮意图。区分已确认的公开检索词、模型可见的内容、
+/// 只接受输入框文字作为本轮意图。区分独立的公开检索词、模型可见的内容、
 /// 会话要存的文字与本地决策依据，避免重试或编辑时附带未发送的草稿。
 class TurnInput {
   TurnInput._({
@@ -139,7 +139,7 @@ class TurnInput {
         }),
       );
 
-  /// 只有显式的单次搜索直接进入确认，复合任务仍由对话中的检索工具处理。
+  /// 只有显式的单次搜索直接查询，复合任务仍由对话中的检索工具处理。
   static bool directSearch(
     ChatSession session,
     String question,

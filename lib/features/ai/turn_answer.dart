@@ -343,6 +343,7 @@ class TurnAnswer {
     final message = <String, dynamic>{
       'role': 'assistant',
       'content': content,
+      if (state.toolSteps.isNotEmpty) 'toolSteps': state.toolSteps,
       if (!decision.localFigures) 'localFigures': false,
       'uiLanguage': 'v2',
       'runId': run.runId,
@@ -413,6 +414,7 @@ class TurnAnswer {
     final answer = await _complete(currentPolicy);
     _check();
     usage = answer.usage;
+    turn.reply.assemble(answer);
     _checkEvidence(answer);
     // 正文交付后可能进入记忆提交或辅助请求，先撤销可继续状态。
     if (turn.run.checkpoint != null) {
