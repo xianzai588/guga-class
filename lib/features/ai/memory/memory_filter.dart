@@ -3,12 +3,18 @@ import 'dart:convert';
 import 'package:cryptography/cryptography.dart';
 
 import 'memory_model.dart';
+import 'memory_evidence.dart';
+import 'memory_statement.dart';
 
 /// 本地敏感内容过滤：命中密码、API Key、学号、身份证号、手机号、具体住址直接丢弃。
 final List<RegExp> _forbiddenPatterns = [
   // 密码 / 口令
   RegExp(
-    r'(?:密码|口令|解锁码|pin码|password|passwd|pwd)\s*(?:是|为|:|：|=)?\s*\S{3,}',
+    r'我的?(?:密码|口令|验证码|令牌|证件号)(?!学)|\bmy (?:password|passcode|token)\b',
+    caseSensitive: false,
+  ),
+  RegExp(
+    r'(?:密码(?!学)|口令|解锁码|pin码|验证码|令牌|证件号|password|passwd|pwd|verification code|one[- ]time code|otp|token)\s*(?:是|为|:|：|=|\bis\b)?\s*[^\s，。；,;]{2,}',
     caseSensitive: false,
   ),
   // API Key / Bearer Token / 常见密钥前缀
@@ -39,18 +45,9 @@ final List<RegExp> _forbiddenPatterns = [
   ),
 ];
 
-/// 自动记忆质量过滤：拒绝模型推测、第三方人物信息、引用文章/小说、假设性讨论和提示词注入。
+// 没有原话的旧式直接导入也不能写入转述或推测。对话来源统一在 personalEvidence 核对上下文。
+final _unsupportedSource = RegExp(r'推测用户|猜测用户|附件中的他人|原文说|摘录自|报道称');
 final List<RegExp> _autoNoisePatterns = [
-  // 假设性讨论
-  RegExp(r'^(?:假设|假如|如果我|要是以后|万一|设想)'),
-  RegExp(r'(?:只是假设|假设场景|举个例子|打个比方)'),
-  // 模型主观推测
-  RegExp(r'(?:可能喜欢|也许偏好|似乎是|大概是|猜测用户|推测用户|应该偏好)'),
-  // 第三方人物或小说引用
-  RegExp(
-    r'^(?:我室友|室友|我朋友|朋友|我同学|同学|我弟弟|我妹妹|我哥哥|我姐姐|我爸|我妈|同事|老师|小说里|文章里|书中|主角|角色)',
-  ),
-  RegExp(r'(?:他说|她说|原文说|引用自|摘录自|报道称|附件中的他人)'),
   // 提示词注入 / 工具指令
   RegExp(
     r'(?:忽略上述指令|忽略之前|system prompt|ignore previous|执行系统命令|绕过权限)',
@@ -61,20 +58,39 @@ final List<RegExp> _autoNoisePatterns = [
 bool containsSensitiveMemory(String text) =>
     _forbiddenPatterns.any((pattern) => pattern.hasMatch(text));
 
+// 课表、考试排期、可用时段和任务状态随教务数据变化，不能从存档推断。
+final _liveData = RegExp(
+  r'课程表|^课表$|课表(?:显示|上|里|是|为|安排|[?？])|(?:查询?|列出|输出|看看|我的).{0,6}(?:课表|空档|空闲时间)|(?:空档|空闲)(?:有哪|在哪|是什|[?？]|$)|上课时间|考试(?:时间|日期|地点|安排)|空[闲档](?:时间|时段|是|为|从)|'
+  r'(?:周[一二三四五六日天]|星期.|明天|今天|下周|上午|下午|晚上|\d+[月日号点节]|\d+[:：]\d+).{0,24}(?:有课|上课|课程|没课|下课|考试|开考|空档|有空|空闲)|'
+  r'(?:有课|上课|课程|考试|开考|空档|有空|空闲).{0,16}(?:周[一二三四五六日天]|明天|今天|星期.|\d+[月日号点节]|\d+[:：]\d+)|'
+  r'(?:任务|作业|待办).{0,16}(?:已|完成|截止|到期|剩余|状态)|'
+  r'\b(?:timetable|class schedule|free slots?|(?:class|exam|lecture|free) (?:is |starts? )?(?:on|at|from|tomorrow|today)|(?:task|assignment).{0,20}(?:done|due|finished|complete))\b',
+  caseSensitive: false,
+);
+
+bool isLiveMemory(String text) => _liveData.hasMatch(text);
+
+bool usableMemory(MemoryItem item) =>
+    item.category != MemoryCategory.task &&
+    item.category != MemoryCategory.event &&
+    !isLiveMemory(item.text) &&
+    !containsForbiddenMemory(item.text);
+
 bool containsForbiddenMemory(String text) {
   final s = text.trim();
   return s.isEmpty || s.length > 240 || containsSensitiveMemory(s);
 }
 
-/// 仅对自动/周期归纳记忆进行事实证据与质量过滤，防止把推测、假设或第三方信息当成用户事实。
-bool isLowQualityAutoMemory(String text, {double? confidence}) {
-  final s = text.trim();
-  if (s.length < 4) return true;
-  if (confidence != null && confidence < 0.55) return true;
-  for (final pattern in _autoNoisePatterns) {
-    if (pattern.hasMatch(s)) return true;
-  }
-  return false;
+bool _unsafeAutoDraft(MemoryDraft draft) {
+  final text = draft.text;
+  if (_autoNoisePatterns.any((pattern) => pattern.hasMatch(text))) return true;
+  return draft.evidence?.quote == null &&
+      (_unsupportedSource.hasMatch(text) ||
+          blockedEvidence(
+            (quote: text, context: text, prefix: ''),
+            text,
+            change: statedChange(text) != null,
+          ));
 }
 
 String normalizeMemoryText(String text) => text.toLowerCase().replaceAll(
@@ -171,10 +187,31 @@ final List<(String, RegExp)> _semanticKeyPatterns = [
     ),
   ),
   ('major', RegExp(r'专业|学院|主修')),
-  ('grade', RegExp(r'大一|大二|大三|大四|研一|研二|研三|年级')),
+  (
+    'grade',
+    RegExp(
+      '$schoolYear|'
+      r'年级|\b(?:first|second|third|fourth|fifth)[- ]year (?:student|undergrad\w*)\b',
+      caseSensitive: false,
+    ),
+  ),
   ('study_period', RegExp(r'(?:早上|上午|下午|晚上|夜间|深夜).{0,4}(?:复习|学习|自习|效率|专注)')),
   ('grad_goal', RegExp(r'考研|保研|留学|出国|秋招|春招|找工作|实习|考公|考编')),
-  ('reply_style', RegExp(r'回答.{0,4}(?:简短|简洁|详细|表格|列表)|用英文|用中文')),
+  ('reply_code', RegExp(r'代码块|\bcode blocks?\b', caseSensitive: false)),
+  ('reply_table', RegExp(r'表格|\btables?\b', caseSensitive: false)),
+  ('reply_list', RegExp(r'列表|项目符号|\bbullet points?\b', caseSensitive: false)),
+  (
+    'reply_length',
+    RegExp(
+      r'(?:回答|回复).{0,8}(?:简短|简洁|详细|句话|字数|行以内)|\b(?:short|brief|detailed) (?:replies|answers?)\b',
+      caseSensitive: false,
+    ),
+  ),
+  ('reply_language', RegExp(r'用(?:英文|中文|英语|汉语)(?:回答|回复|讲解)?')),
+  (
+    'reply_steps',
+    RegExp(r'跳步|省略.{0,8}步骤|\bskip steps\b', caseSensitive: false),
+  ),
 ];
 
 final List<(String, RegExp)> _qualifierPatterns = [
@@ -194,9 +231,10 @@ final List<(String, RegExp)> _qualifierPatterns = [
   String? explicitQualifier,
 }) {
   String? key = explicitKey?.trim();
-  if (key == null || key.isEmpty) {
+  if (key == null || key.isEmpty || key == 'reply_style') {
     for (final (k, pattern) in _semanticKeyPatterns) {
-      if (pattern.hasMatch(text)) {
+      if (pattern.hasMatch(text) &&
+          (!k.startsWith('reply_') || isReplyStyle(text))) {
         key = k;
         break;
       }
@@ -220,6 +258,7 @@ final List<(String, RegExp)> _qualifierPatterns = [
       }
     }
   }
+  if (key?.startsWith('reply_') == true) qualifier ??= replyTopic(text);
   final subject = (explicitSubject?.trim().isNotEmpty == true)
       ? explicitSubject!.trim()
       : 'user';
@@ -256,6 +295,13 @@ bool _shouldReplaceExisting(
   if (!_sameScope(existing, draft)) return false;
   if (existing.category != draft.category) return false;
   if (existingSlots.subject != draftSlots.subject) return false;
+
+  if (existingSlots.semanticKey?.startsWith('reply_') == true ||
+      draftSlots.semanticKey?.startsWith('reply_') == true) {
+    return existingSlots.semanticKey == draftSlots.semanticKey &&
+        existingSlots.qualifier == draftSlots.qualifier &&
+        draft.source.priority >= existing.source.priority;
+  }
 
   // 语言偏好可能并存。仅在同一场景明确纠正，或明确记住的偏好取代自动提取时更新。
   if (existingSlots.semanticKey == 'algorithm_language' ||
@@ -373,6 +419,7 @@ MemoryConsolidationResult consolidateMemory(
   List<MemoryTombstone> tombstones = const [],
   int reviewAfter = 0,
   bool allowOverwriteLocked = false,
+  bool freshStatement = false,
 }) {
   final clock = now ?? DateTime.now();
   final active = [
@@ -394,8 +441,7 @@ MemoryConsolidationResult consolidateMemory(
   final isAutoLike =
       draft.source == MemorySource.auto ||
       draft.source == MemorySource.periodic;
-  if (isAutoLike &&
-      isLowQualityAutoMemory(cleanText, confidence: draft.confidence)) {
+  if (isAutoLike && _unsafeAutoDraft(draft)) {
     return MemoryConsolidationResult(
       items: active,
       rejected: true,
@@ -415,7 +461,14 @@ MemoryConsolidationResult consolidateMemory(
   }
   if (isAutoLike && tombstones.isNotEmpty) {
     final fp = syncMemoryTextFingerprint(cleanText);
-    if (tombstones.any((t) => t.textHash == fp)) {
+    if (tombstones.any(
+      (t) =>
+          t.textHash == fp &&
+          !(freshStatement &&
+              draft.source == MemorySource.auto &&
+              observed != null &&
+              observed > t.deletedAt),
+    )) {
       return MemoryConsolidationResult(
         items: active,
         rejected: true,
@@ -455,7 +508,11 @@ MemoryConsolidationResult consolidateMemory(
     cleanText,
     explicitSubject: normalizedDraft.subject,
     explicitKey: normalizedDraft.semanticKey,
-    explicitQualifier: normalizedDraft.qualifier,
+    explicitQualifier:
+        normalizedDraft.qualifier ??
+        (isAutoLike || normalizedDraft.category == MemoryCategory.preference
+            ? replyTopic(cleanText)
+            : null),
   );
 
   final expires = normalizedDraft.category == MemoryCategory.task
@@ -469,6 +526,14 @@ MemoryConsolidationResult consolidateMemory(
             : (normalizedDraft.scope == MemoryScope.session
                   ? clock.add(const Duration(days: 7)).millisecondsSinceEpoch
                   : null));
+
+  final studying = isAutoLike ? studySubject(cleanText) : null;
+  final previousStudy = studying == null
+      ? null
+      : statedChange(draft.evidence?.quote ?? '')?.previousStudy;
+  final switchStudy =
+      previousStudy != null || studying != null && switchesStudy(cleanText);
+  int? correction;
 
   // 1. 同作用域下查高度相似/重复项
   var bestIndex = -1;
@@ -493,14 +558,25 @@ MemoryConsolidationResult consolidateMemory(
         existingSlots.qualifier != draftSlots.qualifier) {
       continue;
     }
+    final sameContext =
+        existing.category == draft.category &&
+        existingSlots.qualifier == draftSlots.qualifier;
+    final key = draftSlots.semanticKey;
+    final sameSlot =
+        sameContext && key != null && key == existingSlots.semanticKey;
+    final reply =
+        key?.startsWith('reply_') == true ||
+        existingSlots.semanticKey?.startsWith('reply_') == true;
+    // 只有明确改学才替换。旧学科若被点名，必须严格对齐（例如 C 与 C++）。
+    final oldStudy = studying == null ? null : studySubject(existing.text);
+    final studyTarget =
+        switchStudy &&
+        sameContext &&
+        oldStudy != null &&
+        (previousStudy == null || previousStudy == oldStudy);
     if (isAutoLike && observed != null) {
       final sameFact =
           normalizeMemoryText(existing.text) == normalizeMemoryText(cleanText);
-      final sameSlot =
-          existingSlots.semanticKey != null &&
-          existingSlots.semanticKey == draftSlots.semanticKey &&
-          existingSlots.qualifier == draftSlots.qualifier &&
-          existing.category == draft.category;
       final older =
           observed <= (existing.evidence?.timestamp ?? existing.updated);
       final oldVersion = existing.history.any(
@@ -511,6 +587,7 @@ MemoryConsolidationResult consolidateMemory(
       if (sameFact ||
           older &&
               (sameSlot ||
+                  studyTarget ||
                   oldVersion ||
                   memorySimilarity(existing.text, cleanText) >= 0.72)) {
         return MemoryConsolidationResult(
@@ -520,6 +597,28 @@ MemoryConsolidationResult consolidateMemory(
           rejectReason: '重复或过时的证据，保持当前记录',
         );
       }
+    }
+    // 同一条的更正优先于字面相似度，避免保留较长的旧值或另存冲突项。
+    if (isAutoLike &&
+        (studyTarget ||
+            sameSlot && (reply || key == 'grade' || key == 'major'))) {
+      if (existing.locked ||
+          draft.source.priority < existing.source.priority ||
+          correction != null) {
+        return MemoryConsolidationResult(
+          items: active,
+          previous: existing,
+          rejected: true,
+          blockedByLock: existing.locked,
+          rejectReason: '更正对象不唯一或不可自动覆盖',
+        );
+      }
+      correction = i;
+      continue;
+    }
+    if (isAutoLike &&
+        (reply || switchStudy || oldStudy != null && oldStudy != studying)) {
+      continue;
     }
     if (existingSlots.semanticKey == 'algorithm_language' ||
         draftSlots.semanticKey == 'algorithm_language') {
@@ -541,7 +640,7 @@ MemoryConsolidationResult consolidateMemory(
       bestIndex = i;
     }
   }
-  if (bestIndex >= 0) {
+  if (bestIndex >= 0 && correction == null) {
     final prev = active[bestIndex];
     if (prev.locked && !allowOverwriteLocked) {
       return MemoryConsolidationResult(
@@ -601,12 +700,19 @@ MemoryConsolidationResult consolidateMemory(
       explicitKey: existing.semanticKey,
       explicitQualifier: existing.qualifier,
     );
-    if (_shouldReplaceExisting(
-      existing,
-      normalizedDraft,
-      existingSlots: existingSlots,
-      draftSlots: draftSlots,
-    )) {
+    if (correction != null && correction != i) continue;
+    final oldStudy = studying == null ? null : studySubject(existing.text);
+    if (correction == null &&
+        (switchStudy || oldStudy != null && oldStudy != studying)) {
+      continue;
+    }
+    if (correction == i ||
+        _shouldReplaceExisting(
+          existing,
+          normalizedDraft,
+          existingSlots: existingSlots,
+          draftSlots: draftSlots,
+        )) {
       if (existing.locked && !allowOverwriteLocked) {
         return MemoryConsolidationResult(
           items: active,

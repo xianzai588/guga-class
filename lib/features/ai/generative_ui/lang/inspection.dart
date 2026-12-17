@@ -28,7 +28,17 @@ extension GugaControlProperties on GugaNode {
   }
 }
 
-/// 没有保留节点、闭包或快照，可由后台 isolate 直接返回。
+const _controls = {
+  'slider',
+  'stepper',
+  'lookup',
+  'segmented',
+  'select',
+  'checkbox',
+  'button',
+};
+
+/// 只带回纯数据。事件在后台按真实快照执行，不把组件树和事件闭包传给主线程。
 class GugaInspection {
   const GugaInspection(
     this.stage, {
@@ -39,6 +49,14 @@ class GugaInspection {
     this.warnings = const [],
     this.ignoredAttributes = const {},
     this.limited = false,
+    this.frames = const [],
+    this.states = const {},
+    this.controls = const {},
+    this.labels = const {},
+    this.anchors = const {},
+    this.readings = const [],
+    this.figure,
+    this.sampleFailure = false,
   });
   final String stage;
   final GugaLangException? error;
@@ -48,20 +66,41 @@ class GugaInspection {
   final List<String> warnings;
   final Set<String> ignoredAttributes;
   final bool limited;
-  bool get initialFailure => stage != '运行抽样';
+  final List<Map<String, Object?>> frames;
+  final Set<String> states, controls, labels;
+  final Map<String, int> anchors;
+  bool get usesLocalData => anchors.containsKey('本机数据');
+  final List<String> readings;
+  final GugaFigureSummary? figure;
+  final bool sampleFailure;
+  bool get initialFailure => stage != '运行抽样' && !sampleFailure;
+  bool get empty => stage == '可见性';
 
   bool get failed => error != null || renderError != null;
 
-  GugaInspection withRenderError(String message) => GugaInspection(
-    '布局或绘制',
+  GugaInspection withRenderError(
+    String message, {
+    String phase = '布局或绘制',
+    bool sample = false,
+  }) => GugaInspection(
+    phase,
     renderError: message,
     samples: samples,
     staticStates: staticStates,
     warnings: warnings,
     ignoredAttributes: ignoredAttributes,
     limited: limited,
+    states: states,
+    controls: controls,
+    labels: labels,
+    anchors: anchors,
+    readings: readings,
+    figure: figure,
+    sampleFailure: sample,
   );
   String get summary {
+    if (stage == '围栏' || stage == '校验') return renderError!;
+    if (empty) return '无可见节点，未抽样';
     if (renderError != null) {
       return '解析与首次求值通过，抽样 $samples 次，$stage失败，$renderError';
     }
@@ -98,13 +137,27 @@ Iterable<Object?> _samples(GugaNode node) sync* {
 
 /// 第一遍与展示路径完全相同。每个值独立从原始事件快照出发，只有
 /// 连续点击在自己的分支上前进，且不跨越条件分支点击另一个按钮。
-GugaInspection inspectGuga(String source, {int limit = 192}) {
+GugaInspection inspectGuga(
+  String source, {
+  int limit = 192,
+  int frameLimit = 0,
+}) {
   var stage = '解析';
   var samples = 0;
   GugaLangException? firstError;
   final warnings = <String>[];
   final ignoredAttributes = <String>{};
   final staticStates = <String>{};
+  final frames = <Map<String, Object?>>[];
+  final states = <String>{}, controls = <String>{}, labels = <String>{};
+  final anchors = <String, int>{};
+  final readings = <String>[];
+  GugaFigureSummary? figure;
+  void keep(String key) => anchors[key] = (anchors[key] ?? 0) + 1;
+  void sample(GugaResult result) {
+    if (frames.length < frameLimit) frames.add(result.state);
+  }
+
   GugaInspection finish({GugaLangException? error, bool limited = false}) =>
       GugaInspection(
         stage,
@@ -114,23 +167,97 @@ GugaInspection inspectGuga(String source, {int limit = 192}) {
         warnings: warnings,
         ignoredAttributes: ignoredAttributes,
         limited: limited,
+        frames: frames,
+        states: states,
+        controls: controls,
+        labels: labels,
+        anchors: anchors,
+        readings: readings,
+        figure: figure,
       );
   try {
-    final template = _Parser(
-      source,
-      gugaComponentNames,
-      ignoredAttributes: ignoredAttributes,
-    ).parse();
-    stage = '首次求值';
-    final run = _Runtime(template);
-    final first = run.render(const {});
-    stage = '运行抽样';
+    GugaLangException? syntax;
+    late final GugaTemplate template;
+    try {
+      template = _Parser(
+        source,
+        gugaComponentNames,
+        ignoredAttributes: ignoredAttributes,
+      ).parse();
+    } on GugaLangException catch (e) {
+      // 只从已完整解析的前缀收集原始数据和控件约束。前缀绝不作为成功结果。
+      syntax = e;
+      template = GugaParser().parsePrefix(source);
+    }
+    states.addAll(template.stateNames);
     // 遍历源码中所有分支，避免把尚未显示的写入控件误判为缺失。
     staticStates.addAll(template.stateNames);
     void visit(List<_Block> body) {
       for (final block in body) {
         switch (block) {
+          case _Declaration(:final name, :final value):
+            if (value is _Literal ||
+                value is _Array ||
+                value is _Object ||
+                value is _Unary) {
+              keep('数据 $name ${_literalData(value)}');
+            }
           case _Element():
+            if (const {'timeline', 'week_grid'}.contains(block.type)) {
+              keep('本机数据');
+            }
+            if (gugaFigureNames.contains(block.type) ||
+                const {
+                  'metric',
+                  'svg',
+                  'lookup',
+                  'table',
+                  'bar_chart',
+                  'line_chart',
+                  'donut_chart',
+                  'diagram',
+                  'cells',
+                  'matrix',
+                  'geometry',
+                  'function_plot',
+                  'graph',
+                  'vector',
+                }.contains(block.type)) {
+              keep('输出 ${block.type}');
+            }
+            if (_controls.contains(block.type)) {
+              final writes = {
+                if (block.binding != null) block.binding!,
+                for (final event in block.events.values)
+                  for (final write in event.writes) write.$1,
+              }.toList()..sort();
+              keep('控件 ${block.type} $writes');
+            }
+            for (final key in {
+              'unit',
+              'label',
+              'title',
+              'items',
+              'data',
+              'value',
+              'values',
+              'rows',
+              'series',
+              'points',
+              'target',
+              'indexFrom',
+              'options',
+              if (gugaFigureNames.contains(block.type))
+                ..._figures[block.type]!.split(' '),
+            }) {
+              final prop = block.props[key];
+              if (prop is _Literal ||
+                  prop is _Array ||
+                  prop is _Object ||
+                  prop is _Unary) {
+                keep('$key ${_literalData(prop!)}');
+              }
+            }
             staticStates.remove(block.binding);
             for (final event in block.events.values) {
               for (final write in event.writes) {
@@ -138,6 +265,8 @@ GugaInspection inspectGuga(String source, {int limit = 192}) {
               }
             }
             visit(block.body);
+          case _Text(value: _Literal(value: final String text)):
+            if (text.trim().isNotEmpty) keep('文本 ${text.trim()}');
           case _Each():
             visit(block.body);
           case _If():
@@ -151,30 +280,48 @@ GugaInspection inspectGuga(String source, {int limit = 192}) {
     }
 
     visit(template._body);
+    if (syntax != null) return finish(error: syntax);
+    stage = '首次求值';
+    final run = _Runtime(template);
+    final first = run.render(const {});
+    for (final entry in first.state.entries) {
+      if (readings.length == 6) break;
+      if (entry.value is num || entry.value is bool) {
+        readings.add('${entry.key} = ${entry.value}');
+      }
+    }
     for (final key in staticStates) {
       warnings.add('静态状态 @state $key 没有控件或事件写入');
     }
-    final controls = first.allNodes
-        .where(
-          (n) => const {
-            'slider',
-            'stepper',
-            'lookup',
-            'segmented',
-            'select',
-            'checkbox',
-            'button',
-          }.contains(n.type),
-        )
+    if (!first.hasVisibleNodes) {
+      stage = '可见性';
+      return finish(error: const GugaLangException(1, 1, '无可见节点'));
+    }
+    if (!anchors.containsKey('本机数据')) {
+      figure = GugaFigureSummary.from(first);
+    }
+    stage = '运行抽样';
+    final inputs = first.allNodes
+        .where((n) => _controls.contains(n.type))
         .toList();
-    for (final (i, node) in controls.indexed) {
+    for (final (i, node) in inputs.indexed) {
+      if (node.events.isNotEmpty) {
+        controls.add(node.type);
+        for (final label in [
+          ...node.eventTargets,
+          if (node.props['label'] case final String l) l,
+          if (node.type == 'button') node.text.trim(),
+        ]) {
+          labels.add('${node.type}:$label');
+        }
+      }
       if (!first.drivesOutput(node)) {
         warnings.add('控件 ${i + 1} <${node.type}> 未驱动可见输出');
       }
     }
     run.probing = true;
     final occurrences = <int, int>{};
-    for (final node in controls) {
+    for (final node in inputs) {
       if (node.type == 'button') {
         final occurrence = occurrences[node._offset] ?? 0;
         occurrences[node._offset] = occurrence + 1;
@@ -188,6 +335,7 @@ GugaInspection inspectGuga(String source, {int limit = 192}) {
           late final GugaResult next;
           try {
             next = click();
+            sample(next);
           } on GugaLangException catch (e) {
             firstError ??= e;
             break;
@@ -203,7 +351,7 @@ GugaInspection inspectGuga(String source, {int limit = 192}) {
           if (samples >= limit) return finish(limited: true);
           samples++;
           try {
-            change(value);
+            sample(change(value));
           } on GugaLangException catch (e) {
             firstError ??= e;
           }
@@ -215,3 +363,16 @@ GugaInspection inspectGuga(String source, {int limit = 192}) {
     return finish(error: e);
   }
 }
+
+// 只锁定可比较的字面数据。表达式的等价性仍需人工核对。
+Object? _literalData(_Expr e) => switch (e) {
+  _Literal(:final value) => value is String ? ('字符串', value) : value,
+  _Array(:final items) => items.map(_literalData).toList(),
+  _Object(:final entries) => [
+    for (final (key, value) in entries)
+      (key == null ? null : _literalData(key), _literalData(value)),
+  ],
+  _Name(:final name) => name,
+  _Unary(:final op, :final value) => (op, _literalData(value)),
+  _ => null,
+};

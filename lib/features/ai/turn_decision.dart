@@ -217,11 +217,13 @@ class TurnDecision {
       noTools: noTools,
       scene: scene,
       skill: story ? AiSkill.free : skill,
+      // 只有自由对话推测题名，用户明确换题时所有技能都应隔离旧历史。
       startsTopic:
           !story &&
           !contextualInput &&
-          skill == AiSkill.free &&
-          TurnShape.startsTopic(text),
+          (skill == AiSkill.free
+              ? TurnShape.startsTopic(text)
+              : TurnShape.switchesTopic(text)),
       avoidSchedule: avoidSchedule,
       avoidMemory: avoidMemory,
       schedule: !avoidSchedule && !askFirst,

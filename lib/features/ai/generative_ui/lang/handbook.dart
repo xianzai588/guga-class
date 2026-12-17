@@ -1,6 +1,10 @@
 import 'guga_lang.dart';
 
-const gugaAnswerStrategy = '按问题自行决定回答深度。只给知识点名称时，按入门水平完整讲解。话题切换时，不沿用上一轮的篇幅和格式。';
+const gugaAnswerStrategy = '''先判断用户要解决什么，找出最难理解或最容易误读的一步。按问题决定深度，换话题时重新选择篇幅和形式。
+带范围标注的偏好只在问题属于该范围时遵循，其余情况忽略。
+单个知识点只给名称时，从入门直觉和用途讲起，结合小例子说明关键步骤、成立条件和常见误区，最后归纳。
+一句能说清或要求纯文字时直接回答。关系、位置或对比难以看清时用静态图。只有改变参数或逐步操作能揭示难点时才用交互演示，说明操作与观察点。不要加无信息量的装饰卡片。
+交付前核对双轴是否误用同一变量、箭头起终点、单位和初始读数与正文是否一致。检查参数极值，曲线不能超出绘图区。每个围栏首帧都要有可见元素，不能只写声明。仅用手册语法，不用 JavaScript 专有语句或库。''';
 
 const _principles = r'''# 咕嘎图解手册
 
@@ -40,6 +44,12 @@ row 中 spacer 占空白，flex={1} 分配余宽，wrap 可换行。grid 的 col
 button 默认 solid，可选 outline 或 ghost，block 平分余宽。icon 可用 rotate-ccw chevron-left chevron-right check plus minus。
 list 可设 marker="number" 或 "dot"、connector="solid"。math 的 value 是 TeX 字符串。
 slider 默认纯滑轨，有 label 才显示读数。marks 用 [{value:0,label:"起点"}]，options 用数组或 [{label,value}]。
+自动布局和自由 <svg> 可混用。下列图均为自闭合标签，属性可以绑定派生值。
+plot 的 x、y 是递增范围，默认 [-5,5]。curves 数组每项用单参箭头函数、{fn:函数} 或 {points:[[x,y],…]} 轨迹，后两种可加 color 和 fill:true 填至零线。断点用 null。marks 用 [[x,y,"短标签"]]，guides 用 {x:[值],y:[值]}。范围外的标注点和参考线不画。标签自动避让，过密时用引线、缩短或只留点。
+如 <plot x={[-3,3]} curves={[x=>x*x,x=>1/x]} marks={[[1,1,"P"]]}/>
+plane 的 points 用 {A:[x,y],B:[x,y],…}。segments、vectors、lengths 是点名对数组，polygons 是点名数组的数组，circles 为 [[圆心名,半径]]，angles 为 [["A","B","C"]]，在 B 标小角。长度自动计算。
+tiles 的 values 是等长行组成的二维数组，matrix 加括号。network 的 nodes 为短标签数组，edges 为下标对数组，directed 加箭头，tree 按父到子排树。两者均用 highlight 下标数组、pointer 单下标，从 0 起，网格按行计。
+如 {@state i=0}<tiles values={[[2,5],[4,3]]} highlight={[i]} pointer={i}/><stepper max={3} bind:value={i}/>
 SVG 的 viewBox 用 "0 0 340 180"，坐标向右向下增加，样式属性用 camelCase，g 的样式由子图元继承。
 SVG 文字用 <text>，填充色用 fill，描边用 stroke。SVG 可用 currentColor、hex、rgba() 和 none。arrow 的 from/to 与 label 的 at 用 [x,y]。
 每图上限 600 节点、100000 步、调用深度 64、单个字面量 8000 字符、生成字符串 32000 字符。''';
@@ -171,5 +181,22 @@ const _examples = r'''## 结构示例
 final gugaHandbook = '$_reference\n\n$_examples';
 // 窗口连组件表和必要的历史都容不下时，仍保留同一语言的核心语法。
 final gugaHandbookCore =
-    '$_principles\n\n${gugaSyntax.split('\n').take(8).join('\n')}';
+    '# 咕嘎图解手册\n${gugaSyntax.split('\n').take(12).join('\n')}\n'
+    '组件：${handbookProperties.keys.join(" ")}。每图独立，SVG 画布宽约 340，给文字留边距。';
 String get gugaHandbookWithoutExamples => _reference;
+
+/// L1 只能从固定版本中选择。L2 只含决策原则，所有本轮资料和授权都在 L3。
+enum HandbookLevel {
+  full,
+  reference,
+  core;
+
+  String compose(String capabilities) {
+    final prefix = switch (this) {
+      full => gugaHandbook,
+      reference => gugaHandbookWithoutExamples,
+      core => gugaHandbookCore,
+    };
+    return '$prefix\n$gugaAnswerStrategy\n$capabilities';
+  }
+}

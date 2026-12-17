@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import 'expression.dart';
+import 'lang/guga_lang.dart';
 import 'protocol.dart';
 
 class _UndoSnapshot {
@@ -300,20 +301,75 @@ class GugaUiController extends ChangeNotifier {
 class GugaUiStateRegistry {
   final Map<String, GugaUiController> _controllers = {};
   final _source = <String, String>{};
-  // 只在用户操作后记录数值型滑块与步进器。重发、编辑、切会话均须重新匹配原图。
-  final _controls = <String, ({String source, Map<String, num> values})>{};
+  // 仅记录用户操作后实际绘制成功的帧。删除再插入使顺序等同事件顺序。
+  final _controls =
+      <String, ({
+        String source,
+        Map<String, Object?> state,
+        GugaFigureSummary frame,
+      })>{};
 
+  void rememberFrame(String scope, String source, GugaResult frame) {
+    final visible = GugaFigureSummary.from(frame);
+    // 本机恢复所需的标量与发送给模型的可见读数分开。事件闭包不进入注册表。
+    final state = <String, Object?>{};
+    for (final node in frame.allNodes) {
+      for (final key in node.eventTargets) {
+        final v = frame.state[key];
+        if (state.length < 32 &&
+            (v is num && v.isFinite || v is bool || v is String && v.length <= 256)) {
+          state[key] = v;
+        }
+      }
+    }
+    _controls.remove(scope);
+    if (_controls.length >= 32) _controls.remove(_controls.keys.first);
+    _controls[scope] = (
+      source: source,
+      state: Map.unmodifiable(state),
+      frame: visible,
+    );
+  }
+
+  // 兼容只有数值的调用者，也经同一帧投影。不能把任意传入的键直接写进历史。
   void rememberControls(String scope, String source, Map<String, num> values) {
     _controls.remove(scope);
     if (values.isEmpty) return;
-    if (_controls.length >= 32) _controls.remove(_controls.keys.first);
-    _controls[scope] = (source: source, values: Map.unmodifiable(values));
+    try {
+      rememberFrame(scope, source, GugaParser().parse(source).evaluate(values));
+    } on GugaLangException {
+      return;
+    }
+  }
+
+  Map<String, Object?> controlState(String scope, String source) {
+    final saved = _controls[scope];
+    return saved != null && saved.source == source ? saved.state : const {};
   }
 
   Map<String, num> controlValues(String scope, String source) {
     final saved = _controls[scope];
-    return saved != null && saved.source == source ? saved.values : const {};
+    return saved != null && saved.source == source ? saved.frame.values : const {};
   }
+
+  bool get hasControlFrames => _controls.isNotEmpty;
+
+  ({int index, GugaFigureSummary frame})? latestFrame(
+    String scope,
+    List<String> sources,
+  ) {
+    final keys = {for (final (i, _) in sources.indexed) '$scope/$i': i};
+    for (final key in _controls.keys.toList().reversed) {
+      final i = keys[key];
+      if (i == null) continue;
+      final saved = _controls[key]!;
+      if (saved.source == sources[i]) {
+        return (index: i, frame: saved.frame);
+      }
+    }
+    return null;
+  }
+
   String _content(GugaUiDocument doc) => jsonEncode([
     doc.ended,
     doc.warnings,

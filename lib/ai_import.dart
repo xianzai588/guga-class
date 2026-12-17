@@ -489,6 +489,7 @@ class _AiImportState extends State<AiImportPage> {
 
   /// 用户在「AI 接口」里填的服务；没填 API Key 时为 null，直接识别的两行置灰。
   AiEndpoint? endpoint;
+  AiProfiles? _settings;
 
   @override
   void initState() {
@@ -497,8 +498,13 @@ class _AiImportState extends State<AiImportPage> {
   }
 
   Future<void> loadEndpoint() async {
-    final e = await loadAiEndpoint();
-    if (mounted) setState(() => endpoint = e);
+    final settings = await AiProfiles.load();
+    if (mounted) {
+      setState(() {
+        _settings = settings;
+        endpoint = settings.endpoint;
+      });
+    }
   }
 
   Future<void> openSettings() async {
@@ -567,11 +573,14 @@ class _AiImportState extends State<AiImportPage> {
       found = null;
       error = null;
     });
+    final settings = _settings!;
+    final adapter = settings.adapterFor(e);
     try {
       final text = await askAiEndpoint(
         http ??= HttpClient()..connectionTimeout = const Duration(seconds: 15),
         e,
         aiImportPrompt(term, note.text),
+        adapter: adapter,
         image: image,
         mime: mime,
       );
@@ -586,6 +595,10 @@ class _AiImportState extends State<AiImportPage> {
           error = e.message;
         });
       }
+    } finally {
+      http?.close(force: true);
+      http = null;
+      await settings.remember(e, adapter);
     }
   }
 

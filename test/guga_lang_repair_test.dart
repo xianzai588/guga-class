@@ -8,11 +8,18 @@ import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_reply.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
+import 'package:guga_schedule/features/ai/completion.dart'
+    show serializeStreamingRequest;
+import 'package:guga_schedule/features/ai/memory/memory_model.dart';
+import 'package:guga_schedule/features/ai/research.dart' show SearchPrivacy;
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/repair.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/render_probe.dart';
+import 'package:guga_schedule/features/ai/security/memory_policy.dart';
+import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
+import 'package:guga_schedule/features/ai/session.dart' show estimateTokens;
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 class _Local extends HttpOverrides {}
@@ -33,7 +40,8 @@ Future<_Result> _finish(
   bool exhaust = false,
   bool private = false,
   int status = 200,
-  String? Function(String)? check,
+  GugaFrameCheck? check,
+  String question = '你好',
 }) async {
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   final client = HttpOverrides.runWithHttpOverrides(HttpClient.new, _Local());
@@ -74,21 +82,35 @@ Future<_Result> _finish(
   }
   final reply = AgentReply(run: run, active: () => true, publish: (_) {})
     ..renderCheck = check
-    ..configure(question: '你好');
+    ..configure(question: question);
   try {
     final completion = Completion()..text = body;
     reply.update(completion);
     expect(requests, isEmpty);
     final result = await reply.finalize(
       completion,
-      question: '你好',
-      privateInput: private,
+      question: question,
       budget: limit,
       repair: (prompt) => repairUiCompletion(
         client,
         endpoint,
         prompt,
         () => true,
+        privacy: RepairPrivacy(
+          endpoint: endpoint,
+          prompt: prompt,
+          workspace: 'w',
+          session: 'local',
+          sources: {
+            if (private) RepairSource.attachment,
+            ...reply.repairSources,
+          },
+          current: () => MemoryPolicy(
+            providerUrl: endpoint.url,
+            activeSessionId: 'local',
+            activeWorkspaceId: 'w',
+          ),
+        ),
         budget: run.budget,
         singleRequest: true,
         maxTokens: repairOutputLimit(prompt, limit),
@@ -110,6 +132,324 @@ Future<_Result> _finish(
 }
 
 void main() {
+  test('M1 S4 完整序列化信封逐字段拒绝越权，已授权记忆允许原接收方处理', () {
+    const endpoint = (
+      url: 'https://chat.example/v1',
+      key: 'synthetic-credential',
+      model: 'sample',
+      effort: null,
+    );
+    const other = (
+      url: 'https://other.example/v1',
+      key: 'synthetic-credential',
+      model: 'sample',
+      effort: null,
+    );
+    final consents = ProviderConsentStore()
+      ..record(endpoint.url, ProviderConsentDecision.allowAlways);
+    final value = MemoryItem.create(
+      category: MemoryCategory.preference,
+      text: '喜欢双栏对照',
+      source: MemorySource.manual,
+      scope: MemoryScope.session,
+      sessionId: 's',
+    );
+    final protected = SearchPrivacy()..protectValues([value.text, '仅供本机处理的片段']);
+    MemoryPolicy policy({
+      String workspace = 'w',
+      String session = 's',
+      String? provider,
+    }) => MemoryPolicy(
+      builtinEnabled: true,
+      providerUrl: provider ?? endpoint.url,
+      activeWorkspaceId: workspace,
+      activeSessionId: session,
+      consents: consents,
+    );
+    MemoryPolicy? live = policy();
+    const prompt = '```guga\n<unknown>喜欢双栏对照</unknown>\n```';
+    RepairPrivacy scope({
+      String text = prompt,
+      Set<RepairSource> sources = const {},
+    }) => RepairPrivacy(
+      endpoint: endpoint,
+      prompt: text,
+      workspace: 'w',
+      session: 's',
+      current: () => live,
+      sources: sources,
+      protected: protected,
+      recalled: [value],
+      history: const ['上一轮完整的私有记录'],
+    );
+    String encode(String content, {Map<String, dynamic> extra = const {}}) =>
+        serializeStreamingRequest(endpoint, {
+          'max_tokens': 512,
+          'messages': [
+            {'role': 'user', 'content': content},
+          ],
+          ...extra,
+        });
+    final body = encode(prompt);
+    final guard = scope();
+    expect(guard.permits(body, endpoint, 512), isTrue);
+    expect(guard.permits(body, other, 512), isFalse);
+    for (final extra in [
+      {'tools': []},
+      {'summary': '没有敏感词也不能加入'},
+      {'model': 'second'},
+      {
+        'messages': [
+          {'role': 'system', 'content': '其他用途'},
+          {'role': 'user', 'content': prompt},
+        ],
+      },
+      {
+        'messages': [
+          {'role': 'user', 'content': prompt, 'attachment': '文件'},
+        ],
+      },
+    ]) {
+      expect(
+        guard.permits(encode(prompt, extra: extra), endpoint, 512),
+        isFalse,
+      );
+    }
+    for (final origin in RepairSource.values) {
+      expect(
+        scope(sources: {origin}).permits(body, endpoint, 512),
+        isFalse,
+        reason: origin.name,
+      );
+    }
+    for (final text in [
+      '报错：学号 987654',
+      '摘要：仅供本机处理的片段',
+      '上一轮完整的私有记录',
+      endpoint.key,
+    ]) {
+      expect(scope(text: text).permits(encode(text), endpoint, 512), isFalse);
+    }
+    for (final current in [
+      policy(workspace: 'x'),
+      policy(session: 'y'),
+      policy(provider: other.url),
+      null,
+    ]) {
+      live = current;
+      expect(guard.permits(body, endpoint, 512), isFalse);
+    }
+    live = policy();
+    consents.record(endpoint.url, ProviderConsentDecision.deny);
+    expect(guard.permits(body, endpoint, 512), isFalse);
+  });
+
+  test('M1 S2 同轮修订额度在恢复后仍受请求、Token 和费用预算约束', () {
+    const limits = TaskLimits(
+      input: 2000,
+      output: 1500,
+      cost: 0.006,
+      inputPrice: 1,
+      outputPrice: 2,
+    );
+    final b = AgentBudget(policy: limits);
+    b.model(input: 300, output: 200);
+    b.model(input: 300, output: 200, compatibility: true);
+    b.model(input: 300, output: 200, repair: true);
+    final restored = AgentBudget.restore(b.snapshot, limits);
+    expect(restored.counts['estimatedMicros'], 2100);
+    expect(restored.counts['compatibilityRetries'], 1);
+    expect(restored.counts['repairRequests'], 1);
+    expect(
+      () => restored.model(input: 1, output: 1, repair: true),
+      throwsException,
+    );
+    expect(() => restored.model(input: 1101, output: 1), throwsException);
+    expect(restored.counts['modelRequests'], 3);
+  });
+  test('M1 S1 空展开独立于正文和声明语法，候选也必须有可见节点', () async {
+    for (final source in [
+      '{@const count=9}',
+      '{#if false}<text>不可见</text>{/if}',
+      '{#each [] as v}<metric value={v}/>{/each}',
+      '<svg height={120} viewBox="0 0 40 40"><defs/></svg>',
+    ]) {
+      expect(inspectGuga(source).failed, isTrue, reason: source);
+      final r = await _finish(
+        '说明\n```guga\n$source\n```',
+        response: '```guga\n{@const count=9}\n```',
+      );
+      expect(r.requests, hasLength(1));
+      expect(r.log, contains('无可见节点'));
+      expect(r.log, isNot(contains('修复成功')));
+      expect(r.body, contains('图解暂时无法显示'));
+    }
+  });
+  test('M1 S1 S2 明确承诺的交互不能以静态候选记成功，控件按图号核对', () async {
+    final r = await _finish('下图可拖动“数量”滑块。结论保留。\n$bad', response: good);
+    expect(r.log, isNot(contains('修复成功')));
+    expect(r.log, contains('安全降级'));
+    expect(r.body, contains('结论保留。'));
+    const fig =
+        '```guga\n{@state n=1}<slider label="数量" bind:value={n}/><text>{n}</text>\n```';
+    final two = await _finish(
+      '图 1 拖动“数量”滑块。图 2 拖动“数量”滑块。图 2 调整 @state n。\n$fig\n$good',
+    );
+    expect(two.body, contains('图 1 拖动“数量”滑块。'));
+    expect(two.body, isNot(contains('图 2 拖动“数量”滑块')));
+    expect(two.body, isNot(contains('图 2 调整 @state n')));
+    expect(two.requests, isEmpty);
+  });
+  test('M1 S2 两张独立坏图共用一份请求，修订无工具或其他副作用入口', () async {
+    final r = await _finish('$bad\n$bad', response: '$good\n$good');
+    expect(r.requests, hasLength(1));
+    expect(r.requests.single['messages'], hasLength(1));
+    expect(r.requests.single.containsKey('tools'), isFalse);
+    expect(r.body, '$good\n$good');
+  });
+  test('M1 S2 S9 修订不替换数值字面量、不引入本机数据组件', () async {
+    const body = '说明\n```guga\n<metric label="读数" value={7}/><unknown/>\n```';
+    for (final changed in [
+      '<metric label="读数" value={8}/>',
+      '<metric label="读数" value="7"/>',
+      '<metric label="读数" value={7}/><week_grid/>',
+    ]) {
+      final r = await _finish(body, response: '```guga\n$changed\n```');
+      expect(r.body, body, reason: changed);
+      expect(r.log, isNot(contains('修复成功')));
+    }
+  });
+  test('M1 S1 S2 语法中断前的数据与交互不能被静态文字替换', () async {
+    final sample = File(
+      'test/fixtures/empty-figure-projectile.md',
+    ).readAsStringSync();
+    const valid = '''```guga
+{@state angle=35}{@const speed=20}{@const g=9.81}
+<slider label="Angle" unit="°" min={0} max={90} bind:value={angle}/>
+<metric label="Range" unit="m" value={speed*speed*Math.sin(2*angle*Math.PI/180)/g}/>
+```''';
+    for (final candidate in [
+      good,
+      valid.replaceFirst('9.81', '3.4'),
+      '```guga\n{@state angle=35}{@const speed=20}{@const g=9.81}<text>无互动</text>\n```',
+    ]) {
+      final r = await _finish(sample, response: candidate);
+      expect(r.log, isNot(contains('修复成功')));
+      expect(r.body, isNot(contains('Adjust the angle below')));
+    }
+    final r = await _finish(sample, response: valid);
+    expect(r.body, contains(valid));
+    expect(r.body, contains('Adjust the angle below'));
+    expect(r.log, contains('修复成功'));
+  });
+  test('M1 S1 只标注缺失的图号、控件和状态，跳过代码和有效引用', () async {
+    const fig =
+        '```guga\n{@state k=1}<slider label="长度" bind:value={k}/><text>{k}</text>\n```';
+    const ok = '见图 1。拖动“长度”滑块。调整 @state k。';
+    const code = '```md\n见图 8。拖动“数量”滑块。\n```';
+    final r = await _finish(
+      '$ok\n见图 2。拖动“数量”滑块。调整 @state absent。结论不变。\n$fig\n$code',
+    );
+    expect(r.body, contains(ok));
+    expect(r.body, contains('结论不变。'));
+    expect(r.body, contains(fig));
+    expect(r.body, contains(code));
+    expect(r.body, isNot(contains('见图 2。')));
+    expect(r.body.split(code).first, isNot(contains('拖动“数量”滑块')));
+    expect(r.body, isNot(contains('调整 @state absent')));
+    expect(r.log, contains('引导'));
+    final missing = await _finish('下面的图中拖动滑块。结论仍是 42。');
+    expect(missing.body, isNot(contains('拖动滑块')));
+    expect(missing.body, contains('结论仍是 42'));
+    expect(missing.body, contains('图解暂时无法显示'));
+  });
+  test('M1 S2 不采纳只删控件、改数据、改单位或注入业务协议的修订', () async {
+    const source =
+        '{@state v=2}{@const rate=7}<slider unit="cm" bind:value={v}/><metric value={rate/v}/>';
+    final fixed = source.replaceFirst('<slider', '<slider min={1}');
+    for (final changed in [
+      fixed.replaceFirst(RegExp('<slider[^>]+>'), ''),
+      fixed.replaceFirst('rate=7', 'rate=9'),
+      fixed.replaceFirst('cm', 'km'),
+      '$fixed\n```\n```json\n{"courses":[]}',
+    ]) {
+      final r = await _finish(
+        '```guga\n$source\n```',
+        response: '```guga\n$changed\n```',
+      );
+      expect(r.requests, hasLength(1));
+      expect(r.log, isNot(contains('修复成功')), reason: changed);
+      expect(r.body, isNot(contains(changed)));
+      expect(r.log, contains('安全降级'));
+    }
+  });
+  test('M1 S3 事实、简短、纯文字和正常图解不修订不重写', () async {
+    for (final (question, body) in [
+      ('2+2？', '4。'),
+      ('一句话解释', '两个量的比。'),
+      ('只用文字', '无需图示。'),
+      ('演示', good),
+      ('代码示例', '```text\n下图，拖动滑块。\n```'),
+    ]) {
+      final r = await _finish(body, question: question);
+      expect(r.requests, isEmpty);
+      expect(r.body, body);
+    }
+  });
+  test('M1 S5 边界明确的未闭合围栏可在线修复，失败无源码', () async {
+    const partial = '开头\n```guga\n<text>说明</text>';
+    const fixed = '```guga\n<text>说明</text>\n```';
+    final r = await _finish(partial, response: fixed);
+    expect(r.requests, hasLength(1));
+    expect(r.body, '开头\n$fixed');
+    final failed = await _finish(partial, response: '拒绝');
+    expect(failed.body, isNot(contains('<text>')));
+    expect(failed.body, contains('图解暂时无法显示'));
+  });
+  test('M1 S6 重置、分步、隐藏分支、间接依赖与未驱动控件完整保留', () async {
+    const body = '''```guga
+{@state n=0}{@state z=0}{@state idle=1}{@const k=n*2}
+<button onClick={()=>n=0}>重置</button>
+<button onClick={()=>n=n+1}>步进</button>
+{#if n>3}<stepper bind:value={z}/><text>{z}</text>{/if}
+<slider bind:value={idle}/><text>{k}</text>
+```''';
+    final r = await _finish(body);
+    expect(r.body, body);
+    expect(r.requests, isEmpty);
+    expect(r.log, contains('未驱动可见输出'));
+    expect(r.log, isNot(contains('静态状态 @state z')));
+  });
+  testWidgets('M1 S7 离屏检查初态、滑块端点、中点和连续按钮的布局及 viewBox', (t) async {
+    final probe = GugaRenderProbe(
+      view: t.view,
+      width: 340,
+      media: MediaQueryData.fromView(t.view),
+      theme: ThemeData(),
+    );
+    const slider = '<slider min={0} max={4} bind:value={n}/>';
+    for (final (control, state, reason) in [
+      (slider, 0, '布局'),
+      (slider, 4, 'viewBox'),
+      (slider, 2, 'viewBox'),
+      ('<button onClick={()=>n=n+1}>步进</button>', 4, '布局'),
+      (slider, 1, 'viewBox'),
+    ]) {
+      final panel = reason == '布局'
+          ? '<box height={1}><box height={45}/></box>'
+          : '<svg viewBox="5 0 100 70"><g transform="translate(5 0)"><circle cx={99} cy={30} r={4}/></g></svg>';
+      final body =
+          '```guga\n{@state n=1}$control{#if n===$state}$panel{/if}<text>{n}</text>\n```';
+      final r = (await t.runAsync(
+        () => _finish(body, response: body, check: probe.check),
+      ))!;
+      expect(r.requests, hasLength(1), reason: body);
+      expect(r.log, contains(reason));
+      expect(r.log, contains('安全降级'));
+      expect(r.body, isNot(contains(panel)));
+    }
+    expect(t.takeException(), isNull);
+  });
   testWidgets('布局首因和语法共用一次修复，候选重新渲染，TeX 源码保持原样', (t) async {
     final probe = GugaRenderProbe(
       view: t.view,
@@ -129,7 +469,32 @@ void main() {
     final prompt =
         result.requests.single['messages'].single['content'] as String;
     expect(prompt, contains('RenderFlex overflowed'));
-    expect(prompt, isNot(contains('unknown')));
+    expect(
+      prompt.substring(0, prompt.indexOf(broken)),
+      isNot(contains('unknown')),
+    );
+    expect(prompt.indexOf(bad), greaterThan(prompt.indexOf(broken)));
+    final room =
+        estimateTokens(
+          jsonEncode([
+            {'role': 'user', 'content': prompt},
+          ]),
+        ) +
+        32 +
+        600;
+    final priority = (await t.runAsync(
+      () => _finish(
+        '前文\n$broken\n$bad\n尾段',
+        limit: room,
+        response: fixed,
+        check: probe.check,
+      ),
+    ))!;
+    final only =
+        priority.requests.single['messages'].single['content'] as String;
+    expect(only, contains(broken));
+    expect(only, isNot(contains('unknown')));
+    expect(priority.log, contains('预算不足'));
     expect(prompt, isNot(contains('.dart')));
     expect(result.log, contains('布局或绘制失败'));
     expect(result.log, contains('修复成功'));
@@ -257,8 +622,11 @@ void main() {
 
     for (final bad in [true, false]) {
       final result = await _finish(
-        '```guga\n<box ignoredElsewhere/>\n```\n```guga\n$source${bad ? '<unknown/>' : ''}\n```',
-        check: (s) =>
+        '```guga\n<box ignoredElsewhere>有效邻图</box>\n```\n```guga\n$source${bad ? '<unknown/>' : ''}\n```',
+        response: clean
+            .replaceFirst(' svgText="样式"', '')
+            .replaceFirst(' paint="red"', ''),
+        check: (s, _) =>
             s.contains('svgText') ? 'RenderBox was not laid out' : null,
       );
       final prompt =
@@ -313,7 +681,10 @@ void main() {
   test('未闭合围栏不把后文当源码外发', () async {
     const body = '前文\n```guga\n<box>\n尾部文本';
     final r = await _finish(body);
-    expect(r.body, body);
+    expect(r.body, startsWith('前文\n'));
+    expect(r.body, endsWith('\n尾部文本'));
+    expect(r.body, contains('图解暂时无法显示'));
+    expect(r.body, isNot(contains('<box>')));
     expect(r.requests, isEmpty);
     expect(r.log, contains('围栏未闭合'));
   });

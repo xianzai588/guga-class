@@ -23,12 +23,23 @@ import 'guga_lang.dart';
 import 'render_boundary.dart';
 
 part 'lang_svg.dart';
+part 'figure_view.dart';
+part 'figure_plot.dart';
+part 'figure_plane.dart';
+part 'figure_structure.dart';
 part 'lang_motion.dart';
 part 'lang_layout.dart';
 part 'lang_native.dart';
 
 class GugaLangDiagnostics {
+  GugaLangDiagnostics({this.checkBounds = false, this.onPlotWarning});
+  final bool checkBounds;
+  final ValueChanged<String>? onPlotWarning;
   final Set<String> warnings = {};
+  void plotWarning(String message) {
+    if (warnings.add(message)) onPlotWarning?.call(message);
+  }
+
   final List<String> renderErrors = [];
   final Set<String> failedRoots = {};
   int evaluations = 0;
@@ -49,6 +60,7 @@ class GugaLangView extends StatefulWidget {
     this.onRenderError,
     this.initialControls = const {},
     this.onControlsChanged,
+    this.onControlFrame,
     this.incomplete = false,
     this.unfenced = false,
     this.streaming = false,
@@ -57,8 +69,9 @@ class GugaLangView extends StatefulWidget {
   final LocalTerm? term;
   final AiCapabilityPolicy capabilities;
   final GugaLangDiagnostics? diagnostics;
-  final Map<String, num> initialControls;
+  final Map<String, Object?> initialControls;
   final ValueChanged<Map<String, num>>? onControlsChanged;
+  final ValueChanged<GugaResult>? onControlFrame;
   final void Function(String source, String message)? onRenderError;
   final bool incomplete, streaming, unfenced;
 
@@ -285,6 +298,7 @@ class _GugaLangViewState extends State<GugaLangView>
   }
 
   void _reportControls(GugaResult current) {
+    widget.onControlFrame?.call(current);
     final report = widget.onControlsChanged;
     if (report == null) return;
     final values = <String, num>{};
@@ -375,6 +389,7 @@ class _GugaLangViewState extends State<GugaLangView>
       key: entry == null ? ValueKey(path) : null,
       builder: (context) {
         if (n.type == 'svg') return _svg(context, n, log, _motion.arrivals);
+        if (gugaFigureNames.contains(n.type)) return _figure(n, log);
         final view =
             _layout(
               context,
@@ -421,6 +436,7 @@ class _GugaLangViewState extends State<GugaLangView>
 
   Widget _failure(String message) {
     final details = ExpansionTile(
+      subtitle: const Text('请参考正文中的文字说明，也可以请助手改用文字分步说明。'),
       title: const Text(
         '图解暂时无法显示',
         maxLines: 1,

@@ -56,6 +56,8 @@ class AgentBudget {
   final TaskLimits policy;
   final _elapsed = Stopwatch()..start();
   int _spentMs = 0, _models = 0, _searches = 0, _pages = 0, _mcp = 0;
+  int _repairs = 0, _compatibility = 0;
+  int get repairRequests => _repairs;
   int _input = 0,
       _output = 0,
       _reportedIn = 0,
@@ -80,12 +82,27 @@ class AgentBudget {
   /// 停止只终止本地等待。供应商仍可能处理已经发出的请求。
   Future<T> wait<T>(Future<T> work) => Future.any([
     work,
-    whenCancelled.then<T>((_) => throw const AiEndpointException('已停止')),
+    whenCancelled.then<T>(
+      (_) => throw AiEndpointException(stopReason ?? '已停止'),
+    ),
   ]);
 
+  String get timeoutMessage => '任务超时（${deadline.inSeconds} 秒），已停止后续请求';
+
+  /// 独立调用者也有整轮截止点。整个工具循环共用，重试时不重新开始。
+  Future<T> withinDeadline<T>(Future<T> Function() work) async {
+    check();
+    final timer = Timer(remaining, () => cancel(reason: timeoutMessage));
+    try {
+      return await wait(work());
+    } finally {
+      timer.cancel();
+    }
+  }
+
   void check({bool model = false, bool search = false, bool page = false}) {
-    if (_cancelled) throw const AiEndpointException('已停止');
-    if (expired) throw const AiEndpointException('已达到任务时限');
+    if (_cancelled) throw AiEndpointException(stopReason ?? '已停止');
+    if (expired) throw AiEndpointException(timeoutMessage);
     if (model && _models >= maxModels) {
       throw const AiEndpointException('模型请求次数已达上限');
     }
@@ -137,11 +154,19 @@ class AgentBudget {
     return out;
   }
 
-  void model({int input = 4096, int output = 4096}) {
+  void model({
+    int input = 4096,
+    int output = 4096,
+    bool repair = false,
+    bool compatibility = false,
+  }) {
+    if (repair && _repairs != 0) throw const AiEndpointException('本轮已发起修订');
     if (allocation(input, output) < output) {
       throw const AiEndpointException('本轮模型预算不足');
     }
     _models++;
+    if (repair) _repairs++;
+    if (compatibility) _compatibility++;
     _input += input;
     _output += output;
     _reservedInput = input;
@@ -178,6 +203,8 @@ class AgentBudget {
 
   Map<String, int> get counts => {
     'modelRequests': _models,
+    if (_repairs > 0) 'repairRequests': _repairs,
+    if (_compatibility > 0) 'compatibilityRetries': _compatibility,
     'searchRequests': _searches,
     'pageRequests': _pages,
     if (_mcp > 0) 'mcpRequests': _mcp,
@@ -208,6 +235,8 @@ class AgentBudget {
 
     final b = AgentBudget(policy: policy)
       .._models = read('modelRequests')
+      .._repairs = read('repairRequests')
+      .._compatibility = read('compatibilityRetries')
       .._searches = read('searchRequests')
       .._pages = read('pageRequests')
       .._spentMs = read('spentMs')

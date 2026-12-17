@@ -1,14 +1,16 @@
+> 归档说明（2026-12-17）本单记录 M0 开工时的任务与约束，供追溯当时的实现和证据。现阶段见 [M4 工作单](../ai-4.1-m4-workorder.md)与[正式架构](../ai-architecture.md)。
+
 # AI 4.1 · M0 工作单：正式链路单轨化与文档收敛
 
-> 本文是 [ai-4.1-plan.md](ai-4.1-plan.md) 中 M0 的任务单，只细化 M0 的边界与交付证据，不另起路线。两者冲突时以计划为准，并回报冲突。
+> 本文是 [ai-4.1-plan.md](../ai-4.1-plan.md) 中 M0 的任务单，只细化 M0 的边界与交付证据，不另起路线。两者冲突时以计划为准，并回报冲突。
 > 编号：M0-单轨-001 · 计划基线：`5a56aac` · 代码基线：`b190041` · 日期：2026-12-16
 
 ## 1. 用户问题与本次结果
 
 现在 App 里有两套 AI 回答链路：设置页的「图解语言」开关在 `legacy` 和 `v2` 之间切换，默认是 `v2`。两条链路能力不一致，默认的 `v2` 反而缺了业务能力：
 
-- **复习计划、空档筛选卡在默认模式下拿不到协议。** [turn_answer.dart](../lib/features/ai/turn_answer.dart) 中的 `replyProtocols` 在 `decision.v2` 时返回空 `cards`，`agent.dart` 的 v2 提示词给 `agentPrompt` 传入的卡片协议也是空串。可是 [skills.dart](../lib/features/ai/skills.dart) 的复习技能仍要求「优先生成 study_plan 原生卡片」。也就是说，模型被要求输出一种从没被告知格式的卡片。
-- **联网直搜捷径**（`TurnInput.directSearch`）只在 `legacy` 生效（[assistant.dart](../lib/features/ai/assistant.dart) 约 1920 行）。
+- **复习计划、空档筛选卡在默认模式下拿不到协议。** [turn_answer.dart](../../lib/features/ai/turn_answer.dart) 中的 `replyProtocols` 在 `decision.v2` 时返回空 `cards`，`agent.dart` 的 v2 提示词给 `agentPrompt` 传入的卡片协议也是空串。可是 [skills.dart](../../lib/features/ai/skills.dart) 的复习技能仍要求「优先生成 study_plan 原生卡片」。也就是说，模型被要求输出一种从没被告知格式的卡片。
+- **联网直搜捷径**（`TurnInput.directSearch`）只在 `legacy` 生效（[assistant.dart](../../lib/features/ai/assistant.dart) 约 1920 行）。
 - **记忆**：`legacy` 用 `memory_candidates` 协议，`v2` 只开放显式记忆工具（`turn_answer.dart` 约 169 行）。
 - **图解统计**：`agent_run.dart` 的 `_figure` 只匹配 `guga-ui`，v2 图解不计入 `figures` / `firstFigureMs`。
 
@@ -29,7 +31,7 @@
    - 两种做法都不能让旧消息里的空档卡失效。
 4. 修复 `agent_run.dart` 图解统计，让 ```` ```guga ```` 计入 `figures` / `firstFigureMs` / `guga.figure` 事件。
 5. 文档收敛：
-   - [ai-acceptance.md](ai-acceptance.md) 已由监督方建立，旧规范已归档，所有链接已改指新文件。这部分不用再做。
+   - [ai-acceptance.md](../ai-acceptance.md) 已由监督方建立，旧规范已归档，所有链接已改指新文件。这部分不用再做。
    - 本次要做：完成单轨化后，新建 `docs/ai-architecture.md`，如实描述统一后的正式架构和技术契约，包括业务卡协议的位置、只读回放模块和记忆写入入口。只写代码里实际存在的东西，不写计划中的未来能力。
    - 发现验收规范与代码实际行为冲突时（例如预算数字），列出来交给监督方裁定，不要自行改动验收条款。
 6. 解耦直接读取 `docs/guga-ui-language-plan.md` 的两个测试（`guga_lang_examples_test.dart`、`guga_lang_view_test.dart`），然后按计划整理 `docs/` 结构。
@@ -76,7 +78,7 @@ flutter test --no-pub --dart-define=GUGA_EDITION=full --reporter expanded
 
 ## 6. 验收边界
 
-以 [ai-acceptance.md](ai-acceptance.md) 为准，特别是第 3 节第 3、5 条（业务卡、历史回放）和第 4 节（质量判定边界）。
+以 [ai-acceptance.md](../ai-acceptance.md) 为准，特别是第 3 节第 3、5 条（业务卡、历史回放）和第 4 节（质量判定边界）。
 
 ## 7. 交付证据包
 

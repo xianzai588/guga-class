@@ -7,7 +7,7 @@ import '../../../workspaces/workspace.dart';
 import '../../security/capabilities.dart';
 import 'lang_view.dart';
 
-/// 在独立的渲染树里检查首帧。即使回复不在视口内也能校验，不向窗口提交画面。
+/// 每帧使用独立渲染树和只读状态，不注册控件回调，不向窗口提交画面。
 class GugaRenderProbe {
   GugaRenderProbe({
     required this.view,
@@ -15,6 +15,7 @@ class GugaRenderProbe {
     required this.theme,
     required this.media,
     this.term,
+    this.onPlotWarning,
     this.capabilities = AiCapabilityPolicy.allowAll,
   });
 
@@ -23,10 +24,17 @@ class GugaRenderProbe {
   final ThemeData theme;
   final MediaQueryData media;
   final LocalTerm? term;
+  final ValueChanged<String>? onPlotWarning;
+  final _reported = <String>{};
   final AiCapabilityPolicy capabilities;
 
-  String? check(String source) {
-    final log = GugaLangDiagnostics();
+  String? check(String source, [Map<String, Object?> state = const {}]) {
+    final log = GugaLangDiagnostics(
+      checkBounds: true,
+      onPlotWarning: (message) {
+        if (_reported.add(message)) onPlotWarning?.call(message);
+      },
+    );
     final owner = PipelineOwner();
     final focus = FocusManager();
     final builder = BuildOwner(focusManager: focus);
@@ -66,6 +74,7 @@ class GugaRenderProbe {
                       child: Material(
                         child: GugaLangView(
                           source,
+                          initialControls: state,
                           diagnostics: log,
                           term: term,
                           capabilities: capabilities,
@@ -83,6 +92,27 @@ class GugaRenderProbe {
       owner.flushLayout();
       owner.flushCompositingBits();
       owner.flushPaint();
+      if (log.current == null) return '状态无法求值';
+      // release 下 RenderFlex 不上报 debug 溢出，按实际子框尺寸复核主轴。
+      void checkFlex(RenderObject object) {
+        if (object is RenderFlex && object.hasSize) {
+          final horizontal = object.direction == Axis.horizontal;
+          object.visitChildren((child) {
+            if (child is! RenderBox || !child.hasSize) return;
+            final offset = (child.parentData! as FlexParentData).offset;
+            final start = horizontal ? offset.dx : offset.dy;
+            final end =
+                start + (horizontal ? child.size.width : child.size.height);
+            final extent = horizontal ? object.size.width : object.size.height;
+            if (start < -0.01 || end > extent + 0.01) {
+              log.renderErrors.add('RenderFlex 主轴溢出');
+            }
+          });
+        }
+        if (log.renderErrors.isEmpty) object.visitChildren(checkFlex);
+      }
+
+      if (log.renderErrors.isEmpty) checkFlex(boundary);
       return log.renderErrors.firstOrNull;
     } finally {
       if (element != null) {

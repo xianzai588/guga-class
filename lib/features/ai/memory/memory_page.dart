@@ -17,7 +17,7 @@ import 'memory_store.dart';
 import 'periodic_review.dart';
 
 const memoryPrivacyNote =
-    '自动记忆与周期整理分别设置，默认关闭。周期整理仅在前台达到设定轮数后，将近期用户原话与当前可见的相关记忆发送给已始终授权的接口，另计用量。本次允许仅覆盖当前请求和工具调用。密码、密钥、学号、身份证、手机号与具体住址在本地过滤丢弃；课表与考试不写入记忆；删除记忆与删除聊天记录是独立操作，清理本机数据不能删除第三方 AI 服务商已保存的内容。';
+    '全新安装默认开启自动记忆，已有设置保持不变。经授权后，稳定背景和讲解偏好随每轮发送。参考聊天记录默认关闭，开启后按需向同一服务商发送当前课表最近 12 个合格会话的原话。周期整理默认关闭，开启自动记忆后可在前台空闲时合并和纠错，需始终授权，另计用量。本次允许仅覆盖当前请求和工具调用。密码、密钥、学号、身份证、手机号与具体住址在本地过滤丢弃；课表与考试不写入记忆；删除记忆与删除聊天记录是独立操作，清理本机数据不能删除第三方 AI 服务商已保存的内容。';
 
 typedef _PendingDelete = ({MemoryItem item, Future<void> Function() commit});
 
@@ -31,6 +31,8 @@ class MemoryPage extends StatefulWidget {
     required this.autoMemory,
     required this.onAutoMemoryChanged,
     this.memoryEnabled = true,
+    this.referenceChats = false,
+    this.onReferenceChatsChanged,
     this.onMemoryEnabledChanged,
     this.periodicReviewTurns = 0,
     this.onPeriodicReviewChanged,
@@ -44,6 +46,8 @@ class MemoryPage extends StatefulWidget {
   final bool autoMemory;
   final ValueChanged<bool> onAutoMemoryChanged;
   final bool memoryEnabled;
+  final bool referenceChats;
+  final ValueChanged<bool>? onReferenceChatsChanged;
   final ValueChanged<bool>? onMemoryEnabledChanged;
   final int periodicReviewTurns;
   final ValueChanged<int>? onPeriodicReviewChanged;
@@ -72,6 +76,7 @@ class _MemoryPageState extends State<MemoryPage>
   bool _loading = true;
   late bool _memoryEnabled = widget.memoryEnabled;
   late bool _autoMemory = widget.autoMemory;
+  late bool _referenceChats = widget.referenceChats;
   late int _periodicTurns = widget.periodicReviewTurns;
 
   MemoryType? _typeFilter; // null = 全部
@@ -1314,7 +1319,7 @@ class _MemoryPageState extends State<MemoryPage>
                 if (_optionsOpen && !_selecting)
                   IosGroup(
                     header: '记忆设置',
-                    footer: '自动记忆和周期整理默认关闭。周期整理会额外调用已授权的接口。',
+                    footer: '周期整理需开启自动记忆，会额外调用始终授权的接口。',
                     children: [
                       if (widget.onMemoryEnabledChanged != null)
                         IosRow(
@@ -1348,6 +1353,24 @@ class _MemoryPageState extends State<MemoryPage>
                           },
                         ),
                       ),
+                      if (widget.onReferenceChatsChanged != null)
+                        IosRow(
+                          icon: Icons.history_rounded,
+                          tint: const Color(0xff7061cf),
+                          title: '参考聊天记录',
+                          subtitleWidget: const Text(
+                            '按需向同一授权接口发送当前课表近期对话中的用户原话',
+                            maxLines: 4,
+                          ),
+                          trailing: IosSwitch(
+                            key: const ValueKey('memory-history-switch'),
+                            value: _referenceChats,
+                            onChanged: (v) {
+                              setState(() => _referenceChats = v);
+                              widget.onReferenceChatsChanged!(v);
+                            },
+                          ),
+                        ),
                       IosRow(
                         icon: Icons.shield_outlined,
                         tint: const Color(0xff35836d),

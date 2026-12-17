@@ -100,34 +100,9 @@ Future<int> _parallel({
   final rows = evalCsvRows(
     input.readAsStringSync().replaceFirst(RegExp('^\uFEFF'), ''),
   ).toList();
-  if (rows.isEmpty) throw const FormatException('CSV 为空');
+  evalCases(rows, {});
   final header = rows.first;
   final idColumn = header.indexOf('id');
-  final questionColumn = header.indexOf('question');
-  if (idColumn < 0 || questionColumn < 0) {
-    throw const FormatException('必须包含 id 和 question 列');
-  }
-  final seen = <String>{};
-  for (final row in rows.skip(1)) {
-    final id = row.elementAtOrNull(idColumn) ?? '';
-    if (!RegExp(
-          r'^[\p{L}\p{N}_-][\p{L}\p{N}_.-]{0,95}$',
-          unicode: true,
-        ).hasMatch(id) ||
-        !seen.add(id.toLowerCase()) ||
-        (row.elementAtOrNull(questionColumn) ?? '').isEmpty) {
-      throw const FormatException('CSV 题号无效、重复或缺少问题');
-    }
-    final visual = header.indexOf('expect_visual');
-    if (visual >= 0 &&
-        !{
-          'yes',
-          'no',
-          'maybe',
-        }.contains((row.elementAtOrNull(visual) ?? '').toLowerCase())) {
-      throw const FormatException('expect_visual 必须为 yes、maybe 或 no');
-    }
-  }
   out.createSync(recursive: true);
   final summary = File('${out.path}/summary.csv');
   final old = resume ? _summary(summary) : <String, List<List<String>>>{};
@@ -212,15 +187,14 @@ Future<int> _parallel({
     final group = _summary(file);
     for (final e in group.entries) {
       merged.putIfAbsent(e.key, () => []).addAll(e.value);
-      if (_done(e.value.last, data.first)) {
-        final id = e.key;
-        final matches = RegExp(
-          '^${RegExp.escape(id)}(?:\\.md(?:\\..*\\.md)?|-[0-9]+(?:-before|-after)?\\.png)\$',
-        );
-        for (final item in dir.listSync().whereType<File>()) {
-          final name = item.uri.pathSegments.last;
-          if (matches.hasMatch(name)) item.copySync('${out.path}/$name');
-        }
+      // 失败题也保留已经完成的前置轮次。
+      final id = e.key;
+      final matches = RegExp(
+        '^${RegExp.escape(id)}(?:\\.md(?:\\..*\\.md)?|-[0-9]+(?:-before|-after)?\\.png)\$',
+      );
+      for (final item in dir.listSync().whereType<File>()) {
+        final name = item.uri.pathSegments.last;
+        if (matches.hasMatch(name)) item.copySync('${out.path}/$name');
       }
     }
   }
@@ -281,12 +255,30 @@ Future<int> _parallel({
 
 Future<void> main(List<String> args) async {
   final env = Platform.environment;
+  var effort = 'low';
   var concurrency = 1;
   int? timeout;
   final positional = <String>[];
   var resume = false;
   for (var i = 0; i < args.length; i++) {
     final arg = args[i];
+    if (arg == '--effort') {
+      if (++i >= args.length ||
+          !const {
+            'none',
+            'low',
+            'medium',
+            'high',
+            'xhigh',
+            'max',
+          }.contains(args[i])) {
+        stderr.writeln('--effort 需要 none、low、medium、high、xhigh 或 max');
+        exitCode = 64;
+        return;
+      }
+      effort = args[i];
+      continue;
+    }
     if (arg == '--resume') {
       resume = true;
       continue;
@@ -338,7 +330,7 @@ Future<void> main(List<String> args) async {
       (!replay && args.length > 1 && args[1] != 'v2') ||
       !replay && !File(args.first).existsSync()) {
     stderr.writeln(
-      '用法 dart tool/eval_run.dart [--resume] [--concurrency N] [--model-timeout 秒] 输入.csv [v2 输出目录]',
+      '用法 dart tool/eval_run.dart [--resume] [--effort 档位] [--concurrency N] [--model-timeout 秒] 输入.csv [v2 输出目录]',
     );
     exitCode = 64;
     return;
@@ -355,7 +347,20 @@ Future<void> main(List<String> args) async {
     }
   }
   final out = Directory(args.elementAtOrNull(2) ?? 'build/eval-v2').absolute;
+  final priorMetrics = File('${out.path}/metrics.md');
+  if (resume && !replay && priorMetrics.existsSync()) {
+    final old = RegExp(
+      r'^effort=(\w+)',
+      multiLine: true,
+    ).firstMatch(priorMetrics.readAsStringSync())?.group(1);
+    if (old != null && old != effort) {
+      stderr.writeln('续跑的 --effort 与原记录不一致');
+      exitCode = 64;
+      return;
+    }
+  }
   final common = <String, String>{
+    'GUGA_EVAL_EFFORT': effort,
     if (replay)
       for (final name in requiredSettings) name: '',
     'GUGA_EVAL_REPLAY': replay.toString(),

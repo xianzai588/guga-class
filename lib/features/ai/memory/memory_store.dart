@@ -66,9 +66,11 @@ class MemoryLoadResult {
     this.reviewAfter = 0,
     this.errorMessage,
     this.hasRecoverySnapshot = false,
+    this.generation = 0,
   });
 
   final MemoryStoreStatus status;
+  final int generation;
   final List<MemoryItem> items;
   final List<MemoryTombstone> tombstones;
 
@@ -118,6 +120,8 @@ class MemoryStore {
   String? _lastError;
   bool _readOnlyProtected = false;
 
+  int _generation = 0;
+  int get generation => _generation;
   MemoryStoreStatus get lastStatus => _lastStatus;
   String? get lastError => _lastError;
   bool get readOnlyProtected => _readOnlyProtected;
@@ -529,6 +533,7 @@ class MemoryStore {
         snap.deleteSync();
       }
       pending.renameSync(f.path);
+      _generation++;
     } finally {
       if (pending.existsSync()) pending.deleteSync();
       if (snapPending.existsSync()) snapPending.deleteSync();
@@ -552,6 +557,7 @@ class MemoryStore {
           reviewAfter: state.reviewAfter,
           errorMessage: state.errorMessage,
           hasRecoverySnapshot: hasSnap,
+          generation: _generation,
         );
       });
 
@@ -612,6 +618,7 @@ class MemoryStore {
     MemoryItem item, {
     DateTime? now,
     bool allowOverwriteLocked = true,
+    int? expectedRevision,
     String? reason,
   }) => _serialize(() async {
     if (containsForbiddenMemory(item.text)) {
@@ -621,6 +628,10 @@ class MemoryStore {
     final clock = now ?? DateTime.now();
     final ts = clock.millisecondsSinceEpoch;
     final idx = state.items.indexWhere((e) => e.id == item.id);
+    if (expectedRevision != null &&
+        (idx < 0 || state.items[idx].revision != expectedRevision)) {
+      throw const FormatException('记忆已修改或删除，请重新打开');
+    }
     MemoryItem updated;
     if (idx >= 0) {
       final prev = state.items[idx];
@@ -636,7 +647,7 @@ class MemoryStore {
               path: item.path,
               scope: item.scope,
               workspaceId: item.workspaceId,
-              source: item.source,
+              source: MemorySource.manual,
               updatedAt: ts,
               subject: item.subject,
               semanticKey: item.semanticKey,
@@ -672,6 +683,7 @@ class MemoryStore {
     required Map<String, int> revisions,
     required int reviewAfter,
     required Map<String, MemoryItem?> changes,
+    Set<String> superseded = const {},
     required bool Function() canCommit,
     DateTime? now,
   }) => _serialize(() async {
@@ -684,8 +696,10 @@ class MemoryStore {
     }
     final tombstones = [...state.tombstones];
     final clock = now ?? DateTime.now();
+    final forget = changes.containsValue(null) || superseded.isNotEmpty;
     for (final item in state.items) {
-      if (changes.containsKey(item.id) && changes[item.id] == null) {
+      if (changes.containsKey(item.id) &&
+          (changes[item.id] == null || superseded.contains(item.id))) {
         tombstones.add(
           MemoryTombstone(
             id: item.id,
@@ -702,11 +716,11 @@ class MemoryStore {
         ...changes.values.whereType<MemoryItem>(),
       ],
       tombstones,
-      reviewAfter: changes.containsValue(null)
+      reviewAfter: forget
           ? max(state.reviewAfter, clock.millisecondsSinceEpoch)
           : state.reviewAfter,
       now: clock,
-      purgeSnapshot: changes.containsValue(null),
+      purgeSnapshot: forget,
       canCommit: canCommit,
     );
     return true;
@@ -815,6 +829,19 @@ class MemoryStore {
         ),
       );
     } else {
+      // 撤销更正时恢复旧值的可用性，同时禁止后台用被撤销的证据重放。
+      final restored = syncMemoryTextFingerprint(previous.text);
+      final countBeforeRestore = tombstones.length;
+      tombstones.removeWhere((t) => t.id == itemId && t.textHash == restored);
+      if (tombstones.length < countBeforeRestore) {
+        tombstones.add(
+          MemoryTombstone(
+            id: itemId,
+            textHash: syncMemoryTextFingerprint(state.items[idx].text),
+            deletedAt: ts,
+          ),
+        );
+      }
       // 撤销也生成新版本，使旧预览失效。
       state.items[idx] = previous.copyWith(
         revision: expectedRevision + 1,

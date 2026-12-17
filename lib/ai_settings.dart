@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -8,6 +9,7 @@ import 'ai_endpoint.dart';
 import 'features/ai/completion.dart';
 import 'features/ai/agent_budget.dart';
 import 'features/ai/model_picker.dart';
+import 'features/ai/model_adapter.dart';
 import 'features/ai/web_search.dart';
 import 'glass_dock.dart';
 import 'ios.dart';
@@ -72,15 +74,64 @@ class AiProfiles {
     return TaskLimits.read(limits is Map ? limits[active['model']] : null);
   }
 
-  int get effectiveWindow {
-    final verified = taskLimits.window;
-    if (verified >= 1024) return verified.clamp(1024, limit);
-    // 未手动声明或验证过的接口从保守值开始，避免将 UI 默认预算当作供应商能力。
-    if (active['limit'] == null ||
-        active['limit'] == 32000 && active['customLimit'] != true) {
-      return limit.clamp(1024, 32000);
+  static int windowFor(int limit, int verified) =>
+      (verified >= 1024 ? verified : 32000).clamp(1024, limit);
+  int get effectiveWindow => windowFor(limit, taskLimits.window);
+
+  static String windowSummary(int limit, int verified) {
+    final actual = _windowLabel(windowFor(limit, verified));
+    final source = verified >= 1024
+        ? '任务预算中已核对接口上限 ${_windowLabel(verified)}'
+        : '接口容量未核实，为避免超限，最多按 32K 使用';
+    return '配置上限 ${_windowLabel(limit)} · 当前实际生效窗口 $actual\n$source';
+  }
+
+  ModelAdapter adapterFor(AiEndpoint e, {void Function(String)? activity}) {
+    final id = ModelAdapter.identity(e);
+    for (final item in items) {
+      final records = item['observations'];
+      if (records is Map && records[id] is Map) {
+        return ModelAdapter(e, saved: records[id], activity: activity);
+      }
     }
-    return limit;
+    return ModelAdapter(e, activity: activity);
+  }
+
+  bool _cache(AiEndpoint e, ModelAdapter adapter) {
+    if (adapter.id != ModelAdapter.identity(e)) return false;
+    final record = adapter.snapshot;
+    var changed = false;
+    for (final item in items) {
+      if (item['url'] is! String ||
+          chatCompletionsUri(item['url']) != chatCompletionsUri(e.url)) {
+        continue;
+      }
+      final old = item['observations'];
+      final records = <String, dynamic>{
+        if (old is Map<String, dynamic>) ...old,
+      };
+      records.remove(adapter.id);
+      records[adapter.id] = record;
+      while (records.length > 32) {
+        records.remove(records.keys.first);
+      }
+      item['observations'] = records;
+      changed = true;
+    }
+    return changed;
+  }
+
+  /// 只合并画像，不把迟到的设置快照写回已删除或更换的接口。
+  Future<void> remember(AiEndpoint e, ModelAdapter adapter) {
+    if (adapter.snapshot.isEmpty || !_cache(e, adapter)) return Future.value();
+    return _enqueue(() async {
+      final current = await AiProfiles.load();
+      if (current._cache(e, adapter)) {
+        await current._save(jsonEncode(current.items));
+      }
+    }).catchError((Object _) {
+      // 本地统计不可用不影响已交付的回答。
+    });
   }
 
   Set<String> get reservedTokens => {
@@ -109,6 +160,7 @@ class AiProfiles {
     void Function(String)? onSummary,
     void Function(int input, int output)? onSearchUsage,
     int? maxSearchOutputTokens,
+    void Function(String?)? onSearchEffort,
   }) => !useTavily && (!allowTavily || tavilyKey.isEmpty)
       ? ResponsesWebSearchProvider(
           client,
@@ -116,6 +168,7 @@ class AiProfiles {
           onSummary: onSummary,
           onUsage: onSearchUsage,
           maxOutputTokens: maxSearchOutputTokens,
+          onEffort: onSearchEffort,
           beforeSend: () => beforeSearch?.call(responses: true),
         )
       : TavilySearchProvider(
@@ -149,14 +202,27 @@ class AiProfiles {
     return (url: e.url, model: e.model, key: e.key, effort: selectedEffort(e));
   }
 
-  Future<void> _writes = Future.value();
+  static Future<void>? _pending;
+  static Future<void> _enqueue(Future<void> Function() action) {
+    final write = (_pending ?? Future<void>.value()).then((_) => action());
+    final tail = write.catchError((Object _) {});
+    _pending = tail;
+    tail.then((_) {
+      if (identical(_pending, tail)) _pending = null;
+    });
+    return write;
+  }
 
   Future<void> persist() {
+    final e = endpoint;
+    if (e != null &&
+        (taskLimits.window > 0 || active['observations'] != null)) {
+      _cache(e, adapterFor(e)..verifyWindow(taskLimits.window));
+    }
     final snapshot = jsonEncode(items);
-    final write = _writes.then((_) => _save(snapshot));
+
     // 快速拖动多次也要按松手次序保存，错误由相应的调用方处理。
-    _writes = write.catchError((Object _) {});
-    return write;
+    return _enqueue(() => _save(snapshot));
   }
 
   Future<void> _save(String snapshot) async {
@@ -178,9 +244,6 @@ String _searchRecipient(bool tavily, String? url) {
     return '';
   }
 }
-
-Future<AiEndpoint?> loadAiEndpoint() async =>
-    (await AiProfiles.load()).endpoint;
 
 /// 模型列表底部弹层：顶部搜索，点一项即选中返回；数量多时也好找。
 class _ModelSheet extends StatefulWidget {
@@ -299,7 +362,7 @@ class _ModelSheetState extends State<_ModelSheet> {
   }
 }
 
-/// 「AI 接口」设置页；返回后调用方用 [loadAiEndpoint] 重新读取。
+/// 「AI 接口」设置页；返回后调用方用 [AiProfiles.load] 重新读取。
 class AiSettingsPage extends StatefulWidget {
   const AiSettingsPage({super.key});
 
@@ -405,6 +468,19 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     effort: effort,
   );
 
+  String get _windowSummary {
+    final limit = parseContextTokens(window.text);
+    if (limit == null || limit < 1024 || limit > 10000000) {
+      return '配置上限请输入 1024 至 10000000';
+    }
+    final item = selected < 0 ? null : profiles!.items[selected];
+    final limits = item?['taskLimits'];
+    final verified = limits is Map && item?['url'] == current.url
+        ? TaskLimits.read(limits[current.model]).window
+        : 0;
+    return AiProfiles.windowSummary(limit, verified);
+  }
+
   /// 地址要是 https，免得 API Key 明文过网。
   String? get problem =>
       connectionProblem ?? (current.model.isEmpty ? '请填写或选择模型' : null);
@@ -441,6 +517,10 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     next.items.insert(0, {
       'url': e.url,
       'key': e.key,
+      if (selected >= 0 &&
+          profiles!.items[selected]['url'] == e.url &&
+          profiles!.items[selected]['observations'] is Map)
+        'observations': profiles!.items[selected]['observations'],
       if (selected >= 0 &&
           profiles!.items[selected]['url'] == e.url &&
           profiles!.items[selected]['taskLimits'] is Map)
@@ -545,9 +625,11 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     if (problem case final p?) return showDockToast(context, p);
     final client = HttpClient();
     setState(() => _testClient = client);
+    final endpoint = current;
+    final adapter = profiles!.adapterFor(endpoint);
     String? result, error;
     try {
-      final timing = await testAiConnection(client, current);
+      final timing = await testAiConnection(client, endpoint, adapter: adapter);
       final ms = timing.firstText.inMilliseconds;
       final seconds = (ms / 1000).toStringAsFixed(1);
       result = timing.streamed ? '流式 · 首字 $seconds 秒' : '整段 · $seconds 秒';
@@ -555,6 +637,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       error = e.message;
     } finally {
       if (mounted && identical(_testClient, client)) {
+        unawaited(profiles!.remember(endpoint, adapter));
         client.close(force: true);
         setState(() {
           _testClient = null;
@@ -615,10 +698,13 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     FocusScope.of(context).unfocus();
     if (problem case final p?) return showDockToast(context, p);
     setState(() => detectingWindow = true);
+    final endpoint = current;
+    final adapter = profiles!.adapterFor(endpoint);
     try {
       final detected = await askAiContextWindow(
         http ??= HttpClient()..connectionTimeout = const Duration(seconds: 15),
-        current,
+        endpoint,
+        adapter: adapter,
       );
       if (!mounted) return;
       if (detected == null) {
@@ -630,6 +716,9 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     } on AiEndpointException catch (e) {
       if (mounted) showDockToast(context, e.message);
     } finally {
+      http?.close(force: true);
+      http = null;
+      await profiles!.remember(endpoint, adapter);
       if (mounted) setState(() => detectingWindow = false);
     }
   }
@@ -677,6 +766,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                   effort = 'low';
                 }
                 if (t == url || t == model || t == key) setState(_resetTest);
+                if (t == window) setState(() {});
               },
               obscureText: secret && (t == tavily || hidden),
               autocorrect: false,
@@ -974,6 +1064,17 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                               style: TextStyle(
                                 color: IosColors.of(context).secondary,
                               ),
+                            ),
+                          ),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+                          child: Text(
+                            _windowSummary,
+                            style: TextStyle(
+                              color: ios.secondary,
+                              fontSize: 13,
+                              height: 1.45,
                             ),
                           ),
                         ),

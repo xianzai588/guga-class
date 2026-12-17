@@ -20,6 +20,7 @@ import 'package:guga_schedule/features/workspaces/workspace.dart';
 const _source =
     '{@state n=3}<slider label="角度" bind:value={n} min={1} max={9}/><text>读数{n}</text>\n';
 const _figure = '```guga\n$_source```';
+const _initial = '〔图解初始数据，读数3，slider 角度(n) 1–9 初3〕';
 
 class _Saved extends ChatStorage {
   ChatSession? session;
@@ -326,18 +327,23 @@ void main() {
         cards: () => null,
         allowAvailability: false,
       );
-      return history.messages.length == 1
-          ? ''
-          : history.messages[1]['content'] as String;
+      // 题名兜底时，历史只有一张图的摘要，下标 1 已经是本轮问题。
+      if (history.messages.length == 1) return '';
+      final answer = history.messages.firstWhere(
+        (m) => m['role'] == 'assistant',
+      );
+      return answer['content'] as String;
     }
 
-    test('连续两次追问沿用同一张图的读数，但新话题不携带', () {
+    test('连续两次追问沿用同一张图的读数，明确换题不携带', () {
       const value = '{"图1":{"n":7}}';
       expect(request('解释刚才的读数'), contains(value));
       session.record('assistant', '这是当前读数。')['uiLanguage'] = 'v2';
       expect(request('刚才的角度是怎么计算的？'), contains(value));
       session.record('assistant', '计算过程。')['uiLanguage'] = 'v2';
-      expect(request('介绍二分查找'), isNot(contains(value)));
+      expect(request('介绍二分查找'), contains(value));
+      session.messages.removeLast();
+      expect(request('换个话题，介绍二分查找'), isEmpty);
       expect(session.messages[1]['content'], _figure);
     });
 
@@ -357,7 +363,8 @@ void main() {
       );
       figures.rememberControls('$other/0', _source, {'n': 5});
       figures.clearSession(session.id);
-      expect(request('解释刚才的角度'), _figure);
+      expect(request('解释刚才的角度'), _initial);
+      expect(session.messages[1]['content'], _figure);
       expect(figures.controlValues('$other/0', _source), {'n': 5});
       figures.disposeAll();
       expect(figures.controlValues('$other/0', _source), isEmpty);
@@ -369,7 +376,8 @@ void main() {
         'uiLanguage': 'v2',
         'tools': ['schedule'],
       });
-      expect(request('解释刚才的角度'), _figure);
+      expect(request('解释刚才的角度'), _initial);
+      expect(session.messages[1]['content'], _figure);
       session.messages.removeRange(2, session.messages.length);
       store.book.uiLanguage = UiLanguage.legacy;
       expect(request('解释刚才的角度'), contains('当前图解控件读数'));

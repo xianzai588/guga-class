@@ -18,17 +18,9 @@ String? normalizeApiOrigin(String? rawUrl) {
       : '$scheme://$host';
 }
 
-enum ProviderConsentDecision {
-  unset,
-  allowOnce,
-  allowAlways,
-  deny,
-}
+enum ProviderConsentDecision { unset, allowOnce, allowAlways, deny }
 
-enum ProviderConsentChannel {
-  chatMemory,
-  embedding,
-}
+enum ProviderConsentChannel { chatMemory, embedding }
 
 /// 服务商隐私授权存储：按标准化 API Origin 分别记录对话记忆授权和向量接口授权。
 /// 与历史对话切换服务商的授权相互独立，不进入课表备份或记忆迁移包。
@@ -217,6 +209,8 @@ class MemoryPolicy {
     this.incognito = false,
     this.memoryEnabled = true,
     this.autoMemory = false,
+    this.referenceChats = false,
+    this.credentials = const {},
     this.periodicReviewTurns = 0,
     this.providerUrl,
     this.embeddingUrl,
@@ -231,6 +225,10 @@ class MemoryPolicy {
   final bool incognito;
   final bool memoryEnabled;
   final bool autoMemory;
+  final bool referenceChats;
+  final Set<String> credentials;
+  bool hasCredential(String text) =>
+      credentials.any((value) => value.isNotEmpty && text.contains(value));
   final int periodicReviewTurns;
   final String? providerUrl;
   final String? embeddingUrl;
@@ -364,9 +362,15 @@ class MemoryPolicy {
             reason: '已锁定的记忆不可自动覆盖',
           );
         }
-        return const MemoryPolicyDecision(MemoryPolicyOutcome.allowed);
+        return _checkProviderConsent(ProviderConsentChannel.chatMemory);
 
       case MemoryOperation.periodicReview:
+        if (!autoMemory) {
+          return const MemoryPolicyDecision(
+            MemoryPolicyOutcome.denied,
+            reason: '自动记忆已关闭',
+          );
+        }
         if (storeReadOnlyProtected) {
           return const MemoryPolicyDecision(
             MemoryPolicyOutcome.denied,

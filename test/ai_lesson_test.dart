@@ -14,8 +14,13 @@ import 'package:guga_schedule/ai_settings.dart';
 import 'package:guga_schedule/ai_import.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
+import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/turn_history.dart';
+import 'package:guga_schedule/features/ai/turn_input.dart';
+import 'package:guga_schedule/features/ai/turn_shape.dart';
+import 'package:guga_schedule/features/ai/research.dart' show SearchPrivacy;
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
 import 'package:guga_schedule/features/ai/components/cards.dart'
@@ -37,6 +42,10 @@ import 'package:guga_schedule/features/ai/files/composer_attachments.dart';
 import 'package:guga_schedule/features/ai/files/photo_drawer.dart';
 import 'package:guga_schedule/features/ai/user_message.dart' show SentImages;
 import 'package:guga_schedule/features/ai/plans/study_plan_store.dart';
+import 'package:guga_schedule/features/ai/memory/memory_model.dart';
+import 'package:guga_schedule/features/ai/memory/memory_store.dart';
+import 'package:guga_schedule/features/ai/security/memory_policy.dart';
+import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/plans/study_plan_preview.dart';
 import 'package:guga_schedule/features/ai/security/capabilities.dart'
     show AiCapability;
@@ -46,6 +55,9 @@ import 'fake_photo_library.dart';
 import 'fixtures/tcp_reassembly.dart';
 
 part 'ai_chat_flows.dart';
+part 'ai_memory_flows.dart';
+part 'ai_figure_history.dart';
+part 'ai_model_flows.dart';
 
 class _Store extends WorkspaceStore {
   _Store() : super(File('unused')) {
@@ -144,8 +156,15 @@ class _Request extends Fake implements HttpClientRequest {
   @override
   bool followRedirects = true;
   late Data body;
+  bool aborted = false;
   @override
-  void add(List<int> bytes) => body = jsonDecode(utf8.decode(bytes));
+  void abort([Object? exception, StackTrace? stackTrace]) => aborted = true;
+  @override
+  void add(List<int> bytes) {
+    if (aborted) throw StateError('请求已终止');
+    body = jsonDecode(utf8.decode(bytes));
+  }
+
   @override
   Future<HttpClientResponse> close() async => response;
 }
@@ -218,7 +237,10 @@ void _size(WidgetTester tester, Size size) {
 }
 
 void main() {
+  _figureHistoryTests();
+  _modelTests();
   if (aiBuiltinEnabled) _chatFlowTests();
+  if (aiBuiltinEnabled) _memoryFlows();
   test('本轮检索服务按发行版创建，商店版不会因旧配置开启联网', () async {
     final client = _Client([]);
     final previous = HttpOverrides.current;
@@ -528,7 +550,26 @@ void main() {
       onTool: (_) {},
     );
     expect(await askAiEndpoint(c, e, '测试'), '收到');
-    expect(await repairUiCompletion(c, e, '测试', () => true), '收到');
+    expect(
+      await repairUiCompletion(
+        c,
+        e,
+        '测试',
+        () => true,
+        privacy: RepairPrivacy(
+          endpoint: e,
+          prompt: '测试',
+          workspace: 'w',
+          session: 's',
+          current: () => MemoryPolicy(
+            providerUrl: e.url,
+            activeWorkspaceId: 'w',
+            activeSessionId: 's',
+          ),
+        ),
+      ),
+      '收到',
+    );
     await expectLater(
       testAiConnection(c, e),
       throwsA(

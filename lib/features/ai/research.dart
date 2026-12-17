@@ -48,6 +48,50 @@ class SearchPrivacy {
     if (plain.length >= 4) _passages.add(plain);
   }
 
+  /// 键名也会发给远端。逐项检查后，再检查键值混排、仅键和仅值三种拼接，
+  /// 防止插入公开字段名或值隔开被拆分的隐私词。
+  bool permitsRemote(Object? args) {
+    const limit = 512;
+    final combined = StringBuffer(),
+        keys = StringBuffer(),
+        values = StringBuffer();
+
+    bool append(String part, StringBuffer group) {
+      if (combined.length + part.length > limit || !publicKeywords(part)) {
+        return false;
+      }
+      combined.write(part);
+      group.write(part);
+      return true;
+    }
+
+    bool check(Object? value, int depth) {
+      if (depth > 32) return false;
+      if (value is List) return value.every((v) => check(v, depth + 1));
+      if (value is Map) {
+        for (final entry in value.entries) {
+          final key = entry.key;
+          if (key is! String ||
+              !append(key, keys) ||
+              !check(entry.value, depth + 1)) {
+            return false;
+          }
+        }
+        return true;
+      }
+      if (value == null || value is bool) return true;
+      return append('$value', values);
+    }
+
+    if (args is! Data || !check(args, 0)) return false;
+    for (final buffer in [combined, keys, values]) {
+      if (buffer.isEmpty) continue;
+      final text = buffer.toString();
+      if (!publicKeywords(text, limit: limit) || !permits(text)) return false;
+    }
+    return true;
+  }
+
   bool permits(String value) {
     if (_values.isEmpty && _passages.isEmpty) return true;
     final plain = _plain(value);

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:timetable/timetable.dart' show CourseColorSlots;
@@ -14,6 +15,7 @@ import 'startup_page.dart';
 import 'theme_reveal.dart';
 import 'edition.dart';
 import 'features/ai/files/image_import.dart';
+import 'features/ai/session.dart' show ChatStorage;
 import 'updates/app_install.dart' show clearDownloadedUpdates;
 import 'updates/checker.dart';
 import 'about_page.dart' show showAnnouncement, showAppUpdateSheet;
@@ -121,6 +123,11 @@ class _GugaAppState extends State<GugaApp> with WidgetsBindingObserver {
   WorkspaceStore? store;
 
   Future<WorkspaceStore> open() async {
+    if (fullEdition && widget.store == null) {
+      await ChatStorage.initializeMemoryDefaults(
+        await getApplicationSupportDirectory(),
+      );
+    }
     if (!fullEdition && widget.store == null) {
       await recordInstalledEdition().catchError((_) => "");
     }

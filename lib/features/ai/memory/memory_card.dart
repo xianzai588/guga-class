@@ -16,7 +16,7 @@ class SavedMemoryNotice {
   bool undone = false;
 }
 
-/// 手动记住后的内联卡：「已记住：……  编辑  撤销」。
+/// 当前回答保存或更新记忆后的内联卡。
 class MemorySavedCard extends StatelessWidget {
   const MemorySavedCard({
     super.key,
@@ -48,9 +48,7 @@ class MemorySavedCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
           Icon(
-            notice.undone
-                ? Icons.undo_rounded
-                : Icons.bookmark_added_outlined,
+            notice.undone ? Icons.undo_rounded : Icons.bookmark_added_outlined,
             size: 18,
             color: notice.undone ? ios.secondary : green,
           ),
@@ -62,7 +60,7 @@ class MemorySavedCard extends StatelessWidget {
                 Text(
                   notice.undone
                       ? '已撤销记忆'
-                      : '${notice.updatedExisting ? '已更新记忆' : '已记住'}：${notice.item.text}',
+                      : '${notice.updatedExisting ? '已更新' : '已记住'} · ${notice.item.text}',
                   style: TextStyle(
                     fontSize: 13.5,
                     height: 1.35,

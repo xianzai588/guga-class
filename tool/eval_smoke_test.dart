@@ -22,6 +22,281 @@ class _FailingClient extends Fake implements HttpClient {
 }
 
 void main() {
+  test('M4 S4 旧 CSV 同会话、多个换会话边界及无效配置', () {
+    EvalCase read(String csv) =>
+        evalCases(evalCsvRows(csv).toList(), {}).values.single;
+    final old = read('id,question,前置问题,expect_visual\nx,丙,甲|乙,no');
+    expect(old.questions, ['甲', '乙', '丙']);
+    expect(old.memory, isFalse);
+    expect(old.starts, isEmpty);
+    const header = 'id,question,前置问题,新会话,记忆\nx,丁,甲|乙|丙,';
+    expect(read('${header}2|4,yes').starts, {2, 4});
+    for (final value in ['1,yes', '5,no', '3|3,yes', '2|,', '2,true']) {
+      expect(() => read('$header$value'), throwsFormatException);
+    }
+  });
+  for (final effort in ['none', 'high', null]) {
+    test(
+      'M4 S4 S5 CLI ${effort ?? "默认"} 逐轮请求、换会话与记忆隔离',
+      () async {
+        final root = Directory('build/lang-smoke')..createSync(recursive: true);
+        final dir = root.createTempSync('turns-');
+        final out = '${dir.path}/out';
+        const fact = '我一直喜欢先看图再看文字说明';
+        final input = File('${dir.path}/input.csv')
+          ..writeAsStringSync(
+            'id,question,前置问题,expect_visual,新会话,记忆\n'
+            'sample,怎样整理访谈录音？,$fact|接着讲,no,3,yes\n'
+            'other,换个例子,,maybe,,no\n',
+          );
+        final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+        addTearDown(() => server.close(force: true));
+        final bodies = <String, Map>{};
+        server.listen((request) async {
+          final body =
+              jsonDecode(await utf8.decoder.bind(request).join()) as Map;
+          final q = body['messages'].last['content'] as String;
+          bodies[q] = body;
+          final reply = q == fact
+              ? '好的。\n```json\n{"memory_candidates":[{"category":"preference","text":"$fact"}]}\n```'
+              : '示例回复。';
+          request.response.headers.contentType = ContentType.json;
+          request.response.write(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {'content': reply},
+                },
+              ],
+              'usage': {
+                'prompt_tokens': 123,
+                'completion_tokens': 8,
+                'total_tokens': 131,
+              },
+            }),
+          );
+          await request.response.close();
+        });
+        final result = await Process.run(
+          'dart',
+          [
+            'tool/eval_run.dart',
+            if (effort != null) ...['--effort', effort],
+            if (effort == 'high') ...['--concurrency', '2'],
+            input.path,
+            'v2',
+            out,
+          ],
+          environment: {
+            'GUGA_EVAL_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
+            'GUGA_EVAL_API_KEY': 'local-eval-only',
+            'GUGA_EVAL_MODEL': 'deepseek-v4-pro',
+          },
+          runInShell: Platform.isWindows,
+          stdoutEncoding: utf8,
+          stderrEncoding: utf8,
+        );
+        expect(
+          result.exitCode,
+          0,
+          reason: '${result.stdout}\n${result.stderr}',
+        );
+        expect(bodies, hasLength(4));
+        for (final body in bodies.values) {
+          if (effort == 'none') {
+            expect(body.keys, isNot(contains('thinking')));
+            expect(body.keys, isNot(contains('reasoning_effort')));
+          } else {
+            expect(body['reasoning_effort'], effort ?? 'low');
+            expect(body['thinking'], {'type': 'enabled'});
+          }
+        }
+        expect(bodies['接着讲']!['messages'].length, 4);
+        final fresh = bodies['怎样整理访谈录音？']!['messages'] as List;
+        expect(fresh, hasLength(2));
+        expect(fresh.first['content'], contains(fact));
+        expect(jsonEncode(bodies['换个例子']), isNot(contains(fact)));
+        final metrics = File('$out/metrics.md').readAsStringSync();
+        expect(
+          metrics.split('\n').take(4).join(),
+          contains('effort=${effort ?? "low"}'),
+        );
+        final rows = evalCsvRows(
+          File('$out/turns.csv').readAsStringSync(),
+        ).toList();
+        final turns = rows
+            .skip(1)
+            .map((r) => Map.fromIterables(rows.first, r))
+            .toList();
+        expect(turns.map((r) => r['id']), [
+          'sample',
+          'sample',
+          'sample',
+          'other',
+        ]);
+        expect(turns.map((r) => r['session']), ['1', '1', '2', '1']);
+        expect(turns.map((r) => r['turn']), ['1', '2', '3', '1']);
+        expect(turns.first['remembered'], contains(fact));
+        expect(turns.first['undoAvailable'], 'true');
+        expect(turns.first['answer'], '好的。');
+        expect(turns.first['original'], contains('memory_candidates'));
+        expect(metrics, contains('|sample|1|2|3|completed|123|'));
+        expect(turns[2]['memoryCount'], '1');
+        expect(turns.last['memoryCount'], '0');
+        expect(turns.last['undoAvailable'], 'false');
+        for (final row in turns) {
+          expect(row['status'], 'completed');
+          expect(row['inputTokens'], '123');
+          expect(row['reportedInputTokens'], '123');
+          expect(row['modelRequests'], '1');
+          expect(
+            int.parse(row['firstTextMs']!),
+            inInclusiveRange(0, int.parse(row['elapsedMs']!)),
+          );
+          expect(File('$out/${row["answerFile"]}').existsSync(), isTrue);
+        }
+        expect(
+          Directory(
+            out,
+          ).listSync().where((e) => e.path.contains('.eval-memory-')),
+          isEmpty,
+        );
+      },
+      timeout: const Timeout(Duration(minutes: 3)),
+    );
+  }
+
+  test('M1 S8 公开原文和独立失败样本的汇总与实际渲染一致', () async {
+    final root = Directory(
+      'build/lang-smoke/outcomes-${DateTime.now().microsecondsSinceEpoch}',
+    )..createSync(recursive: true);
+    final sample = File(
+      'test/fixtures/empty-figure-projectile.md',
+    ).readAsStringSync();
+    final input = File('${root.path}/input.csv')
+      ..writeAsStringSync('id,question\nfixed,示例一\nsafe,示例二\nfailed,示例三\n');
+    const corrected = '''```guga
+{@state angle=35}{@const speed=20}{@const g=9.81}
+<slider min={0} max={90} label="Angle" unit="°" bind:value={angle}/>
+<metric label="Range" unit="m" value={speed*speed*Math.sin(2*angle*Math.PI/180)/g}/>
+```''';
+    final responses = [
+      sample,
+      corrected,
+      sample,
+      '```guga\n{@state angle=35}\n```',
+      '```guga\n<unknown/>\n```',
+      '```guga\n<unknown/>\n```',
+    ];
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var count = 0;
+    server.listen((req) async {
+      await req.drain<void>();
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {'content': responses[count++]},
+            },
+          ],
+        }),
+      );
+      await req.response.close();
+    });
+    final out = '${root.path}/out';
+    Future<ProcessResult> run(String path, {bool resume = false}) =>
+        Process.run(
+          'dart',
+          [
+            'tool/eval_run.dart',
+            if (resume) '--resume',
+            input.path,
+            'v2',
+            path,
+          ],
+          environment: {
+            'GUGA_EVAL_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
+            'GUGA_EVAL_API_KEY': 'local-only',
+            'GUGA_EVAL_MODEL': 'mock',
+          },
+          runInShell: Platform.isWindows,
+          stdoutEncoding: utf8,
+          stderrEncoding: utf8,
+        );
+    final result = await run(out);
+    expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
+    expect(count, 6);
+    final csv = evalCsvRows(
+      File('$out/summary.csv').readAsStringSync(),
+    ).toList();
+    final rows = csv
+        .skip(1)
+        .map((r) => Map.fromIterables(csv.first, r))
+        .toList();
+    expect(rows.map((r) => r['repairSucceeded']), ['true', 'false', 'false']);
+    expect(rows.map((r) => r['successAfter']), ['1', '0', '0']);
+    expect(rows.map((r) => r['repairedFigures']), ['1', '0', '0']);
+    expect(rows.map((r) => r['safeDegraded']), ['0', '1', '0']);
+    expect(rows.map((r) => r['deliveryFailed']), ['0', '0', '1']);
+    final metrics = File('$out/metrics.md').readAsStringSync();
+    for (final outcome in ['修复成功', '安全降级', '仍然失败']) {
+      expect(metrics, contains('$outcome次数：1'));
+    }
+    expect(metrics, contains('修复触发次数：3'));
+    expect(metrics, contains('修复触发次数：3 轮'));
+    expect(metrics, contains('修复成功次数：1 轮'));
+    expect(metrics, contains('修复成功图数：1 张'));
+    expect(metrics, contains('渲染成功率（最终）：33.3%（1/3）'));
+    // 旧汇总曾在最终 0 张图可见时仍记修复成功。续跑要同时校正表行和汇总。
+    final legacy = Directory('${root.path}/legacy')..createSync();
+    final file = File('${legacy.path}/summary.csv');
+    final width = csv.first.indexOf('repairedFigures');
+    for (final row in csv.skip(1)) {
+      row[csv.first.indexOf('repairSucceeded')] = 'true';
+    }
+    file.writeAsStringSync(
+      csv.map((r) => evalCsvRow(r.take(width))).join('\r\n'),
+    );
+    final resumed = await run(legacy.path, resume: true);
+    expect(resumed.exitCode, 0, reason: '${resumed.stdout}\n${resumed.stderr}');
+    expect(count, 6);
+    final converted = evalCsvRows(file.readAsStringSync()).toList();
+    expect(
+      converted.skip(1).map((r) => r[csv.first.indexOf('repairSucceeded')]),
+      ['true', 'false', 'false'],
+    );
+    for (final row in converted.skip(1)) {
+      expect(row, hasLength(converted.first.length));
+    }
+    final report = File('${legacy.path}/metrics.md').readAsStringSync();
+    expect(report, contains('修复成功次数：1'));
+    expect(report, contains('仍然失败次数：2'));
+    expect(report, contains('3 轮旧记录缺少送修图数'));
+
+    // M2A S10。一轮有两张图修复成功，轮数与图数不能共用分母。
+    input.writeAsStringSync('id,question\npair,同时修复\n');
+    responses.addAll([
+      '```guga\n<unknown/>\n```\n\n```guga\n<bad/>\n```',
+      '```guga\n<text>甲</text>\n```\n\n```guga\n<text>乙</text>\n```',
+    ]);
+    final pair = '${root.path}/pair';
+    final resultPair = await run(pair);
+    expect(
+      resultPair.exitCode,
+      0,
+      reason: '${resultPair.stdout}\n${resultPair.stderr}',
+    );
+    expect(count, 8);
+    final resultMetrics = File('$pair/metrics.md').readAsStringSync();
+    expect(resultMetrics, contains('修复触发次数：1 轮'));
+    expect(resultMetrics, contains('修复成功次数：1 轮'));
+    expect(resultMetrics, contains('送修图数：2 张'));
+    expect(resultMetrics, contains('修复成功图数：2 张'));
+    stdout.writeln(resultMetrics);
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
   test('离线模拟异常不回显密钥，保留评测需要的状态和模型诊断', () async {
     const endpoint = (
       url: 'https://example.invalid/v1',
@@ -245,6 +520,22 @@ void main() {
       File('$slowOut/summary.csv').readAsStringSync(),
       contains('completed'),
     );
+    final attempts = evalCsvRows(
+      File('$slowOut/turns.csv').readAsStringSync(),
+    ).toList();
+    expect(attempts.skip(1).map((r) => r[attempts.first.indexOf('status')]), [
+      'request_failed',
+      'completed',
+    ]);
+    expect(attempts.skip(1).map((r) => r[attempts.first.indexOf('attempt')]), [
+      '1',
+      '2',
+    ]);
+    expect(attempts.last[attempts.first.indexOf('reportedInputTokens')], '');
+    expect(
+      int.parse(attempts.last[attempts.first.indexOf('inputTokens')]),
+      greaterThan(0),
+    );
     expect(AgentBudget().deadline, const Duration(minutes: 3));
     final normal = await run([slow.path, 'v2', '${root.path}/default']);
     expect(normal.exitCode, 0, reason: '${normal.stdout}\n${normal.stderr}');
@@ -424,7 +715,7 @@ void main() {
       );
       expect(body['model'], 'mock');
       final question = body['messages'].last['content'];
-      final reply = question.toString().startsWith('只修复下面这一张图')
+      final reply = question.toString().startsWith('按所列顺序逐一修复 2 张图')
           ? '```guga\n<card>修复完成</card>\n```'
           : question == '展示异常'
           ? invalid

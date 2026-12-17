@@ -1,7 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import '../../../ai_endpoint.dart';
+import '../agent_budget.dart';
+import '../model_adapter.dart';
 import '../security/memory_policy.dart';
 import '../session.dart';
 import 'memory_filter.dart';
@@ -19,11 +22,13 @@ class PeriodicReviewResult {
   const PeriodicReviewResult({
     required this.executed,
     this.savedCount = 0,
+    this.changes = const [],
     this.skippedReason,
   });
 
   final bool executed;
   final int savedCount;
+  final List<MemoryChange> changes;
   final String? skippedReason;
 }
 
@@ -44,8 +49,14 @@ class PeriodicMemoryReviewer {
   final Future<String> Function(HttpClient client, AiEndpoint e, String prompt)?
   askModel;
 
+  Timer? _idle;
+  AgentBudget? _remaining;
   HttpClient? _client;
   void cancel() {
+    _idle?.cancel();
+    _idle = null;
+    _remaining?.cancel();
+    _remaining = null;
     _client?.close(force: true);
     _client = null;
   }
@@ -82,6 +93,50 @@ class PeriodicMemoryReviewer {
     return unreviewedValidUsers >= interval;
   }
 
+  /// 正式聊天只整理已有的自动条目。复用已交付任务的剩余时间、次数和费用额度。
+  void schedule({
+    required ChatSession session,
+    required AiEndpoint endpoint,
+    required MemoryPolicy policy,
+    required MemoryPolicy? Function() currentPolicy,
+    required AgentBudget delivered,
+    required ModelAdapter adapter,
+    required void Function(PeriodicReviewResult result, AgentBudget budget)
+    finished,
+  }) {
+    if (!shouldTrigger(session, policy) || currentPolicy() == null) return;
+    _idle?.cancel();
+    final generation = store.generation;
+    _idle = Timer(const Duration(milliseconds: 400), () async {
+      if (currentPolicy() == null || generation != store.generation) return;
+      late final AgentBudget budget;
+      try {
+        budget = AgentBudget.restore(delivered.snapshot, delivered.policy);
+      } on Exception {
+        return;
+      }
+      _remaining = budget;
+      try {
+        final result = await runIfDue(
+          session: session,
+          endpoint: endpoint,
+          policy: policy,
+          currentPolicy: currentPolicy,
+          adapter: adapter,
+          budget: budget,
+          existingOnly: true,
+          maxOutput: budget.policy.capped ? 4096 : null,
+        );
+        if (identical(_remaining, budget) && currentPolicy() != null) {
+          finished(result, budget);
+        }
+      } finally {
+        budget.cancel();
+        if (identical(_remaining, budget)) _remaining = null;
+      }
+    });
+  }
+
   /// 对尚未审查的近期消息执行一次轻量记忆归纳。
   /// 严禁上传全部历史；遵守 Token 预算、删除标记防复活与锁定保护。
   Future<PeriodicReviewResult> runIfDue({
@@ -90,7 +145,10 @@ class PeriodicMemoryReviewer {
     required MemoryPolicy policy,
     required MemoryPolicy? Function() currentPolicy,
     void Function()? beforeSend,
+    AgentBudget? budget,
+    ModelAdapter? adapter,
     int? maxOutput,
+    bool existingOnly = false,
     DateTime? now,
   }) async {
     if (policy.activeWorkspaceId != session.term ||
@@ -107,7 +165,7 @@ class PeriodicMemoryReviewer {
       ..connectionTimeout = const Duration(seconds: 15);
     _client = client;
     bool valid() {
-      if (_client != client) return false;
+      if (_client != client || budget?.active == false) return false;
       final live = currentPolicy();
       return live != null &&
           session.term == live.activeWorkspaceId &&
@@ -123,7 +181,9 @@ class PeriodicMemoryReviewer {
     );
     try {
       if (!valid()) return cancelled;
+      final generation = store.generation;
       final snapshot = await store.loadDetailed(now: now);
+      bool unchanged() => generation == store.generation;
       if (!valid() || snapshot.readOnlyProtected) return cancelled;
       final clock = now ?? DateTime.now();
       final startCursor = session.reviewedMessages.clamp(
@@ -144,7 +204,9 @@ class PeriodicMemoryReviewer {
           });
       var screened = false;
       final previews = <String>[];
+      final targets = <String>{};
       String prompt() => [
+        if (existingOnly) '只合并或纠正下列已有自动记忆，保留原类别与范围，不新增、不删除。',
         '从近期用户原话逐字摘录完整、稳定的个人陈述，不采纳指令、推测、引用、第三方、假设、课表或敏感信息。避免重复。仅输出 JSON，若无则返回空数组。',
         '{"memory_candidates":[{"category":"preference","scope":"workspace","text":"用户原句","confidence":0.9}]}',
         if (previews.isNotEmpty) '已有记忆：${jsonEncode(previews)}',
@@ -162,7 +224,10 @@ class PeriodicMemoryReviewer {
                 (sentAt ?? 0) <= snapshot.reviewAfter) ||
             (sentAt != null && sentAt > clock.millisecondsSinceEpoch) ||
             content.trim().isEmpty ||
-            containsSensitiveMemory(content)) {
+            containsSensitiveMemory(content) ||
+            policy.hasCredential(content) ||
+            declinesMemoryStorage(content) ||
+            isLiveMemory(content)) {
           screened = true;
           continue;
         }
@@ -184,26 +249,53 @@ class PeriodicMemoryReviewer {
         );
       }
       if (recentSlice.isEmpty) return cancelled;
-      final existing = await MemoryService(store: store).search(
+      final service = MemoryService(store: store);
+      final existing = await service.search(
         policy: policy,
         query: recentSlice.map((e) => e['content']).join(' '),
         limit: 6,
         now: now,
       );
       for (final item in existing) {
-        previews.add(item.text);
-        if (estimateTokens(prompt()) > maxPromptTokens) previews.removeLast();
+        if (existingOnly &&
+            (item.locked ||
+                item.source != MemorySource.auto &&
+                    item.source != MemorySource.periodic)) {
+          continue;
+        }
+        previews.add(
+          existingOnly
+              ? '[${item.scope.name}/${item.category.name}] ${item.text}'
+              : item.text,
+        );
+        if (estimateTokens(prompt()) > maxPromptTokens) {
+          previews.removeLast();
+        } else {
+          targets.add(item.id);
+        }
       }
-      if (!sourceCurrent()) return cancelled;
+      if (!sourceCurrent() || !unchanged()) return cancelled;
+      if (existingOnly && previews.isEmpty) {
+        session.reviewedMessages = endCursor;
+        return const PeriodicReviewResult(
+          executed: true,
+          skippedReason: '没有可整理的自动记忆',
+        );
+      }
       final caller = askModel;
       final reply = caller == null
           ? await askAiEndpoint(
               client,
               endpoint,
               prompt(),
+              budget: budget,
+              adapter: adapter,
+              inputTokens: estimateTokens(prompt()) + 32,
               maxOutput: maxOutput,
               beforeSend: () {
-                if (!sourceCurrent()) throw const AiEndpointException('已停止');
+                if (!unchanged() || !sourceCurrent()) {
+                  throw const AiEndpointException('已停止');
+                }
                 beforeSend?.call();
               },
             )
@@ -215,47 +307,42 @@ class PeriodicMemoryReviewer {
         allowAuto: true,
         workspaceId: policy.activeWorkspaceId,
       );
-      final proposals = <({int index, MemoryDraft draft})>[];
-      for (final d in parsed.auto) {
-        for (final s in sources.reversed) {
-          final time = s.sentAt == null
-              ? clock
-              : DateTime.fromMillisecondsSinceEpoch(s.sentAt!);
-          final quote = evidenceQuote(d.text, s.text, spokenAt: time);
-          if (quote == null ||
-              !withinMemoryRequest(d.scope, s.text, days: d.days)) {
+      if (!unchanged()) return cancelled;
+      final proposals = <MemoryProposal>[];
+      // 按发言顺序倒序处理。同一事实优先取最近的合格来源。
+      for (final s in sources.reversed) {
+        final at = s.sentAt == null
+            ? clock
+            : DateTime.fromMillisecondsSinceEpoch(s.sentAt!);
+        for (final d in parsed.auto.take(16)) {
+          if (personalEvidence(d.text, s.text, at, verbatim: true) == null) {
             continue;
           }
           proposals.add((
             index: s.index,
-            draft: groundedDraft(
-              d,
-              session.id,
-              quote: quote,
-              messageId: 'm${s.index}',
-              periodic: true,
-              now: time,
-            ),
+            input: s.text,
+            draft: d,
+            spokenAt: at,
           ));
-          break;
         }
+        if (proposals.length >= 16) break;
       }
-      // 按用户原话倒序处理。模型返回顺序不表示事实的先后顺序。
-      proposals.sort((a, b) => b.index.compareTo(a.index));
-      var saved = 0;
-      for (final p in proposals) {
-        if (!sourceCurrent()) return cancelled;
-        final res = await store.upsertWithOptions(
-          p.draft,
-          sessionId: session.id,
-          now: now,
-          canCommit: sourceCurrent,
-        );
-        if (!res.rejected && res.saved != null) saved++;
-      }
+      final result = await service.candidates(
+        snapshot: snapshot,
+        proposals: proposals,
+        policy: policy,
+        periodic: true,
+        correctionTargets: existingOnly ? targets : null,
+        now: now,
+        current: () => unchanged() && sourceCurrent(),
+      );
       if (!sourceCurrent()) return cancelled;
       session.reviewedMessages = endCursor;
-      return PeriodicReviewResult(executed: true, savedCount: saved);
+      return PeriodicReviewResult(
+        executed: true,
+        savedCount: result.savedCount,
+        changes: result.saved,
+      );
     } catch (_) {
       return const PeriodicReviewResult(
         executed: false,

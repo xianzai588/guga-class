@@ -370,6 +370,45 @@ class _AssistantState extends State<AssistantPage>
   Set<AiSkill> disabledSkills = const {};
   bool memoryEnabled = true;
   bool autoMemory = false;
+  bool referenceChats = false;
+  final _chatTitles = <String, String>{};
+  bool memoryGuideSeen = false;
+  Data? _guidePrefs;
+  bool _guideVisible = false;
+
+  void _dismissMemoryGuide() {
+    if (_guideVisible) ScaffoldMessenger.of(context).removeCurrentSnackBar();
+    _guideVisible = false;
+  }
+
+  void _showMemoryGuide() {
+    if (!mounted || !widget.active || _guidePrefs == null || memoryGuideSeen) {
+      return;
+    }
+    memoryGuideSeen = true;
+    notice(
+      !memoryEnabled
+          ? '记忆已关闭。可在「管理记忆」中了解和调整。'
+          : autoMemory
+          ? '自动记忆已开启，可在消息下撤销。发送记忆前会先征得接口授权。'
+          : '自动记忆已关闭。可在「管理记忆」中了解和调整。',
+    );
+    _guideVisible = true;
+    // 总开关关闭时，旧会话回放保持只读，离开页面时才保存引导标记。
+    if (memoryEnabled) unawaited(_saveGuide());
+  }
+
+  Future<void> _saveGuide() async {
+    final original = _guidePrefs;
+    if (original == null || !memoryGuideSeen) return;
+    _guidePrefs = null;
+    try {
+      await storage.savePrefs({...original, 'memory_guide_seen': true});
+    } catch (_) {
+      if (mounted) notice('未能保存引导状态');
+    }
+  }
+
   int periodicReviewTurns = 0;
   AiCapabilityPolicy capabilityPolicy = AiCapabilityPolicy(
     disabled: AiCapability.values.toSet(),
@@ -413,6 +452,7 @@ class _AssistantState extends State<AssistantPage>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) unawaited(_saveGuide());
     if (state == AppLifecycleState.paused && _turn != null) {
       // 已发出的一轮在后台继续，回到前台照常显示。只撤销待确认的记忆写入，
       // 并先把问题落盘，系统在后台回收进程时不会连问题带会话一起丢掉。
@@ -564,6 +604,7 @@ class _AssistantState extends State<AssistantPage>
               (disabled is! List || disabled.any((c) => c is! String)) ||
           p['memory_enabled'] != null && p['memory_enabled'] is! bool ||
           p['auto_memory'] != null && p['auto_memory'] is! bool ||
+          p['reference_chats'] != null && p['reference_chats'] is! bool ||
           p['periodic_review_turns'] != null &&
               p['periodic_review_turns'] is! num) {
         throw const FormatException('偏好数据无效');
@@ -577,6 +618,9 @@ class _AssistantState extends State<AssistantPage>
           disabledSkills = AiSkill.parseDisabled(p['disabled_skills']);
           memoryEnabled = p['memory_enabled'] != false;
           autoMemory = p['auto_memory'] == true;
+          referenceChats = p['reference_chats'] == true;
+          memoryGuideSeen = p['memory_guide_seen'] == true;
+          if (!memoryGuideSeen) _guidePrefs = p;
           periodicReviewTurns =
               (p['periodic_review_turns'] as num?)?.toInt() ?? 0;
           providerConsents = ProviderConsentStore.fromJson(
@@ -584,6 +628,7 @@ class _AssistantState extends State<AssistantPage>
           );
         }
       });
+      _showMemoryGuide();
       if (aiBuiltinEnabled &&
           memoryEnabled &&
           capabilityPolicy.allows(AiCapability.readMemory)) {
@@ -621,6 +666,11 @@ class _AssistantState extends State<AssistantPage>
         _memoryById
           ..clear()
           ..addAll({for (final m in list) m.id: m});
+        for (final changes in savedMemories.values) {
+          changes.removeWhere(
+            (n) => !n.undone && !_memoryById.containsKey(n.item.id),
+          );
+        }
       });
     } catch (_) {}
   }
@@ -630,6 +680,8 @@ class _AssistantState extends State<AssistantPage>
     incognito: incognito,
     memoryEnabled: memoryEnabled,
     autoMemory: autoMemory,
+    referenceChats: referenceChats,
+    credentials: profiles.reservedTokens,
     periodicReviewTurns: periodicReviewTurns,
     providerUrl: providerUrl ?? endpoint?.url,
     consents: providerConsents,
@@ -655,7 +707,10 @@ class _AssistantState extends State<AssistantPage>
   void didUpdateWidget(AssistantPage old) {
     super.didUpdateWidget(old);
     if (!old.active && widget.active && aiBuiltinEnabled) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _takeShared());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _showMemoryGuide();
+        _takeShared();
+      });
     }
     if (old.dock != widget.dock) {
       old.dock?.expansion = kAlwaysDismissedAnimation;
@@ -671,6 +726,7 @@ class _AssistantState extends State<AssistantPage>
       _invalidateMemory();
     }
     if (old.active && !widget.active) {
+      unawaited(_saveGuide());
       _awaitKeyboard?.cancel();
       // 底栏也在监听该动画，切标签构建期间不能通知同级组件重建。
       _composerMotion.stop();
@@ -715,6 +771,7 @@ class _AssistantState extends State<AssistantPage>
 
   @override
   void dispose() {
+    unawaited(_saveGuide());
     WidgetsBinding.instance.removeObserver(this);
     _awaitKeyboard?.cancel();
     _composerMotion.dispose();
@@ -755,6 +812,7 @@ class _AssistantState extends State<AssistantPage>
   }
 
   void notice(String message) {
+    _guideVisible = false;
     if (mounted) showDockToast(context, message);
   }
 
@@ -1007,6 +1065,7 @@ class _AssistantState extends State<AssistantPage>
       _foldedSummaries.clear();
       _answers.clear();
       savedMemories.clear();
+      _chatTitles.clear();
     });
     bottom(force: true);
   }
@@ -1940,6 +1999,7 @@ class _AssistantState extends State<AssistantPage>
     MessageEdit? edit,
   }) async {
     if (busy || _preparing || !widget.active) return false;
+    _periodicReviewer?.cancel();
     var budget = continued ?? AgentBudget(policy: profiles.taskLimits);
     final requestProfile = profiles;
     _activeBudget = budget;
@@ -2140,7 +2200,10 @@ class _AssistantState extends State<AssistantPage>
             itemSessionId: m.sessionId,
           ),
         );
-        if (hasVisible || periodicReviewTurns > 0) {
+        if (hasVisible ||
+            autoMemory ||
+            referenceChats ||
+            periodicReviewTurns > 0) {
           final decision = await askMemoryProviderConsent(
             Uri.parse(e.url).host,
           );
@@ -2169,7 +2232,9 @@ class _AssistantState extends State<AssistantPage>
           final kept = turn.captureStopped();
           if (kept != null) setState(() => _stopped = kept);
         }
-        notice('任务超过 3 分钟，已停止后续请求');
+        if (_stopped == null) {
+          notice(budget.stopReason ?? budget.timeoutMessage);
+        }
       },
       publish: (view) {
         if (!turn.active()) return;
@@ -2191,6 +2256,7 @@ class _AssistantState extends State<AssistantPage>
       final media = MediaQuery.of(context);
       turn.reply.renderCheck = GugaRenderProbe(
         view: View.of(context),
+        onPlotWarning: turn.run.activity,
         width: math.max(1, (context.size?.width ?? media.size.width) - 36),
         theme: Theme.of(context),
         media: media,
@@ -2225,6 +2291,7 @@ class _AssistantState extends State<AssistantPage>
       term: term,
       policy: _buildMemoryPolicy(providerUrl: e.url),
       service: memoryService!,
+      archive: storage,
       figures: activeUiRegistry,
       cards: () => cardState,
     );
@@ -2269,7 +2336,6 @@ class _AssistantState extends State<AssistantPage>
           bottom(force: true);
         },
         notice: notice,
-        reviewer: () => periodicReviewer!,
         currentPolicy: () =>
             WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed
             ? _buildMemoryPolicy()
@@ -2285,11 +2351,14 @@ class _AssistantState extends State<AssistantPage>
           // 保留展开的执行记录，任务结束后将流式思考折入可单独打开的摘要。
           if (message['reasoning'] != null) _foldedSummaries.add(message);
         }
+        for (final (i, source) in answer.evidence.sources.indexed) {
+          _chatTitles[source['id']] = answer.evidence.titles[i];
+        }
         _memoryById.addAll(answer.cache);
+        _showChanges(message, answer.saved);
         for (final action in answer.proposed) {
           _queueConfirmation(message, action);
         }
-        if (answer.reviewed) _refreshMemoryCache();
         usage = answer.usage;
         parse(message, revision);
       }
@@ -2298,9 +2367,6 @@ class _AssistantState extends State<AssistantPage>
     } catch (error) {
       dispatch.fail(error, notice);
     } finally {
-      if (identical(turn, _turn) && stillHere() && budget.stopReason != null) {
-        notice(budget.stopReason!);
-      }
       final accepted = turn.finish(success: ok);
       if (identical(turn, _turn)) {
         final recovery = _recovery;
@@ -2343,7 +2409,52 @@ class _AssistantState extends State<AssistantPage>
           accepted &&
           session == target) {
         await persist();
+        final message = dispatch.message;
+        if (ok &&
+            message != null &&
+            dispatch.answer?.canReview == true &&
+            stillHere() &&
+            identical(session, target) &&
+            !busy &&
+            !incognito) {
+          periodicReviewer!.schedule(
+            session: target,
+            endpoint: e,
+            policy: dispatch.policy,
+            delivered: budget,
+            adapter: turn.run.modelFor(e),
+            currentPolicy: () =>
+                stillHere() &&
+                    !busy &&
+                    identical(session, target) &&
+                    WidgetsBinding.instance.lifecycleState ==
+                        AppLifecycleState.resumed &&
+                    ModalRoute.of(context)?.isCurrent != false
+                ? _buildMemoryPolicy()
+                : null,
+            finished: (result, remaining) {
+              setState(() {
+                (message['runMetrics'] as Map).addAll(remaining.counts);
+                _showChanges(message, result.changes);
+              });
+              unawaited(persist());
+            },
+          );
+        }
       }
+    }
+  }
+
+  void _showChanges(Data message, List<MemoryChange> changes) {
+    for (final change in changes) {
+      _memoryById[change.item.id] = change.item;
+      (savedMemories[message] ??= []).add(
+        SavedMemoryNotice(
+          item: change.item,
+          previous: change.previous,
+          updatedExisting: change.previous != null,
+        ),
+      );
     }
   }
 
@@ -3224,6 +3335,24 @@ class _AssistantState extends State<AssistantPage>
                 if (metrics is Map) ...[
                   if (metrics['modelRequests'] case final int n when n > 0)
                     Text('模型请求 $n 次', style: style),
+                  if (metrics['compatibilityRetries'] case final int n
+                      when n > 0)
+                    Text('其中兼容重试 $n 次', style: style),
+                  if (metrics['repairRequests'] case final int n when n > 0)
+                    Text('其中图解修订 $n 次', style: style),
+                  if (metrics['repairSucceeded'] case final int fixed
+                      when fixed > 0 ||
+                          metrics['safeDegraded'] != 0 ||
+                          metrics['deliveryFailed'] != 0)
+                    Text(
+                      '修复成功 $fixed · 安全降级 ${metrics["safeDegraded"]} · 仍然失败 ${metrics["deliveryFailed"]}',
+                      style: style,
+                    ),
+                  if (metrics['inspectionUs'] case final int us when us > 0)
+                    Text(
+                      '本地检查 ${(us / 1000).toStringAsFixed(1)} 毫秒，离屏 ${metrics["layoutFrames"]} 帧',
+                      style: style,
+                    ),
                   if (metrics['reportedTokens'] case final int n)
                     Text('供应商已报告 $n Token', style: style),
                   if (metrics['estimatedMicros'] case final int cost)
@@ -3348,6 +3477,8 @@ class _AssistantState extends State<AssistantPage>
           ),
           const SizedBox(height: 6),
         ],
+        if (stopped.reason case final reason?)
+          Text(reason, style: TextStyle(fontSize: 13, color: ios.secondary)),
         Row(
           children: [
             Icon(Icons.stop_circle_outlined, size: 15, color: ios.secondary),
@@ -3529,6 +3660,19 @@ class _AssistantState extends State<AssistantPage>
                   ),
                 ),
               ),
+          if (aiBuiltinEnabled && m['chatReferences'] is List)
+            for (final source in (m['chatReferences'] as List).whereType<Map>())
+              if (source['id'] is String && source['sentAt'] is int)
+                Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(
+                    '参考聊天记录 · ${_chatTitles[source["id"]] ?? DateTime.fromMillisecondsSinceEpoch(source["sentAt"]).toLocal().toString().split(".").first}',
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: IosColors.of(context).secondary,
+                    ),
+                  ),
+                ),
           for (final n in savedMemories[m] ?? const <SavedMemoryNotice>[])
             MemorySavedCard(
               notice: n,

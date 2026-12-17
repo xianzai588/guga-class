@@ -1,26 +1,17 @@
 import 'dart:convert';
 
 import '../answer.dart' show fences;
-import 'memory_filter.dart' show containsForbiddenMemory;
+import 'memory_filter.dart'
+    show containsForbiddenMemory, containsSensitiveMemory, isLiveMemory;
 import 'memory_model.dart';
+import 'memory_statement.dart';
+import 'memory_evidence.dart';
 
 const _maxProtocolPayloadBytes = 32 * 1024;
 const _maxDraftsPerReply = 16;
 const _maxTextLength = 240;
 const _maxShortFieldLength = 80;
 const _maxJsonDepth = 6;
-
-/// 附在系统提示末尾的记忆协议说明；仅完整版且通过 MemoryPolicy 检查后启用。
-String memoryProtocolPrompt({
-  required bool autoMemory,
-  bool nativeMemoryTools = false,
-}) => [
-  if (nativeMemoryTools)
-    '记忆工具：必要时可调用 search_memories、get_memory、list_memory_paths、read_memory_path 检索历史记忆；当用户明确说「记住…」「以后…」或纠正偏好时，优先调用 update_memory 或 forget_memory。工具不可用时使用以下兼容协议，工具已执行时不要重复输出。',
-  '记忆规则：当用户明确说「记住…」「以后…」要求记住长期偏好、作息、目标、个人背景、学科主题或临时任务时（严禁记住课表/考试安排及密码、API Key、学号、身份证号、手机号、具体住址），在回答末尾单独输出一个 json 围栏块：{"memory":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"简短客观陈述","days":7}]}（category 可选 profile/preference/routine/goal/task/topic/event/project；scope 可选 global/workspace/session；仅 task/event 或短期记忆可带 days；若是在纠正旧记忆可附 "replaces":"旧关键词"）。',
-  if (autoMemory)
-    '自动记忆已开启：先正常回应用户，再附内部协议，不要只回复 JSON。仅当用户在自然对话中明确表达稳定的个人背景、带条件/适用范围的学习或工具偏好、作息习惯、目标或阶段进展（排除模型推测、假设场景、第三方人物、文章引用与敏感信息）时，可从同一句话拆分提取多条独立事实并在回答末尾附 {"memory_candidates":[{"type":"user","category":"preference","path":"user/preferences","scope":"global","text":"简短客观且保留适用条件/范围的陈述","confidence":0.85}]}，本地会结合用户原文证据严格核验与去重。提炼时沿用原文的重要词、时间、范围和条件，不新增身份或专业词；“明年”等相对时间必须原样保留，不换算成公历年份；作息保留“晚上 11 点半前”等完整时间边界。',
-].join('\n');
 
 bool _isMemoryJsonBlock(String body) {
   final trimmed = body.trim();
@@ -355,8 +346,15 @@ String stripStreamingMemoryProtocol(String text) {
   return stripped;
 }
 
+const automaticCandidatePrompt =
+    '自然提到本人长期背景、讲解偏好、习惯、目标或进展时，正常回答后另附一个 json 围栏 '
+    '{"memory_candidates":[{"category":"preference","text":"逐字摘录用户本轮或本会话中亲自说过的连续原话","scope":"workspace"}]}。'
+    'category 选 profile/preference/routine/goal/topic/project。每条事实单独提议，保留适用学科、条件和更正的新旧值，排除转述、事实否定、假设、临时要求、剧情、实时安排和隐私。不确定就省略。'
+    '不为自动记忆调用工具，不声称已保存。明确要求记忆操作时只用工具提议，须确认。';
+
 final _explicitRequest = RegExp(
-  r'^(?:请|麻烦你)?(?:帮我|你)?(?:记住|记一下|记下|帮我记|以后都|别忘了|更新我的偏好|保存到记忆)(?!吗|了吗|了没|不要|别)(?=.+)',
+  r'^(?:(?:请|麻烦你)?(?:帮我|你)?(?:记住|记一下|记下|帮我记|以后都记住|别忘了|更新我的偏好|保存到记忆)(?!吗|了吗|了没|不要|别)|(?:please\s+)?remember\s+(?:that\s+)?)(?=.+)',
+  caseSensitive: false,
 );
 
 bool explicitMemoryIntent(String text) =>
@@ -480,17 +478,80 @@ String _correctionForm(String text) => text
     .replaceAll('不再使用', '不再用')
     .replaceAll(RegExp(r'了(?=，|$)'), '');
 
+// 仅用于用户明确要求的工具改写，自动候选由 alignEvidence 核验。
+final _reported = RegExp(
+  r'(?:听|据|转|曾|提到|转告|表示|认为|告诉|问|写).{0,12}(?:说|道|他|她|人家)|说过|这么说|这样说|'
+  r'^我(?:的)?(?:同桌|同伴|同事|朋友|室友|同学|搭档|邻居|表[兄弟姐妹]|哥哥|姐姐|弟弟|妹妹|爸|妈)|'
+  r'[，,]\s*(?:但[是]?|可[是]?|而|以后|今后)?(?:他|她|你|别人|同桌|我(?:的|家))|'
+  r"\b(?:i (?:heard|hear|think|guess|read|wrote|told|said|was told)|she|he|they|we|you)\b",
+  caseSensitive: false,
+);
+final _nonAssertion = RegExp(
+  r'[\x60“”‘’「」『』"《》]|(?:^|\s)‘?[\x27]|假如|假设|如果|倘若|要是|譬如|例如|比如|据说|引用|转述|原话|台词|扮演|设定|虚构|扮作|模仿|演一|小说|剧情|角色|故事里|举例说|翻译|代入|'
+  r'我之前|本次|这(?:一?[回题次轮]|一?道题|个问题|个回答|个回复)|仅限|暂时|临时|今天|今晚|这几天|刚刚|昨天|昨日|上周|上一题|本轮|此刻|眼下|只用这次|刚才|过去|曾经|原来|以前|当年|一度|或许|也许|可能|并非|未必|'
+  r"\b(?:let['’]s (?:play|act)|in (?:a|the|my) (?:scene|story|script|novel)|the narrator)\b|"
+  r'\b(?:suppose|assuming|provided that|if|imagine|pretend|role[- ]?play|fictional|character|quote|quoted|example sentence|translate|used to|previously|once|formerly|today|tonight|this (?:time|answer|chat|session|turn|question|problem)|for now|maybe|might|would|could|perhaps|temporarily|yesterday|just (?:this|for)|for (?:one|this) (?:turn|answer|round|task|question)|was|were|said|says)\b',
+  caseSensitive: false,
+);
+final _denial = RegExp(
+  r'不(?!仅|但|过|同|错|断)|没[有想在]|从未|绝非|讨厌|拒绝|无意|'
+  r"\b(?:not|never|no|neither|hardly|none)\b|n['’]t\b",
+  caseSensitive: false,
+);
+
+bool declinesMemoryStorage(String text) =>
+    _optOutPattern.hasMatch(text) ||
+    RegExp(
+      r'忘掉|忘记|删除记忆|清空记忆|别存|勿存|禁止保存|\b(?:forget|erase|delete)\b',
+      caseSensitive: false,
+    ).hasMatch(text);
+
+// 只容忍句末标点与中英文逗号/冒号的排版差异。保留实体、数字、正负号和分句边界。
+String _literal(String text) => text
+    .trim()
+    .replaceFirst(RegExp(r'[。！!.]+$'), '')
+    .replaceAll(RegExp(r'\s*[，,]\s*'), ',')
+    .replaceAll(RegExp(r'\s*[：:]\s*'), ':');
+
+String? personalEvidence(
+  String fact,
+  String input,
+  DateTime at, {
+  bool verbatim = true,
+}) {
+  if (input.isEmpty ||
+      input.length > 8192 ||
+      declinesMemoryStorage(input) ||
+      containsForbiddenMemory(fact) ||
+      isLiveMemory(fact)) {
+    return null;
+  }
+  var span = alignEvidence(fact, input);
+  // 仅兼容原生工具已支持的年份、时刻、技术用语等价改写。隐藏候选和周期整理必须逐字对齐。
+  if (span == null && !verbatim) {
+    final source = evidenceQuote(fact, input, spokenAt: at);
+    if (source != null) span = alignEvidence(source, input);
+  }
+  if (span == null ||
+      containsForbiddenMemory(span.quote) ||
+      containsSensitiveMemory(span.context) ||
+      isLiveMemory(span.context) ||
+      blockedEvidence(span, input, change: statedChange(span.quote) != null)) {
+    return null;
+  }
+  return span.quote;
+}
+
 /// 保守事实证据核验：支持原文精确匹配以及单句多事实、带条件/范围归纳的保守对齐，
 /// 严禁否定反转、跨分句实体拼凑或弱关键词重合，返回用户原始陈述句作为独立证据。
-bool supportedByUser(String candidate, String userText) =>
-    evidenceQuote(candidate, userText) != null;
 String? evidenceQuote(String candidate, String userText, {DateTime? spokenAt}) {
   if (_optOutPattern.hasMatch(userText)) return null;
   String clean(String s) => s.trim().replaceAll(RegExp(r'[.。！!，,；;？?]+$'), '');
   final fact = clean(candidate);
   if (fact.length < 4) return null;
+  final lines = userText.replaceAll(RegExp(r'(?<=\.)\s+(?=[A-Z])'), '\n');
   final rawSentences = [
-    for (final m in RegExp(r'[^。！!；;\n？?]+[。！!；;\n？?]?').allMatches(userText))
+    for (final m in RegExp(r'[^。！!；;\n？?]+[。！!；;\n？?]?').allMatches(lines))
       m.group(0)!.trim(),
   ].where((s) => s.isNotEmpty).toList();
   final sentences = <String>[
@@ -501,7 +562,7 @@ String? evidenceQuote(String candidate, String userText, {DateTime? spokenAt}) {
   ].where((s) => s.isNotEmpty).toList();
   if (sentences.isEmpty) return null;
   for (final part in sentences) {
-    if (part == fact || part == '我$fact') return part;
+    if (_literal(part) == _literal(fact) || part == '我$fact') return part;
   }
 
   final normalized = _factForm(fact, spokenAt);
@@ -616,12 +677,16 @@ MemoryDraft groundedDraft(
 /// 用户限定的可见范围不能被提案扩大。期限和路径不得由模型自行指定。
 bool withinMemoryRequest(MemoryScope scope, String userText, {int? days}) {
   if (RegExp(
-        r'(?:仅|只|限|本次|当前|这次|这个).{0,8}(?:会话|对话|聊天)|不要长期|临时记',
+        r'(?:仅|只|限|本次|当前|这次|这个).{0,8}(?:会话|对话|聊天)|不要长期|临时记|\b(?:this|current) (?:chat|conversation|session)\b',
+        caseSensitive: false,
       ).hasMatch(userText) &&
       scope != MemoryScope.session) {
     return false;
   }
-  if (RegExp(r'(?:仅|只|限|本|当前|这学期).{0,8}(?:课表|工作区|学期)').hasMatch(userText) &&
+  if (RegExp(
+        r'(?:仅|只|限|本|当前|这学期).{0,8}(?:课表|工作区|学期)|\b(?:this|current) (?:workspace|term|semester)\b',
+        caseSensitive: false,
+      ).hasMatch(userText) &&
       scope == MemoryScope.global) {
     return false;
   }
@@ -647,7 +712,11 @@ String? explicitMemoryText(
       .split(RegExp(r'[。；;！!\n]'))
       .first
       .trim();
-  if (source.isEmpty || _ungroundedSentencePattern.hasMatch(source)) {
+  if (source.isEmpty ||
+      _ungroundedSentencePattern.hasMatch(source) ||
+      _reported.hasMatch(source) ||
+      _nonAssertion.hasMatch(source) ||
+      _denial.hasMatch(source) && !_correction.hasMatch(source)) {
     return null;
   }
   final clean = candidate.trim().replaceFirst(RegExp(r'[。！!]+$'), '');

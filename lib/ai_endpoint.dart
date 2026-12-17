@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'edition.dart';
+import 'features/ai/agent_budget.dart';
+import 'features/ai/model_adapter.dart';
+import 'features/ai/model_exchange.dart';
 
 /// AI 直接识别只编进 GitHub 完整版：构建时传 `--dart-define=GUGA_EDITION=full`。
 /// 应用商店版不传，[aiBuiltinEnabled] 为常量 false，依赖它的分支在编译期整段去掉，包里没有调用模型的代码。
@@ -127,18 +130,30 @@ Future<String> askAiEndpoint(
   String mime = 'image/jpeg',
   void Function()? beforeSend,
   int? maxOutput,
+  ModelAdapter? adapter,
+  AgentBudget? budget,
+  int inputTokens = 4096,
 }) async {
+  final limits = budget ?? AgentBudget();
+  final model = adapter ?? ModelAdapter(e);
   try {
-    return await () async {
-      var effort = effortFields(e);
+    return await limits.withinDeadline(() async {
+      var retry = false;
       while (true) {
-        final req = await client.postUrl(chatCompletionsUri(e.url));
+        final exchange = ModelExchange(client, limits);
+        final req = await exchange.connect(e);
         try {
           beforeSend?.call();
+          limits.model(
+            input: inputTokens,
+            output: maxOutput ?? 4096,
+            compatibility: retry,
+          );
         } catch (_) {
           req.abort();
           rethrow;
         }
+        final effort = model.effort;
         req.followRedirects = false;
         req.headers.contentType = ContentType.json;
         req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${e.key}');
@@ -167,10 +182,15 @@ Future<String> askAiEndpoint(
             }),
           ),
         );
-        final res = await req.close();
-        final body = await res.transform(utf8.decoder).join();
-        if (effort.isNotEmpty && rejectsEffort(res.statusCode, body)) {
-          effort = {};
+        model.sent(effort);
+        final (status, body) = await exchange.receive(
+          req,
+          (res) async =>
+              (res.statusCode, await res.transform(utf8.decoder).join()),
+        );
+        limits.check();
+        if (model.rejectEffort(status, body)) {
+          retry = true;
           continue;
         }
         Object? data;
@@ -179,20 +199,20 @@ Future<String> askAiEndpoint(
         } on FormatException {
           data = null;
         }
-        if (endpointTimeout(res.statusCode, data) case final error?) {
+        if (endpointTimeout(status, data) case final error?) {
           throw error;
         }
-        if (res.statusCode != 200) {
+        if (status != 200) {
           final message = _redact(switch (data) {
             {'error': {'message': final String m}} => m,
             {'error': final String m} => m,
             _ => body,
           }, e.key);
-          throw AiEndpointException(switch (res.statusCode) {
-            401 || 403 => 'AI 服务拒绝了请求（${res.statusCode}）：$message',
+          throw AiEndpointException(switch (status) {
+            401 || 403 => 'AI 服务拒绝了请求（$status）：$message',
             404 => 'AI 服务地址或模型不可用（404）：$message',
             429 => 'AI 服务额度用完或请求太频繁（429），请稍后再试',
-            _ => 'AI 服务返回 ${res.statusCode}：$message',
+            _ => 'AI 服务返回 $status：$message',
           });
         }
         // 少数兼容接口把内容拆成多段 {type: text}。
@@ -205,11 +225,18 @@ Future<String> askAiEndpoint(
         if (content == null || content.trim().isEmpty) {
           throw const AiEndpointException('AI 服务没有返回文字，请换张图或改用复制提示词');
         }
+        model.accepted(effort);
+        if (data case {
+          'usage': {
+            'prompt_tokens': final int input,
+            'completion_tokens': final int output,
+          },
+        }) {
+          limits.usage(input, output);
+        }
         return content;
       }
-    }().timeout(const Duration(seconds: 120));
-  } on TimeoutException {
-    throw const AiEndpointException('AI 服务两分钟没有回复，请稍后重试');
+    });
   } on SocketException {
     throw const AiEndpointException('连不上 AI 服务，请检查网络');
   } on HandshakeException {
@@ -224,13 +251,18 @@ Future<String> askAiEndpoint(
 }
 
 /// 让模型报告自身上下文窗口。该值来自模型自报，服务端不提供元数据时只能作为参考。
-Future<int?> askAiContextWindow(HttpClient client, AiEndpoint endpoint) async {
+Future<int?> askAiContextWindow(
+  HttpClient client,
+  AiEndpoint endpoint, {
+  ModelAdapter? adapter,
+}) async {
   final response = await askAiEndpoint(
     client,
     endpoint,
     '请报告你当前模型单次请求可接收的最大上下文窗口，单位为 token。'
     '只返回 JSON 对象，格式为 {"context_window_tokens":整数}。'
     '若你无法确定，请返回 {"context_window_tokens":null}。不要猜测。',
+    adapter: adapter,
   );
   final match = RegExp(
     r'\{[^{}]*"context_window_tokens"\s*:\s*(\d+)[^{}]*\}',

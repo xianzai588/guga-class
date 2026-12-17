@@ -57,8 +57,6 @@ class LookupAnchor {
     caseSensitive: false,
   );
 
-  static bool mentionsLookup(String text) =>
-      _binary.hasMatch(text) || _linear.hasMatch(text);
   static int? requestedIndex(String text) {
     final match = _base.firstMatch(text);
     return match == null ? null : int.parse(match[1] ?? match[2] ?? match[3]!);
@@ -176,42 +174,6 @@ class LookupAnchor {
       if (given.join(',') != (props['items'] as List).join(',')) return false;
     }
     return true;
-  }
-
-  bool consistentWith(String prose) {
-    if ((method == 'binary' ? _linear : _binary).hasMatch(prose)) return false;
-    if (_arrays
-        .allMatches(prose)
-        .any(
-          (m) =>
-              m[1]!
-                  .split(RegExp('[,，、]'))
-                  .map((s) => int.parse(s.trim()))
-                  .join(',') !=
-              items.join(','),
-        )) {
-      return false;
-    }
-    if (_targets.allMatches(prose).any((m) => int.parse(m[1]!) != target)) {
-      return false;
-    }
-    if (_base
-        .allMatches(prose)
-        .any((m) => int.parse(m[1] ?? m[2] ?? m[3]!) != indexFrom)) {
-      return false;
-    }
-    final end = lookupTrace(items, target, binary: method == 'binary').last;
-    final index = end.hit ? end.current + indexFrom : -1;
-    if (end.hit &&
-        RegExp(
-          r'没找到|未找到|不存在|未命中|not found',
-          caseSensitive: false,
-        ).hasMatch(prose)) {
-      return false;
-    }
-    return !RegExp(
-      r'(?:命中|返回|找到|对应|最终|结果为?)\s*(?:下标|索引)\s*(?:是|为|=|:|：)?\s*(-?\d+)',
-    ).allMatches(prose).any((m) => int.parse(m[1]!) != index);
   }
 
   bool matches(GugaUiDocument doc) {

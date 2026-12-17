@@ -1,0 +1,243 @@
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:cryptography/dart.dart';
+
+import '../../ai_endpoint.dart';
+import 'reply_intent.dart';
+
+/// 本轮只持有白名单字段。索引包括兼容网关的路径，不包括密钥或会话。
+class ModelAdapter {
+  ModelAdapter(AiEndpoint endpoint, {Object? saved, this.activity})
+    : id = identity(endpoint),
+      _initial = effortFields(endpoint) {
+    if (saved is! Map) return;
+    for (final key in _flags) {
+      if (saved[key] case final bool value) _profile[key] = value;
+    }
+    for (final key in _numbers) {
+      if (saved[key] case final int n when n >= 0) _profile[key] = n;
+    }
+  }
+
+  static String identity(AiEndpoint e) => base64Url.encode(
+    const DartSha256()
+        .hashSync(
+          utf8.encode(
+            jsonEncode([chatCompletionsUri(e.url).toString(), e.model]),
+          ),
+        )
+        .bytes,
+  );
+
+  static const _flags = [
+    'reasoning_effort',
+    'thinking',
+    'stream_options',
+    'max_tokens',
+  ];
+  static const _numbers = [
+    'toolAttempts',
+    'toolSuccesses',
+    'firstMs',
+    'turnMs',
+    'reportedWindow',
+    'verifiedWindow',
+  ];
+  final String id;
+  final Map<String, dynamic> _initial;
+  final void Function(String)? activity;
+  final _profile = <String, Object>{};
+  final metrics = <String, int>{};
+  Map<String, Object> get snapshot => Map.unmodifiable(_profile);
+  int? firstContentMs;
+
+  bool offers(String field) => _profile[field] != false;
+  // 普通问答沿用原接口默认值，避免为一个未知可选字段多发请求。
+  // 有宿主硬上限时必须发出，即使曾被拒绝也不能无上限重试。
+  bool sendOutputLimit({required bool capped, required bool requested}) =>
+      capped ||
+      (offers('max_tokens') && (requested || _profile['max_tokens'] == true));
+  Map<String, dynamic> get effort => {
+    for (final entry in _initial.entries)
+      if (offers(entry.key)) entry.key: entry.value,
+  };
+
+  void _count(String key) =>
+      metrics.update(key, (n) => n + 1, ifAbsent: () => 1);
+
+  /// 仅记录实际写入的参数。Responses 的 reasoning.effort 与聊天字段分开。
+  void sent(Map<String, dynamic> fields, {bool responses = false}) {
+    final level = fields['reasoning_effort'];
+    final thought = fields.containsKey('thinking');
+    final detail = [
+      if (level != null)
+        "${responses ? 'reasoning.effort' : 'reasoning_effort'}=$level",
+      if (thought) 'thinking.type=enabled',
+      if (level == null && !thought) '未发送思考参数',
+    ];
+    final skipped = [
+      if (!responses)
+        for (final key in _initial.keys)
+          if (!offers(key)) key,
+    ];
+    final observed = !responses && _initial.keys.any(_profile.containsKey);
+    final source = skipped.isNotEmpty
+        ? '已观测接口拒绝，略过 ${skipped.join("、")}'
+        : observed
+        ? '已观测接口接受'
+        : '初始配置';
+    _count('parameterRecords');
+    _count(level == null ? 'withoutEffort' : 'effort_$level');
+    if (thought) _count('withThinking');
+    activity?.call(
+      '请求 ${metrics["parameterRecords"]} · ${detail.join("，")}（$source）',
+    );
+  }
+
+  void accepted(Map<String, dynamic> fields) {
+    for (final key in _flags) {
+      if (fields.containsKey(key)) _profile[key] = true;
+    }
+  }
+
+  /// 只在接口明确拒绝该字段时学习。优先采信结构化参数名，忽略错误里回显的其他字段。
+  static String rejectionDetail(String body) {
+    try {
+      final data = jsonDecode(body);
+      final error = data is Map ? data['error'] ?? data : data;
+      if (error is Map) {
+        final param = error['param'];
+        if (param is String && param.isNotEmpty) {
+          return 'unsupported ${param.toLowerCase()}';
+        }
+        return [
+          error['code'],
+          error['type'],
+          error['message'],
+        ].join(' ').toLowerCase();
+      }
+    } on FormatException {
+      // 兼容纯文本错误。
+    }
+    return body.toLowerCase();
+  }
+
+  /// 不从超时、鉴权或无关的 4xx 猜测能力。不保存服务端错误原文。
+  bool rejectEffort(int status, String body, {bool retry = true}) {
+    final sent = effort;
+    if (sent.isEmpty || status != 400 && status != 422) return false;
+    body = rejectionDetail(body);
+    if (!rejectsEffort(status, body)) return false;
+    final thinking = RegExp(
+      r'\bthinking\b',
+      caseSensitive: false,
+    ).hasMatch(body);
+    final reasoning = RegExp(
+      r'\breasoning(?:[_ ]effort)?\b',
+      caseSensitive: false,
+    ).hasMatch(body);
+    var refused = false;
+    for (final field in sent.keys) {
+      if (field == 'thinking' ? !thinking : !reasoning) continue;
+      _profile[field] = false;
+      refused = true;
+      if (retry) {
+        fallback(field, '去掉该思考参数重试');
+      } else {
+        activity?.call('接口拒绝 $field，已记录，本次不重发');
+      }
+    }
+    return refused;
+  }
+
+  void fallback(String field, String action) {
+    if (_flags.contains(field)) _profile[field] = false;
+    _count(switch (field) {
+      'stream_options' => 'streamFallbacks',
+      'max_tokens' => 'outputFallbacks',
+      'tools' => 'toolFallbacks',
+      'context' => 'contextFallbacks',
+      _ => 'effortFallbacks',
+    });
+    activity?.call('接口拒绝 $field，$action');
+  }
+
+  void toolResult(bool success) {
+    void add(String key) => _profile[key] = (_profile[key] as int? ?? 0) + 1;
+    add('toolAttempts');
+    if (success) add('toolSuccesses');
+  }
+
+  void reportedWindow(int limit) => _profile['reportedWindow'] = limit;
+  void verifyWindow(int limit) {
+    if (limit >= 1024 && limit <= 10000000) {
+      _profile['verifiedWindow'] = limit;
+    } else {
+      _profile.remove('verifiedWindow');
+    }
+  }
+
+  /// 成功整轮的指数移动平均。兼容重试和工具轮都包含在首字与总耗时中。
+  void completed({int? firstMs, required int turnMs}) {
+    void sample(String key, int value) {
+      final previous = _profile[key] as int?;
+      _profile[key] = previous == null
+          ? value
+          : (3 * previous + value + 2) ~/ 4;
+    }
+
+    if (firstMs != null) sample('firstMs', firstMs);
+    sample('turnMs', turnMs);
+  }
+}
+
+/// 只读明确的交付形式、开放能力和本轮中间结果，不据题材分配权限。
+class ModelPlan {
+  ModelPlan(
+    String question, {
+    required bool tools,
+    required bool research,
+    required int ceiling,
+  }) : _ceiling = ceiling {
+    final code =
+        ReplyIntent.keepSvgCode(question) ||
+        RegExp(
+          r'(?:写|提供|给我|生成|输出|返回)(?:出|一份|一段|完整的?|可运行的?|\s)*(?:源?代码|程序)|\b(?:write|generate|return) (?:the |complete |working )*code\b',
+          caseSensitive: false,
+        ).hasMatch(question);
+    final interactive =
+        !ReplyIntent.declined(question) &&
+        RegExp(
+          r'(?:请|做|给我|用|提供|生成|展示|制作)(?:一个|一份|可|出|\s)*(?:交互|互动|可调)|\b(?:make|build|show|create) (?:an? )?interactive\b',
+          caseSensitive: false,
+        ).hasMatch(question);
+    final multiple =
+        research ||
+        RegExp(
+          r'(?:请|要|做|进行|分)(?:多步|分步|深入|多轮|多来源)(?:检索|研究|调查|查询|核对)|\b(?:research in depth|compare sources|multi-step research)\b',
+          caseSensitive: false,
+        ).hasMatch(question);
+    output = code || interactive
+        ? 8192
+        : multiple
+        ? 6144
+        : 4096;
+    steps = !tools
+        ? 1
+        : multiple
+        ? ceiling
+        : math.min(ceiling, code || interactive ? 4 : 3);
+  }
+
+  final int _ceiling;
+  late int steps, output;
+  final _results = <String>{};
+  void result(String label) => _results.add(label);
+  void observe(int round, {required bool researched}) {
+    if (round < 1) return;
+    // 已有多个来源或开始联网时留足交叉核对轮次。重复调用同一工具不续期。
+    if (_results.length > 1 || researched) steps = _ceiling;
+    output = math.max(output, round == 1 ? 5120 : 6144);
+  }
+}

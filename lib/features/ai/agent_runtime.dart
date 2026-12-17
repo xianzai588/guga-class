@@ -16,12 +16,16 @@ class AgentTool {
     this.label,
     this.execute, {
     this.textFallback = false,
+    this.remoteReadOnly = false,
   });
 
   final Data schema;
   final String label;
   final FutureOr<String> Function(Data) execute;
   final bool textFallback;
+
+  /// 仅用于编排。来自已授权目录的只读声明不免除逐次审批、去重和恢复保护。
+  final bool remoteReadOnly;
   String get name => schema['function']['name'] as String;
   Data get inputSchema => schema['function']['parameters'] as Data;
 
@@ -41,7 +45,7 @@ class AgentTool {
     _ => ToolSource.workspace,
   };
   bool get mayWrite =>
-      source == ToolSource.remote ||
+      source == ToolSource.remote && !remoteReadOnly ||
       name == 'update_memory' ||
       name == 'forget_memory';
   bool get external =>
@@ -175,6 +179,9 @@ class AgentRuntime {
     required this.model,
     required this.validate,
     this.offered,
+    this.stepLimit,
+    this.budget,
+    this.toolResult,
     this.run,
   }) : _registry = ToolRegistry(tools);
 
@@ -190,6 +197,9 @@ class AgentRuntime {
   model;
   final void Function(Completion answer, bool hasActions) validate;
   final bool Function(String name)? offered;
+  final int Function()? stepLimit;
+  final AgentBudget? budget;
+  final void Function(bool success)? toolResult;
   final AgentRun? run;
 
   void _checkActive() {
@@ -198,7 +208,7 @@ class AgentRuntime {
 
   Future<Completion> execute(List<Data> messages) async {
     final history = [...messages];
-    final limits = run?.budget ?? AgentBudget();
+    final limits = run?.budget ?? budget ?? AgentBudget();
     final mutations = <String>{};
     var processed = 0, round = 0, failedRounds = 0;
     var fallback = false, hasObservation = false;
@@ -229,16 +239,17 @@ class AgentRuntime {
           String? label;
           try {
             limits.tool(tool.name, tool.maximum);
-            if (tool.mayWrite &&
+            final unsafe = tool.mayWrite || tool.source == ToolSource.remote;
+            if (unsafe &&
                 !mutations.add(jsonEncode([tool.name, canonical(args)]))) {
               run?.toolError('duplicate');
               run?.activity('已阻止重复操作');
               return toolError('该操作已提交过，不能自动重复');
             }
-            if (tool.external && !tool.mayWrite) {
+            if (tool.external && !unsafe) {
               await run?.suspendCheckpoint?.call();
             } else {
-              await run?.beforeDispatch(unsafe: tool.mayWrite);
+              await run?.beforeDispatch(unsafe: unsafe);
             }
             _checkActive();
             // 超时中止整轮，不能让未完成的副作用与下一轮并发。
@@ -276,6 +287,7 @@ class AgentRuntime {
             run?.toolError(limits.active ? 'failed' : 'cancelled');
             rethrow;
           } finally {
+            if (active()) toolResult?.call(label != null);
             run?.finishTool(label);
           }
         },
@@ -286,6 +298,7 @@ class AgentRuntime {
     const refused = '_guga_invalid';
     lc.AgentAction action(String id, String name, Object? raw) {
       lc.AgentAction reject(String error) {
+        toolResult?.call(false);
         run?.activity('已拦截无效工具请求');
         return lc.AgentAction(
           id: id,
@@ -354,7 +367,7 @@ class AgentRuntime {
       }
       if (calls.length > 6) throw const AiEndpointException('一次查询过多，请缩小范围');
       // 最后一次机会只接受答案。没有后续验证轮次时不再执行副作用。
-      if (round >= maxSteps) return const [];
+      if (round >= (stepLimit?.call() ?? maxSteps)) return const [];
       fallback = query != null;
       final actions = <lc.AgentAction>[];
       final ids = <String>{};

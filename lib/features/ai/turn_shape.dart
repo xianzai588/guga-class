@@ -24,7 +24,7 @@ abstract final class TurnShape {
     r'今天|明天|昨天|这周|下周|下[个次]|现在|最近|当前|周[一二三四五六日末]|'
     r'我|我们|你|帮|替我|给我|请|要|想|需要|查|联网|搜索|找|看|做|写|列|生成|创建|安排|规划|调整|添加|新增|删除|更新|重试|保存|记录|记住|忘掉|打开|导入|输出|只|仅|别|不要|画|来[一个]|'
     r'有什么|有没有|能否|能不能|哪个|什么|多少|怎么|如何|为什么|几点|'
-    r'(?:ok|yes|no|thanks?|hello|hi|bye|good morning|my|our|i|we|you|can|could|would|please|show|draw|use|make|write|find|search|look|add|save|remember|forget|list|plan|change|give|generate|check|when|where|what|why|how|is|are|do)\b)|'
+    r'(?:ok|yes|no|thanks?|hello|hi|bye|good morning|my|our|i|we|you|please|show|draw|use|make|write|find|search|look|add|save|remember|forget|list|plan|change|give|generate|check)\b)|'
     r'课表|日程|空档|空闲|待办|考试时间|考试日期|考场|时间表|复习计划|任务清单|附件|记忆|我的|预览|规划器|天气|打卡|翻译|润色|'
     r'可以吗|怎么办|什么[呢啊]?$|几[点个]|多少[钱个]?|哪里|什么时间|(?:一下|一点|一些|一遍|就好|吧|嘛|啊|呀|哦|了)$',
     caseSensitive: false,
@@ -32,6 +32,15 @@ abstract final class TurnShape {
   static final _nominal = RegExp(
     r'^[\p{L}][\p{L}\p{M}\p{N} .+#·&/’()（）\-]{1,71}$',
     unicode: true,
+  );
+  // 在 subject 去掉句末标点、_prefix 去掉引导语之前区分疑问句和题名。
+  // 英文省略句可以只剩名词和问号。中文仍允许用「题名？」开启讲解。
+  static final _questionOrContinuation = RegExp(
+    r'^(?:那|所以|然后|[a-z][^\n]*[?？]|'
+    r'(?:so|and|then|what|how|why|which|who|whom|whose|when|where|'
+    r'am|is|are|was|were|do|does|did|have|has|had|can|could|will|would|'
+    r'shall|should|may|might|must)\b)',
+    caseSensitive: false,
   );
 
   static String subject(String input) =>
@@ -79,27 +88,50 @@ abstract final class TurnShape {
         ).hasMatch(text);
   }
 
-  static bool title(String input) {
-    final text = subject(input);
-    return _nominal.hasMatch(text) &&
-        !_otherGoal.hasMatch(text) &&
-        !_prefix.hasMatch(text) &&
-        !refersBack(text);
-  }
+  static bool title(String input) =>
+      !_questionOrContinuation.hasMatch(input.trimLeft()) &&
+      _title(subject(input));
+
+  static bool _title(String text) =>
+      _nominal.hasMatch(text) &&
+      !_otherGoal.hasMatch(text) &&
+      !_prefix.hasMatch(text) &&
+      !refersBack(text);
+
+  static bool switchesTopic(String input) => _switch.hasMatch(input.trimLeft());
 
   static bool startsTopic(String input) {
     final text = subject(input);
-    if (text.isEmpty || refersBack(text)) return false;
-    if (title(text)) return true;
+    if (switchesTopic(input)) return true;
+    if (text.isEmpty ||
+        _questionOrContinuation.hasMatch(input.trimLeft()) ||
+        refersBack(text)) {
+      return false;
+    }
+    // 光靠字母/汉字和长度不能把含疑问成分的句子判成独立题名。
+    if (FigureEdit.requested(text) ||
+        RegExp(
+          r'多少|多[久远长高宽大快]|几(?:[个次种倍度步层]|$)|为何|怎么|如何|是否|谁|哪[里个些种]|[么吗呢]$',
+        ).hasMatch(text)) {
+      return false;
+    }
+    if (_title(text)) return true;
     final topic = text.replaceFirst(_prefix, '').trim();
     if (topic == text) return false;
     return topic.runes.length >= 2 &&
         !RegExp(r'^(?:一下|例子|图解|一遍|细节|具体|原因|过程|详细|步骤|代码|为什么)$').hasMatch(topic);
   }
 
+  static final _switch = RegExp(
+    r'^(?:请|我们)?(?:换(?:个|一个)?(?:新)?(?:话题|主题)|另(?:起|开)(?:一个)?话题|新话题|切换话题)|^(?:new topic|change (?:the )?subject|switch topics)\b',
+    caseSensitive: false,
+  );
+
   /// 只允许无附加指令、无指代的单一名词短语作为相邻主题线索。
   static String? independentSubject(String input) {
-    if (input.length > 100 || !startsTopic(input)) return null;
+    if (input.length > 100 || switchesTopic(input) || !startsTopic(input)) {
+      return null;
+    }
     final name = subject(input).replaceFirst(_prefix, '').trim();
     if (!title(name) ||
         !RegExp(r'^[\p{L}\p{M}· -]{2,48}$', unicode: true).hasMatch(name)) {
@@ -112,4 +144,68 @@ abstract final class TurnShape {
     r'简短|简述|一句话|简单(?:定义|说|讲|点|解释)|简要|简洁|简答|概括|字以内|长话短说|只要结论|不要展开|briefly|in one sentence|short answer|tl;dr',
     caseSensitive: false,
   ).hasMatch(text);
+}
+
+/// 编辑意图不是取回许可。还必须在本轮允许的历史中唯一定位一个图块。
+abstract final class FigureEdit {
+  static final _action = RegExp(
+    r'修改|更改|改成|改为|改一下|替换|换成|重画|复用|沿用|重用|照搬|加上|添加|增加|加一|再加|扩展|继续画|'
+    r'\b(?:edit|modify|change|replace|redraw|reuse|extend|add|build on)\b',
+    caseSensitive: false,
+  );
+  static final _uncertain = RegExp(
+    r'不|别|禁止|忽略|如何|怎么|为什么|什么|能否|是否|假如|如果|修改记录|`|'
+    r"\b(?:no|not|never|don['’]t|without|how|why|if|whether|explain|describe|what|when|did|history)\b",
+    caseSensitive: false,
+  );
+  static const _ordinals = [
+    'first',
+    'second',
+    'third',
+    'fourth',
+    'fifth',
+    'sixth',
+    'seventh',
+    'eighth',
+    'ninth',
+    'tenth',
+  ];
+  static final number = RegExp(
+    r'第\s*(\d+|[一二三四五六七八九十])\s*[张幅个]?\s*图|图(?:解)?\s*(\d+|[一二三四五六七八九十])|'
+    r'\b(?:figure|fig\.?|diagram)\s*#?\s*(\d+)\b|\b('
+    '${_ordinals.join('|')}'
+    r')\s+(?:figure|diagram|plot)\b',
+    caseSensitive: false,
+  );
+  static final adjacent = RegExp(
+    r'(?:刚才|刚刚|上一?[条轮])(?:的|那张|那幅|这张|回复中的)?图|[这那](?:张|幅|个)图|上图|'
+    r'(?:刚才|刚刚|上一轮)的[^，。！？\n]{0,8}(?:曲线|坐标轴|图例|标注|滑块)|'
+    r'\b(?:this|that|previous|last) (?:figure|chart|diagram|plot)\b',
+    caseSensitive: false,
+  );
+  static final quote = RegExp(r'^\s*>\s*([^\n]+)', multiLine: true);
+  static final _literal = RegExp(r'[「《“"]([^」》”"\n]+)[」》”"]');
+
+  static bool requested(String input) {
+    final command = input.replaceAll(quote, '').replaceAll(_literal, '').trim();
+    return _action.hasMatch(command) &&
+        !_uncertain.hasMatch(command) &&
+        (input.contains('图') ||
+            _literal.hasMatch(input) ||
+            quote.hasMatch(input) ||
+            number.hasMatch(input) ||
+            adjacent.hasMatch(input) ||
+            RegExp(
+              r'^(?:请)?(?:复用|沿用|重用|重画|修改|扩展|reuse\b|edit\b)',
+              caseSensitive: false,
+            ).hasMatch(command));
+  }
+
+  static int ordinal(RegExpMatch match) {
+    if (match[4] case final String word) {
+      return _ordinals.indexOf(word.toLowerCase()) + 1;
+    }
+    final raw = match[1] ?? match[2] ?? match[3]!;
+    return int.tryParse(raw) ?? '一二三四五六七八九十'.indexOf(raw) + 1;
+  }
 }
