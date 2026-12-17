@@ -211,7 +211,7 @@ void main() {
     expect(t.getSize(b.at(2)).width, 152);
     expect(
       t.widget<TextButton>(b.at(1)).style!.backgroundColor!.resolve({}),
-      Theme.of(t.element(b.at(1))).colorScheme.primary,
+      Theme.of(t.element(b.at(1))).colorScheme.onSurface,
     );
     expect(t.getTopRight(b.last).dx, 360);
   });
@@ -389,7 +389,15 @@ void main() {
       t.widget<TextButton>(find.widgetWithText(TextButton, '禁用')).onPressed,
       isNull,
     );
-    expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+    // 同一位置仍需一个勾号，改为验证实际绘制的线性图标和尺寸。
+    final check = find.byWidgetPredicate(
+      (w) =>
+          w is CustomPaint &&
+          w.painter is GugaIconPainter &&
+          (w.painter as GugaIconPainter).name == 'check',
+    );
+    expect(check, findsOneWidget);
+    expect(t.getSize(check), const Size.square(18));
     expect(find.text('1'), findsOneWidget);
     expect(find.textContaining('重点', findRichText: true), findsWidgets);
   });

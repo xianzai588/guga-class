@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../ios.dart';
+import '../answer_table.dart';
 import '../security/capabilities.dart';
 import '../../workspaces/workspace.dart';
 import 'actions.dart';
@@ -728,8 +729,10 @@ Widget _buildMetric(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(label, style: TextStyle(fontSize: 12.5, color: ios.secondary)),
-        const SizedBox(height: 1),
+        if (!render.v2 || label.isNotEmpty) ...[
+          Text(label, style: TextStyle(fontSize: 12.5, color: ios.secondary)),
+          const SizedBox(height: 1),
+        ],
         Text.rich(
           TextSpan(
             children: [
@@ -780,42 +783,82 @@ Widget _buildProgress(
     node.props['color'] as String? ?? 'blue',
     dark: dark,
   );
+  final before = node.props['before'] as num?;
+  final target = node.props['target'] as num?;
+  final showMax = node.props['showMax'] ?? (before == null && target == null);
+  String reading(num n) =>
+      '${_numberLabel(render, node, n, digits)}${unit.isEmpty ? '' : ' $unit'}';
+  final value = [
+    if (before != null) '${reading(before)} → ',
+    reading(val),
+    if (target != null) ' → ${reading(target)}',
+    if (showMax == true) ' / ${reading(maxV)}',
+  ].join();
+  Widget track(double fraction, Color color, {bool overlay = false}) =>
+      LinearProgressIndicator(
+        value: fraction,
+        minHeight: before == null ? 8 : 5,
+        borderRadius: BorderRadius.circular(5),
+        stopIndicatorRadius: 0,
+        trackGap: 0,
+        backgroundColor: overlay ? Colors.transparent : ios.fill,
+        color: color,
+      );
 
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
     children: [
       Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        spacing: 8,
         children: [
           Expanded(
             child: Text(
               label,
-              style: const TextStyle(
-                fontSize: 14.5,
-                fontWeight: FontWeight.w500,
+              style: TextStyle(
+                fontSize: 14,
+                color: before != null || showMax != true ? null : ios.secondary,
               ),
             ),
           ),
-          Text(
-            '${_numberLabel(render, node, val, digits)}${unit.isEmpty ? '' : ' $unit'} / ${_numberLabel(render, node, maxV, digits)}${unit.isEmpty ? '' : ' $unit'}',
-            style: TextStyle(
-              fontSize: 13.5,
-              color: ios.secondary,
-              fontFeatures: _tabularFigures,
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: TextStyle(
+                fontSize: 13.5,
+                fontWeight: showMax == true && node.props['color'] != 'gray'
+                    ? FontWeight.w600
+                    : FontWeight.w400,
+                color: showMax == true && node.props['color'] != 'gray'
+                    ? Theme.of(context).colorScheme.onSurface
+                    : ios.secondary,
+                fontFeatures: _tabularFigures,
+              ),
             ),
           ),
         ],
       ),
-      const SizedBox(height: 6),
-      ClipRRect(
-        borderRadius: BorderRadius.circular(5),
-        child: LinearProgressIndicator(
-          value: ratio,
-          minHeight: 8,
-          backgroundColor: ios.fill,
-          color: barColor,
+      const SizedBox(height: 5),
+      if (before != null) ...[
+        track(before / maxV, gugaSeriesColor('gray', dark: dark)),
+        const SizedBox(height: 3),
+      ],
+      if (target == null)
+        track(ratio, barColor)
+      else
+        Stack(
+          children: [
+            ExcludeSemantics(
+              child: track(
+                target / maxV,
+                barColor.withValues(alpha: dark ? .45 : .30),
+              ),
+            ),
+            track(ratio, barColor, overlay: true),
+          ],
         ),
-      ),
     ],
   );
 }
@@ -832,7 +875,8 @@ Widget _buildCallout(
   final title = node.props['title'] as String?;
   final value = render.controller.evaluate(node.props['value']);
   final val = render.v2 ? gugaDisplay(value, digits: 4) : '$value';
-  if (render.v2) {
+  // 普通说明留白。显式指定语气的旧提示框保留原有底色。
+  if (render.v2 && node.props.containsKey('tone')) {
     final role = switch (tone) {
       'success' => 'green',
       'danger' => 'red',
@@ -928,19 +972,10 @@ Widget _buildTable(
     for (final row in rows) [for (final cell in row as List) formatCell(cell)],
   ];
 
-  // 4 列以内自适应屏宽并自动换行，避免手机竖屏右侧列被裁切。
   if (columns.isNotEmpty && columns.length <= 4) {
-    final weights = <int, TableColumnWidth>{};
-    for (var col = 0; col < columns.length; col++) {
-      var peak = columns[col].runes.length;
-      for (final r in formattedRows) {
-        if (col < r.length) {
-          peak = math.max(peak, r[col].runes.length);
-        }
-      }
-      weights[col] = FlexColumnWidth(peak.clamp(4, 18).toDouble());
-    }
     final border = BorderSide(color: ios.separator, width: .6);
+    EdgeInsets padding(int i, {bool header = false}) =>
+        EdgeInsets.fromLTRB(render.v2 && i == 0 ? 0 : 6, header ? 6 : 8, 8, 8);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -953,21 +988,26 @@ Widget _buildTable(
               style: TextStyle(fontSize: 13, color: ios.secondary),
             ),
           ),
-        Table(
-          columnWidths: weights,
-          defaultVerticalAlignment: TableCellVerticalAlignment.top,
-          border: TableBorder(horizontalInside: border, bottom: border),
+        AnswerTable(
+          horizontalPadding: (i) => padding(i).horizontal,
+          border: TableBorder(
+            horizontalInside: border,
+            bottom: render.v2 ? BorderSide.none : border,
+          ),
           children: [
             TableRow(
               children: [
-                for (final col in columns)
+                for (final (i, col) in columns.indexed)
                   Padding(
-                    padding: const EdgeInsets.fromLTRB(6, 6, 8, 8),
+                    padding: padding(i, header: true),
                     child: Text(
                       col,
-                      style: const TextStyle(
+                      textAlign: TextAlign.left,
+                      style: TextStyle(
                         fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
+                        fontWeight: render.v2
+                            ? FontWeight.w700
+                            : FontWeight.w600,
                         height: 1.35,
                       ),
                     ),
@@ -979,9 +1019,10 @@ Widget _buildTable(
                 children: [
                   for (var i = 0; i < columns.length; i++)
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(6, 8, 8, 8),
+                      padding: padding(i),
                       child: Text(
                         i < r.length ? r[i] : '',
+                        textAlign: TextAlign.left,
                         style: const TextStyle(
                           fontSize: 13.5,
                           height: 1.4,
@@ -1407,90 +1448,124 @@ Widget _buildDonutChart(
     ));
   }
 
-  final compact = MediaQuery.sizeOf(context).width < 380;
-  final chartSize = compact ? 104.0 : 124.0;
-
-  return Semantics(
-    label: '环形图 $centerLabel $centerText',
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.center,
+  final percent = render.v2 && node.props['percent'] == true;
+  final total = series.fold<double>(0, (sum, s) => sum + s.value);
+  final center = percent ? '$centerText${unit ?? ""}' : centerText;
+  Widget ring(double size) => SizedBox.square(
+    dimension: size,
+    child: Stack(
+      alignment: Alignment.center,
       children: [
-        SizedBox(
-          width: chartSize,
-          height: chartSize,
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              CustomPaint(
-                size: Size.square(chartSize),
-                painter: _DonutChartPainter(
-                  values: [for (final s in series) (s.value, s.color)],
-                  trackColor: ios.fill,
-                  strokeWidth: compact ? 15 : 18,
-                ),
-              ),
-              Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    centerText,
-                    style: TextStyle(
-                      fontSize: compact ? 18 : 21,
-                      fontWeight: FontWeight.w700,
-                      fontFeatures: _tabularFigures,
-                    ),
-                  ),
-                  if (centerLabel.isNotEmpty)
-                    Text(
-                      centerLabel,
-                      style: TextStyle(fontSize: 10.5, color: ios.secondary),
-                    ),
-                ],
-              ),
-            ],
+        CustomPaint(
+          size: Size.square(size),
+          painter: _DonutChartPainter(
+            values: [for (final s in series) (s.value, s.color)],
+            trackColor: ios.fill,
+            strokeWidth: size * .145,
           ),
         ),
-        SizedBox(width: compact ? 14 : 22),
-        Expanded(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              for (final (i, s) in series.indexed) ...[
-                if (i > 0) const SizedBox(height: 11),
-                Row(
-                  children: [
-                    Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(
-                        color: s.color,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        s.label,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontSize: 14.5),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '${_numberLabel(render, node, s.value, digits)}${unit != null && unit.isNotEmpty ? ' $unit' : ''}',
-                      style: const TextStyle(
-                        fontSize: 14.5,
-                        fontFeatures: _tabularFigures,
-                      ),
-                    ),
-                  ],
+        SizedBox(
+          width: size * .62,
+          height: size * .61,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  center,
+                  style: TextStyle(
+                    fontSize: percent ? 23 : 21,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: _tabularFigures,
+                  ),
                 ),
+                if (centerLabel.isNotEmpty)
+                  Text(
+                    centerLabel,
+                    style: TextStyle(fontSize: 10.5, color: ios.secondary),
+                  ),
               ],
-            ],
+            ),
           ),
         ),
       ],
+    ),
+  );
+  final legend = Column(
+    mainAxisSize: MainAxisSize.min,
+    spacing: 10,
+    children: [
+      for (final s in series)
+        Row(
+          spacing: 7,
+          children: [
+            Container(
+              width: 9,
+              height: 9,
+              decoration: BoxDecoration(color: s.color, shape: BoxShape.circle),
+            ),
+            Expanded(
+              flex: 3,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    s.label,
+                    style: const TextStyle(fontSize: 13.5, height: 1.35),
+                  ),
+                  if (percent)
+                    Text(
+                      '${_numberLabel(render, node, s.value, digits)}${unit != null && unit.isNotEmpty ? ' $unit' : ''}',
+                      style: TextStyle(fontSize: 12.5, color: ios.secondary),
+                    ),
+                ],
+              ),
+            ),
+            Flexible(
+              flex: 2,
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: Text(
+                  percent
+                      ? (total > 0
+                            ? '${gugaDisplay(s.value / total * 100, digits: 1)}%'
+                            : '—')
+                      : '${_numberLabel(render, node, s.value, digits)}${unit != null && unit.isNotEmpty ? ' $unit' : ''}',
+                  textAlign: TextAlign.end,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: percent ? FontWeight.w600 : FontWeight.w400,
+                    fontFeatures: _tabularFigures,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+    ],
+  );
+  return Semantics(
+    label: '环形图 $centerLabel $center',
+    child: LayoutBuilder(
+      builder: (context, box) {
+        if (box.maxWidth < 275 ||
+            MediaQuery.textScalerOf(context).scale(14) > 17) {
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            spacing: 12,
+            children: [ring(math.min(128, box.maxWidth)), legend],
+          );
+        }
+        return Row(
+          spacing: 14,
+          children: [
+            ring((box.maxWidth * .40).clamp(100, 135)),
+            Expanded(child: legend),
+          ],
+        );
+      },
     ),
   );
 }
@@ -1578,77 +1653,130 @@ Widget _buildBarChart(
     ));
   }
 
+  final ranked = render.v2 && node.props['ranked'] == true;
+  // 用原下标打破平局，保持同分项在每次联动时的相对次序。
+  final order = List.generate(rows.length, (i) => i);
+  if (ranked) {
+    order.sort((a, b) {
+      final byValue = rows[b].value.compareTo(rows[a].value);
+      return byValue != 0 ? byValue : a.compareTo(b);
+    });
+  }
+  final ranks = <int>[];
+  for (final (i, idx) in order.indexed) {
+    ranks.add(
+      i > 0 && rows[order[i - 1]].value == rows[idx].value ? ranks.last : i + 1,
+    );
+  }
+
+  final stacked =
+      MediaQuery.textScalerOf(context).scale(14) > 17 ||
+      rows.any((r) => r.label.runes.length > 7);
+  Widget bar(int i) {
+    final r = rows[order[i]];
+    final gain = ranked && r.value > 0 ? '+' : '';
+    final value =
+        '$gain${_numberLabel(render, node, r.value, digits)}${unit.isEmpty ? '' : ' $unit'}';
+    final label = Text(
+      r.label,
+      style: const TextStyle(fontSize: 13.5, height: 1.4),
+    );
+    final number = Text(
+      value,
+      textAlign: TextAlign.end,
+      style: TextStyle(
+        fontSize: 14,
+        fontWeight: FontWeight.w600,
+        color: ranked
+            ? gugaTextColor('green', dark: dark)
+            : Theme.of(context).colorScheme.onSurface,
+        fontFeatures: _tabularFigures,
+      ),
+    );
+    final track = ClipRRect(
+      borderRadius: BorderRadius.circular(6),
+      child: Container(
+        height: ranked ? 17 : 12,
+        color: ios.fill,
+        alignment: Alignment.centerLeft,
+        child: AnimatedFractionallySizedBox(
+          duration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 150),
+          alignment: Alignment.centerLeft,
+          widthFactor: maxVal <= 0 ? 0 : (r.value / maxVal).clamp(0.0, 1.0),
+          child: Container(
+            color: ranked && ranks[i] > 1
+                ? r.color.withValues(alpha: .48)
+                : r.color,
+          ),
+        ),
+      ),
+    );
+    final rank = Text(
+      '${ranks[i]}',
+      style: TextStyle(
+        fontSize: 13.5,
+        color: ios.secondary,
+        fontFeatures: _tabularFigures,
+      ),
+    );
+    return Semantics(
+      label:
+          '${ranked ? "第${ranks[i]}名，" : ""}${r.label} $value，量程 ${render.v2 ? gugaDisplay(maxVal, digits: 4) : maxVal}',
+      excludeSemantics: true,
+      child: LayoutBuilder(
+        builder: (context, bounds) {
+          // 比较时所有轨道必须等宽。窄列或大字体将整组标签移到条上方。
+          if (stacked || bounds.maxWidth < 270) {
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              spacing: 5,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  spacing: 8,
+                  children: [
+                    if (ranked) rank,
+                    Expanded(flex: 2, child: label),
+                    Flexible(
+                      child: Align(
+                        alignment: Alignment.topRight,
+                        child: number,
+                      ),
+                    ),
+                  ],
+                ),
+                track,
+              ],
+            );
+          }
+          return Row(
+            spacing: 8,
+            children: [
+              if (ranked) SizedBox(width: 20, child: rank),
+              SizedBox(width: bounds.maxWidth * .24, child: label),
+              Expanded(child: track),
+              SizedBox(width: bounds.maxWidth * .22, child: number),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
+    spacing: ranked ? 14 : 10,
     children: [
       if (title != null && title.isNotEmpty)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 10),
-          child: Text(
-            title,
-            style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
-          ),
+        Text(
+          title,
+          style: const TextStyle(fontSize: 15.5, fontWeight: FontWeight.w600),
         ),
-      for (final (i, r) in rows.indexed) ...[
-        if (i > 0) const SizedBox(height: 10),
-        Semantics(
-          label:
-              '${r.label} ${_numberLabel(render, node, r.value, digits)} $unit，量程 ${render.v2 ? gugaDisplay(maxVal,digits: 4) : maxVal}',
-          excludeSemantics: true,
-          child: Row(
-            children: [
-              SizedBox(
-                width: 72,
-                child: Text(
-                  r.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 13.5),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(6),
-                  child: Container(
-                    height: 12,
-                    color: ios.fill,
-                    alignment: Alignment.centerLeft,
-                    child: AnimatedFractionallySizedBox(
-                      duration: MediaQuery.disableAnimationsOf(context)
-                          ? Duration.zero
-                          : const Duration(milliseconds: 150),
-                      alignment: Alignment.centerLeft,
-                      widthFactor: maxVal <= 0
-                          ? 0
-                          : (r.value / maxVal).clamp(0.0, 1.0),
-                      child: Container(color: r.color),
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 8),
-              SizedBox(
-                width: unit.isEmpty && digits == 0 ? 44 : 72,
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerRight,
-                  child: Text(
-                    '${_numberLabel(render, node, r.value, digits)}${unit.isEmpty ? '' : ' $unit'}',
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: Theme.of(context).colorScheme.onSurface,
-                      fontFeatures: _tabularFigures,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
+      for (var i = 0; i < order.length; i++) bar(i),
     ],
   );
 }

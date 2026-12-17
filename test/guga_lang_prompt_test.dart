@@ -63,8 +63,6 @@ Future<Data> capture(
       ? AgentResearch(
           mode: WebSearchMode.auto,
           provider: _Search(),
-          approveQuery: (_) async => null,
-          approvePage: (_) async => false,
           active: () => true,
           onStage: run.stage,
           run: run,

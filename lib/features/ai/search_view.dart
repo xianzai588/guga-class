@@ -1,180 +1,243 @@
 import 'package:flutter/material.dart';
 
-import '../../ios.dart';
-import 'answer.dart';
-import 'research.dart';
+import 'answer.dart' show confirmAnswerLink;
 import 'web_search.dart';
 
-/// 单次查询和任务授权均须实际提交，关闭弹窗不会授予权限。
-Future<String?> askWebQuery(
-  BuildContext context,
-  String host,
-  String draft, {
-  bool agent = false,
-  VoidCallback? onTaskConsent,
-}) => showModalBottomSheet<String>(
-  context: context,
-  isScrollControlled: true,
-  useSafeArea: true,
-  backgroundColor: Colors.transparent,
-  constraints: const BoxConstraints(maxWidth: 540),
-  builder: (_) => _Query(
-    host: host,
-    draft: draft,
-    agent: agent,
-    onTaskConsent: onTaskConsent,
-  ),
-);
+/// 与消息中的 at 共用原始正文坐标。只有已校验的来源才可用于段末胶囊和过程列表。
+class ReplyStep {
+  const ReplyStep(this.at, this.label, this.query, this.refs);
+  final int at;
+  final String label;
+  final String? query;
+  final Set<int> refs;
 
-class _Query extends StatefulWidget {
-  const _Query({
-    required this.host,
-    required this.draft,
-    required this.agent,
-    this.onTaskConsent,
-  });
-  final String host, draft;
-  final bool agent;
-  final VoidCallback? onTaskConsent;
+  String get status => query != null
+      ? '已搜索 · $query · ${refs.length} 个来源'
+      : refs.isNotEmpty
+      ? '已读取 · 来源 ${refs.join("、")}'
+      : '已完成 · $label';
 
-  @override
-  State<_Query> createState() => _QueryState();
+  static List<ReplyStep> read(List rows, List sources) => [
+    for (final row in rows)
+      if (row case {'at': final int at, 'label': final String label})
+        ReplyStep(
+          at,
+          label,
+          row['query'] is String ? row['query'] as String : null,
+          {
+            if (row['refs'] case final List ids)
+              for (final id in ids.whereType<int>())
+                if (id >= 1 &&
+                    id <= 16 &&
+                    id <= sources.length &&
+                    SearchSource.read(sources[id - 1]) != null)
+                  id,
+          },
+        ),
+  ];
 }
 
-class _QueryState extends State<_Query> {
-  late final input = TextEditingController(text: widget.draft);
-  bool task = false;
-  int get limit => widget.agent
-      ? 120
-      : widget.host == 'api.tavily.com'
-      ? 400
-      : 1200;
-  bool get valid =>
-      input.text.trim().isNotEmpty &&
-      input.text.length <= limit &&
-      publicKeywords(input.text.trim(), limit: limit);
-
-  @override
-  void dispose() {
-    input.dispose();
-    super.dispose();
-  }
-
-  void submit() {
-    if (valid) {
-      if (task) widget.onTaskConsent?.call();
-      Navigator.pop(context, input.text.trim());
-    }
-  }
+/// 完成时只留一行。详情在浮层中显示，不改变下方图解的布局和状态。
+class ReplyProcess extends StatelessWidget {
+  const ReplyProcess({
+    super.key,
+    required this.steps,
+    required this.sources,
+    this.details,
+    this.notice,
+  });
+  final List steps, sources;
+  final WidgetBuilder? details;
+  final String? notice;
 
   @override
   Widget build(BuildContext context) {
-    final ios = IosColors.of(context);
-    return Padding(
-      padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
-      child: Material(
-        color: Theme.of(context).colorScheme.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
-        clipBehavior: Clip.antiAlias,
-        child: SafeArea(
-          top: false,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 10, 20, 18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
+    final records = ReplyStep.read(steps, sources);
+    final searches = records.where((s) => s.query != null).length;
+    final refs = {for (final step in records) ...step.refs};
+    final fg = Theme.of(context).colorScheme.onSurfaceVariant;
+
+    Widget control(String title, String label, WidgetBuilder content) =>
+        Tooltip(
+          message: title,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => showModalBottomSheet<void>(
+              context: context,
+              useSafeArea: true,
+              isScrollControlled: true,
+              showDragHandle: true,
+              builder: (ctx) => SafeArea(
+                top: false,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(title, style: Theme.of(ctx).textTheme.titleMedium),
+                      const SizedBox(height: 10),
+                      content(ctx),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 9),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      label,
+                      style: TextStyle(fontSize: 13, color: fg),
+                    ),
+                  ),
+                  Icon(Icons.expand_more_rounded, size: 16, color: fg),
+                ],
+              ),
+            ),
+          ),
+        );
+    return Row(
+      children: [
+        Icon(
+          notice == null
+              ? Icons.check_circle_outline_rounded
+              : Icons.info_outline_rounded,
+          size: 15,
+          color: fg,
+        ),
+        const SizedBox(width: 5),
+        Flexible(
+          child: control(
+            '查看过程',
+            [
+              ?notice,
+              searches > 0 ? '搜索 $searches 次' : '${records.length} 次调用',
+            ].join(' · '),
+            (ctx) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    const Icon(Icons.language_rounded, size: 21),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        widget.agent ? '确认检索词' : '联网搜索',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w600,
-                          fontSize: 18,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: '关闭搜索',
-                      onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.close_rounded, size: 22),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                TextField(
-                  key: const ValueKey('web-query'),
-                  controller: input,
-                  autofocus: true,
-                  minLines: 2,
-                  maxLines: 4,
-                  maxLength: limit,
-                  textInputAction: TextInputAction.search,
-                  onSubmitted: (_) => submit(),
-                  decoration: InputDecoration(
-                    hintText: '想查什么？',
-                    filled: true,
-                    fillColor: ios.fill,
-                    border: OutlineInputBorder(
-                      borderSide: BorderSide.none,
-                      borderRadius: BorderRadius.circular(16),
-                    ),
-                  ),
-                ),
-                Text(
-                  widget.agent
-                      ? '可编辑关键词，请移除个人信息。将交给 ${widget.host} 检索，结果由当前模型处理，可能额外计费。'
-                      : '仅将上方文字交给 ${widget.host} 联网检索，不附带历史、课表、记忆或文件。搜索可能额外计费。',
-                  style: TextStyle(
-                    color: ios.secondary,
-                    height: 1.45,
-                    fontSize: 13,
-                  ),
-                ),
-                if (widget.agent && widget.onTaskConsent != null)
-                  CheckboxListTile(
-                    key: const ValueKey('web-task'),
-                    value: task,
-                    onChanged: (v) => setState(() => task = v == true),
-                    contentPadding: EdgeInsets.zero,
-                    controlAffinity: ListTileControlAffinity.leading,
-                    dense: true,
-                    title: const Text('本次任务内允许同一服务补查公开关键词'),
-                    subtitle: const Text('限确认主题，共最多 3 次。读取网页另行确认。'),
-                  ),
-                const SizedBox(height: 16),
-                ValueListenableBuilder(
-                  valueListenable: input,
-                  builder: (_, value, _) => FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size(44, 48),
-                    ),
-                    onPressed: valid ? submit : null,
-                    label: Text(
-                      task
-                          ? '允许本次任务检索'
-                          : widget.agent
-                          ? '允许本次检索'
-                          : '搜索一次',
-                    ),
-                    icon: const Icon(Icons.search_rounded, size: 19),
-                  ),
-                ),
+                for (final step in records)
+                  SourceDisclosure(sources, step.refs, status: step.status),
+                if (details != null) ...[
+                  const SizedBox(height: 12),
+                  details!(ctx),
+                ],
               ],
             ),
           ),
         ),
-      ),
+        if (refs.isNotEmpty) ...[
+          Text(' · ', style: TextStyle(color: fg)),
+          Flexible(
+            child: control(
+              '查看来源',
+              '来源 ${refs.length} 个',
+              (_) => SearchReply('', sources, numbers: refs),
+            ),
+          ),
+        ],
+      ],
     );
   }
 }
 
-/// 搜索结果不能创建本地交互、网页预览或变更提案。链接只取结构化引用，
+/// 正文只提供位置及编号，来源地址、站名与展开列表始终取自实际响应。
+class SourceDisclosure extends StatefulWidget {
+  const SourceDisclosure(this.data, this.numbers, {super.key, this.status});
+  final List data;
+  final Set<int> numbers;
+  final String? status;
+
+  @override
+  State<SourceDisclosure> createState() => _SourceDisclosureState();
+}
+
+class _SourceDisclosureState extends State<SourceDisclosure> {
+  bool open = false;
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    final valid = <int, SearchSource>{};
+    for (final id in widget.numbers) {
+      if (id < 1 || id > widget.data.length || id > 16) continue;
+      final row = widget.data[id - 1];
+      if (row is! Map) continue;
+      if (SearchSource.read(row) case final s?) valid[id] = s;
+    }
+    final status = widget.status;
+    if (valid.isEmpty && status == null) return const SizedBox.shrink();
+    final host = valid.isEmpty
+        ? ''
+        : valid.values.first.uri.host.replaceFirst(RegExp(r'^www\.'), '');
+    final label =
+        status ?? '$host${valid.length > 1 ? " +${valid.length - 1}" : ""}';
+    final fg = colors.onSurfaceVariant;
+    final pill = status == null;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Material(
+          color: pill
+              ? colors.onSurface.withValues(alpha: 0.065)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(16),
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: valid.isEmpty ? null : () => setState(() => open = !open),
+            child: Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: pill ? 9 : 0,
+                vertical: 5,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    pill
+                        ? Icons.language
+                        : valid.isEmpty
+                        ? Icons.check_rounded
+                        : Icons.travel_explore_rounded,
+                    size: 15,
+                    color: fg,
+                  ),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      label,
+                      style: TextStyle(
+                        color: fg,
+                        fontSize: pill ? 12 : 13,
+                        height: 1.3,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                  if (valid.isNotEmpty)
+                    Icon(
+                      open ? Icons.expand_less : Icons.expand_more,
+                      size: 16,
+                      color: fg,
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        if (open) SearchReply('', widget.data, numbers: valid.keys.toSet()),
+      ],
+    );
+  }
+}
+
 /// 打开前和普通回答一样向用户展示域名及完整地址。
 class SearchReply extends StatelessWidget {
-  const SearchReply(this.text, this.data, {super.key});
+  const SearchReply(this.text, this.data, {super.key, this.numbers});
+  final Set<int>? numbers;
   final String text;
   final List data;
 
@@ -183,9 +246,12 @@ class SearchReply extends StatelessWidget {
     final colors = Theme.of(context).colorScheme;
     final records = <Map>[];
     final sources = <SearchSource>[];
-    for (final row in data.whereType<Map>()) {
+    final ids = <int>[];
+    for (final (index, row) in data.take(16).indexed) {
+      if (row is! Map || numbers?.contains(index + 1) == false) continue;
       final source = SearchSource.read(row);
       if (source == null) continue;
+      ids.add(index + 1);
       sources.add(source);
       records.add(row);
       if (sources.length == 16) break;
@@ -203,21 +269,23 @@ class SearchReply extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          children: [
-            Icon(Icons.language_rounded, color: colors.primary, size: 16),
-            const SizedBox(width: 6),
-            Text(
-              '网页搜索 · ${sources.length} 个来源',
-              style: TextStyle(
-                color: colors.primary,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
+        if (numbers == null) ...[
+          Row(
+            children: [
+              Icon(Icons.language_rounded, color: colors.primary, size: 16),
+              const SizedBox(width: 6),
+              Text(
+                '网页搜索 · ${sources.length} 个来源',
+                style: TextStyle(
+                  color: colors.primary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
+            ],
+          ),
+          const SizedBox(height: 10),
+        ],
         if (body.isNotEmpty)
           SelectableText(
             body,
@@ -231,7 +299,7 @@ class SearchReply extends StatelessWidget {
             contentPadding: EdgeInsets.zero,
             horizontalTitleGap: 4,
             leading: Text(
-              '[${i + 1}]',
+              '[${ids[i]}]',
               style: TextStyle(color: colors.primary),
             ),
             title: Text(

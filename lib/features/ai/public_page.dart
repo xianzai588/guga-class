@@ -63,7 +63,7 @@ String pageText(String input, {required bool isHtml}) {
 }
 
 /// 独立短连接。固定已检查的 IP，同时用原域名做 TLS 握手与证书校验。
-/// 不走模型连接、不带凭据、不执行脚本。重定向一律先断开，再由调用方重新确认。
+/// 不走模型连接、不带凭据、不执行脚本。重定向一律先断开，重新检查目标地址、隐私和请求预算。
 class PublicPageReader {
   HttpClient? _client;
   int _generation = 0;

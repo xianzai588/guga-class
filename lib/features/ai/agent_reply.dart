@@ -20,7 +20,7 @@ class AgentReply {
   final AgentRun run;
   final bool Function() active;
   final void Function(AgentRunView view) publish;
-  bool Function()? withhold;
+  bool Function(String)? withhold;
   GugaFrameCheck? renderCheck;
   final _renderErrors = <String, String>{};
   void recordRenderError(String source, String message) {
@@ -30,6 +30,12 @@ class AgentReply {
   String _stage = '正在准备';
   Timer? _ticker, _clock;
   Completion? _partial;
+  String _prefix = '';
+  String _join(String text) => _prefix.isEmpty
+      ? text
+      : text.trim().isEmpty
+      ? _prefix
+      : '$_prefix\n\n${text.trimLeft()}';
   bool _thinking = false;
   ReplyProtocol? _protocol;
   bool get localFigures => _protocol?.decision?.localFigures == true;
@@ -76,16 +82,18 @@ class AgentReply {
     _computed = anchor;
   }
 
+  String _prose(String raw) {
+    final text = beforeToolProtocol(raw);
+    return RegExp(r'^\s*(?:\x60{3}(?:json)?\s*)?\{\s*"tool"\s*:').hasMatch(text)
+        ? ''
+        : text;
+  }
+
   String get visible {
-    if (withhold?.call() == true) return '';
-    final raw = beforeToolProtocol(_partial?.text ?? '');
-    if (_partial?.calls.isNotEmpty == true ||
-        RegExp(r'^\s*(?:\x60{3}(?:json)?\s*)?\{\s*"tool"\s*:').hasMatch(raw)) {
-      return '';
-    }
-    final text = stripStreamingMemoryProtocol(
-      stripGugaUiDecisionMarker(raw, streaming: true),
+    final tail = stripStreamingMemoryProtocol(
+      stripGugaUiDecisionMarker(_prose(_partial?.text ?? ''), streaming: true),
     );
+    final text = _join(withhold?.call(tail) == true ? '' : tail);
     return _protocol?.present(text, streaming: true) ?? text;
   }
 
@@ -94,9 +102,9 @@ class AgentReply {
     final body = visible;
     _thinking = run.state.thinking;
     run.stage(
-      body.isNotEmpty
+      body.isNotEmpty && _partial?.text.isNotEmpty == true
           ? '正在回复'
-          : run.state.thinking
+          : run.state.thinking && !run.pendingWeb
           ? '正在思考'
           : _stage,
     );
@@ -109,10 +117,26 @@ class AgentReply {
     refresh();
   }
 
-  void nextRound() {
+  /// 只累积正文。工具参数、记忆协议不进入下一段，模型侧仍保留原生工具历史。
+  void nextRound(Completion answer) {
     _ticker?.cancel();
+    // 纯文本工具回退整段都是协议（字段的次序不固定）。
+    final raw = answer.calls.isEmpty
+        ? ''
+        : stripGugaUiDecisionMarker(_prose(answer.text));
+    final part = withoutMemoryPayload(raw).trim();
+    _memoryProtocol |= part != raw.trim();
+    if (withhold?.call(part) != true) _prefix = _join(part).trim();
     _partial = null;
     refresh();
+  }
+
+  /// 交付核对完整回答，另返回此前已显示的各轮，供末段引用失配时单独复核。
+  String assemble(Completion answer) {
+    final previous = _prefix;
+    answer.text = _join(answer.text);
+    _prefix = '';
+    return previous;
   }
 
   void update(Completion value) {
@@ -139,7 +163,7 @@ class AgentReply {
     refresh();
     final modelText = stripGugaUiDecisionMarker(answer.text);
     final stripped = withoutMemoryPayload(modelText);
-    _memoryProtocol = stripped.trim() != modelText.trim();
+    _memoryProtocol |= stripped.trim() != modelText.trim();
     final protocol = _protocol ?? ReplyProtocol(question);
     final body = protocol.present(stripped, streaming: false);
     if (!active()) throw const AiEndpointException('已停止');
@@ -160,6 +184,7 @@ class AgentReply {
       },
     );
     if (!active()) throw const AiEndpointException('已停止');
+    run.alignSteps(body, checked);
     run.present(checked);
     return checked;
   }

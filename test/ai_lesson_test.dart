@@ -17,10 +17,12 @@ import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/ai/web_search.dart' show SearchSource;
 import 'package:guga_schedule/features/ai/turn_history.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
 import 'package:guga_schedule/features/ai/turn_shape.dart';
 import 'package:guga_schedule/features/ai/research.dart' show SearchPrivacy;
+import 'package:guga_schedule/features/ai/report.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
 import 'package:guga_schedule/features/ai/components/cards.dart'
@@ -55,6 +57,8 @@ import 'fake_photo_library.dart';
 import 'fixtures/tcp_reassembly.dart';
 
 part 'ai_chat_flows.dart';
+part 'ai_web_rounds.dart';
+part 'ai_report_flows.dart';
 part 'ai_memory_flows.dart';
 part 'ai_figure_history.dart';
 part 'ai_model_flows.dart';
@@ -236,7 +240,6 @@ void _size(WidgetTester tester, Size size) {
   addTearDown(tester.view.resetDevicePixelRatio);
 }
 
-
 /// 示例把关键数字拆成彩色片段，按阅读顺序拼接全部文字后再比对。
 String _reading(WidgetTester t) => t
     .widgetList<RichText>(find.byType(RichText))
@@ -247,7 +250,9 @@ String _reading(WidgetTester t) => t
 void main() {
   _figureHistoryTests();
   _modelTests();
+  _reportTests();
   if (aiBuiltinEnabled) _chatFlowTests();
+  if (aiBuiltinEnabled) _webRoundTests();
   if (aiBuiltinEnabled) _memoryFlows();
   test('本轮检索服务按发行版创建，商店版不会因旧配置开启联网', () async {
     final client = _Client([]);
@@ -269,8 +274,7 @@ void main() {
       question: '查公开资料',
       allowTavily: false,
       enableResearch: true,
-      approveQuery: (_, _) async => fail('不应发起授权'),
-      approvePage: (_) async => fail('不应发起读页'),
+      informRecipient: () async => fail('该入口不应使用独立接收方'),
     );
     expect(turn.research != null, aiBuiltinEnabled);
     if (!aiBuiltinEnabled) {
@@ -648,6 +652,7 @@ void main() {
     expect(system, isNot(contains('"kind"')));
     expect(system, startsWith('# 咕嘎图解手册'));
     // 手册加入数据色规则后放宽到 9600。
+    debugPrint('不启用工具的系统提示 ${system.length} 字符');
     expect(system.length, lessThan(9600));
   });
   test('连接测试不信任 200 中的错误、畸形选择项或工具参数，也不回显服务端原文', () async {
@@ -1434,11 +1439,23 @@ void main() {
   });
   for (final decline in [true, false]) {
     testWidgets(
-      decline ? '正式聊天拒绝自动搜索后只给本地范围，不能显示伪造成功' : '正式聊天仅返回过期的转载时不能用模型给出的日期约束计划',
+      decline ? '正式聊天取消独立检索接收方后只给本地范围，不能显示伪造成功' : '正式聊天仅返回过期的转载时不能用模型给出的日期约束计划',
       (tester) async {
         if (!aiBuiltinEnabled) return;
         _size(tester, const Size(393, 940));
-        _seed();
+        if (decline) {
+          FlutterSecureStorage.setMockInitialValues({
+            'ai.profiles': jsonEncode([
+              {
+                ..._profile,
+                'search_provider': 'tavily',
+                'tavily_key': 'tvly-test-only',
+              },
+            ]),
+          });
+        } else {
+          _seed();
+        }
         final first = _Response(200),
             web = _Response(200),
             last = _Response(200);
@@ -1480,12 +1497,11 @@ void main() {
         );
         unawaited(first.finish());
         await flush();
-        expect(client.requests, hasLength(1));
+        expect(client.requests, hasLength(decline ? 1 : 2));
         if (decline) {
-          await tester.tap(find.byTooltip('关闭搜索'));
+          await tester.tap(find.text('取消'));
         } else {
-          await tester.tap(find.text('允许本次检索'));
-          await flush();
+          expect(find.text('允许本次检索'), findsNothing);
           web.chunk('data: {"type":"response.web_search_call.completed"}\n\n');
           web.chunk(
             'data: {"type":"response.output_text.delta","delta":"往届报名安排。"}\n\n',
@@ -1504,7 +1520,7 @@ void main() {
             .where((m) => m['role'] == 'tool');
         expect(
           observations.first['content'],
-          contains(decline ? '取消了搜索' : '缺少适用'),
+          contains(decline ? '本轮不再联网' : '缺少适用'),
         );
         expect(observations.last['tool_call_id'], 'b');
         last.delta(
@@ -1748,15 +1764,8 @@ void main() {
       jsonEncode(client.requests.single.body['tools']),
       isNot(contains('fetch_url')),
     );
-    await tool(first, 'web_search', {'query': '比赛报名'});
-    expect(client.requests, hasLength(1));
-    await tester.enterText(
-      find.byKey(const ValueKey('web-query')),
-      '浙江赛区 2027 组委会公告',
-    );
-    await tester.pump();
-    await tester.tap(find.text('允许本次检索'));
-    await flush();
+    await tool(first, 'web_search', {'query': '浙江赛区 2027 组委会公告'});
+    expect(client.requests, hasLength(2));
     final request = client.requests[1];
     expect(request.body['input'], '浙江赛区 2027 组委会公告');
     expect(request.body.containsKey('messages'), isFalse);
@@ -1862,7 +1871,7 @@ void main() {
     expect(chat.saved!.messages.first['content'], '第二轮');
   });
 
-  testWidgets('自动搜索、修改检索词、密钥隔离、查空档、推理折叠、预览与确认保存计划', (tester) async {
+  testWidgets('自动搜索、接收方告知、密钥隔离、查空档、推理折叠、预览与确认保存计划', (tester) async {
     if (!aiBuiltinEnabled) return;
     _size(tester, const Size(393, 940));
     FlutterSecureStorage.setMockInitialValues({
@@ -1928,7 +1937,7 @@ void main() {
                   'index': 0,
                   'function': {
                     'name': 'web_search',
-                    'arguments': jsonEncode({'query': '待修改的关键词'}),
+                    'arguments': jsonEncode({'query': '竞赛报名日期'}),
                   },
                 },
                 {
@@ -1948,12 +1957,9 @@ void main() {
     unawaited(first.finish());
     await frame();
     await frame();
-    expect(find.text('确认检索词'), findsOneWidget);
+    expect(find.text('确认检索词'), findsNothing);
     expect(client.requests, hasLength(1));
-    final field = find.byKey(const ValueKey('web-query'));
-    await tester.enterText(field, '竞赛报名日期');
-    await tester.pump();
-    await tester.tap(find.text('允许本次检索'));
+    await tester.tap(find.text('知道了'));
     await frame();
     await frame();
     expect(client.requests, hasLength(2));
@@ -2012,14 +2018,23 @@ void main() {
     await frame();
     await _awaitDelivery(tester);
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('docs.example.org'));
+    await tester.tap(find.text('docs.example.org'));
+    await tester.pumpAndSettle();
     expect(find.text('竞赛官网'), findsOneWidget);
     expect(find.text('两轮课时'), findsOneWidget);
     expect(find.textContaining('按日期安排'), findsNothing);
+    expect(find.text('查看思考摘要'), findsNothing);
+    await tester.ensureVisible(find.byTooltip('查看过程'));
+    await tester.tap(find.byTooltip('查看过程'));
+    await tester.pumpAndSettle();
     expect(find.text('查看思考摘要'), findsOneWidget);
     await tester.ensureVisible(find.text('查看思考摘要'));
     await tester.tap(find.text('查看思考摘要'));
     await tester.pumpAndSettle();
     expect(find.textContaining('按日期安排'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     expect(chat.saved!.messages.last['tools'], ['联网搜索', '计算空闲时间（08:00–22:00）']);
     expect(chat.saved!.messages.last['reasoning'], '核对公开日期\n\n按日期安排');
     expect(chat.saved!.context, isEmpty);
@@ -2050,7 +2065,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('联网指令可取消，确认只发本次文字，普通对话不会携带网页或搜索记录', (tester) async {
+  testWidgets('联网指令自动只发本次文字，普通对话不会携带网页或搜索记录', (tester) async {
     if (!aiBuiltinEnabled) return;
     _size(tester, const Size(393, 944));
     _seed();
@@ -2087,16 +2102,7 @@ void main() {
     await finish(prior);
     const query = '请联网查开发文档';
     await ask(query);
-    expect(find.text('搜索一次'), findsOneWidget);
-    expect(client.requests, hasLength(1));
-    await tester.tap(find.byTooltip('关闭搜索'));
-    await tester.pumpAndSettle();
-    expect(find.text(query), findsOneWidget);
-    await tester.tap(find.byTooltip('发送'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('搜索一次'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 520));
+    expect(find.text('搜索一次'), findsNothing);
     expect(client.requests, hasLength(2));
     final req = client.requests.last;
     expect(req.body['input'], query);

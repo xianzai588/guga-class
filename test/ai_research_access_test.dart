@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/ai_settings.dart';
@@ -11,7 +11,6 @@ import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/notice_review.dart';
 import 'package:guga_schedule/features/ai/public_page.dart';
 import 'package:guga_schedule/features/ai/research.dart';
-import 'package:guga_schedule/features/ai/search_view.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/web_search.dart';
 
@@ -45,51 +44,42 @@ void main() {
     },
   ]);
 
-  test('公开检索的授权绑定协议、域名、端口与路径，旧密钥不可改变接收方', () {
+  test('自动检索跟随当前协议、域名、端口与路径，旧密钥不可改变接收方', () {
     final settings = profiles();
     final client = HttpClient();
     addTearDown(() => client.close(force: true));
     expect(settings.searchProvider(client), isA<ResponsesWebSearchProvider>());
-    expect(settings.approvedSearch, isFalse);
-    settings.active['search_grant'] = settings.searchRecipient;
-    expect(settings.approvedSearch, isTrue);
+    expect(settings.webMode, WebSearchMode.auto);
     for (final url in [
       'https://api.example.org:9443/v1',
       'https://api.example.org/v2',
       'https://other.example.org/v1',
     ]) {
       settings.active['url'] = url;
-      expect(settings.approvedSearch, isFalse);
+      expect(
+        (settings.searchProvider(client) as ResponsesWebSearchProvider)
+            .endpoint
+            .url,
+        url,
+      );
     }
     settings.active['url'] = endpoint;
     settings.active['search_provider'] = 'tavily';
-    expect(settings.approvedSearch, isFalse);
     expect(settings.searchProvider(client), isA<TavilySearchProvider>());
-    settings.active['search_grant'] = settings.searchRecipient;
-    expect(settings.approvedSearch, isTrue);
-    settings.active['web_mode'] = 'off';
-    expect(settings.approvedSearch, isFalse);
-    settings.active.remove('search_grant');
-    settings.active['web_mode'] = 'auto';
-    expect(settings.approvedSearch, isFalse);
   });
 
-  test('一轮授权仅覆盖确认主题内的公开词，改词后不重放旧批准，陌生词再问', () async {
+  test('同一接收方只告知一次，公开关键词可补查，重复不发', () async {
     final provider = _Provider();
     final run = AgentRun('session')..start();
-    final prompts = <String>[];
-    late AgentResearch research;
-    research = AgentResearch(
+    var prompts = 0;
+    final research = AgentResearch(
       mode: WebSearchMode.auto,
       provider: provider,
       run: run,
-      approveQuery: (draft) async {
-        prompts.add(draft);
-        if (prompts.length > 1) return null;
-        research.allowForTask();
-        return '浙江赛区 组委会公告';
+      allowRecipient: () async {
+        prompts++;
+        return true;
       },
-      approvePage: (_) async => false,
       active: () => true,
       onStage: (_) {},
     );
@@ -97,8 +87,9 @@ void main() {
     await ask({'query': '北京赛区'});
     await ask({'query': '浙江赛区'});
     await ask({'query': '北京赛区'});
-    expect(prompts, ['北京赛区', '北京赛区']);
-    expect(provider.queries, ['浙江赛区 组委会公告', '浙江赛区']);
+    await ask({'query': '组委会公告'});
+    expect(prompts, 1);
+    expect(provider.queries, ['北京赛区', '浙江赛区', '组委会公告']);
     expect(research.available('web_search'), isFalse);
     research.close();
     run.finish();
@@ -106,7 +97,6 @@ void main() {
 
   test('正式入口使用当前接口授权，关闭联网不注册工具，读页在拿到来源后可用', () {
     final settings = profiles();
-    settings.active['search_grant'] = settings.searchRecipient;
     for (final mode in WebSearchMode.values) {
       settings.active['web_mode'] = mode.name;
       final turn = ChatTurn(
@@ -121,8 +111,7 @@ void main() {
         question: '查询天文年历',
         allowTavily: false,
         enableResearch: true,
-        approveQuery: (_, _) async => null,
-        approvePage: (_) async => false,
+        informRecipient: () async => fail('模型接口无需另外授权'),
       );
       final r = turn.research;
       expect(r == null, !aiBuiltinEnabled || mode == WebSearchMode.off);
@@ -137,15 +126,16 @@ void main() {
           ]),
         );
         expect(r.available('fetch_url'), isFalse);
-        expect(r.autoApproved('天文年历'), isTrue);
-        expect(r.autoApproved('未提及的私有数据'), isFalse);
-        expect(r.autoApproved('我的天文年历'), isFalse);
+        expect(r.canSend('天文年历'), isTrue);
+        r.privacy.protectValues(['未提及的私有数据']);
+        expect(r.canSend('未提及的私有数据'), isFalse);
+        expect(r.canSend('我的天文年历'), isFalse);
         r.privacy.protectValues(['天文年历']);
-        expect(r.autoApproved('天文年历'), isFalse);
+        expect(r.canSend('天文年历'), isFalse);
         expect(r.mustSearch, mode == WebSearchMode.required);
       }
       turn.stop();
-      expect(r?.autoApproved('天文年历') ?? false, isFalse);
+      expect(r?.canSend('天文年历') ?? false, isFalse);
     }
   });
 
@@ -159,8 +149,6 @@ void main() {
       provider: provider,
       run: run,
       review: review,
-      approveQuery: (draft) async => draft,
-      approvePage: (_) async => true,
       readPage: (_) async {
         reads++;
         return '转载。发布日期：2027-02-03。报名截止：2027年3月4日。';
@@ -220,39 +208,13 @@ void main() {
     }
   });
 
-  testWidgets('仅在用户明确勾选并提交时开启本轮检索授权', (tester) async {
-    var count = 0;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Builder(
-            builder: (context) => TextButton(
-              onPressed: () => askWebQuery(
-                context,
-                'example.org',
-                '太阳',
-                agent: true,
-                onTaskConsent: () => count++,
-              ),
-              child: const Text('提问'),
-            ),
-          ),
-        ),
-      ),
-    );
-    for (final cancel in [true, false]) {
-      await tester.tap(find.text('提问'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('web-task')));
-      await tester.pumpAndSettle();
-      expect(count, 0);
-      if (cancel) {
-        await tester.tap(find.byTooltip('关闭搜索'));
-      } else {
-        await tester.tap(find.text('允许本次任务检索'));
-      }
-      await tester.pumpAndSettle();
+  testWidgets('独立接收方取消不记为已告知，确认后跨配置生效', (_) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    var prompts = 0;
+    Future<bool> notify() async => ++prompts > 1;
+    for (final expected in [false, true, true]) {
+      expect(await profiles().informTavily(notify, () => true), expected);
     }
-    expect(count, 1);
+    expect(prompts, 2);
   });
 }

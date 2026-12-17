@@ -225,6 +225,7 @@ class Completion {
   int get _progressLength =>
       text.length + _toolLength + reasoning.length + summary.length;
   bool finished = false, streamed = false;
+  String? finishReason;
   void add(Object? event) {
     if (event is! Data) throw const FormatException('无效的回复');
     if (event['error'] != null || event['type'] == 'error') {
@@ -248,6 +249,9 @@ class Completion {
     if (choice is! Map) throw const FormatException('无效的回答');
     final m = choice['delta'] ?? choice['message'];
     if (choice['finish_reason'] != null || choice['message'] != null) {
+      if (choice['finish_reason'] case final String reason) {
+        finishReason = reason;
+      }
       finished = true;
     }
     if (m == null) return;

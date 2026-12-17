@@ -91,7 +91,9 @@ class _Runtime {
   final Map<String, _Initial>? initial;
   int _draws = 0;
 
-  _Runtime(this.template, {this.previous, this.initial});
+  // 交付检查额外核对旧组件参数。回放兼容历史默认值。
+  final bool delivery;
+  _Runtime(this.template, {this.previous, this.initial, this.delivery = false});
 
   double _draw() {
     _draws++;
@@ -297,6 +299,12 @@ class _Runtime {
       props['value'] = _state[binding];
       deps['value'] = Set.unmodifiable({binding});
     }
+    if (!_inSvg) {
+      if (tag.type == 'sequence' && tag.body.isNotEmpty) {
+        fail(tag.at, '<sequence> 仅接受属性');
+      }
+      _validateVisual(tag.type, props, tag.at);
+    }
     final events = <String, GugaEvent>{};
     for (final key in {...tag.events.keys, if (binding != null) 'onChange'}) {
       events[key] = ([value]) {
@@ -317,7 +325,8 @@ class _Runtime {
           }
         }
         if (!probing) return _result.update(changes);
-        final next = _Runtime(template, previous: _result)..probing = true;
+        final next = _Runtime(template, previous: _result, delivery: delivery)
+          ..probing = true;
         return next.render(changes);
       };
     }

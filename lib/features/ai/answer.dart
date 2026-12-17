@@ -5,12 +5,16 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
+import 'package:markdown/markdown.dart' as md;
 import 'package:share_plus/share_plus.dart';
 import '../../about_page.dart';
 import 'security/capabilities.dart';
 import '../../glass_dock.dart';
 import '../../ios.dart';
 import 'answer_format.dart';
+import 'answer_table.dart';
+import 'search_view.dart';
+import 'web_search.dart';
 import 'components/availability_binding.dart';
 import 'generative_ui/svg_diagram.dart';
 import 'generative_ui/replay.dart';
@@ -73,7 +77,11 @@ final _openComponent = RegExp(
 );
 
 /// 复制人能阅读的回答。常规代码、公式和 HTML 原样保留。
-String copyableReply(String text, {UiLanguage? uiLanguage = UiLanguage.v2}) {
+String copyableReply(
+  String text, {
+  UiLanguage? uiLanguage = UiLanguage.v2,
+  List sources = const [],
+}) {
   if (RegExp(
     r'^\s*<(?:!doctype html|html)\b',
     caseSensitive: false,
@@ -110,7 +118,15 @@ String copyableReply(String text, {UiLanguage? uiLanguage = UiLanguage.v2}) {
     start = block.end;
   }
   out.write(prose.substring(start));
-  return out.toString().trim();
+  final refs = [
+    for (final (i, row) in sources.take(16).indexed)
+      if (SearchSource.read(row) case final source?)
+        '[${i + 1}] ${source.title}\n${source.uri}',
+  ];
+  return [
+    out.toString().trim(),
+    if (refs.isNotEmpty) '来源\n${refs.join('\n')}',
+  ].join('\n\n');
 }
 
 /// HTML 里的标题：先找 <title>，再找第一个 <h1>。
@@ -334,6 +350,9 @@ class Answer extends StatelessWidget {
     this.term,
     this.capabilities = AiCapabilityPolicy.allowAll,
     this.verifiedLinks,
+    this.toolSteps = const [],
+    this.showToolSteps = false,
+    this.sources = const [],
   });
 
   final UiLanguage? uiLanguage;
@@ -345,6 +364,8 @@ class Answer extends StatelessWidget {
 
   /// 联网综合回答只允许打开本轮检索返回的结构化来源。
   final Set<String>? verifiedLinks;
+  final List toolSteps, sources;
+  final bool showToolSteps;
   final bool streaming;
   final String text;
   final Widget Function(String body, WidgetBuilder fallback)? cardBuilder;
@@ -391,8 +412,8 @@ class Answer extends StatelessWidget {
       tableBody: body.copyWith(fontSize: 14.5, height: 1.4),
       tableBorder: TableBorder(top: line, bottom: line, horizontalInside: line),
       tableHeadAlign: TextAlign.left,
+      tableVerticalAlignment: TableCellVerticalAlignment.top,
       tableCellsPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
-      tableColumnWidth: const FlexColumnWidth(),
       horizontalRuleDecoration: BoxDecoration(border: Border(top: line)),
     );
   }
@@ -401,14 +422,14 @@ class Answer extends StatelessWidget {
   Widget build(BuildContext context) {
     final children = <Widget>[];
     final style = sheet(context);
-    void markdown(String s) {
+    void markdownBlock(String s) {
       s = prepareAnswerMath(s, streaming: streaming);
       if (s.trim().isEmpty) return;
       children.add(
-        MarkdownBody(
+        _AnswerMarkdown(
           data: s.trim(),
           inlineSyntaxes: [FormulaSyntax(), CjkStrongSyntax()],
-          builders: {'formula': FormulaBuilder()},
+          builders: {'formula': FormulaBuilder(), 'table': _LeftAlignedTable()},
           selectable: !streaming,
           styleSheet: style,
           sizedImageBuilder: (config) => Text(config.alt ?? '图片已阻止'),
@@ -419,6 +440,93 @@ class Answer extends StatelessWidget {
           },
         ),
       );
+    }
+
+    final steps = ReplyStep.read(toolSteps, sources);
+    final known = <int>{};
+    var stepIndex = 0;
+    void prose(String s) {
+      if (known.isEmpty) {
+        markdownBlock(s);
+        return;
+      }
+      // 只清理显示副本，避免后面的围栏、步骤位置随着编号的消失而漂移。
+      final buffer = StringBuffer();
+      var start = 0;
+      for (final boundary in RegExp(r'\n[ \t]*\n|$').allMatches(s)) {
+        final part = s.substring(start, boundary.start);
+        start = boundary.end;
+        final refs = <int>{};
+        var cursor = 0;
+        for (final mark in citationsIn(part)) {
+          if (!known.containsAll(mark.ids)) continue;
+          if (mark.url != null &&
+              !mark.ids.any((id) => sources[id - 1]['url'] == mark.url)) {
+            continue;
+          }
+          if (mark.url == null && part.startsWith('(', mark.end)) continue;
+          refs.addAll(mark.ids);
+          var left = mark.start;
+          var right = mark.end;
+          if (left > cursor &&
+              right < part.length &&
+              ((part[left - 1] == '(' && part[right] == ')') ||
+                  (part[left - 1] == '（' && part[right] == '）'))) {
+            left--;
+            right++;
+          }
+          while (left > cursor && part[left - 1] == ' ') {
+            left--;
+          }
+          buffer.write(part.substring(cursor, left));
+          cursor = right;
+        }
+        buffer.write(part.substring(cursor));
+        if (part.contains('https://')) {
+          for (final id in known) {
+            if (part.contains('](${sources[id - 1]['url']})')) refs.add(id);
+          }
+        }
+        if (refs.isNotEmpty) {
+          markdownBlock(buffer.toString());
+          buffer.clear();
+          children.add(
+            SourceDisclosure(
+              sources,
+              refs,
+              key: ValueKey('cite-${children.length}-$refs'),
+            ),
+          );
+        }
+        buffer.write(boundary[0]);
+      }
+      markdownBlock(buffer.toString());
+    }
+
+    // 保留一条回答的图解序号与状态，只在围栏外分段。工具位置以清理后的正文为准。
+    void markdown(String s, int start) {
+      var cursor = 0;
+      while (stepIndex < steps.length) {
+        final step = steps[stepIndex];
+        final at = step.at.clamp(0, text.length);
+        if (at > start + s.length) break;
+        final cut = (at - start).clamp(cursor, s.length);
+        prose(s.substring(cursor, cut));
+        cursor = cut;
+        known.addAll(step.refs);
+        if (streaming || showToolSteps) {
+          children.add(
+            SourceDisclosure(
+              sources,
+              step.refs,
+              status: step.status,
+              key: ValueKey('tool-$stepIndex'),
+            ),
+          );
+        }
+        stepIndex++;
+      }
+      prose(s.substring(cursor));
     }
 
     var uiBlockIndex = 0;
@@ -491,7 +599,7 @@ class Answer extends StatelessWidget {
           final figure = isGugaFigure(block, uiLanguage);
           if (block.raw && !figure) continue;
           if (block.incomplete && !figure) break;
-          markdown(text.substring(start, block.start));
+          markdown(text.substring(start, block.start), start);
           if (figure) {
             final controls = figureControls;
             final scope = controls == null
@@ -534,7 +642,7 @@ class Answer extends StatelessWidget {
         }
       } else {
         for (final match in fences.allMatches(text)) {
-          markdown(text.substring(start, match.start));
+          markdown(text.substring(start, match.start), start);
           code(match[1]!.trim().toLowerCase(), match[2]!);
           start = match.end;
         }
@@ -544,26 +652,69 @@ class Answer extends StatelessWidget {
           ? _openComponent.firstMatch(tail)
           : null;
       if (open != null) {
-        markdown(tail.substring(0, open.start));
+        markdown(tail.substring(0, open.start), start);
         code(
           'guga-${open[1]!.toLowerCase()}',
           open[2]!,
           blockStreaming: streaming,
         );
       } else {
-        markdown(tail);
+        markdown(tail, start);
       }
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         for (final (i, c) in children.indexed) ...[
-          if (i > 0) const SizedBox(height: 16),
+          if (i > 0) SizedBox(height: c is SourceDisclosure ? 6 : 16),
           c,
         ],
       ],
     );
   }
+}
+
+// 只清除表格解析出的对齐标记（如 ---:），不改可复制的原文。
+class _LeftAlignedTable extends MarkdownElementBuilder {
+  @override
+  void visitElementBefore(md.Element element) {
+    for (final child in element.children ?? const <md.Node>[]) {
+      if (child is! md.Element) continue;
+      if (child.tag == 'th' || child.tag == 'td') {
+        child.attributes.remove('align');
+      } else {
+        visitElementBefore(child);
+      }
+    }
+  }
+}
+
+// 沿用 Markdown 已构建的单元格，保留富文本、公式、链接和选择行为。
+class _AnswerMarkdown extends MarkdownBody {
+  const _AnswerMarkdown({
+    required super.data,
+    super.inlineSyntaxes,
+    super.builders,
+    super.selectable,
+    required super.styleSheet,
+    super.sizedImageBuilder,
+    super.onTapLink,
+  });
+
+  @override
+  Widget build(BuildContext context, List<Widget>? children) =>
+      super.build(context, [
+        for (final child in children!)
+          if (child is Table)
+            AnswerTable(
+              border: child.border,
+              horizontalPadding: (_) =>
+                  styleSheet!.tableCellsPadding!.horizontal,
+              children: child.children,
+            )
+          else
+            child,
+      ]);
 }
 
 /// 代码卡使用中性灰底，左上显示语言，右上提供复制，长代码可以展开。

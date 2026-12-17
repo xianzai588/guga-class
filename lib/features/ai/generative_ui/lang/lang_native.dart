@@ -198,6 +198,30 @@ class _RegisteredState extends State<_Registered> {
       }
     }
     switch (node.type) {
+      case 'progress':
+        for (final key in ['before', 'showMax', 'target']) {
+          if (node.props.containsKey(key)) p[key] = node.props[key];
+        }
+      case 'bar_chart':
+      case 'donut_chart':
+        // 原协议每项必填颜色，Lang 允许省略。这里仅构造渲染副本。
+        const palette = ['blue', 'green', 'orange', 'purple', 'teal', 'gray'];
+        if (p['series'] case final List rows) {
+          p['series'] = [
+            for (final (i, row) in rows.indexed)
+              if (row is Map && !row.containsKey('color'))
+                {
+                  ...row,
+                  'color': node.type == 'donut_chart'
+                      ? palette[i % palette.length]
+                      : node.props['ranked'] == true
+                      ? 'green'
+                      : 'blue',
+                }
+              else
+                row,
+          ];
+        }
       case 'cells':
         // 解释器只有一种 JS number，树形布局要求整数下标。
         if (p['parents'] case final List parents) {
@@ -278,6 +302,12 @@ class _RegisteredState extends State<_Registered> {
 
   @override
   Widget build(BuildContext context) {
+    if (node.type == 'bar_chart' && node.props.containsKey('labels')) {
+      return _GroupedBars(node, locked: widget.locked);
+    }
+    if (node.type == 'callout' && node.props['inline'] == true) {
+      return _status(context, node);
+    }
     final spec = defaultGugaComponentRegistry.lookup(node.type);
     if (spec == null) return const SizedBox.shrink();
     try {
@@ -309,10 +339,17 @@ class _RegisteredState extends State<_Registered> {
           node.type,
           props,
           controller!.document.header,
-          acceptsColor: (v) => _color(context, v) != null,
+          // 色值回退由 _colors 处理，数据结构及表达式仍按原协议校验。
+          acceptsColor: (v) => v is String,
         );
       }
       _colors(context, props);
+      if (node.type == 'bar_chart' && node.props['ranked'] == true) {
+        props['ranked'] = true;
+      }
+      if (node.type == 'donut_chart' && node.props['percent'] == true) {
+        props['percent'] = true;
+      }
       final record = GugaUiNodeRecord(
         id: 'item',
         type: node.type,
@@ -365,4 +402,42 @@ class _RegisteredState extends State<_Registered> {
       );
     }
   }
+}
+
+Widget _status(BuildContext context, GugaNode node) {
+  final (icon, tone) = switch (node.str('tone')) {
+    'success' => ('check-circle', 'green'),
+    'danger' => ('alert-circle', 'red'),
+    'warning' => ('alert-circle', 'orange'),
+    _ => ('info', 'blue'),
+  };
+  final ink = gugaTextColor(tone, dark: IosColors.of(context).dark);
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    mainAxisSize: MainAxisSize.min,
+    spacing: 4,
+    children: [
+      if (node.str('title').isNotEmpty)
+        Text(
+          node.str('title'),
+          style: const TextStyle(fontWeight: FontWeight.w700),
+        ),
+      Row(
+        spacing: 4,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: _icon(icon, ink, 15),
+          ),
+          Expanded(
+            child: Text(
+              node.content,
+              style: TextStyle(color: ink, fontSize: 12.5, height: 1.5),
+            ),
+          ),
+        ],
+      ),
+    ],
+  );
 }

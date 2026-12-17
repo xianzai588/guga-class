@@ -68,8 +68,8 @@ class ChatDispatch {
   Future<bool> execute({
     required bool allowTavily,
     required bool autoCompact,
-    required Future<String?> Function(String host, String draft) approveQuery,
-    required Future<bool> Function(SearchSource source) approvePage,
+    required Future<bool> Function() informRecipient,
+    Future<String> Function(SearchSource)? readPage,
     required ApproveContext approveContext,
     McpApproval? approveMcp,
     required void Function() onSent,
@@ -89,19 +89,9 @@ class ChatDispatch {
       profiles: settings,
       question: decision.story || decision.noTools ? '' : question,
       allowTavily: allowTavily,
-      enableResearch: input.canResearch,
-      approveQuery: (host, draft) async {
-        _check();
-        if (TurnInput.containsCredential(settings, draft)) return null;
-        final allowed = await approveQuery(host, draft);
-        _check();
-        if (allowed == null ||
-            TurnInput.containsCredential(settings, allowed)) {
-          return null;
-        }
-        return allowed;
-      },
-      approvePage: approvePage,
+      enableResearch: input.canResearch || query != null,
+      informRecipient: informRecipient,
+      readPage: readPage,
     );
     reply.refresh();
     if (query == null && (input.compress || autoCompact)) {
@@ -169,6 +159,7 @@ class ChatDispatch {
     sent = true;
     if (query != null) {
       onSent();
+      turn.research?.privacy.protectTerm(term);
       await turn.searchOnce(query);
       _check();
       final result = session.record('assistant', run.state.body);
@@ -297,7 +288,7 @@ class ChatDispatch {
   /// 只保留当前会话可见的部分正文。不记录错误响应原文或尚未核实的联网结论。
   void fail(Object error, void Function(String) notice) {
     if (!turn.active()) return;
-    final partial = turn.research?.attempted == true ? '' : turn.reply.visible;
+    final partial = turn.reply.visible;
     final reason = switch (error) {
       AiEndpointException e => e.message,
       TimeoutException() =>
@@ -332,6 +323,14 @@ class ChatDispatch {
     if (!input.decision.localFigures) failed['localFigures'] = false;
     failed['runMetrics'] = turn.run.metrics;
     failed['tools'] = turn.run.state.tools;
+    if (turn.run.state.toolSteps.isNotEmpty) {
+      failed['toolSteps'] = turn.run.state.toolSteps;
+    }
+    if (turn.research?.attempted == true) {
+      failed['excludeFromReview'] = true;
+      failed['agentSearch'] = true;
+      failed['webSources'] = turn.run.state.sources;
+    }
     failed['activities'] = turn.run.state.activities;
     if (input.webQuery == null && !input.contextual && !input.decision.story) {
       failed['explanation'] = true;

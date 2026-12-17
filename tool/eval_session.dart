@@ -211,8 +211,7 @@ Future<EvalAnswer> askEvalCase(
         await dispatch.execute(
           allowTavily: false,
           autoCompact: false,
-          approveQuery: (_, _) async => null,
-          approvePage: (_) async => false,
+          informRecipient: () async => false,
           approveContext: (_) async => false,
           onSent: () {},
           notice: (_) {},

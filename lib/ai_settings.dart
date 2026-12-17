@@ -144,15 +144,25 @@ class AiProfiles {
   String get tavilyKey => (active['tavily_key'] as String? ?? '').trim();
   // 旧配置可能留有密钥。只有明确选择后才改用单独的接收方。
   bool get useTavily => active['search_provider'] == 'tavily';
-  String get searchRecipient => _searchRecipient(useTavily, endpoint?.url);
-  bool get approvedSearch =>
-      webMode != WebSearchMode.off &&
-      searchRecipient.isNotEmpty &&
-      active['search_grant'] == searchRecipient;
-  String searchHost({bool allowTavily = false}) =>
-      !useTavily && (!allowTavily || tavilyKey.isEmpty)
-      ? Uri.parse(endpoint!.url).authority
-      : 'api.tavily.com';
+
+  /// 独立接收方只告知一次，切换模型或对话不会重置。兼容旧的持续授权。
+  Future<bool> informTavily(
+    Future<bool> Function() notify,
+    bool Function() active,
+  ) async {
+    const recipient = 'tavily:https://api.tavily.com/search';
+    const key = 'ai.searchNotice.tavily';
+    if (!active()) return false;
+    if (await _vault.read(key: key) == recipient) return active();
+    if (!active()) return false;
+    if (!items.any((p) => p['search_grant'] == recipient) && !await notify()) {
+      return false;
+    }
+    if (!active()) return false;
+    await _vault.write(key: key, value: recipient);
+    return active();
+  }
+
   SearchProvider searchProvider(
     HttpClient client, {
     bool allowTavily = false,
@@ -233,17 +243,15 @@ class AiProfiles {
   }
 }
 
-String _searchRecipient(bool tavily, String? url) {
-  if (url == null || url.isEmpty) return '';
-  try {
-    final endpoint = searchResponsesUri(url);
-    return tavily
-        ? 'tavily:https://api.tavily.com/search'
-        : 'responses:$endpoint';
-  } on Exception {
-    return '';
-  }
-}
+Future<bool> showTavilyNotice(BuildContext context) async =>
+    await showIosActions(
+      context,
+      title: '使用 Tavily 检索',
+      message:
+          '公开关键词将自动发送至 api.tavily.com，结果会交给当前对话模型，可能另行计费。可在 AI 设置中切回模型接口或禁止联网。',
+      actions: const ['知道了'],
+    ) ==
+    '知道了';
 
 /// 模型列表底部弹层：顶部搜索，点一项即选中返回；数量多时也好找。
 class _ModelSheet extends StatefulWidget {
@@ -376,9 +384,6 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   final key = TextEditingController();
   final tavily = TextEditingController();
   bool useTavily = false;
-  String? searchGrant;
-  String get recipient => _searchRecipient(useTavily, current.url);
-  bool get granted => recipient.isNotEmpty && searchGrant == recipient;
   WebSearchMode webMode = WebSearchMode.auto;
   final label = TextEditingController(), window = TextEditingController();
   String effort = 'low';
@@ -405,7 +410,6 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     webMode.name,
     tavily.text,
     useTavily,
-    searchGrant,
   ]);
   List<String> models = [];
   void select(int index) {
@@ -417,7 +421,6 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     key.text = m['key'] ?? '';
     tavily.text = m['tavily_key'] ?? '';
     useTavily = m['search_provider'] == 'tavily';
-    searchGrant = m['search_grant'] as String?;
     webMode = WebSearchMode.parse(m['web_mode']);
     window.text = _windowLabel(_contextTokens(m));
     effort = m['effort'] == 'auto' ? 'low' : m['effort'] ?? 'low';
@@ -533,7 +536,6 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       'effort': selectedEffort(e),
       'web_mode': webMode.name,
       if (useTavily) 'search_provider': 'tavily',
-      if (webMode != WebSearchMode.off && granted) 'search_grant': recipient,
       if (tavily.text.trim().isNotEmpty) 'tavily_key': tavily.text.trim(),
       'limit': limit,
       if (limit == 32000) 'customLimit': true,
@@ -751,7 +753,6 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
               onTapOutside: (_) => FocusScope.of(context).unfocus(),
               onChanged: (v) {
                 if (t == url) {
-                  searchGrant = null;
                   if (selected >= 0 &&
                       Uri.tryParse(v)?.authority !=
                           Uri.tryParse(
@@ -809,11 +810,11 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     final choice = await showIosActions(
       context,
       title: '联网搜索',
-      message: '检索公开资料默认逐次确认。访问来源网页另行确认。停止后不再发出新请求，已经发送的请求可能计费。',
+      message: '默认按需搜索并读取公开网页，网站可见网络地址。本轮可说“不要联网”。停止后不再发出新请求，已经发送的请求可能计费。',
       actions: [for (final mode in WebSearchMode.values) mode.label],
       selected: webMode.label,
       subtitles: const {
-        '自动判断': '模型按需提出检索，可结合课表与已授权记忆',
+        '自动联网': '按需检索公开关键词，不发送课表、记忆或附件',
         '强制联网': '普通问题先查证公开资料，无有效来源则停止',
         '禁止联网': '关闭本接口的网页搜索与读取，仍可正常对话',
       },
@@ -821,7 +822,6 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     if (mounted && choice != null) {
       setState(() {
         webMode = WebSearchMode.values.firstWhere((m) => m.label == choice);
-        if (webMode == WebSearchMode.off) searchGrant = null;
       });
     }
   }
@@ -831,7 +831,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
     final choice = await showIosActions(
       context,
       title: '检索服务',
-      message: '只向选定服务发送合规公开关键词。搜索结果交给当前对话模型，可能另行计费。更换服务后需重新授权。',
+      message: '只向选定服务发送合规公开关键词。搜索结果交给当前对话模型，可能另行计费。',
       actions: choices,
       selected: choices[useTavily ? 1 : 0],
       subtitles: const {
@@ -840,25 +840,17 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
       },
     );
     if (!mounted || choice == null || (choice == 'Tavily') == useTavily) return;
+    if (choice == 'Tavily' &&
+        !await profiles!.informTavily(
+          () => showTavilyNotice(context),
+          () => mounted,
+        )) {
+      return;
+    }
+    if (!mounted) return;
     setState(() {
       useTavily = choice == 'Tavily';
-      searchGrant = null;
     });
-  }
-
-  Future<void> pickSearchGrant() async {
-    if (recipient.isEmpty) return showDockToast(context, '请先填写有效的接口地址');
-    final target = recipient;
-    final choice = await showIosActions(
-      context,
-      title: '公开检索授权',
-      message:
-          '接收方 ${target.substring(target.indexOf(':') + 1)}\n持续允许后，模型可在本轮公开主题范围内自动检索，每轮最多 3 次，可能额外计费。敏感信息仍拦截，超出范围的检索词及读取网页仍会询问。可随时改回每次确认并保存。',
-      actions: const ['每次确认', '持续允许'],
-      selected: granted ? '持续允许' : '每次确认',
-    );
-    if (!mounted || choice == null || recipient != target) return;
-    setState(() => searchGrant = choice == '持续允许' ? target : null);
   }
 
   @override
@@ -1099,11 +1091,6 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
                           ),
                           if (useTavily)
                             field(tavily, '搜索密钥', hint: 'tvly-…', secret: true),
-                          IosRow(
-                            title: '公开检索授权',
-                            value: granted ? '持续允许' : '每次确认',
-                            onTap: working ? null : pickSearchGrant,
-                          ),
                         ],
                       ],
                     ],

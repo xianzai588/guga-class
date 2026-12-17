@@ -73,13 +73,12 @@ AgentResearch _research(
   _Search provider, {
   WebSearchMode mode = WebSearchMode.auto,
   bool Function()? active,
-  Future<String?> Function(String)? approve,
+  Future<bool> Function()? approve,
   Future<String> Function(SearchSource)? page,
 }) => AgentResearch(
   mode: mode,
   provider: provider,
-  approveQuery: approve ?? (q) async => q,
-  approvePage: (_) async => true,
+  allowRecipient: approve,
   readPage: page ?? (_) => fail('不应读取网页'),
   active: active ?? () => true,
   onStage: run.stage,
@@ -762,29 +761,29 @@ void main() {
     expect(run.state.figures, 0);
     run.finish();
   });
-  test('确认检索词前后都隔离本轮私有信息，只有最终公开词进入供应商', () async {
+  test('自动检索隔离本轮私有信息和拆分字段，只有公开词进入供应商', () async {
     final run = AgentRun('private')..start();
     final p = _Search();
     var prompts = 0;
     final r = _research(
       run,
       p,
-      approve: (q) async {
+      approve: () async {
         prompts++;
-        return q == '比赛安排' ? '隐 私 偏 好 排名' : '公开评分标准';
+        return true;
       },
     );
     await _chat(run, [
       {
         'tool_calls': [
           _call('web_search', {'query': '隐私偏好 报名时间'}, id: 'p1'),
-          _call('web_search', {'query': '比赛安排'}, id: 'p2'),
-          _call('web_search', {'query': '比赛评分依据'}, id: 'p3'),
+          _call('web_search', {'query': '隐 私 偏 好 排名'}, id: 'p2'),
+          _call('web_search', {'query': '公开评分标准'}, id: 'p3'),
         ],
       },
       {'content': '列出公开评分依据。'},
     ], research: r);
-    expect(prompts, 2);
+    expect(prompts, 1);
     expect(p.queries, ['公开评分标准']);
     expect(run.state.tools, ['联网搜索']);
     run.finish();
@@ -843,8 +842,6 @@ void main() {
     final r = AgentResearch(
       mode: WebSearchMode.auto,
       provider: p,
-      approveQuery: (q) async => q == '报名信息补充' ? '星屿挑战赛 2028 广东赛区 通知' : q,
-      approvePage: (_) async => false,
       active: () => true,
       onStage: run.stage,
       run: run,
@@ -859,6 +856,7 @@ void main() {
     await r.tools.first.execute({'query': '星屿挑战赛 2027 浙江赛区'});
     expect(review.accepts(before.uri), isTrue);
     p.result = const WebSearchResult('', []);
+    review.confirmQuery('星屿挑战赛 2028 广东赛区 通知', edited: true);
     await r.tools.first.execute({'query': '报名信息补充'});
     expect(review.missing, isTrue);
     expect(review.accepts(before.uri), isFalse);
@@ -880,8 +878,6 @@ void main() {
     final r = AgentResearch(
       mode: WebSearchMode.auto,
       provider: p,
-      approveQuery: (q) async => q,
-      approvePage: (_) async => false,
       active: () => true,
       onStage: run.stage,
       run: run,
@@ -951,9 +947,9 @@ void main() {
     closing = _research(
       run,
       provider,
-      approve: (q) async {
+      approve: () async {
         closing.close();
-        return q;
+        return true;
       },
     );
     await expectLater(
@@ -1013,7 +1009,6 @@ void main() {
     final research = _research(
       run,
       provider,
-      approve: (q) async => q.replaceFirst('提议', '核准'),
       page: (s) async {
         pages++;
         expect(s.uri.host, 'docs.example.org');
@@ -1059,7 +1054,7 @@ void main() {
     expect(names(1), contains('fetch_url'));
     expect(names(1), isNot(contains('find_in_page')));
     expect(names(2), contains('find_in_page'));
-    expect(provider.queries, ['核准比赛公告', '核准报名细则']);
+    expect(provider.queries, ['提议比赛公告', '核准报名细则']);
     expect(pages, 1);
     expect(run.view.sources, hasLength(1));
     expect(run.view.tools, hasLength(7));
@@ -1088,7 +1083,7 @@ void main() {
       events.whereType<ag.CustomEvent>().where(
         (e) => e.name == 'guga.approval_required',
       ),
-      hasLength(3),
+      isEmpty,
     );
     final replay = AgentRunState();
     for (final event in events) {
@@ -1226,9 +1221,9 @@ void main() {
     final declined = _research(
       run,
       provider,
-      approve: (q) async {
+      approve: () async {
         prompts++;
-        return null;
+        return false;
       },
     );
     final ask = declined.tools.first.execute;
@@ -1250,9 +1245,9 @@ void main() {
       run,
       provider,
       active: () => active,
-      approve: (q) async {
+      approve: () async {
         active = false;
-        return q;
+        return true;
       },
     );
     await expectLater(

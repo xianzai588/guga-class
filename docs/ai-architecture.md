@@ -7,8 +7,8 @@
 1. [AssistantPage](../lib/features/ai/assistant.dart) 的 `request` 等待配置、权限与附件准备，检查当前草稿和会话，交给 [TurnInput.prepare](../lib/features/ai/turn_input.dart)。[TurnDecision.resolve](../lib/features/ai/turn_decision.dart) 根据用户本轮原话、技能、剧情与附件确定权限。`TurnShape` 只参与历史边界和追问。`Workbook.uiLanguage` 保留存档往返，不参与请求。
 2. `_runRequest` 绑定预算、当时的工作区修订、会话、服务商和取消信号。[ChatDispatch.execute](../lib/features/ai/chat_dispatch.dart) 启动 `ChatTurn`，安装 `AgentReply.configure` 与空档绑定，记录问题。[TurnHistory.prepare](../lib/features/ai/turn_history.dart) 只修改出站副本。普通无图问答之间可以承接同会话的控件读数，图源取回和追溯边界见[图解历史](#图解历史)。
 3. [TurnAnswer.finish](../lib/features/ai/turn_answer.dart) 依次检查身份、按权限召回记忆、经 `_complete` 调用 [runAgent](../lib/features/ai/agent.dart)。`model` 拼接提示，[AgentRuntime](../lib/features/ai/agent_runtime.dart) 调度工具。`validate` 拦截未授权操作。流式更新交给 `AgentReply.update` 和 `AgentRun.present`。
-4. `_checkEvidence` 核对联网证据，[AgentReply.finalize](../lib/features/ai/agent_reply.dart) 去除内部协议，经 [ReplyProtocol.present](../lib/features/ai/reply_protocol.dart) 处理业务块，再调用 [checkGugaReply](../lib/features/ai/generative_ui/lang/repair.dart)。`_record` 写入回答、来源及运行指标。页面接收消息、登记待确认项、解析提案并按会话策略持久化。回答交付并保存后，前台空闲时才调度已开启的周期整理。
-5. 单次检索有独立结果类型。自动模式下，`TurnInput.directSearch` 只接受明确、单一的公开检索意图。输入框的检索入口和自动直搜都经过检索词确认与提交前复核。`ChatDispatch.execute` 内的 `ChatTurn.searchOnce` 不发送聊天历史或记忆，返回来源记录。附件、卡片、角色扮演、禁用工具、禁止联网或检索词含隐私内容时不能走这条捷径。普通问答不为路由增加模型请求。
+4. 每轮工具执行前，`AgentReply.nextRound` 保存清除内部协议的正文。`assemble` 合并末段后，`_checkEvidence` 核对整条回答的联网证据，[AgentReply.finalize](../lib/features/ai/agent_reply.dart) 去除内部协议，经 [ReplyProtocol.present](../lib/features/ai/reply_protocol.dart) 处理业务块，再调用 [checkGugaReply](../lib/features/ai/generative_ui/lang/repair.dart)。`_record` 将完整正文写入 `content`，将工具完成时的正文偏移、标签以及该次公开检索词和来源编号写入可选的 `toolSteps`。核对修订后的围栏长度后更新偏移。[Answer](../lib/features/ai/answer.dart) 按原文偏移分段，段末胶囊只合并当时已有的 `webSources` 编号，复制时保留原文编号并附标题和网址。运行时在段间显示步骤，完成后 [ReplyProcess](../lib/features/ai/search_view.dart) 用一行展示搜索次数和去重来源数，过程与来源分别展开。无步骤的旧消息沿用原有回放方式。页面接收消息、登记待确认项、解析提案并按会话策略持久化。回答交付并保存后，前台空闲时才调度已开启的周期整理。
+5. 单次检索有独立结果类型。自动模式下，`TurnInput.directSearch` 只接受明确、单一的公开检索意图。默认按需自动检索和读页，设置禁网或当轮拒绝时不开启。单次检索和工具检索共用发送前隐私检查。当前模型接口无需额外授权，外部检索服务 Tavily 仅首次启用时告知，按接收方记录在安全存储。`ChatDispatch.execute` 内的 `ChatTurn.searchOnce` 不发送聊天历史或记忆，返回来源记录。附件、卡片、角色扮演、禁用工具、禁止联网或检索词含隐私内容时不能走这条捷径。普通问答不为路由增加模型请求。
 
 商店版保留外部回复的粘贴预览与确认。内置模型、联网、工具、记忆和图解体验由发行版能力控制。未配置接口时预览已有文字不发模型请求。
 
@@ -56,6 +56,8 @@
 默认配置上限 258K。未在任务预算中核对容量时，实际取配置与 32K 的较小值。核对后取配置与核对值的较小值。询问模型所得自报只供参考。服务端明确拒绝过长输入时，保留其报告值，只在本轮重新选窗一次。接口高级设置和任务预算页共用相同的计算和提示。
 
 `ModelPlan` 只读用户明确要求的形式、已开放工具与实际中间结果。各档见[任务预算表](ai-acceptance.md#2-任务预算)。预留受上下文、Token 和费用剩余量限制。普通首轮在未验证 `max_tokens` 且无硬上限时不增加探测字段。该情形的预留用于本机计量，实际输出长度由接口决定。已经观测到支持、明确指定输出上限或复杂输出时按分配发送。配置费用或输出硬上限时必须带限制，接口拒绝就停止。没有额外的模型分类或逐轮复核请求。
+
+[ReportWriting](../lib/features/ai/report.dart) 与 `ModelPlan` 共用本轮报告判定。命中时只在 L3 加入分节、逐项判断、图后解读和假设标注要求。工具循环结束后，`runAgent` 合计本轮工具前后的编号小节、图解和原生卡片围栏，按[任务预算表](ai-acceptance.md#2-任务预算)决定是否补写。补写请求带首稿和临时指令，不开放工具。若末节标题表明首稿已收尾，提示模型沿用原编号，在新小节分析如何落实或检验前面的建议，再简短收尾。次数随任务预算保存，断点恢复不重置。流式与最终显示都在首稿后追加，共用原消息的工具位置、来源和整条图解检查。补写接口失败时保留首稿。
 
 ## M2-B 自动布局与只读工具协作
 

@@ -324,6 +324,10 @@ Rect _canvasRect(Canvas canvas, Rect bounds) => MatrixUtils.transformRect(
   bounds,
 );
 
+/// 复用同一套路径解析和绘制命令，供内置线性图标使用。
+Path gugaSvgPath(String data) =>
+    _SafeSvgPainter._buildFlutterPath(parseSvgPathData(data).commands);
+
 class _SafeSvgPainter extends CustomPainter {
   _SafeSvgPainter({
     this.onOverflow,

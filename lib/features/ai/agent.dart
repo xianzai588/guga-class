@@ -14,6 +14,7 @@ import 'agent_runtime.dart';
 import 'calculation_tools.dart';
 import 'context_request.dart';
 import 'research.dart';
+import 'report.dart';
 import 'web_search.dart';
 import 'generative_ui/lang/handbook.dart';
 import 'generative_ui/lookup_anchor.dart';
@@ -105,7 +106,7 @@ Future<Completion> runAgent(
   AgentRun? run,
   AgentBudget? budgetOverride,
   AgentResearch? research,
-  void Function()? onToolRound,
+  void Function(Completion)? onToolRound,
   void Function(LookupAnchor)? onLookup,
   LookupAnchor? previousLookup,
   LessonTopic? previousTopic,
@@ -157,7 +158,7 @@ Future<Completion> runAgent(
   }
 
   // 正式入口按发行版创建并注入本轮服务。执行器只消费传入的授权，
-  // 仍须检查对话状态、用户意愿和每次请求的确认。
+  // 仍须检查对话状态、用户意愿和本地数据隔离。
   final web =
       !noTools &&
           !story &&
@@ -171,26 +172,7 @@ Future<Completion> runAgent(
   final privacy = web?.privacy ?? SearchPrivacy();
   if (web != null || remoteTools.isNotEmpty) {
     if (memorySection.isNotEmpty) privacy.protectText(memorySection);
-    if ((local || approveContext != null) &&
-        capabilities.allows(AiCapability.readSchedule)) {
-      for (final course in term.courses) {
-        privacy.protectValues([
-          course.name,
-          course.teacher,
-          course.courseCode,
-          for (final meeting in course.meetings) ...[
-            meeting.teacher,
-            meeting.room,
-          ],
-        ]);
-      }
-    }
-    if ((local || approveContext != null) &&
-        capabilities.allows(AiCapability.readExams)) {
-      for (final exam in term.exams) {
-        privacy.protectValues([exam.name, exam.location, exam.id]);
-      }
-    }
+    privacy.protectTerm(term);
   }
   var functions =
       fileTools.isNotEmpty ||
@@ -278,7 +260,7 @@ Future<Completion> runAgent(
         if (name == 'find_free_time') {
           onFreeTime?.call(result);
         }
-        if (remoteTools.isNotEmpty) privacy.protectText(result);
+        if (web != null || remoteTools.isNotEmpty) privacy.protectText(result);
         return result;
       }, textFallback: true),
     if (withMemory &&
@@ -357,23 +339,32 @@ Future<Completion> runAgent(
     tools: registry.isNotEmpty,
     research: web?.mustSearch == true,
     ceiling: skill.maxSteps,
+    story: story,
   );
   var capacity = budget;
   var contextLimit = capacity - reserve(capacity);
   var resized = false;
   var offered = <String>{};
+  var canSupplement = plan.report && !limits.reportSupplemented;
+  // 补写段单独核对，避免一个无效引用让已核验的首稿也被暂缓展示。
+  bool validReferences(String text) =>
+      web == null ||
+      !web.attempted ||
+      web.used && WebSearchResult(text, web.sources).referencesMatch();
   Future<Completion> model(
     List<Data> history,
     List<Data> registered,
-    int round,
-  ) async {
-    plan.observe(round, researched: webRequested);
+    int round, {
+    String? reportPrefix,
+  }) async {
+    final supplement = reportPrefix != null;
+    if (!supplement) plan.observe(round, researched: webRequested);
     adapter.metrics['stepLimit'] = plan.steps;
     var retry = false;
     while (true) {
       if (!active()) throw const AiEndpointException('已停止');
       final forceWeb = web?.mustSearch == true;
-      final finalRound = round + 1 >= plan.steps;
+      final finalRound = supplement || round + 1 >= plan.steps;
       if (finalRound && forceWeb) {
         throw const AiEndpointException('未取得本轮检索证据，已停止');
       }
@@ -395,6 +386,7 @@ Future<Completion> runAgent(
         throw const AiEndpointException('本轮没有取得可核验的来源，已停止强制联网');
       }
       final dynamicLayer = [
+        if (plan.report) ReportWriting.prompt,
         if (noTools) '本轮禁止使用工具。仅依据已有知识和用户提供的内容回答，不声称已查询资料。',
         if (ReplyIntent.declined(question)) '用户本轮要求只用文字，请不要画图。',
         if (story)
@@ -565,7 +557,12 @@ Future<Completion> runAgent(
         throw const AiEndpointException('已停止');
       }
       try {
-        limits.model(input: size, output: available, compatibility: retry);
+        limits.model(
+          input: size,
+          output: available,
+          compatibility: retry,
+          supplement: supplement,
+        );
         retry = true;
         await run?.beforeDispatch();
         if (!active()) throw const AiEndpointException('已停止');
@@ -609,6 +606,9 @@ Future<Completion> runAgent(
           final error = (await response.transform(utf8.decoder).join())
               .toLowerCase();
           if (!active()) throw const AiEndpointException('已停止');
+          // 补充只有一次机会，不能再因字段回退或窗口调整多发请求。
+          if (supplement) throw completionProblem(response.statusCode, error);
+          canSupplement = false;
           final rejected = ContextRejection.parse(response.statusCode, error);
           if (rejected != null) {
             final limit = rejected.limit;
@@ -683,7 +683,16 @@ Future<Completion> runAgent(
               if (value.text.isNotEmpty) {
                 adapter.firstContentMs ??= limits.elapsed.inMilliseconds;
               }
-              if (!forceWeb) update(value);
+              if (reportPrefix != null) {
+                if (validReferences(value.text)) {
+                  update(
+                    Completion()
+                      ..text = _appendReport(reportPrefix, value.text),
+                  );
+                }
+              } else if (!forceWeb) {
+                update(value);
+              }
             },
             progress: exchange.progress,
             active: active,
@@ -691,6 +700,14 @@ Future<Completion> runAgent(
           if (!active()) throw const AiEndpointException('已停止');
           adapter.accepted(fields);
           _meter(limits, result);
+          if (canSupplement &&
+              result.calls.isEmpty &&
+              ((result.finishReason != null && result.finishReason != 'stop') ||
+                  (result.outputTokens ??
+                          estimateTokens(result.text + result.reasoning)) >=
+                      available)) {
+            canSupplement = false;
+          }
           return result;
         } finally {
           run?.endReasoning();
@@ -771,7 +788,10 @@ Future<Completion> runAgent(
         memoryRequested = true;
       }
       if (web != null && requested.contains('web_search')) webRequested = true;
-      onToolRound?.call();
+      if (changePayload(answer.text) != null) {
+        throw const AiEndpointException('工具查询期间不能生成课表变更');
+      }
+      onToolRound?.call(answer);
       return;
     }
     final raw = changePayload(answer.text);
@@ -804,12 +824,70 @@ Future<Completion> runAgent(
     }
   }
 
+  // 工具循环已结束。只用当前轮的正文判断篇幅，仍在原历史、权限与预算内补一次。
+  Future<Completion> finishReport(List<Data> history, Completion first) async {
+    if (!canSupplement || !active() || changePayload(first.text) != null) {
+      return first;
+    }
+    String prose(String s) =>
+        withoutMemoryPayload(stripGugaUiDecisionMarker(s)).trim();
+    final last = prose(first.text);
+    if (last.isEmpty ||
+        web?.review?.needsReview == true ||
+        !validReferences(last)) {
+      return first;
+    }
+    final written = [
+      for (final row in history.skip(window.current + 1))
+        if (row['role'] == 'assistant' &&
+            row['tool_calls'] != null &&
+            row['content'] is String)
+          prose(row['content']),
+      last,
+    ].join('\n\n');
+    final prompt = ReportWriting.supplement(written);
+    if (prompt == null) return first;
+    try {
+      final extra = await model(
+        [
+          ...history,
+          {'role': 'assistant', 'content': last},
+          {'role': 'user', 'content': prompt},
+        ],
+        const [],
+        plan.steps,
+        reportPrefix: first.text,
+      );
+      if ((extra.finishReason != null && extra.finishReason != 'stop') ||
+          !validReferences(extra.text)) {
+        throw const AiEndpointException('补充未完整交付或引用无效');
+      }
+      if (extra.calls.isNotEmpty ||
+          queryFromText(extra.text) != null ||
+          changePayload(extra.text) != null) {
+        throw const AiEndpointException('补充包含未授权操作');
+      }
+      // 上下文读数取最后一份请求的用量。整轮费用由 limits 逐次结算。
+      extra.text = _appendReport(first.text, prose(extra.text));
+      run?.activity('报告补充 1 次');
+      return extra;
+    } on Exception {
+      // 取消、超时和授权变化仍由主流程处理。预算不足或补充接口失败不丢首稿。
+      if (!active() || (withMemory && memoryCurrent?.call() == false)) rethrow;
+      run?.activity('报告未补充，保留首稿');
+    }
+    return first;
+  }
+
   final runtime = AgentRuntime(
     tools: registry,
     maxSteps: skill.maxSteps,
     stepLimit: () => plan.steps,
     budget: limits,
-    toolResult: adapter.toolResult,
+    toolResult: (success) {
+      if (!success) canSupplement = false;
+      adapter.toolResult(success);
+    },
     active: active,
     onTool: (label) {
       plan.result(label);
@@ -821,8 +899,14 @@ Future<Completion> runAgent(
     validate: validate,
     run: run,
   );
-  return limits.withinDeadline(() => runtime.execute(messages));
+  return limits.withinDeadline(
+    () => runtime.execute(messages, finish: plan.report ? finishReport : null),
+  );
 }
+
+String _appendReport(String first, String extra) => extra.trim().isEmpty
+    ? first
+    : '${first.trimRight()}\n\n${extra.trimLeft()}';
 
 void _meter(AgentBudget budget, Completion result) {
   if (result.inputTokens case final int i when result.outputTokens != null) {
