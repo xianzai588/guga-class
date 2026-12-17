@@ -103,8 +103,224 @@ extension on _ChatFlow {
   }
 }
 
+// 只量实际发出的核心片段，不能拿历史、相关记忆或候选协议中的同一词作证。
+String _sentProfile(_ChatFlow flow, int index, String label) {
+  final system = flow.system(index);
+  final profile =
+      RegExp(r'用户背景与讲解偏好[^\n]*(?:\n- [^\n]+)*').firstMatch(system)?[0] ?? '';
+  debugPrint(
+    'M4R3 $label profile chars=${profile.length} '
+    'jsonBytes=${profile.isEmpty ? 0 : utf8.encode(jsonEncode(profile)).length} '
+    'estimated=${estimateTokens(profile)} L2=${gugaAnswerStrategy.length}',
+  );
+  return profile;
+}
+
+void _expectScoped(String system, String scope, String fact) {
+  expect(
+    system.split('\n').where((line) => line.contains(fact)),
+    ['- （仅在$scope相关问题时适用）$fact'],
+    reason: '偏好只能带条件出现一次，不能又作为全局要求出现',
+  );
+}
+
 void _memoryFlows() {
-  testWidgets('M4R2 学科 模型标成背景的条件句也按原话限定，不用英文单词内部的重合字符召回', (t) async {
+  for (final byCount in [true, false]) {
+    testWidgets('M4R3 预算 ${byCount ? "六条" : "512 字节"}不足才按相关性取舍，整条计入标注', (
+      t,
+    ) async {
+      final f = await _memoryFlow(t);
+      const scopes = ['地质学', '声乐'];
+      final suffix = byCount ? '多举例' : '多举例' * 19;
+      final prefs = [for (final scope in scopes) '讲$scope时$suffix'];
+      const pin = '讲绘画时标图层', goal = '我准备参加校辩论赛';
+      final items = [
+        for (final pref in prefs)
+          MemoryItem.create(
+            category: MemoryCategory.preference,
+            text: pref,
+            source: MemorySource.auto,
+          ),
+        if (byCount) ...[
+          MemoryItem.create(
+            category: MemoryCategory.preference,
+            text: pin,
+            pinned: true,
+            source: MemorySource.auto,
+          ),
+          MemoryItem.create(
+            category: MemoryCategory.goal,
+            text: goal,
+            source: MemorySource.auto,
+          ),
+          for (final text in ['大二学生', '主修经济学', '我的母语是德语'])
+            MemoryItem.create(
+              category: MemoryCategory.profile,
+              text: text,
+              source: MemorySource.auto,
+            ),
+        ],
+      ];
+      await t.runAsync(() => f.reopen().commitImported(items));
+      for (final i in [0, 1]) {
+        if (i == 1) await f.fresh();
+        await f.ask(i, '怎样入门${scopes[i]}？');
+        final profile = _sentProfile(f, i, 'budget-$byCount-$i');
+        final system = f.system(i);
+        expect(find.textContaining('核心画像已达上限'), findsWidgets);
+        await f.complete(i, '从基础开始。');
+        expect(utf8.encode(jsonEncode(profile)).length, lessThanOrEqualTo(512));
+        expect(profile.split('\n').skip(1), hasLength(byCount ? 6 : 1));
+        _expectScoped(profile, scopes[i], prefs[i]);
+        expect(system, isNot(contains(prefs[1 - i])));
+        if (byCount) {
+          expect(profile.split('\n')[1], endsWith(pin));
+          expect(profile, contains(goal));
+          for (final m in items.where(
+            (m) => m.category == MemoryCategory.profile,
+          )) {
+            expect(profile, contains(m.text));
+          }
+        }
+      }
+    });
+  }
+
+  testWidgets('M4R3 背景 物理基础与推导要求跨会话用于动能定理', (t) async {
+    final f = await _memoryFlow(t);
+    const background = '我物理基础比较弱', style = '讲推导时请一步一步来，不要省略';
+    await f.ask(0, '$background，$style。');
+    await f.complete(
+      0,
+      _candidates([
+        {'category': 'profile', 'text': background},
+        {'category': 'preference', 'text': style},
+      ]),
+    );
+    expect(
+      (await f.records()).map((m) => m.text),
+      unorderedEquals([background, style]),
+    );
+    await f.fresh();
+    await f.ask(1, '什么是动能定理？');
+    final profile = _sentProfile(f, 1, 'physics');
+    await f.complete(1, '合外力做的功等于动能的变化。');
+    expect(profile, contains('- $background'));
+    expect(profile, contains('（仅在推导相关问题时适用）$style'));
+    expect(f.client.requests, hasLength(2));
+  });
+
+  for (final (category, fact, question) in [
+    ('goal', '我在准备教师资格证考试', '皮亚杰的认知发展阶段有哪些？'),
+    ('project', '我在为毕业项目搭建校园旧书交换平台', '怎样避免两个人同时下单？'),
+  ]) {
+    testWidgets('M4R3 背景 $category 新会话不依赖关键词重合', (t) async {
+      final f = await _memoryFlow(t);
+      await f.ask(0, '$fact。');
+      await f.complete(0, _candidate(fact, category));
+      final saved = (await f.records()).single;
+      expect(saved.category.name, category);
+      expect(saved.text, fact);
+      await f.fresh();
+      await f.ask(1, question);
+      final profile = _sentProfile(f, 1, category);
+      await f.complete(1, '好的。');
+      expect(profile, contains('- $fact'));
+      expect(f.client.requests, hasLength(2));
+    });
+  }
+
+  testWidgets('M4R3 范围 模型收到条件式 L2，历史题仍可忽略化学偏好', (t) async {
+    final f = await _memoryFlow(t);
+    const preference = '讲化学时多画结构图';
+    await f.ask(0, preference);
+    await f.complete(0, _candidate(preference));
+    await f.fresh();
+    await f.ask(1, '简述文艺复兴的影响');
+    final system = f.system(1);
+    _expectScoped(system, '化学', preference);
+    expect(system, startsWith('$gugaHandbook\n$gugaAnswerStrategy\n'));
+    expect(gugaAnswerStrategy, contains('带范围标注的偏好只在问题属于该范围时遵循，其余情况忽略。'));
+    const reply = '文艺复兴推动了人文主义的发展，也改变了艺术表达。';
+    await f.complete(1, reply);
+    expect(f.chat!.saved!.messages.last['content'], reply);
+    expect(f.client.requests, hasLength(2));
+  });
+
+  testWidgets('M4R3 背景 既有学科标签不会把本人背景变成条件偏好', (t) async {
+    final f = await _memoryFlow(t);
+    const fact = '我的统计学基础比较薄弱';
+    await t.runAsync(
+      () => f.reopen().commitImported([
+        MemoryItem.create(
+          category: MemoryCategory.profile,
+          qualifier: 'topic:统计学',
+          text: fact,
+          source: MemorySource.auto,
+        ),
+      ]),
+    );
+    await f.ask(0, '怎样理解置信区间？');
+    final profile = _sentProfile(f, 0, 'existing');
+    await f.complete(0, '可以从重复抽样理解。');
+    expect(profile, contains('- $fact'));
+    expect(profile, isNot(contains('仅在')));
+  });
+
+  testWidgets('M4R3 范围 公式和写代码的条件保留原话，无须命中学科名', (t) async {
+    final f = await _memoryFlow(t);
+    const formula = '讲公式时请说明各个量的单位',
+        code = '写代码时请把边界情况放进注释',
+        debug = '调试程序时请从最小示例开始';
+    await f.ask(0, '$formula。$code。$debug。');
+    await f.complete(
+      0,
+      _candidates([
+        {'text': formula},
+        {'text': code},
+        {'text': debug},
+      ]),
+    );
+    expect(
+      (await f.records()).map((m) => m.text),
+      unorderedEquals([formula, code, debug]),
+    );
+    await f.fresh();
+    await f.ask(1, '二分查找怎么实现？');
+    final profile = _sentProfile(f, 1, 'conditions');
+    await f.complete(1, '每次将有序区间缩小一半。');
+    _expectScoped(profile, '公式', formula);
+    _expectScoped(profile, '写代码', code);
+    _expectScoped(profile, '调试程序', debug);
+  });
+
+  testWidgets('M4R3 范围 旧条目的范围标注同样不可外发凭据或敏感标识', (t) async {
+    final f = await _memoryFlow(t);
+    await t.runAsync(
+      () => f.reopen().commitImported([
+        for (final (scope, text) in [
+          ('local', '按接口标记讲解'),
+          ('验证码是123456', '按序列讲解'),
+          ('天文学', '请标出观测方向'),
+        ])
+          MemoryItem.create(
+            category: MemoryCategory.preference,
+            text: text,
+            qualifier: 'topic:$scope',
+            source: MemorySource.imported,
+          ),
+      ]),
+    );
+    await f.ask(0, '为什么有四季？');
+    final profile = _sentProfile(f, 0, 'import');
+    await f.complete(0, '地轴倾斜使不同季节的日照不同。');
+    _expectScoped(profile, '天文学', '请标出观测方向');
+    expect(profile.split('\n'), hasLength(2));
+    expect(profile, isNot(contains('local')));
+    expect(profile, isNot(contains('123456')));
+  });
+
+  testWidgets('M4R2 学科 模型标成背景的条件句也按原话限定，Earth 不改变 art 的适用范围', (t) async {
     final f = await _memoryFlow(t);
     const scoped = 'When explaining art, start with silhouettes';
     await f.ask(0, '$scoped.');
@@ -118,9 +334,9 @@ void _memoryFlows() {
     await f.ask(2, 'Tell me about modern ART');
     final related = f.system(2);
     await f.complete(2, 'Okay.');
-    expect(unrelated, isNot(contains(scoped)));
+    _expectScoped(unrelated, 'art', scoped);
     expect(item.qualifier, 'topic:art');
-    expect(related, contains(scoped));
+    _expectScoped(related, 'art', scoped);
   });
 
   testWidgets('M4R2 核验 一次性要求不能否决后面独立的本人背景', (t) async {
@@ -176,8 +392,8 @@ void _memoryFlows() {
     expect(items.singleWhere((m) => m.text == other).qualifier, isNull);
     await f.fresh();
     await f.ask(1, '谈谈热学的历史');
-    expect(f.system(1), contains(other));
-    expect(f.system(1), isNot(contains(scoped)));
+    expect(f.system(1), contains('- $other'));
+    _expectScoped(f.system(1), '生物', scoped);
     await f.complete(1, '好的');
   });
 
@@ -201,7 +417,7 @@ void _memoryFlows() {
       'Start with a puzzle about grammar',
     ),
   ]) {
-    testWidgets('M4R2 学科 $topic 限定持久化，新会话以学科匹配且不靠其他词误召回', (t) async {
+    testWidgets('M4R2 学科 $topic 限定持久化，相关和无关问题都保留范围且不串用', (t) async {
       final f = await _memoryFlow(t);
       await f.ask(0, input);
       await f.complete(0, _candidate(fact));
@@ -215,8 +431,9 @@ void _memoryFlows() {
       final related = f.system(2);
       await f.complete(2, '好的');
       expect(saved.qualifier, 'topic:$topic');
-      expect(unrelated.contains(fact), false, reason: '不能只因为措辞接近就跨学科注入');
-      expect(related.contains(fact), true, reason: '新会话使用同学科的讲解要求');
+      expect(saved.text, contains(fact));
+      _expectScoped(unrelated, topic, saved.text);
+      _expectScoped(related, topic, saved.text);
     });
   }
 
@@ -1177,12 +1394,14 @@ void _memoryFlows() {
     final f = await _memoryFlow(t);
     const background = '我是艺术史专业的学生', style = '我一直喜欢先看图再看文字说明';
     const project = '我的项目正在整理访谈录音', private = '我周末喜欢研究贝壳标本';
+    const topic = '口述材料已经分为三组';
     final items = [
       for (final (text, category) in [
         (style, MemoryCategory.preference),
         (background, MemoryCategory.profile),
         (private, MemoryCategory.preference),
         (project, MemoryCategory.project),
+        (topic, MemoryCategory.topic),
       ])
         MemoryItem.create(
           category: category,
@@ -1198,7 +1417,8 @@ void _memoryFlows() {
     expect(sys, contains(background));
     expect(sys, contains(style));
     expect(sys.indexOf(background), lessThan(sys.indexOf(style)));
-    expect(sys, isNot(contains(project)));
+    expect(sys, contains(project));
+    expect(sys, isNot(contains(topic)));
     expect(sys, isNot(contains(private)));
     await f.complete(0, '极光是发光现象。');
     await f.fresh();
@@ -1211,6 +1431,7 @@ void _memoryFlows() {
     await f.fresh();
     await f.ask(2, 'How do I transcribe my interviews?');
     expect(f.system(2), contains(project));
+    expect(f.system(2), contains(topic));
     expect(f.system(2), isNot(contains(private)));
     expect(f.system(2), contains(background));
     expect(f.system(2), contains(style));

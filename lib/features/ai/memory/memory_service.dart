@@ -72,10 +72,25 @@ class MemoryService {
 
   final MemoryStore store;
 
-  static bool canShare(MemoryItem m, MemoryPolicy policy) =>
-      usableMemory(m) &&
-      !policy.hasCredential(m.text) &&
-      !policy.hasCredential(m.path);
+  static bool canShare(MemoryItem m, MemoryPolicy policy) {
+    if (!usableMemory(m) ||
+        policy.hasCredential(m.text) ||
+        policy.hasCredential(m.path)) {
+      return false;
+    }
+    // 旧库或导入的偏好可能把范围单独存在 qualifier，新增的外发字段也要复核。
+    final q = m.qualifier;
+    if (m.category != MemoryCategory.preference ||
+        q == null ||
+        !q.startsWith('topic:')) {
+      return true;
+    }
+    final scope = q.substring(6);
+    return !policy.hasCredential(scope) &&
+        !containsForbiddenMemory(scope) &&
+        !isLiveMemory(scope) &&
+        !scope.contains(RegExp(r'[\r\n]'));
+  }
 
   Future<List<MemoryItem>> search({
     required MemoryPolicy policy,
