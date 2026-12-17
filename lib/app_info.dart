@@ -1,4 +1,4 @@
 /// 软件名称和版本号，与 pubspec.yaml 保持一致。
 const appName = '咕嘎课程表';
-const appVersion = '2.0.1-beta.2';
-const appBuild = 2014;
+const appVersion = '2.0.1-beta.3';
+const appBuild = 2015;
