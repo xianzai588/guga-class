@@ -2326,7 +2326,7 @@ class _AssistantState extends State<AssistantPage>
       final answer = dispatch.answer;
       final message = dispatch.message;
       if (answer != null && message != null) {
-        if (_runOpen == true) {
+        if (_runOpen == true && message['toolSteps'] == null) {
           opened.add(message);
           // 保留展开的执行记录，任务结束后将流式思考折入可单独打开的摘要。
           if (message['reasoning'] != null) _foldedSummaries.add(message);
@@ -3217,8 +3217,23 @@ class _AssistantState extends State<AssistantPage>
     );
   }
 
-  /// 「✓ 已完成 · 2 次查询 · 引用了 3 条记忆」，点开看本轮所用技能、查询记录、引用记忆和思考过程。
   Widget process(Data m) {
+    if (m['toolSteps'] case final List steps when steps.isNotEmpty) {
+      return ReplyProcess(
+        steps: steps,
+        sources: m['webSources'] is List ? m['webSources'] as List : const [],
+        notice: m['insufficientEvidence'] == true
+            ? '联网证据不足'
+            : m['failed'] == true
+            ? (m['stopped'] == true ? '已停止' : '未完成')
+            : null,
+        details: (_) => _activityRecord(m, inSheet: true),
+      );
+    }
+    return _activityRecord(m);
+  }
+
+  Widget _activityRecord(Data m, {bool inSheet = false}) {
     final ios = IosColors.of(context);
     final List tools = m['tools'] ?? const [];
     final List activities = m['activities'] ?? tools;
@@ -3247,56 +3262,58 @@ class _AssistantState extends State<AssistantPage>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        InkWell(
-          borderRadius: BorderRadius.circular(10),
-          onTap: () => setState(() => open ? opened.remove(m) : opened.add(m)),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 6),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(
-                  failed
-                      ? Icons.info_outline_rounded
-                      : Icons.check_circle_outline_rounded,
-                  size: 15,
-                  color: ios.secondary,
-                ),
-                const SizedBox(width: 5),
-                Flexible(
-                  child: Text(
-                    [
-                      if (m['insufficientEvidence'] == true)
-                        '联网证据不足'
-                      else if (failed)
-                        (m['stopped'] == true ? '已停止' : '未完成')
-                      else
-                        '已完成',
-                      if (ms is int) '${(ms / 1000).toStringAsFixed(1)} 秒',
-                      if (tools.isNotEmpty)
-                        ms == null
-                            ? '${tools.length} 次查询'
-                            : '${tools.length} 次调用',
-                      if (m['webSources'] case final List refs)
-                        '${refs.length} 个来源',
-                      if (memories.isNotEmpty) '引用了 ${memories.length} 条记忆',
-                      if (thought != null) '思考过',
-                    ].join(' · '),
-                    style: style,
+        if (!inSheet)
+          InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () =>
+                setState(() => open ? opened.remove(m) : opened.add(m)),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    failed
+                        ? Icons.info_outline_rounded
+                        : Icons.check_circle_outline_rounded,
+                    size: 15,
+                    color: ios.secondary,
                   ),
-                ),
-                Icon(
-                  open
-                      ? Icons.keyboard_arrow_up_rounded
-                      : Icons.keyboard_arrow_down_rounded,
-                  size: 18,
-                  color: ios.secondary,
-                ),
-              ],
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      [
+                        if (m['insufficientEvidence'] == true)
+                          '联网证据不足'
+                        else if (failed)
+                          (m['stopped'] == true ? '已停止' : '未完成')
+                        else
+                          '已完成',
+                        if (ms is int) '${(ms / 1000).toStringAsFixed(1)} 秒',
+                        if (tools.isNotEmpty)
+                          ms == null
+                              ? '${tools.length} 次查询'
+                              : '${tools.length} 次调用',
+                        if (m['webSources'] case final List refs)
+                          '${refs.length} 个来源',
+                        if (memories.isNotEmpty) '引用了 ${memories.length} 条记忆',
+                        if (thought != null) '思考过',
+                      ].join(' · '),
+                      style: style,
+                    ),
+                  ),
+                  Icon(
+                    open
+                        ? Icons.keyboard_arrow_up_rounded
+                        : Icons.keyboard_arrow_down_rounded,
+                    size: 18,
+                    color: ios.secondary,
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-        if (open)
+        if (open || inSheet)
           Container(
             margin: const EdgeInsets.only(bottom: 6),
             padding: const EdgeInsets.only(left: 12),
@@ -3307,6 +3324,11 @@ class _AssistantState extends State<AssistantPage>
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (skill != null) Text('技能 · ${skill.title}', style: style),
+                if (inSheet && ms is int)
+                  Text(
+                    '总耗时 · ${(ms / 1000).toStringAsFixed(1)} 秒',
+                    style: style,
+                  ),
                 if (first is int)
                   Text(
                     '首次显示正文 · ${(first / 1000).toStringAsFixed(1)} 秒',
@@ -3348,7 +3370,8 @@ class _AssistantState extends State<AssistantPage>
                 ],
                 if (count is int && count > 0)
                   Text('互动图解 · $count 张', style: style),
-                for (final t in activities) Text('$t', style: style),
+                for (final t in activities)
+                  if (!inSheet || !tools.contains(t)) Text('$t', style: style),
                 for (final mem in memories)
                   if (mem is Map)
                     Builder(
@@ -3380,7 +3403,13 @@ class _AssistantState extends State<AssistantPage>
                       },
                     ),
                 if (thought != null)
-                  if (_foldedSummaries.contains(m))
+                  if (inSheet)
+                    ExpansionTile(
+                      tilePadding: EdgeInsets.zero,
+                      title: const Text('查看思考摘要'),
+                      children: [SelectableText(thought, style: style)],
+                    )
+                  else if (_foldedSummaries.contains(m))
                     TextButton.icon(
                       onPressed: () =>
                           setState(() => _foldedSummaries.remove(m)),
@@ -3453,6 +3482,7 @@ class _AssistantState extends State<AssistantPage>
             partial,
             uiLanguage: stopped.uiLanguage,
             toolSteps: stopped.toolSteps,
+            showToolSteps: true,
             sources: stopped.sources,
             verifiedLinks: stopped.sources.isEmpty
                 ? null
@@ -3477,7 +3507,11 @@ class _AssistantState extends State<AssistantPage>
                 onPressed: () => Clipboard.setData(
                   ClipboardData(
                     text: aiBuiltinEnabled
-                        ? copyableReply(partial, uiLanguage: stopped.uiLanguage)
+                        ? copyableReply(
+                            partial,
+                            uiLanguage: stopped.uiLanguage,
+                            sources: stopped.sources,
+                          )
                         : partial,
                   ),
                 ),
@@ -3713,6 +3747,9 @@ class _AssistantState extends State<AssistantPage>
                         ? copyableReply(
                             visibleReply(text),
                             uiLanguage: language,
+                            sources: m['webSources'] is List
+                                ? m['webSources'] as List
+                                : const [],
                           )
                         : text,
                   ),
@@ -3875,7 +3912,8 @@ class _AssistantState extends State<AssistantPage>
                   ? _verifiedLinks(progress.sources)
                   : null,
             ),
-          if (progress.pendingWeb && progress.body.isNotEmpty)
+          if (progress.pendingWeb &&
+              (progress.body.isNotEmpty || progress.pendingQuery != null))
             Padding(
               key: const ValueKey('pending-web'),
               padding: const EdgeInsets.only(top: 8),
@@ -3889,7 +3927,9 @@ class _AssistantState extends State<AssistantPage>
                   const SizedBox(width: 6),
                   Flexible(
                     child: Text(
-                      progress.stage,
+                      progress.pendingQuery == null
+                          ? progress.stage
+                          : '正在搜索 · ${progress.pendingQuery}',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ),

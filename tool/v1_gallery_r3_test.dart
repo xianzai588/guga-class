@@ -2,6 +2,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
+import 'package:guga_schedule/features/ai/search_view.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart'
     show UiLanguage;
 
@@ -11,10 +12,10 @@ import 'lang_capture.dart';
 void main() {
   testWidgets('393 宽的分段检索消息和来源展开态', (tester) async {
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(393, 1650);
+    tester.view.physicalSize = const Size(393, 844);
     addTearDown(tester.view.reset);
     await tester.runAsync(loadFonts);
-    final dir = Directory('build/v1-gallery-r3')..createSync(recursive: true);
+    final dir = Directory('build/v1-gallery-r3b')..createSync(recursive: true);
     const lead = '## 两场展览可以同一天看吗？\n\n先核对展期，再看两个场馆的入场时间。';
     const first = '**5 月 18 日到 25 日**，两场展览同时开放。河岸馆的摄影展结束得更早，建议先去。 [1,2]';
     const last =
@@ -57,27 +58,40 @@ void main() {
     ];
     for (final mode in Brightness.values) {
       final key = GlobalKey();
+      final screen = GlobalKey();
+      final background = mode == Brightness.light
+          ? Colors.white
+          : const Color(0xff151619);
       await tester.pumpWidget(
-        MaterialApp(
-          theme: previewTheme(mode),
-          home: Scaffold(
-            body: SingleChildScrollView(
-              child: RepaintBoundary(
-                key: key,
-                child: Material(
-                  color: mode == Brightness.light
-                      ? Colors.white
-                      : const Color(0xff151619),
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(17, 22, 17, 22),
-                    child: Answer(
-                      '$lead\n\n$first\n\n$last',
-                      uiLanguage: UiLanguage.v2,
-                      sources: data,
-                      toolSteps: steps,
-                      verifiedLinks: data
-                          .map((e) => e['url'] as String)
-                          .toSet(),
+        RepaintBoundary(
+          key: screen,
+          child: MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: previewTheme(mode),
+            home: Scaffold(
+              backgroundColor: background,
+              body: SingleChildScrollView(
+                child: RepaintBoundary(
+                  key: key,
+                  child: Material(
+                    color: background,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(17, 22, 17, 22),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          ReplyProcess(steps: steps, sources: data),
+                          Answer(
+                            '$lead\n\n$first\n\n$last',
+                            uiLanguage: UiLanguage.v2,
+                            sources: data,
+                            toolSteps: steps,
+                            verifiedLinks: data
+                                .map((e) => e['url'] as String)
+                                .toSet(),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -90,6 +104,22 @@ void main() {
       final chip = find.text('river.example.org +1');
       expect(chip, findsOneWidget);
       expect(find.text('city.example.org'), findsOneWidget);
+      expect(find.textContaining('[1,2]', findRichText: true), findsNothing);
+      expect(find.textContaining('[3]', findRichText: true), findsNothing);
+      expect(find.text('搜索 2 次'), findsOneWidget);
+      expect(find.text('来源 3 个'), findsOneWidget);
+      for (final entry in {'process': '查看过程', 'sources': '查看来源'}.entries) {
+        await tester.tap(find.byTooltip(entry.value));
+        await tester.pumpAndSettle();
+        expect(find.text(entry.value), findsOneWidget);
+        await savePreview(
+          tester,
+          screen,
+          File('${dir.path}/${mode.name}-${entry.key}.png'),
+        );
+        Navigator.of(tester.element(find.text(entry.value))).pop();
+        await tester.pumpAndSettle();
+      }
       for (final expanded in [false, true]) {
         if (expanded) {
           await tester.tap(chip);

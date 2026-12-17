@@ -75,7 +75,11 @@ final _openComponent = RegExp(
 );
 
 /// 复制人能阅读的回答。常规代码、公式和 HTML 原样保留。
-String copyableReply(String text, {UiLanguage? uiLanguage = UiLanguage.v2}) {
+String copyableReply(
+  String text, {
+  UiLanguage? uiLanguage = UiLanguage.v2,
+  List sources = const [],
+}) {
   if (RegExp(
     r'^\s*<(?:!doctype html|html)\b',
     caseSensitive: false,
@@ -112,7 +116,15 @@ String copyableReply(String text, {UiLanguage? uiLanguage = UiLanguage.v2}) {
     start = block.end;
   }
   out.write(prose.substring(start));
-  return out.toString().trim();
+  final refs = [
+    for (final (i, row) in sources.take(16).indexed)
+      if (SearchSource.read(row) case final source?)
+        '[${i + 1}] ${source.title}\n${source.uri}',
+  ];
+  return [
+    out.toString().trim(),
+    if (refs.isNotEmpty) '来源\n${refs.join('\n')}',
+  ].join('\n\n');
 }
 
 /// HTML 里的标题：先找 <title>，再找第一个 <h1>。
@@ -337,6 +349,7 @@ class Answer extends StatelessWidget {
     this.capabilities = AiCapabilityPolicy.allowAll,
     this.verifiedLinks,
     this.toolSteps = const [],
+    this.showToolSteps = false,
     this.sources = const [],
   });
 
@@ -350,6 +363,7 @@ class Answer extends StatelessWidget {
   /// 联网综合回答只允许打开本轮检索返回的结构化来源。
   final Set<String>? verifiedLinks;
   final List toolSteps, sources;
+  final bool showToolSteps;
   final bool streaming;
   final String text;
   final Widget Function(String body, WidgetBuilder fallback)? cardBuilder;
@@ -426,10 +440,7 @@ class Answer extends StatelessWidget {
       );
     }
 
-    final steps = toolSteps
-        .whereType<Map>()
-        .where((s) => s['at'] is int && s['label'] is String)
-        .toList();
+    final steps = ReplyStep.read(toolSteps, sources);
     final known = <int>{};
     var stepIndex = 0;
     void prose(String s) {
@@ -437,22 +448,46 @@ class Answer extends StatelessWidget {
         markdownBlock(s);
         return;
       }
+      // 只清理显示副本，避免后面的围栏、步骤位置随着编号的消失而漂移。
+      final buffer = StringBuffer();
       var start = 0;
-      for (final part in s.split(RegExp(r'\n\s*\n'))) {
-        final end = s.indexOf(part, start) + part.length;
-        final refs = citationNumbers(part).where(known.contains).toSet();
+      for (final boundary in RegExp(r'\n[ \t]*\n|$').allMatches(s)) {
+        final part = s.substring(start, boundary.start);
+        start = boundary.end;
+        final refs = <int>{};
+        var cursor = 0;
+        for (final mark in citationsIn(part)) {
+          if (!known.containsAll(mark.ids)) continue;
+          if (mark.url != null &&
+              !mark.ids.any((id) => sources[id - 1]['url'] == mark.url)) {
+            continue;
+          }
+          if (mark.url == null && part.startsWith('(', mark.end)) continue;
+          refs.addAll(mark.ids);
+          var left = mark.start;
+          var right = mark.end;
+          if (left > cursor &&
+              right < part.length &&
+              ((part[left - 1] == '(' && part[right] == ')') ||
+                  (part[left - 1] == '（' && part[right] == '）'))) {
+            left--;
+            right++;
+          }
+          while (left > cursor && part[left - 1] == ' ') {
+            left--;
+          }
+          buffer.write(part.substring(cursor, left));
+          cursor = right;
+        }
+        buffer.write(part.substring(cursor));
         if (part.contains('https://')) {
           for (final id in known) {
-            final row = sources[id - 1];
-            if (row is Map &&
-                row['url'] is String &&
-                part.contains('](${row['url']})')) {
-              refs.add(id);
-            }
+            if (part.contains('](${sources[id - 1]['url']})')) refs.add(id);
           }
         }
         if (refs.isNotEmpty) {
-          markdownBlock(s.substring(start, end));
+          markdownBlock(buffer.toString());
+          buffer.clear();
           children.add(
             SourceDisclosure(
               sources,
@@ -460,10 +495,10 @@ class Answer extends StatelessWidget {
               key: ValueKey('cite-${children.length}-$refs'),
             ),
           );
-          start = end;
         }
+        buffer.write(boundary[0]);
       }
-      markdownBlock(s.substring(start));
+      markdownBlock(buffer.toString());
     }
 
     // 保留一条回答的图解序号与状态，只在围栏外分段。工具位置以清理后的正文为准。
@@ -471,31 +506,22 @@ class Answer extends StatelessWidget {
       var cursor = 0;
       while (stepIndex < steps.length) {
         final step = steps[stepIndex];
-        final at = (step['at'] as int).clamp(0, text.length);
+        final at = step.at.clamp(0, text.length);
         if (at > start + s.length) break;
         final cut = (at - start).clamp(cursor, s.length);
         prose(s.substring(cursor, cut));
         cursor = cut;
-        final refs = step['refs'] is List
-            ? (step['refs'] as List)
-                  .whereType<int>()
-                  .where((n) => n > 0 && n <= sources.length && n <= 16)
-                  .toSet()
-            : <int>{};
-        known.addAll(refs);
-        final status = step['query'] is String
-            ? '已搜索 · ${step['query']} · ${refs.length} 个来源'
-            : refs.isNotEmpty
-            ? '已读取 · 来源 ${refs.join("、")}'
-            : '已完成 · ${step['label']}';
-        children.add(
-          SourceDisclosure(
-            sources,
-            refs,
-            status: status,
-            key: ValueKey('tool-$stepIndex'),
-          ),
-        );
+        known.addAll(step.refs);
+        if (streaming || showToolSteps) {
+          children.add(
+            SourceDisclosure(
+              sources,
+              step.refs,
+              status: step.status,
+              key: ValueKey('tool-$stepIndex'),
+            ),
+          );
+        }
         stepIndex++;
       }
       prose(s.substring(cursor));

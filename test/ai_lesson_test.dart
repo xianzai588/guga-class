@@ -2021,11 +2021,17 @@ void main() {
     expect(find.text('竞赛官网'), findsOneWidget);
     expect(find.text('两轮课时'), findsOneWidget);
     expect(find.textContaining('按日期安排'), findsNothing);
+    expect(find.text('查看思考摘要'), findsNothing);
+    await tester.ensureVisible(find.byTooltip('查看过程'));
+    await tester.tap(find.byTooltip('查看过程'));
+    await tester.pumpAndSettle();
     expect(find.text('查看思考摘要'), findsOneWidget);
     await tester.ensureVisible(find.text('查看思考摘要'));
     await tester.tap(find.text('查看思考摘要'));
     await tester.pumpAndSettle();
     expect(find.textContaining('按日期安排'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     expect(chat.saved!.messages.last['tools'], ['联网搜索', '计算空闲时间（08:00–22:00）']);
     expect(chat.saved!.messages.last['reasoning'], '核对公开日期\n\n按日期安排');
     expect(chat.saved!.context, isEmpty);

@@ -16,6 +16,7 @@ import 'memory/memory_protocol.dart';
 import 'memory/memory_recall.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
+import 'reply_protocol.dart';
 import 'security/memory_policy.dart';
 import 'security/repair_privacy.dart';
 import 'session.dart';
@@ -248,7 +249,7 @@ class TurnAnswer {
     );
   }
 
-  void _checkEvidence(Completion answer) {
+  void _checkEvidence(Completion answer, String previous) {
     final review = turn.review;
     final refs = turn.research?.sources ?? const <SearchSource>[];
     final badCitation =
@@ -256,8 +257,12 @@ class TurnAnswer {
     _insufficient =
         review.missing || (_attempted && !_researched) || badCitation;
     if (!_insufficient && !review.needsReview) return;
-    // 证据不足时保留本轮实际查询的本机结果。接收外部文本不产生执行权。
+    // 末段不可信时只保留经独立复核的前文。通知仍须专门核验，不带回业务卡。
     answer.text = [
+      if (previous.isNotEmpty &&
+          !review.needsReview &&
+          WebSearchResult(previous, refs).referencesMatch())
+        ReplyProtocol(question).present(previous, streaming: false),
       if (badCitation)
         '这段回答的引用与本轮检索结果不符，已保留实际取得的来源供核对。'
       else if (review.needsReview)
@@ -414,8 +419,8 @@ class TurnAnswer {
     final answer = await _complete(currentPolicy);
     _check();
     usage = answer.usage;
-    turn.reply.assemble(answer);
-    _checkEvidence(answer);
+    final previous = turn.reply.assemble(answer);
+    _checkEvidence(answer, previous);
     // 正文交付后可能进入记忆提交或辅助请求，先撤销可继续状态。
     if (turn.run.checkpoint != null) {
       await turn.run.beforeDispatch(unsafe: true);

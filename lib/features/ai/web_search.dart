@@ -146,21 +146,40 @@ class WebSearchResult {
   final Map<Uri, String> excerpts;
 }
 
-/// 交付核对和段落来源共用同一语法。无效编号返回 0，不能映射为来源。
-Iterable<int> citationNumbers(String text) sync* {
-  final prose = text.replaceAll(
-    RegExp(r'\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]*\x60'),
-    '',
-  );
-  for (final marker in RegExp(
-    r'[\[【]\s*(?:(?:来源|source)\s*[:：]?\s*)?(\d+(?:\s*[,、，–-]\s*\d+)*)\s*[\]】]',
-    caseSensitive: false,
-  ).allMatches(prose)) {
-    for (final n in RegExp(r'\d+').allMatches(marker[1]!)) {
-      yield int.tryParse(n[0]!) ?? 0;
+/// 交付核对和段落来源共用同一语法，保留原文位置，跳过代码。
+final _citations = RegExp(
+  r'\x60{3}[\s\S]*?\x60{3}|\x60[^\x60\n]*\x60|'
+  r'[\[【]\s*(?:(?:来源|source)\s*[:：]?\s*)?(\d+(?:\s*[,、，–-]\s*\d+)*)\s*[\]】]'
+  r'(?:\((https://[^\s)]+)\))?',
+  caseSensitive: false,
+);
+
+Iterable<({int start, int end, Set<int> ids, String? url})> citationsIn(
+  String text,
+) sync* {
+  for (final m in _citations.allMatches(text)) {
+    if (m[1] == null) continue;
+    final ids = <int>{};
+    for (final n in RegExp(r'(\d+)(?:\s*[–-]\s*(\d+))?').allMatches(m[1]!)) {
+      // 超长数字视为无效，范围只在真实来源的数量上限内展开。
+      final first = int.tryParse(n[1]!) ?? 0;
+      ids.add(first);
+      if (n[2] != null) {
+        final last = int.tryParse(n[2]!) ?? 0;
+        if (first > 0 && first < last && last <= 16) {
+          for (var i = first + 1; i < last; i++) {
+            ids.add(i);
+          }
+        }
+        ids.add(last);
+      }
     }
+    yield (start: m.start, end: m.end, ids: ids, url: m[2]);
   }
 }
+
+Iterable<int> citationNumbers(String text) =>
+    citationsIn(text).expand((m) => m.ids);
 
 /// 检索边界只接收通过本地检查的公开关键词。供应商实例独立管理地址和凭证。
 abstract interface class SearchProvider {

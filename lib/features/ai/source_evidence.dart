@@ -41,7 +41,10 @@ class SourceEvidence {
     );
     final claims = visible
         .split(RegExp(r'(?<=[。！？\n])'))
-        .where((s) => s.contains('[$id]') || s.contains('(${source.uri})'));
+        .where(
+          (s) =>
+              citationNumbers(s).contains(id) || s.contains('(${source.uri})'),
+        );
     final claim = claims.take(2).join().trim();
     final clip = String.fromCharCodes(evidence.runes.take(480));
     final dates = datesIn(clip);

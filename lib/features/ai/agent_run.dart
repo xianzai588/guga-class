@@ -18,6 +18,7 @@ class AgentRunView {
     this.tools = const [],
     this.toolSteps = const [],
     this.pendingWeb = false,
+    this.pendingQuery,
     this.seconds = 0,
     this.figures = 0,
     this.sources = const [],
@@ -31,6 +32,7 @@ class AgentRunView {
   final String body, stage;
   final Map<String, int> metrics;
   final bool awaitingApproval, pendingWeb;
+  final String? pendingQuery;
   final List<String> tools;
   final List<Map<String, dynamic>> toolSteps;
   final int seconds, figures;
@@ -149,6 +151,7 @@ class AgentRunState {
     int seconds, [
     Map<String, int> metrics = const {},
     bool pendingWeb = false,
+    String? pendingQuery,
   ]) => AgentRunView(
     metrics: metrics,
     awaitingApproval: awaitingApproval,
@@ -157,6 +160,7 @@ class AgentRunState {
     tools: tools,
     toolSteps: toolSteps,
     pendingWeb: pendingWeb,
+    pendingQuery: pendingQuery,
     figures: _figures,
     seconds: seconds,
     sources: sources,
@@ -205,8 +209,12 @@ class AgentRun {
   bool get pendingWeb =>
       _toolId != null &&
       const {'web_search', 'fetch_url'}.contains(state._toolNames.lastOrNull);
-  AgentRunView get view =>
-      state.snapshot(_elapsed.elapsed.inSeconds, metrics, pendingWeb);
+  AgentRunView get view => state.snapshot(
+    _elapsed.elapsed.inSeconds,
+    metrics,
+    pendingWeb,
+    _webStep?['query'] as String?,
+  );
 
   void _emit(ag.BaseEvent event) {
     if (state.ended) return;
@@ -391,7 +399,7 @@ class AgentRun {
     }
   }
 
-  /// 图解修复会改变围栏长度。用下一段原文定位边界，不把标记混进交付正文。
+  /// 每个边界只加前方最后一个围栏末尾的累计位移，不把标记混进正文。
   void alignSteps(String before, String after) {
     if (before == after || state._toolSteps.isEmpty) return;
     final old = replyBlocks(before).toList(),

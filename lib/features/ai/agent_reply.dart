@@ -131,9 +131,12 @@ class AgentReply {
     refresh();
   }
 
-  void assemble(Completion answer) {
+  /// 交付核对完整回答，另返回此前已显示的各轮，供末段引用失配时单独复核。
+  String assemble(Completion answer) {
+    final previous = _prefix;
     answer.text = _join(answer.text);
     _prefix = '';
+    return previous;
   }
 
   void update(Completion value) {

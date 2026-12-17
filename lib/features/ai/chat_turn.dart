@@ -142,6 +142,7 @@ class ChatTurn {
       throw const AiEndpointException('未发送检索，请仅使用简短公开关键词');
     }
     run.beginTool('web_search');
+    run.webStep(const [], query: query);
     final result = await run.budget.wait(
       _provider.search(query, onStage: reply.stage, active: active),
     );

@@ -3,6 +3,148 @@ import 'package:flutter/material.dart';
 import 'answer.dart' show confirmAnswerLink;
 import 'web_search.dart';
 
+/// 与消息中的 at 共用原始正文坐标。只有已校验的来源才可用于段末胶囊和过程列表。
+class ReplyStep {
+  const ReplyStep(this.at, this.label, this.query, this.refs);
+  final int at;
+  final String label;
+  final String? query;
+  final Set<int> refs;
+
+  String get status => query != null
+      ? '已搜索 · $query · ${refs.length} 个来源'
+      : refs.isNotEmpty
+      ? '已读取 · 来源 ${refs.join("、")}'
+      : '已完成 · $label';
+
+  static List<ReplyStep> read(List rows, List sources) => [
+    for (final row in rows)
+      if (row case {'at': final int at, 'label': final String label})
+        ReplyStep(
+          at,
+          label,
+          row['query'] is String ? row['query'] as String : null,
+          {
+            if (row['refs'] case final List ids)
+              for (final id in ids.whereType<int>())
+                if (id >= 1 &&
+                    id <= 16 &&
+                    id <= sources.length &&
+                    SearchSource.read(sources[id - 1]) != null)
+                  id,
+          },
+        ),
+  ];
+}
+
+/// 完成时只留一行。详情在浮层中显示，不改变下方图解的布局和状态。
+class ReplyProcess extends StatelessWidget {
+  const ReplyProcess({
+    super.key,
+    required this.steps,
+    required this.sources,
+    this.details,
+    this.notice,
+  });
+  final List steps, sources;
+  final WidgetBuilder? details;
+  final String? notice;
+
+  @override
+  Widget build(BuildContext context) {
+    final records = ReplyStep.read(steps, sources);
+    final searches = records.where((s) => s.query != null).length;
+    final refs = {for (final step in records) ...step.refs};
+    final fg = Theme.of(context).colorScheme.onSurfaceVariant;
+
+    Widget control(String title, String label, WidgetBuilder content) =>
+        Tooltip(
+          message: title,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => showModalBottomSheet<void>(
+              context: context,
+              useSafeArea: true,
+              isScrollControlled: true,
+              showDragHandle: true,
+              builder: (ctx) => SafeArea(
+                top: false,
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(title, style: Theme.of(ctx).textTheme.titleMedium),
+                      const SizedBox(height: 10),
+                      content(ctx),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 9),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      label,
+                      style: TextStyle(fontSize: 13, color: fg),
+                    ),
+                  ),
+                  Icon(Icons.expand_more_rounded, size: 16, color: fg),
+                ],
+              ),
+            ),
+          ),
+        );
+    return Row(
+      children: [
+        Icon(
+          notice == null
+              ? Icons.check_circle_outline_rounded
+              : Icons.info_outline_rounded,
+          size: 15,
+          color: fg,
+        ),
+        const SizedBox(width: 5),
+        Flexible(
+          child: control(
+            '查看过程',
+            [
+              ?notice,
+              searches > 0 ? '搜索 $searches 次' : '${records.length} 次调用',
+            ].join(' · '),
+            (ctx) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (final step in records)
+                  SourceDisclosure(sources, step.refs, status: step.status),
+                if (details != null) ...[
+                  const SizedBox(height: 12),
+                  details!(ctx),
+                ],
+              ],
+            ),
+          ),
+        ),
+        if (refs.isNotEmpty) ...[
+          Text(' · ', style: TextStyle(color: fg)),
+          Flexible(
+            child: control(
+              '查看来源',
+              '来源 ${refs.length} 个',
+              (_) => SearchReply('', sources, numbers: refs),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+}
+
 /// 正文只提供位置及编号，来源地址、站名与展开列表始终取自实际响应。
 class SourceDisclosure extends StatefulWidget {
   const SourceDisclosure(this.data, this.numbers, {super.key, this.status});
