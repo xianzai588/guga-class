@@ -61,25 +61,37 @@ rotate-ccw refresh chevron-right chevron-left arrow-left play pause check plus m
     expect(icons.map((p) => p.name), orderedEquals(names));
   });
 
+  testWidgets('旧色值可通过交付检查并完成渲染', (t) async {
+    for (final source in [
+      '<icon name="check" color="#123456"/>',
+      '<card background="#ff0000">文字</card>',
+      '<box background={"#fff"}>文字</box>',
+      '<grid-item icon="cpu" background="rgba(1,2,3,0.1)"/>',
+      '<progress value={1} before={0} color="#7bd"/>',
+      '<metric value={1} color="lime"/>',
+      '<text color="#faa">读数</text>',
+      '<title color="red">标题</title>',
+      '<button color="green">操作</button>',
+      '<card border={{color:"#fc0"}}>说明</card>',
+      '<callout inline tone="lime" value="否"/>',
+      '<bar_chart labels={["a"]} series={[{label:"a",values:[1],color:"#abc"}]}/>',
+      '<bar_chart series={[{label:"旧",value:1,color:"pink"}]}/>',
+    ]) {
+      final report = inspectGuga(source);
+      expect(report.failed, isFalse, reason: '$source · ${report.summary}');
+      await show(t, source);
+      expect(find.text('组件数据不完整'), findsNothing);
+    }
+  });
+
   test('检查表达式结果，错误定位到属性或系列', () {
     for (final e in {
       '<icon name="not-an-icon"/>': '图标',
-      '<icon name="check" color="#123456"/>': 'color',
       '<grid-item icon="no-such-icon">A</grid-item>': '图标',
       '<grid-item title={false}/>': 'title',
       '<list-item current="true" label="v2"/>': 'current',
       '<list-item label="v2" tag={[]}/>': 'tag',
       '<list connector="arow"><list-item>甲</list-item></list>': 'connector',
-      '<card background="#ff0000">文字</card>': 'background',
-      '<box background={"#fff"}>文字</box>': 'background',
-      '<grid-item icon="cpu" background="rgba(1,2,3,0.1)"/>': 'background',
-      '<progress value={1} before={0} color="#7bd"/>': 'color',
-      '<metric value={1} color="lime"/>': 'color',
-      '<text color="#faa">读数</text>': 'color',
-      '<title color="red">标题</title>': 'color',
-      '<button color="green">操作</button>': 'color',
-      '<card border={{color:"#fc0"}}>说明</card>': 'border.color',
-      '<callout inline tone="lime" value="否"/>': 'tone',
       '<progress before={12} value={3} max={5}/>': 'before',
       '<progress before={2} value={4} max={0}/>': 'max',
       '<progress before={2} value={4} showMax="false"/>': 'showMax',
@@ -90,8 +102,6 @@ rotate-ccw refresh chevron-right chevron-left arrow-left play pause check plus m
           'values',
       '<bar_chart labels={["a"]} series={[{label:"a",values:[-1]}]}/>':
           'values',
-      '<bar_chart labels={["a"]} series={[{label:"a",values:[1],color:"#abc"}]}/>':
-          'color',
       '<bar_chart max={1} labels={["a"]} series={[{label:"a",values:[2]}]}/>':
           'max',
     }.entries) {

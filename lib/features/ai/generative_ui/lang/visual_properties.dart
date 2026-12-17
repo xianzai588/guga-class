@@ -12,16 +12,6 @@ extension _VisualProperties on _Runtime {
       }
     }
 
-    void dataColor(Object? value) {
-      if (!gugaUiAllowedColors.contains(value) &&
-          !const {'success', 'danger', 'warning'}.contains(value)) {
-        invalid(
-          'color',
-          '只支持语义色 gray、${gugaFigureTones.join("、")} 或 success、danger、warning',
-        );
-      }
-    }
-
     void boolean(String key) {
       if (p.containsKey(key) && p[key] is! bool) invalid(key, '应为布尔值');
     }
@@ -46,63 +36,11 @@ extension _VisualProperties on _Runtime {
       }
     }
 
-    final tile =
-        type == 'grid-item' &&
-        (p.containsKey('icon') || p.containsKey('title'));
-    if (delivery || tile) {
-      if (p.containsKey('background') &&
-          !const {
-            'surface-secondary',
-            'surface-tertiary',
-            'transparent',
-          }.contains(p['background'])) {
-        invalid('background', '容器请留白或使用 surface-secondary、surface-tertiary');
-      }
-      final border = p['border'];
-      final edge = border is Map ? border['color'] : border;
-      if (edge is String &&
-          !const {
-            'gray',
-            'secondary',
-            'default',
-            'transparent',
-          }.contains(edge)) {
-        invalid('border.color', '请用 border 或中性语义色');
-      }
-      final heading =
-          type == 'text' && const {'heading', 'section'}.contains(p['style']);
-      if (p.containsKey('color') &&
-          (heading || const {'title', 'button'}.contains(type)) &&
-          !const {
-            'default',
-            'secondary',
-            'currentColor',
-            'gray',
-          }.contains(p['color'])) {
-        invalid('color', '标题和按钮请使用默认色');
-      }
-      if (const {'text', 'caption', 'divider'}.contains(type) &&
-          p.containsKey('color') &&
-          !const {
-            'default',
-            'secondary',
-            'currentColor',
-          }.contains(p['color'])) {
-        dataColor(p['color']);
-      }
-    }
     switch (type) {
       case 'icon':
         icon(p['name']);
-        if (delivery &&
-            p.containsKey('color') &&
-            !const {
-              'default',
-              'secondary',
-              'currentColor',
-            }.contains(p['color'])) {
-          dataColor(p['color']);
-        }
+      case 'title':
+        text('tag');
       case 'grid-item':
         text('title');
         if (p.containsKey('icon')) icon(p['icon']);
@@ -117,36 +55,68 @@ extension _VisualProperties on _Runtime {
         text('tag');
         text('label');
         boolean('current');
+        text('group');
+        if (p.containsKey('icon')) icon(p['icon']);
       case 'callout':
         boolean('inline');
-        if ((delivery || p['inline'] == true) &&
-            p.containsKey('tone') &&
-            !const {
-              'info',
-              'success',
-              'warning',
-              'danger',
-            }.contains(p['tone'])) {
-          invalid('tone', '应为 info、success、warning 或 danger');
-        }
-      case 'metric':
-        if (delivery && p.containsKey('color')) dataColor(p['color']);
+      case 'donut_chart':
+        boolean('percent');
       case 'progress':
-        if (delivery || p.containsKey('before') || p.containsKey('showMax')) {
-          if (p.containsKey('color')) dataColor(p['color']);
+        if (delivery ||
+            p.containsKey('before') ||
+            p.containsKey('showMax') ||
+            p.containsKey('target')) {
           boolean('showMax');
           final max = maximum() ?? 100;
           check('value', p['value'], max);
           if (p.containsKey('before')) check('before', p['before'], max);
+          if (p.containsKey('target')) {
+            if (p.containsKey('before')) invalid('target', '与 before 二选一');
+            check('target', p['target'], max);
+          }
+        }
+      case 'sequence':
+        final actors = p['actors'], messages = p['messages'];
+        bool validText(Object? v) =>
+            v is String && v.trim().isNotEmpty && v.length <= 256;
+        if (actors is! List ||
+            actors.length < 2 ||
+            actors.length > 4 ||
+            !actors.every(validText)) {
+          invalid('actors', '需要 2 至 4 个参与者名称，每项 1 至 256 字');
+        }
+        if (messages is! List || messages.isEmpty || messages.length > 32) {
+          invalid('messages', '需要 1 至 32 条消息');
+        }
+        tick(at, messages.length * 64);
+        bool lane(Object? v) =>
+            v is num && v >= 0 && v < actors.length && v % 1 == 0;
+        for (final (i, m) in messages.indexed) {
+          if (m is! List ||
+              m.length < 3 ||
+              m.length > 5 ||
+              !lane(m[0]) ||
+              !lane(m[1]) ||
+              m[0] == m[1] ||
+              !validText(m[2]) ||
+              m.length == 5 && !validText(m[4])) {
+            invalid(
+              'messages[$i]',
+              '应为 [起点,终点,消息,可选颜色,可选说明]，双方用不同的有效下标，文字每项 1 至 256 字',
+            );
+          }
         }
       case 'bar_chart':
+        boolean('ranked');
+        if (p['ranked'] == true && p.containsKey('labels')) {
+          invalid('ranked', '仅用于横条');
+        }
         final series = p['series'];
         if (!p.containsKey('labels')) {
           if (series is List) {
             for (final s in series) {
               if (s is! Map) continue;
               if (s.containsKey('values')) invalid('labels', '分组柱图需要横轴标签');
-              if (delivery && s.containsKey('color')) dataColor(s['color']);
             }
           }
           return;
@@ -176,7 +146,6 @@ extension _VisualProperties on _Runtime {
           if (s is! Map || !isLabel(s['label'])) {
             invalid('series[$i].label', '需要非空系列名，至多 256 字');
           }
-          if (s.containsKey('color')) dataColor(s['color']);
           final values = s['values'];
           if (values is! List || values.length != labels.length) {
             invalid('series[$i].values', '应与 labels 等长');

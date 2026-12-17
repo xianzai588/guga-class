@@ -32,6 +32,7 @@ part 'lang_motion.dart';
 part 'lang_layout.dart';
 part 'lang_native.dart';
 part 'grouped_bars.dart';
+part 'sequence.dart';
 
 class GugaLangDiagnostics {
   GugaLangDiagnostics({this.checkBounds = false, this.onPlotWarning});

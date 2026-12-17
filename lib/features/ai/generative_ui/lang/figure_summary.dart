@@ -125,16 +125,23 @@ class GugaFigureSummary {
             final before = p['before'] == null
                 ? ''
                 : '${_short(p['before'])} → ';
+            final target = p['target'] == null
+                ? ''
+                : ' → ${_short(p['target'])}';
             final max =
                 p['showMax'] == false ||
-                    before.isNotEmpty && p['showMax'] != true
+                    (before.isNotEmpty || target.isNotEmpty) &&
+                        p['showMax'] != true
                 ? ''
                 : '/${_short(p['max'] ?? 100)}';
             count(type);
             read(
-              '${_short(p['label'])} $before$text$max${_short(p['unit'])}'
+              '${_short(p['label'])} $before$text$target$max${_short(p['unit'])}'
                   .trim(),
             );
+          case 'sequence':
+            count(type);
+            count('消息', (p['messages'] as List).length);
           case 'bar_chart' when p['labels'] is List:
             count(type);
             for (final s in p['series'] as List) {

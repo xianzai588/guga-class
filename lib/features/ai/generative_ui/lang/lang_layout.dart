@@ -142,7 +142,15 @@ Widget _text(BuildContext context, GugaNode n, List<Widget> children) {
   return Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      _tagged(context, text, n.str('tag')),
+      _tagged(
+        context,
+        text,
+        n.str('tag'),
+        tone: n.type == 'title'
+            ? _semanticTone(n.props['tone']) ?? 'gray'
+            : null,
+        pill: n.type == 'title',
+      ),
       if (n.str('subtitle').isNotEmpty)
         Text(
           n.str('subtitle'),
@@ -152,26 +160,70 @@ Widget _text(BuildContext context, GugaNode n, List<Widget> children) {
   );
 }
 
-Widget _tagged(BuildContext context, Widget title, String tag) {
+// tone 只选择内置类别，旧 background / color 仍可直接表达实色数据。
+String? _semanticTone(Object? raw) => switch (raw) {
+  'success' => 'green',
+  'danger' => 'red',
+  'warning' => 'orange',
+  'info' => 'blue',
+  String s when gugaUiAllowedColors.contains(s) => s,
+  _ => null,
+};
+
+BoxDecoration _category(
+  String tone,
+  bool dark, {
+  double radius = 12,
+  bool border = true,
+}) {
+  final color = gugaSeriesColor(tone, dark: dark);
+  return BoxDecoration(
+    color: color.withValues(alpha: dark ? .12 : .09),
+    border: border
+        ? Border.all(color: color.withValues(alpha: dark ? .55 : .42))
+        : null,
+    borderRadius: BorderRadius.circular(radius),
+  );
+}
+
+Widget _tagged(
+  BuildContext context,
+  Widget title,
+  String tag, {
+  String? tone,
+  bool pill = false,
+}) {
   if (tag.isEmpty) return title;
-  return Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-    spacing: 8,
-    children: [
-      Expanded(child: title),
-      Flexible(
-        child: Text(
-          tag,
-          textAlign: TextAlign.end,
-          style: TextStyle(
-            fontSize: 12.5,
-            height: 1.55,
-            color: IosColors.of(context).secondary,
+  final ios = IosColors.of(context);
+  return LayoutBuilder(
+    builder: (context, box) => Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      spacing: 8,
+      children: [
+        Expanded(child: title),
+        Container(
+          constraints: BoxConstraints(maxWidth: box.maxWidth * .39),
+          padding: pill
+              ? const EdgeInsets.symmetric(horizontal: 8, vertical: 2)
+              : null,
+          decoration: pill
+              ? _category(tone ?? 'gray', ios.dark, border: false, radius: 14)
+              : null,
+          child: Text(
+            tag,
+            textAlign: pill ? TextAlign.center : TextAlign.end,
+            style: TextStyle(
+              fontSize: 12.5,
+              height: 1.55,
+              color: tone == null
+                  ? ios.secondary
+                  : gugaTextColor(tone, dark: ios.dark),
+            ),
           ),
         ),
-      ),
-    ],
+      ],
+    ),
   );
 }
 
@@ -355,7 +407,9 @@ Widget _flow(GugaNode n, List<Widget> children, double gap) {
 
 bool _tile(GugaNode node) =>
     node.type == 'grid-item' &&
-    (node.str('icon').isNotEmpty || node.str('title').isNotEmpty);
+    (node.str('icon').isNotEmpty ||
+        node.str('title').isNotEmpty ||
+        node.props.containsKey('tone'));
 
 Widget _grid(GugaNode n, List<Widget> children, double gap) {
   final count = n.number('columns', 2).toInt().clamp(1, 24);
@@ -476,6 +530,7 @@ Widget _box(BuildContext context, GugaNode n, List<Widget> children) {
   final dark = Theme.of(context).brightness == Brightness.dark;
   final card = n.type == 'card';
   final tile = _tile(n);
+  final tone = _semanticTone(n.props['tone']);
   final compact = tile && n.str('title').isEmpty;
   final gap = n
       .number(
@@ -510,7 +565,7 @@ Widget _box(BuildContext context, GugaNode n, List<Widget> children) {
           n.str('icon'),
           compact
               ? IosColors.of(context).secondary
-              : gugaSeriesColor('blue', dark: dark),
+              : gugaSeriesColor(tone ?? 'blue', dark: dark),
           compact ? 16 : 18,
         ),
       ),
@@ -531,7 +586,7 @@ Widget _box(BuildContext context, GugaNode n, List<Widget> children) {
     ...children,
   ];
   Widget child = n.type == 'grid' ? _grid(n, body, gap) : _flow(n, body, gap);
-  if (bg != null && bg.a > .75) {
+  if (tone == null && bg != null && bg.a > .75) {
     final ink = bg.computeLuminance() < .35
         ? Colors.white
         : const Color(0xff20242a);
@@ -542,18 +597,28 @@ Widget _box(BuildContext context, GugaNode n, List<Widget> children) {
   }
   final container = Container(
     clipBehavior: n.props['clip'] == true ? Clip.antiAlias : Clip.none,
-    decoration: BoxDecoration(
-      color: bg,
-      border: outline,
-      borderRadius: BorderRadius.circular(_radius(n, card || tile)),
-    ),
+    decoration: tone != null
+        ? _category(
+            tone,
+            dark,
+            radius: n.props.containsKey('radius')
+                ? _radius(n, card || tile)
+                : card
+                ? 14
+                : 12,
+          )
+        : BoxDecoration(
+            color: bg,
+            border: outline,
+            borderRadius: BorderRadius.circular(_radius(n, card || tile)),
+          ),
     padding: _padding(
       n.props['padding'],
       card
           ? 15
           : compact
           ? 8
-          : tile
+          : tile || tone != null
           ? 10
           : 0,
     ),
@@ -580,9 +645,7 @@ Widget _button(
   final block = n.props['block'] == true;
   final solid = !const {'outline', 'ghost'}.contains(n.str('variant'));
   final square = _iconOnly(n);
-  final color =
-      _color(context, n.props['color'], foreground: true) ??
-      Theme.of(context).colorScheme.onSurface;
+  final color = Theme.of(context).colorScheme.onSurface;
   final child = children.isEmpty
       ? _rich(n.str('label', n.text), const TextStyle(fontSize: 14))
       : Wrap(
@@ -629,39 +692,140 @@ Widget _button(
   );
 }
 
-Widget _list(BuildContext context, GugaNode n, List<Widget> children) {
-  final arrows = n.str('connector') == 'arrow';
-  if (arrows || n.str('connector') == 'divider') {
-    final gap = n.number('gap', arrows ? 6 : 13).clamp(0.0, 60.0);
-    final ios = IosColors.of(context);
-    return Column(
+// 仅向流程的直接子项传递编号，嵌套列表和分叉仍按自己的布局绘制。
+class _StepScope extends InheritedWidget {
+  const _StepScope(this.path, this.number, {required super.child, super.key});
+  final String path;
+  final int? number;
+
+  @override
+  bool updateShouldNotify(_StepScope old) =>
+      old.path != path || old.number != number;
+}
+
+Widget _steps(BuildContext context, GugaNode n, List<Widget> children) {
+  final ios = IosColors.of(context);
+  final gap = n
+      .number('gap', n.str('marker') == 'number' ? 3 : 6)
+      .clamp(0.0, 60.0);
+  final parts = <Widget>[];
+  var index = 0;
+  String group(int i) => n.children.elementAtOrNull(i)?.str('group') ?? '';
+  final grouped = n.children.any((c) => c.str('group').isNotEmpty);
+  final gutter = grouped
+      ? MediaQuery.textScalerOf(context).scale(13) + 20
+      : 0.0;
+  Widget down() => _icon('arrow-down', ios.secondary, 15);
+  for (var i = 0; i < children.length;) {
+    final key = group(i);
+    final tone =
+        _semanticTone(n.children.elementAtOrNull(i)?.props['tone']) ?? 'gray';
+    if (i > 0) {
+      parts.add(
+        Padding(
+          padding: EdgeInsets.only(left: gutter),
+          child: down(),
+        ),
+      );
+    }
+    final items = <Widget>[];
+    do {
+      if (items.isNotEmpty) items.add(down());
+      final item = n.children.elementAtOrNull(i);
+      final child = children[i];
+      if (item != null && item.type == 'list-item') {
+        index++;
+        final number = item.str('marker', n.str('marker')) == 'number'
+            ? index
+            : null;
+        items.add(_StepScope(item.path, number, key: child.key, child: child));
+      } else {
+        items.add(child);
+      }
+      i++;
+    } while (key.isNotEmpty && i < children.length && group(i) == key);
+    final body = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       spacing: gap,
+      children: items,
+    );
+    if (key.isEmpty) {
+      parts.add(
+        grouped
+            ? Padding(
+                padding: EdgeInsets.only(left: gutter),
+                child: body,
+              )
+            : body,
+      );
+      continue;
+    }
+    final edge = BorderSide(color: gugaSeriesColor(tone, dark: ios.dark));
+    parts.add(
+      Stack(
+        children: [
+          Positioned(
+            top: 0,
+            bottom: 0,
+            left: gutter - 13,
+            width: 6,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border(left: edge, top: edge, bottom: edge),
+              ),
+            ),
+          ),
+          Row(
+            children: [
+              SizedBox(
+                width: gutter - 15,
+                child: Text(
+                  key.runes.map(String.fromCharCode).join('\n'),
+                  semanticsLabel: key,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontSize: 12,
+                    height: 1.2,
+                    color: gugaTextColor(tone, dark: ios.dark),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 15),
+              Expanded(child: body),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    spacing: gap,
+    children: parts,
+  );
+}
+
+Widget _list(BuildContext context, GugaNode n, List<Widget> children) {
+  if (n.str('connector') == 'arrow') return _steps(context, n, children);
+  if (n.str('connector') == 'divider' ||
+      !n.props.containsKey('connector') &&
+          !n.props.containsKey('marker') &&
+          n.children.any((c) => c.props.containsKey('icon'))) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      spacing: n.number('gap', 13).clamp(0.0, 60.0),
       children: [
         for (final (i, child) in children.indexed) ...[
           if (i > 0)
-            if (arrows)
-              _icon('arrow-down', ios.secondary, 15)
-            else
-              Divider(height: 1, thickness: .75, color: ios.separator),
-          if (arrows && n.children.elementAtOrNull(i)?.type == 'list-item')
-            Container(
-              key: child.key,
-              decoration: BoxDecoration(
-                border: Border.all(color: gugaCardLine(ios.dark)),
-                borderRadius: BorderRadius.circular(12),
-              ),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              child: DefaultTextStyle.merge(
-                textAlign: n.children[i].str('title').isEmpty
-                    ? TextAlign.center
-                    : TextAlign.start,
-                child: child,
-              ),
-            )
-          else
-            child,
+            Divider(
+              height: 1,
+              thickness: .75,
+              color: IosColors.of(context).separator,
+            ),
+          child,
         ],
       ],
     );
@@ -728,9 +892,22 @@ Widget _list(BuildContext context, GugaNode n, List<Widget> children) {
 
 Widget _listItem(BuildContext context, GugaNode n, List<Widget> children) {
   final ios = IosColors.of(context);
-  final title = n.str('title');
-  final label = n.str('label');
+  final scope = context.dependOnInheritedWidgetOfExactType<_StepScope>();
+  final step = scope?.path == n.path;
+  final title = n.str('title'), label = n.str('label'), icon = n.str('icon');
+  final tone = _semanticTone(n.props['tone']);
+  final ink = gugaTextColor(tone ?? 'gray', dark: ios.dark);
+  final overline = icon.isNotEmpty || step;
   final body = _flow(n, [
+    if (overline && label.isNotEmpty)
+      Text(
+        label,
+        style: TextStyle(
+          fontSize: 12,
+          height: 1.4,
+          color: gugaTextColor('gray', dark: ios.dark),
+        ),
+      ),
     if (title.isNotEmpty || n.str('tag').isNotEmpty)
       _tagged(
         context,
@@ -743,29 +920,79 @@ Widget _listItem(BuildContext context, GugaNode n, List<Widget> children) {
           ),
         ),
         n.str('tag'),
+        tone: tone,
       ),
     ...children,
   ], n.number('gap', 4).clamp(0, 60));
-  if (label.isEmpty) return body;
-  return Row(
+  Widget withLead(Widget lead) => Row(
     crossAxisAlignment: CrossAxisAlignment.start,
     spacing: 10,
     children: [
-      SizedBox(
-        width: 58,
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 14,
-            height: 1.5,
-            color: n.props['current'] == true
-                ? gugaTextColor('blue', dark: ios.dark)
-                : ios.secondary,
+      lead,
+      Expanded(child: body),
+    ],
+  );
+  if (icon.isNotEmpty) {
+    return withLead(
+      Container(
+        width: 40,
+        height: 40,
+        alignment: Alignment.center,
+        decoration: _category(tone ?? 'blue', ios.dark, border: false),
+        child: _icon(icon, gugaTextColor(tone ?? 'blue', dark: ios.dark), 22),
+      ),
+    );
+  }
+  if (!step && label.isNotEmpty) {
+    return LayoutBuilder(
+      builder: (context, bounds) => withLead(
+        SizedBox(
+          width: math.min(tone == null ? 58 : 86, bounds.maxWidth * .32),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: tone == null ? 14 : 16,
+              fontWeight: tone == null ? FontWeight.w400 : FontWeight.w700,
+              height: 1.5,
+              color: tone != null
+                  ? ink
+                  : n.props['current'] == true
+                  ? gugaTextColor('blue', dark: ios.dark)
+                  : ios.secondary,
+            ),
           ),
         ),
       ),
-      Expanded(child: body),
-    ],
+    );
+  }
+  if (!step && tone == null) return body;
+  final number = step ? scope?.number : null;
+  return Container(
+    decoration: tone == null
+        ? BoxDecoration(
+            border: Border.all(color: gugaCardLine(ios.dark)),
+            borderRadius: BorderRadius.circular(12),
+          )
+        : _category(tone, ios.dark),
+    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+    child: DefaultTextStyle.merge(
+      textAlign: title.isEmpty && number == null
+          ? TextAlign.center
+          : TextAlign.start,
+      child: number == null
+          ? body
+          : withLead(
+              Text(
+                number.toString().padLeft(2, '0'),
+                style: TextStyle(
+                  fontSize: 13,
+                  height: 1.6,
+                  color: ink,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+    ),
   );
 }
 
@@ -788,7 +1015,10 @@ Widget? _layout(
         'list-item',
       }.contains(n.type)) {
     final small =
-        _tile(n) || n.type == 'list-item' && n.str('label').isNotEmpty;
+        _tile(n) ||
+        n.type == 'list-item' &&
+            (n.str('label').isNotEmpty || n.props.containsKey('tone')) &&
+            n.str('icon').isEmpty;
     children = [
       _rich(
         n.text.trim(),
@@ -796,7 +1026,9 @@ Widget? _layout(
           fontSize: small ? 12.5 : 14,
           height: 1.5,
           color: small && n.str('title').isNotEmpty
-              ? IosColors.of(context).secondary
+              ? n.props.containsKey('tone')
+                    ? gugaTextColor('gray', dark: IosColors.of(context).dark)
+                    : IosColors.of(context).secondary
               : null,
         ),
         align: _tile(n) && n.str('title').isEmpty ? TextAlign.center : null,
@@ -839,6 +1071,8 @@ Widget? _layout(
       );
     case 'list':
       return _list(context, n, children);
+    case 'sequence':
+      return _sequence(context, n);
     case 'list-item':
       return _listItem(context, n, children);
     default:

@@ -130,24 +130,24 @@ void main() {
     expect(network.panels[1].tone, 'green');
   });
 
-  test('数据色有边界：只接受固定含义的颜色名和合法下标', () {
+  test('非标准颜色不触发修订，下标和数据结构仍须合法', () {
     for (final source in [
-      '<tiles values={[[1,2]]} tones={{0:"pink"}}/>',
-      '<tiles values={[[1,2]]} tones={{0:"#ff0000"}}/>',
       '<tiles values={[[1,2]]} tones={{5:"green"}}/>',
       '<tiles values={[[1,2]]} result={2}/>',
       '<tiles values={[[1,2]]} from={[0,1,1]}/>',
       '<tiles values={[[1,2]]} pending={[-1]}/>',
       '<tiles values={[[1,2]]} index={1}/>',
-      '<plot curves={[x=>x]} marks={[[0,0,"P","gold"]]}/>',
-      '<plane points={{A:[0,0],B:[1,0]}} segments={[["A","B","pink"]]}/>',
       '<plane points={{A:[0,0]}} tones={{Z:"green"}}/>',
-      '<network nodes={["A","B"]} edges={[[0,1,"pink"]]}/>',
-      '<plot curves={[x=>x]} guides={{x:[[1,"gold"]]}}/>',
     ]) {
       expect(inspectGuga(source).failed, isTrue, reason: source);
     }
     for (final source in [
+      '<tiles values={[[1,2]]} tones={{0:"pink"}}/>',
+      '<tiles values={[[1,2]]} tones={{0:"#ff0000"}}/>',
+      '<plot curves={[x=>x]} marks={[[0,0,"P","gold"]]}/>',
+      '<plane points={{A:[0,0],B:[1,0]}} segments={[["A","B","pink"]]}/>',
+      '<network nodes={["A","B"]} edges={[[0,1,"pink"]]}/>',
+      '<plot curves={[x=>x]} guides={{x:[[1,"gold"]]}}/>',
       '<tiles values={[[1,2]]} tones={{1:"teal"}} index/>',
       '<plot curves={[x=>x]} marks={[[0,0,"P","red"]]}/>',
       '<plane points={{A:[0,0],B:[1,0]}} lengths={[["A","B","blue"]]}/>',
@@ -156,9 +156,10 @@ void main() {
     }
   });
 
-  test('手册说明颜色含义和容器不着色，示例本身可通过检查', () {
+  test('手册区分类别浅底和数据实色，示例本身可通过检查', () {
     expect(gugaHandbook, contains('数据色含义固定'));
-    expect(gugaHandbook, contains('卡片、按钮、滑块不着色'));
+    expect(gugaHandbook, contains('tone 浅底'));
+    expect(gugaHandbook, contains('标题、按钮、滑块不着色'));
     final example = RegExp(r'如 (\{@state i=2\}<tiles[^\n]+)')
         .firstMatch(gugaHandbook)!
         .group(1)!;

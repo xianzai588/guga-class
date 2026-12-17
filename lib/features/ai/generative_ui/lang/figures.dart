@@ -26,12 +26,9 @@ extension _Figures on _Runtime {
     }
   }
 
-  // 数据色只取固定含义的几种，不接受任意色值；卡片、按钮等容器不经此处上色。
-  String _tone(Object? v, int at) {
-    if (v is! String || !gugaFigureTones.contains(v)) {
-      fail(at, '数据色只能用 ${gugaFigureTones.join('、')}');
-    }
-    return v;
+  // 保留绘制所需的字符串类型。颜色名是否在调色板内不影响数据交付。
+  void _tone(Object? v, int at) {
+    if (v is! String) fail(at, '颜色应为字符串');
   }
 
   // 可选的末尾颜色：[A,B] 或 [A,B,"green"]。

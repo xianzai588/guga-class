@@ -25,6 +25,16 @@ const series =
     'series={[{label:"A",value:1,color:"#3b82f6"},{label:"B",value:2,color:"rgba(3,80,36,0.5)"},{label:"C",value:3,color:"warning"}]}';
 const samples = [
   '''
+<card tone="green"><title tag="通过" tone="green">结果</title><box tone="purple">摘要</box></card>
+<grid><grid-item tone="blue">TCP</grid-item></grid>
+<list connector="arrow" marker="number"><list-item group="连接" title="请求" tone="orange">获取资源</list-item></list>
+<list connector="divider"><list-item label="1943" icon="brain" tone="gray" title="理论">起步</list-item></list>
+<sequence actors={["甲","乙"]} messages={[[0,1,"请求","blue","发出"],[1,0,"应答"]]}/>
+<bar_chart ranked series={[{label:"甲",value:5}]}/>
+<progress value={70} target={85}/>
+<donut_chart percent center={6} $series/>
+''',
+  '''
 <grid><grid-item icon="cpu" title="模型适配">能力与超时</grid-item><grid-item icon="globe">联网</grid-item></grid>
 <list connector="divider"><list-item label="v2" current title="检查" tag="本机">说明</list-item></list>
 <list connector="arrow"><text>输入</text><list-item>核对</list-item></list>

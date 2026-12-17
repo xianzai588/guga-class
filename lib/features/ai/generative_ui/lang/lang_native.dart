@@ -199,16 +199,25 @@ class _RegisteredState extends State<_Registered> {
     }
     switch (node.type) {
       case 'progress':
-        for (final key in ['before', 'showMax']) {
+        for (final key in ['before', 'showMax', 'target']) {
           if (node.props.containsKey(key)) p[key] = node.props[key];
         }
       case 'bar_chart':
-        // 原协议要求每项有 color。Lang 单条默认蓝，分组图按系列取色。
+      case 'donut_chart':
+        // 原协议每项必填颜色，Lang 允许省略。这里仅构造渲染副本。
+        const palette = ['blue', 'green', 'orange', 'purple', 'teal', 'gray'];
         if (p['series'] case final List rows) {
           p['series'] = [
-            for (final row in rows)
+            for (final (i, row) in rows.indexed)
               if (row is Map && !row.containsKey('color'))
-                {...row, 'color': 'blue'}
+                {
+                  ...row,
+                  'color': node.type == 'donut_chart'
+                      ? palette[i % palette.length]
+                      : node.props['ranked'] == true
+                      ? 'green'
+                      : 'blue',
+                }
               else
                 row,
           ];
@@ -330,10 +339,17 @@ class _RegisteredState extends State<_Registered> {
           node.type,
           props,
           controller!.document.header,
-          acceptsColor: (v) => _color(context, v) != null,
+          // 色值回退由 _colors 处理，数据结构及表达式仍按原协议校验。
+          acceptsColor: (v) => v is String,
         );
       }
       _colors(context, props);
+      if (node.type == 'bar_chart' && node.props['ranked'] == true) {
+        props['ranked'] = true;
+      }
+      if (node.type == 'donut_chart' && node.props['percent'] == true) {
+        props['percent'] = true;
+      }
       final record = GugaUiNodeRecord(
         id: 'item',
         type: node.type,
