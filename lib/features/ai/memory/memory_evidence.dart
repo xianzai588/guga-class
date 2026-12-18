@@ -153,11 +153,16 @@ final _other = RegExp(
   caseSensitive: false,
 );
 final _deniedFact = RegExp(
+  r'不(?:会)?对[^,。;!?]{1,24}过敏|不(?:会)?过敏|没有.{0,12}过敏|'
   r'我(?:其实|一直|并|从来|现在|根本|向来)*(?:不是|并非|不曾|没有|没在|从未|从不|不再|不喜欢|不偏好|不用)|'
   r'(?:^|[,:\s])(?:并非|并不|不是|没有|从未|绝非)|'
   r"\bi(?:['’]m| am| have| do| did| was| can| always| usually| really| just)* (?:not|never|no longer|\w+n['’]t)\b",
   caseSensitive: false,
 );
+
+bool otherOrDeniedFact(String text) =>
+    _other.hasMatch(text) || _deniedFact.hasMatch(text);
+
 final _oneOff = RegExp(
   r'本次|本轮|这(?:一?[回题次轮]|一?道题|个问题|个回答|段话)|刚才|今天|今晚|临时|暂时|此刻|眼下|'
   r'(?:^|[, ])我(?:正在|在).{1,15}(?:里|旁|外|门口|楼下)(?:等|聊)|'
@@ -181,8 +186,7 @@ bool blockedEvidence(EvidenceSpan span, String input, {required bool change}) {
   return _citation.hasMatch(text) ||
       _rolePlay.hasMatch(input) ||
       _scenario.hasMatch(text) ||
-      _other.hasMatch(text) ||
-      _deniedFact.hasMatch(text) ||
+      otherOrDeniedFact(text) ||
       _lostPolarity.hasMatch(span.prefix) ||
       _oneOff.hasMatch(text) ||
       _first.hasMatch(text) && !_regular.hasMatch(text) ||

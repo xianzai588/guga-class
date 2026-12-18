@@ -109,6 +109,8 @@ void _seed({String? model}) => FlutterSecureStorage.setMockInitialValues({
 class _Headers extends Fake implements HttpHeaders {
   final values = <String, Object>{};
   @override
+  String? value(String name) => values[name] as String?;
+  @override
   set contentType(ContentType? v) {}
   @override
   void set(String name, Object value, {bool preserveHeaderCase = false}) {
@@ -118,6 +120,8 @@ class _Headers extends Fake implements HttpHeaders {
 
 class _Response extends Stream<List<int>> implements HttpClientResponse {
   _Response(this.statusCode);
+  @override
+  final _Headers headers = _Headers();
   @override
   final int statusCode;
   final events = StreamController<List<int>>();
@@ -152,6 +156,15 @@ class _Response extends Stream<List<int>> implements HttpClientResponse {
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
 }
 
+// 持续网关故障需覆盖首发和两次传输重试。这里用 Retry-After: 0 跳过真实等待。
+List<_Response> _gatewayFailures(int status, String body, {int count = 3}) =>
+    List.generate(count, (_) {
+      final response = _Response(status)..chunk(body);
+      response.headers.set(HttpHeaders.retryAfterHeader, '0');
+      unawaited(response.events.close());
+      return response;
+    });
+
 class _Request extends Fake implements HttpClientRequest {
   _Request(this.response);
   final _Response response;
@@ -183,7 +196,7 @@ class _Client extends Fake implements HttpClient {
   @override
   Future<HttpClientRequest> postUrl(Uri url) async {
     final path = paths?[requests.length] ?? 'chat/completions';
-    expect(
+    expectSync(
       url,
       Uri.parse(
         path.startsWith('https://') ? path : 'https://example.org/v1/$path',
@@ -477,16 +490,16 @@ void main() {
         reason: '$status $reason',
       );
     }
-    final plain = _Response(504)..chunk('overloaded local-secret');
-    unawaited(plain.events.close());
+    final plain = _Client(_gatewayFailures(504, 'overloaded local-secret'));
     await expectLater(
-      askAiEndpoint(_Client([plain]), endpoint, '测试'),
+      askAiEndpoint(plain, endpoint, '测试'),
       throwsA(
         isA<AiEndpointException>()
             .having((e) => e.statusCode, 'statusCode', 504)
             .having((e) => e.message, 'message', contains('上游服务响应超时')),
       ),
     );
+    expect(plain.requests, hasLength(3));
   });
 
   testWidgets('连接测试从建连到读完正文共用 5 秒，收到部分正文也不延长', (tester) async {
@@ -679,11 +692,10 @@ void main() {
       );
     }
   });
-  test('正常请求不吞格式异常，失败不自动重发，兼容一次性分段正文', () async {
+
+  test('正常请求不吞格式异常，502 重试两次仍报原错，兼容一次性分段正文', () async {
     _seed();
-    final error = _Response(502)..chunk('Bad Gateway');
-    unawaited(error.events.close());
-    final client = _Client([error]);
+    final client = _Client(_gatewayFailures(502, 'Bad Gateway'));
     await expectLater(
       runAgent(
         client,
@@ -704,7 +716,8 @@ void main() {
         ),
       ),
     );
-    expect(client.requests.length, 1);
+    expect(client.requests.length, 3);
+    expect(client.requests.last.body, client.requests.first.body);
     final bytes = utf8.encode(
       jsonEncode({
         'choices': [
@@ -1350,10 +1363,9 @@ void main() {
     if (!aiBuiltinEnabled) return;
     _size(tester, const Size(393, 920));
     _seed();
-    final first = _Response(200),
-        second = _Response(502),
-        retry = _Response(200);
-    final client = _Client([first, second, retry]);
+    final first = _Response(200), retry = _Response(200);
+    final failures = _gatewayFailures(502, 'Bad Gateway');
+    final client = _Client([first, ...failures, retry]);
     final previous = HttpOverrides.current;
     HttpOverrides.global = _Overrides(client);
     addTearDown(() => HttpOverrides.global = previous);
@@ -1414,16 +1426,17 @@ void main() {
     expect(content.indexOf('累计图书'), lessThan(content.indexOf('这里用到')));
     await ask('不太懂');
     expect(find.text('一步一步，数出所有走法'), findsNothing);
-    second.chunk('Bad Gateway');
-    unawaited(second.events.close());
+    await tester.pump();
+    await tester.pump();
     await finishFrame();
     expect(find.textContaining('502', findRichText: true), findsWidgets);
+    expect(client.requests, hasLength(4));
     expect(find.text('重试讲解'), findsOneWidget);
     await tester.enterText(find.byType(TextField), '新草稿');
     await tester.ensureVisible(find.text('重试讲解'));
     await tester.tap(find.text('重试讲解'));
     await tester.pump();
-    expect(client.requests, hasLength(3));
+    expect(client.requests, hasLength(5));
     expect(client.requests.last.body['messages'].last['content'], '不太懂');
     retry.delta('可以把它理解成记账，先算小计，再接着加。');
     unawaited(retry.finish());
@@ -1434,7 +1447,7 @@ void main() {
     expect(chat.saved!.messages.last['explanation'], true);
     expect(chat.saved!.messages.last.containsKey('lesson'), isFalse);
     expect(chat.saved!.messages.last['content'], '可以把它理解成记账，先算小计，再接着加。');
-    expect(client.requests, hasLength(3));
+    expect(client.requests, hasLength(5));
     expect(tester.takeException(), isNull);
   });
   for (final decline in [true, false]) {

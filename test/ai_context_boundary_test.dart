@@ -10,7 +10,9 @@ import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/context_request.dart';
 import 'package:guga_schedule/features/ai/files/document.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
+import 'package:guga_schedule/features/ai/memory/memory_filter.dart';
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
+import 'package:guga_schedule/features/ai/memory/memory_protocol.dart';
 import 'package:guga_schedule/features/ai/memory/memory_service.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/memory/periodic_review.dart';
@@ -18,6 +20,7 @@ import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/task_recovery.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
+import 'package:guga_schedule/features/ai/turn_shape.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import '../tool/eval_session.dart' show EvalProfiles;
@@ -30,6 +33,10 @@ const _history = {'source': 'history', 'basis': _basis};
 const _search = {'query': '练习'};
 const _question = '继续说说之前的练习记录';
 const _limits = TaskLimits(recovery: true);
+const _note = '（这条没有存进长期记忆，换个对话我不会记得；需要的话可以说“记住……”。）';
+
+String _candidate(String text) =>
+    '```json\n{"memory_candidates":[{"category":"profile","scope":"workspace","text":"$text"}]}\n```';
 
 class _Fixture {
   _Fixture(this.root, this.model);
@@ -85,6 +92,9 @@ class _Fixture {
     List<ChatAttachment> files = const [],
     bool checkpoint = false,
     bool carry = false,
+    bool memoryEnabled = true,
+    bool autoMemory = false,
+    bool incognito = false,
     ContextSource? approve,
   }) async {
     final target = session;
@@ -118,6 +128,9 @@ class _Fixture {
       notice: fail,
     )!;
     final policy = MemoryPolicy(
+      memoryEnabled: memoryEnabled,
+      autoMemory: autoMemory,
+      incognito: incognito,
       providerUrl: endpoint.url,
       activeWorkspaceId: term.id,
       activeSessionId: target.id,
@@ -222,6 +235,138 @@ class _Fixture {
 }
 
 void main() {
+  test('版本回指不另起题名，明确换题优先', () {
+    for (final modifier in [
+      '最终的',
+      '最新的',
+      '最后的',
+      '最后定下来的',
+      '定稿的',
+      '改好的',
+      '调整后的',
+      '修改后的',
+      '刚才那份',
+      '上面的',
+      '前面的',
+    ]) {
+      expect(
+        TurnShape.startsTopic('把$modifier排练表发出来'),
+        isFalse,
+        reason: modifier,
+      );
+      expect(TurnShape.startsTopic('换个主题，讲讲$modifier排练表'), isTrue);
+    }
+    expect(TurnShape.startsTopic('The revised rehearsal schedule'), isFalse);
+    expect(
+      TurnShape.startsTopic('The final version of the itinerary'),
+      isFalse,
+    );
+  });
+
+  test('题名相同的输出要求和短序号不足以承接历史', () {
+    for (final (input, previous) in [
+      ('把星座名称完整列出来', '把商店清单完整列出来'),
+      ('Explain tides in detail', 'Explain convection in detail'),
+      ('Travel plan', 'Write a meal plan'),
+      ('第7章冷战史', '从第7章读起'),
+      ('Program 361', '旧编号是3361'),
+    ]) {
+      expect(
+        TurnShape.repeatsSubject(input, [previous]),
+        isFalse,
+        reason: input,
+      );
+    }
+    expect(TurnShape.repeatsSubject('解释 8516', ['活动代号 8516']), isTrue);
+  });
+
+  test('长期条件的候选提示明确本人适用范围和隐私排除项', () {
+    for (final word in [
+      '过敏',
+      '饮食禁忌',
+      '作息',
+      '身体条件',
+      '他人信息',
+      '证件号',
+      '账号密码',
+      '精确住址',
+      '联系方式',
+    ]) {
+      expect(automaticCandidatePrompt, contains(word));
+    }
+  });
+
+  test('只识别正文中的跨轮承诺，不误报建议、否定、示例和本次操作', () {
+    for (final text in [
+      '我会记住你偏好的配色。',
+      '以后订餐时会注意。',
+      '以后推荐甜点会避开花生酱。',
+      '以后我会仅在周末安排长跑。',
+      '下次会按你的要求调整。',
+      '往后我都会按你的排班来。',
+      '下次推荐时，我会先问清楚。',
+      '我以后会避开早班。',
+      '我会在之后的建议里考虑这一点。',
+      "I'll remember that.",
+      'I’ll keep that in mind.',
+      'Next time, I will check first.',
+      'In future recommendations, I’ll avoid mint.',
+      'I will use this style going forward.',
+      "I'll avoid that ingredient for future menus.",
+    ]) {
+      expect(promisesFutureMemory(text), isTrue, reason: text);
+    }
+    for (final text in [
+      '以后碰到几何题可以先做辅助线。',
+      '下次你会更熟练。',
+      '下次你会注意到区别。',
+      '我也记得这首诗。',
+      '我会帮你算这道题。',
+      '我不会记住这件事。',
+      '下次不一定会注意到。',
+      '你可以说“我会记住”。',
+      '我只会在本次对话中记住。',
+      '以后气温会升高。',
+      '以后如果忘了，记得提醒我。',
+      'Next time you can start with a sketch.',
+      'I will not remember this.',
+      'I’ll remember it only for this chat.',
+      'I will calculate it now.',
+      'Try typing `I will remember`.',
+      '```text\n我会记住。\n```',
+      '> I will remember the route.',
+    ]) {
+      expect(promisesFutureMemory(text), isFalse, reason: text);
+    }
+  });
+
+  test('本人过敏原话可作证，室友、假设和否定不能通过摘录或原句入库', () {
+    const fact = '我对芝麻过敏';
+    const input = '$fact，以后选甜品请留意';
+    List<MemoryDraft> authorized(String quote, String user) =>
+        authorizedMemoryPayloads(
+          _candidate(quote),
+          userText: user,
+          allowAuto: true,
+          workspaceId: 'term',
+        ).auto;
+    expect(evidenceQuote(fact, input), contains(fact));
+    final draft = authorized(fact, input).single;
+    expect(consolidateMemory([], draft).saved?.text, fact);
+    for (final source in ['我室友对芝麻过敏', '如果我对芝麻过敏', '我不对芝麻过敏', '我对芝麻不过敏']) {
+      for (final text in {source, fact, '对芝麻过敏'}) {
+        expect(evidenceQuote(text, source), isNull, reason: '$text / $source');
+        expect(authorized(text, source), isEmpty);
+        expect(personalEvidence(text, source, DateTime.now()), isNull);
+      }
+      final raw = parseMemoryPayloads(
+        _candidate(source),
+        allowAuto: true,
+      ).auto.single;
+      expect(consolidateMemory([], raw).rejected, isTrue, reason: source);
+    }
+  });
+
   late _Fixture f;
   setUp(() async {
     final dir = Directory('build')..createSync(recursive: true);
@@ -269,6 +414,131 @@ void main() {
 
   // 商店版在 ChatDispatch 入口直接拒绝内置对话。
   group('正式聊天入口', () {
+    Future<List<String>> questions(String question) async {
+      f.model.reply('收到，我按要求整理。');
+      await f.send(question: question);
+      final rows = f.model.bodies.last['messages'] as List;
+      return [
+        for (final row in rows)
+          if (row['role'] == 'user') row['content'] as String,
+      ];
+    }
+
+    test('多次更正后索取最终版，请求保留各轮原话', () async {
+      const edits = [
+        '帮我排一份周日乐团排练表，下午两点从弦乐开始',
+        '改成三点开始，打击乐放末尾',
+        '还是两点，中途休息二十分钟',
+        '把最终的演出准备方案完整写出来',
+      ];
+      for (final line in edits.take(3)) {
+        await questions(line);
+      }
+      expect(await questions(edits.last), edits);
+      expect(f.dispatch.input.decision.startsTopic, isFalse);
+    });
+
+    test('核心名词接续早先原话，无关新题和显式换题隔离', () async {
+      const first = '帮我拟定社团秋游路线，先去码头';
+      const change = '改成先到植物园';
+      const title = '把社团秋游路线逐段列出';
+      await questions(first);
+      await questions(change);
+      expect(await questions(title), [first, change, title]);
+      const next = '讲讲海陆风';
+      expect(await questions(next), [next]);
+      expect(f.dispatch.input.decision.startsTopic, isTrue);
+      const reset = '换个话题，解释最终的海陆风模拟';
+      expect(await questions(reset), [reset]);
+      expect(f.dispatch.input.decision.startsTopic, isTrue);
+    });
+
+    test('英文修订版与同一编号接续，重置后不再匹配', () async {
+      const first = 'Prepare a rehearsal outline for Orion 7563';
+      const updated = 'The updated running order';
+      const title = 'Explain Orion';
+      const numbered = 'Program 7563';
+      await questions(first);
+      expect(await questions(updated), [first, updated]);
+      expect(await questions(title), [first, updated, title]);
+      expect(await questions(numbered), [first, updated, title, numbered]);
+      f.session.reset();
+      expect(await questions(title), [title]);
+      expect(f.dispatch.input.decision.startsTopic, isTrue);
+    });
+
+    test('同一讲解引导语、助手用词和隔离记录不作题名重合证据', () async {
+      f.model.reply('还可对照静电屏蔽。');
+      await f.send(question: '请详细讲讲水波干涉');
+      await questions('请详细讲讲静电屏蔽');
+      expect(f.dispatch.input.decision.startsTopic, isTrue);
+      f.session.record('user', '请讲讲地球公转');
+      f.session.record('assistant', '一次性说明')['chatReferences'] = [];
+      await questions('地球公转');
+      expect(f.dispatch.input.decision.startsTopic, isTrue);
+    });
+
+    test('未保存的承诺追加说明，落盘与后续历史一致', () async {
+      const promise = '以后挑礼物时，我会避开香氛。';
+      f.consents.record(
+        f.model.endpoint.url,
+        ProviderConsentDecision.allowAlways,
+      );
+      f.model.reply('$promise\n${_candidate("我室友对香氛过敏")}');
+      await f.send(question: '我室友对香氛过敏', autoMemory: true);
+      expect(f.dispatch.answer!.saved, isEmpty);
+      const expected = '$promise\n$_note';
+      expect(f.dispatch.message!['content'], expected);
+      expect((await f.disk(f.session)).messages.last['content'], expected);
+      await questions('再挑一件');
+      expect(jsonEncode(f.model.bodies.last), contains(_note));
+    });
+
+    for (final mode in ['记忆关闭', '无痕', '自动记忆关闭']) {
+      test('$mode 时英文承诺仍提示未保存', () async {
+        f.consents.record(
+          f.model.endpoint.url,
+          ProviderConsentDecision.allowAlways,
+        );
+        const promise = "I'll remember your seating preference.";
+        f.model.reply(promise);
+        await f.send(
+          question: 'I prefer an aisle seat.',
+          incognito: mode == '无痕',
+          memoryEnabled: mode != '记忆关闭',
+          autoMemory: mode != '自动记忆关闭',
+        );
+        expect(f.dispatch.message!['content'], '$promise\n$_note');
+      });
+    }
+
+    test('本人长期条件实际保存并跨会话召回，已保存或待确认不追加', () async {
+      f.consents.record(
+        f.model.endpoint.url,
+        ProviderConsentDecision.allowAlways,
+      );
+      const fact = '我对芝麻过敏';
+      const promise = '我会记住。';
+      f.model.reply('$promise\n${_candidate(fact)}');
+      await f.send(question: '$fact，以后点餐请考虑', autoMemory: true);
+      expect(f.dispatch.answer!.saved.single.item.text, fact);
+      expect((await f.store.loadDetailed()).items.single.evidence?.quote, fact);
+      expect(f.dispatch.message!['content'], promise);
+      f.session = ChatSession(f.term.id);
+      await questions('推荐一份早餐');
+      expect(f.model.bodies.last['messages'].first['content'], contains(fact));
+      const request = '我偏好无糖茶';
+      f.model.tool('update_memory', {
+        'operations': [
+          {'op': 'add', 'category': 'preference', 'text': request},
+        ],
+      });
+      f.model.reply(promise);
+      await f.send(question: '记住，$request', autoMemory: true);
+      expect(f.dispatch.answer!.proposed, hasLength(1));
+      expect(f.dispatch.message!['content'], promise);
+    });
+
     test('末块实报不改变下轮自动压缩沿用的上下文计量', () async {
       f.model.replies.add((res) {
         res.headers.contentType = ContentType(

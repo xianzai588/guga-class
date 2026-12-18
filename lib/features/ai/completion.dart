@@ -88,10 +88,7 @@ AiEndpointException completionProblem(int status, Object payload) {
   }
   if (endpointTimeout(status, data) case final error?) return error;
   final detail = payload.toString();
-  final busy = RegExp(
-    r'overloaded|over capacity|high demand|服务繁忙|过载',
-    caseSensitive: false,
-  ).hasMatch(detail);
+  final busy = modelBusy(detail);
   return AiEndpointException(
     switch (status) {
       401 || 403 => '接口拒绝访问，请检查 API Key 和模型权限',
@@ -103,6 +100,7 @@ AiEndpointException completionProblem(int status, Object payload) {
       _ => '接口返回 $status，请检查模型和请求格式',
     },
     statusCode: status,
+    busy: busy,
     modelMissing:
         status == 404 ||
         RegExp(
@@ -372,7 +370,11 @@ Future<Completion> _readCompletion(
   void Function()? progress,
   bool Function()? active,
 ) async {
-  void receive(Object? data) {
+  void receive(String raw) {
+    if (!raw.trimLeft().startsWith('{') && modelBusy(raw)) {
+      throw completionProblem(200, raw);
+    }
+    final data = jsonDecode(raw);
     final before = result._progressLength;
     result.add(data);
     if (result._progressLength > before) progress?.call();
@@ -404,11 +406,11 @@ Future<Completion> _readCompletion(
       break;
     }
     if (data.isEmpty) continue;
-    receive(jsonDecode(data));
+    receive(data);
   }
   if (!result.streamed && plain.toString().trim().isNotEmpty) {
     if (active?.call() == false) throw const AiEndpointException('已停止');
-    receive(jsonDecode(plain.toString()));
+    receive(plain.toString());
   }
   if (!result.finished ||
       (result.text.trim().isEmpty && result.calls.isEmpty)) {

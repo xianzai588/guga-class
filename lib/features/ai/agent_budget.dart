@@ -136,6 +136,7 @@ class AgentBudget {
   }
 
   int get _attempts => _tools.values.fold(0, (n, v) => n + v);
+  bool get hasToolAttempts => _attempts > 0;
   void tool(String name, int maximum) {
     check();
     final n = _tools[name] ?? 0;

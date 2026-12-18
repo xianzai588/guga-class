@@ -15,6 +15,11 @@ const aiBuiltinEnabled = fullEdition;
 /// [effort] 给推理模型的思考强度（如 low），支持的模型默认 low，非推理模型不发送该参数。
 typedef AiEndpoint = ({String url, String model, String key, String? effort});
 
+bool modelBusy(Object? error) => RegExp(
+  r'overloaded|over capacity|high demand|\bbusy\b|繁忙|过载',
+  caseSensitive: false,
+).hasMatch(error.toString());
+
 /// 地址可以写基础地址（…/v1）或完整地址（…/chat/completions）。
 Uri chatCompletionsUri(String url) {
   final base = url.trim().replaceFirst(RegExp(r'/+$'), '');
@@ -139,106 +144,119 @@ Future<String> askAiEndpoint(
   final model = adapter ?? ModelAdapter(e);
   try {
     return await limits.withinDeadline(() async {
+      final exchange = ModelExchange(client, limits);
       var retry = false;
       while (true) {
-        final exchange = ModelExchange(client, limits);
-        final req = await exchange.connect(e);
-        try {
+        final effort = model.effort;
+        final payload = utf8.encode(
+          jsonEncode({
+            'model': e.model,
+            if (maxOutput != null) 'max_tokens': maxOutput,
+            ...effort,
+            'messages': [
+              {
+                'role': 'user',
+                'content': image == null
+                    ? prompt
+                    : [
+                        {'type': 'text', 'text': prompt},
+                        {
+                          'type': 'image_url',
+                          'image_url': {
+                            'url': 'data:$mime;base64,${base64Encode(image)}',
+                          },
+                        },
+                      ],
+              },
+            ],
+          }),
+        );
+        void write(HttpClientRequest req, bool transientRetry) {
           beforeSend?.call();
           limits.model(
             input: inputTokens,
             output: maxOutput ?? 4096,
-            compatibility: retry,
+            compatibility: retry && !transientRetry,
+            deferObservation: true,
           );
-        } catch (_) {
-          req.abort();
-          rethrow;
+          req.followRedirects = false;
+          req.headers.contentType = ContentType.json;
+          req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${e.key}');
+          req.add(payload);
+          limits.sent();
+          model.sent(effort);
         }
-        final effort = model.effort;
-        req.followRedirects = false;
-        req.headers.contentType = ContentType.json;
-        req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${e.key}');
-        req.add(
-          utf8.encode(
-            jsonEncode({
-              'model': e.model,
-              if (maxOutput != null) 'max_tokens': maxOutput,
-              ...effort,
-              'messages': [
-                {
-                  'role': 'user',
-                  'content': image == null
-                      ? prompt
-                      : [
-                          {'type': 'text', 'text': prompt},
-                          {
-                            'type': 'image_url',
-                            'image_url': {
-                              'url': 'data:$mime;base64,${base64Encode(image)}',
-                            },
-                          },
-                        ],
-                },
-              ],
-            }),
-          ),
+
+        Future<String?> read(int status, Stream<List<int>> bytes) async {
+          final body = await bytes.transform(utf8.decoder).join();
+          limits.check();
+          Object? data;
+          try {
+            data = jsonDecode(body);
+          } on FormatException {
+            data = null;
+          }
+          if (limits.observeUsage && data is Map) {
+            limits.observe(TokenUsage.parse(data['usage']));
+          }
+          if (model.rejectEffort(status, body)) return null;
+          if (endpointTimeout(status, data) case final error?) {
+            throw error;
+          }
+          if (status != 200) {
+            final message = _redact(switch (data) {
+              {'error': {'message': final String m}} => m,
+              {'error': final String m} => m,
+              _ => body,
+            }, e.key);
+            throw AiEndpointException(
+              switch (status) {
+                401 || 403 => 'AI 服务拒绝了请求（$status）：$message',
+                404 => 'AI 服务地址或模型不可用（404）：$message',
+                429 => 'AI 服务额度用完或请求太频繁（429），请稍后再试',
+                _ => 'AI 服务返回 $status：$message',
+              },
+              statusCode: status,
+              busy: modelBusy(body),
+            );
+          }
+          // 少数兼容接口把内容拆成多段 {type: text}。
+          final content = switch (data) {
+            {'choices': [{'message': {'content': final String c}}, ...]} => c,
+            {'choices': [{'message': {'content': final List parts}}, ...]} =>
+              parts.map((p) => p is Map ? p['text'] ?? '' : '').join(),
+            _ => null,
+          };
+          if (content == null || content.trim().isEmpty) {
+            if (modelBusy(data is Map ? data['error'] ?? data : body)) {
+              throw const AiEndpointException(
+                '模型服务繁忙，请稍后重试',
+                statusCode: 200,
+                busy: true,
+              );
+            }
+            throw const AiEndpointException('AI 服务没有返回文字，请换张图或改用复制提示词');
+          }
+          model.accepted(effort);
+          if (data case {
+            'usage': {
+              'prompt_tokens': final int input,
+              'completion_tokens': final int output,
+            },
+          }) {
+            limits.usage(input, output);
+          }
+          return content;
+        }
+
+        final answer = await exchange.send(
+          e,
+          write: write,
+          read: read,
+          canRetry: () => limits.active,
         );
-        model.sent(effort);
-        final (status, body) = await exchange.receive(
-          req,
-          (res) async =>
-              (res.statusCode, await res.transform(utf8.decoder).join()),
-        );
-        limits.check();
-        Object? data;
-        try {
-          data = jsonDecode(body);
-        } on FormatException {
-          data = null;
-        }
-        if (limits.observeUsage && data is Map) {
-          limits.observe(TokenUsage.parse(data['usage']));
-        }
-        if (model.rejectEffort(status, body)) {
-          retry = true;
-          continue;
-        }
-        if (endpointTimeout(status, data) case final error?) {
-          throw error;
-        }
-        if (status != 200) {
-          final message = _redact(switch (data) {
-            {'error': {'message': final String m}} => m,
-            {'error': final String m} => m,
-            _ => body,
-          }, e.key);
-          throw AiEndpointException(switch (status) {
-            401 || 403 => 'AI 服务拒绝了请求（$status）：$message',
-            404 => 'AI 服务地址或模型不可用（404）：$message',
-            429 => 'AI 服务额度用完或请求太频繁（429），请稍后再试',
-            _ => 'AI 服务返回 $status：$message',
-          });
-        }
-        // 少数兼容接口把内容拆成多段 {type: text}。
-        final content = switch (data) {
-          {'choices': [{'message': {'content': final String c}}, ...]} => c,
-          {'choices': [{'message': {'content': final List parts}}, ...]} =>
-            parts.map((p) => p is Map ? p['text'] ?? '' : '').join(),
-          _ => null,
-        };
-        if (content == null || content.trim().isEmpty) {
-          throw const AiEndpointException('AI 服务没有返回文字，请换张图或改用复制提示词');
-        }
-        model.accepted(effort);
-        if (data case {
-          'usage': {
-            'prompt_tokens': final int input,
-            'completion_tokens': final int output,
-          },
-        }) {
-          limits.usage(input, output);
-        }
-        return content;
+        if (answer != null) return answer;
+        retry = true;
       }
     });
   } on SocketException {
@@ -289,9 +307,11 @@ class AiEndpointException implements Exception {
     this.message, {
     this.statusCode,
     this.modelMissing = false,
+    this.busy = false,
   });
   final int? statusCode;
   final bool modelMissing;
+  final bool busy;
   final String message;
   @override
   String toString() => message;

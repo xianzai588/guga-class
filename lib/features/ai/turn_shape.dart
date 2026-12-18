@@ -49,6 +49,8 @@ abstract final class TurnShape {
   static final _sentenceEnd = RegExp(r'[。！？!?；;\n]|\.(?=\s)');
   static final _priorTurn = RegExp(
     r'上[一轮个次图表步]|前[一面文者]|刚才|刚刚|先前|之前|上述|上文|沿用|原来|'
+    r'最[终新后](?:的|版|定(?:下来|好)?的)|定稿|(?:调整?|修[改订]|更[改新]|改|整理|确认)(?:好|完|过|后|完成)的|'
+    r'\b(?:updated|revised|modified|adjusted|finalized|latest|(?:the|our) final|final (?:version|draft|plan|schedule|itinerary|list|outline|copy))\b|'
     r'(?:刚|已经|刚刚|当前|现在).{0,8}(?:调到|调过|拖到|选中|滑块|参数|读数|步骤)|'
     r'\b(?:above|previous|earlier|last time|as before|same as|again|continue|'
     r'current(?:ly)? (?:slider|selection|step|setting|value|parameter)|I (?:just )?(?:selected|set|changed))\b',
@@ -99,6 +101,51 @@ abstract final class TurnShape {
       !refersBack(text);
 
   static bool switchesTopic(String input) => _switch.hasMatch(input.trimLeft());
+
+  static final _anchor = RegExp(r'[a-z0-9]+(?:[._-][a-z0-9]+)*');
+  static final _generic = RegExp(
+    r'^(?:about|after|before|could|describe|details?|explain|from|give|have|into|list|make|more|plan|please|show|some|tell|that|them|these|this|what|when|where|which|will|with|would|your)$',
+  );
+  static final _outputRequest = RegExp(
+    r'(?:完整|全部|逐[条段项]|详细|重新)?(?:列出|写出|整理|发给我|输出|展示|打印)(?:来|一下)?$',
+  );
+
+  /// 仅在已判成独立题名后检查。去掉讲解引导语和后续句，避免同一句式串题。
+  static bool repeatsSubject(String input, Iterable<String> recent) {
+    final topic = subject(input).replaceFirst(_prefix, '');
+    final name = topic
+        .split(_sentenceEnd)
+        .first
+        .trim()
+        .replaceFirst(_outputRequest, '')
+        .toLowerCase();
+    if (!_nominal.hasMatch(name) && !RegExp(r'^\d{3,72}$').hasMatch(name)) {
+      return false;
+    }
+    // 四个连续汉字能覆盖常见复合名词，避开「计划」「原理」等短通用词。
+    // 英文按完整词匹配（至少四字母），含数字的编号至少三位，排除常见时刻、序号。
+    final fragments = <String>{
+      for (final m in RegExp(r'(?=([\u4e00-\u9fff]{4}))').allMatches(name))
+        m[1]!,
+    };
+    final anchors = <String>{
+      for (final m in _anchor.allMatches(name))
+        if (m[0]!.length >= (m[0]!.contains(RegExp(r'\d')) ? 3 : 4) &&
+            !_generic.hasMatch(m[0]!))
+          m[0]!,
+    };
+    if (fragments.isEmpty && anchors.isEmpty) return false;
+    for (final prior in recent) {
+      if (fragments.any(prior.contains) ||
+          anchors.isNotEmpty &&
+              _anchor
+                  .allMatches(prior.toLowerCase())
+                  .any((m) => anchors.contains(m[0]))) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   static bool startsTopic(String input) {
     final text = subject(input);
