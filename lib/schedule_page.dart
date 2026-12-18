@@ -26,12 +26,14 @@ import 'features/workspaces/transfer.dart';
 import 'features/workspaces/workspace.dart';
 import 'glass/scene.dart';
 import 'glass_dock.dart';
+import 'getting_started.dart';
 import 'ios.dart';
 import 'library_page.dart';
 import 'periods_page.dart';
 import 'platform/calendar_sync.dart';
 import 'platform/projection.dart';
 import 'settings_tab.dart';
+import 'startup_page.dart';
 import 'theme_reveal.dart';
 import 'today_page.dart';
 import 'week_exams.dart';
@@ -109,6 +111,20 @@ class _SchedulePageState extends State<SchedulePage>
       WidgetsBinding.instance.addPostFrameCallback((_) => openDestination());
     }
     ImageImport.shared.addListener(showShared);
+    if (widget.store.guidePending) {
+      widget.store.guidePending = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        await StartupGate.ready(context);
+        if (mounted &&
+            tab == 0 &&
+            !ImageImport.hasPending &&
+            scheduleDestination.value == null &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          unawaited(guarded(() => showGuide(firstLaunch: true)));
+        }
+      });
+    }
     // 冷启动的分享可能在加载课表期间已送达，此时还没有页面监听通知。
     if (aiBuiltinEnabled && ImageImport.hasPending) {
       if (dockEntry == 'import') {
@@ -397,6 +413,22 @@ class _SchedulePageState extends State<SchedulePage>
     if (w != null && w >= 1 && w <= term.weeks) {
       setState(() => week = w);
       if (pages.hasClients) pages.jumpToPage(w - 1);
+    }
+  }
+
+  Future<void> showGuide({bool firstLaunch = false}) async {
+    final action = await Navigator.push<GuideAction>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => GettingStarted(firstLaunch: firstLaunch),
+      ),
+    );
+    if (!mounted || action == null) return;
+    switch (action) {
+      case GuideAction.importSchedule:
+        await openImport();
+      case GuideAction.addCourse:
+        await editor();
     }
   }
 
@@ -1816,6 +1848,7 @@ class _SchedulePageState extends State<SchedulePage>
                               guard: guarded,
                               bottomInset: inset,
                               actions: SettingsActions(
+                                guide: showGuide,
                                 aiSettings: aiBuiltinEnabled
                                     ? _openAiSettings
                                     : null,

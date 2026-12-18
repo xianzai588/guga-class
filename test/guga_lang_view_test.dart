@@ -336,6 +336,9 @@ void main() {
     await t.tap(find.text('查看源码').first);
     await t.pumpAndSettle();
     expect(find.text(gugaPreviewExamples.first.source), findsOneWidget);
+    await t.tap(find.text('收起源码').first);
+    await t.pumpAndSettle();
+    expect(find.text(gugaPreviewExamples.first.source), findsNothing);
   });
 
   for (final sample in gugaPreviewExamples) {

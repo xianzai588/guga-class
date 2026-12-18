@@ -88,6 +88,7 @@ void main() {
     addTearDown(() => dir.deleteSync(recursive: true));
     final store = WorkspaceStore(File('${dir.path}/book.json'));
     await t.runAsync(store.load);
+    store.guidePending = false;
     store.book.startupAnimation = false;
     t.view.physicalSize = const Size(440, 900);
     t.view.devicePixelRatio = 1;

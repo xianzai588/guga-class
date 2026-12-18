@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'edition.dart';
@@ -17,6 +19,10 @@ class StartupGate extends StatefulWidget {
   final WidgetBuilder builder;
   final bool enabled;
 
+  static Future<void> ready(BuildContext context) async {
+    await context.findAncestorStateOfType<_StartupGateState>()?.finished.future;
+  }
+
   @override
   State<StartupGate> createState() => _StartupGateState();
 }
@@ -24,16 +30,21 @@ class StartupGate extends StatefulWidget {
 class _StartupGateState extends State<StartupGate>
     with SingleTickerProviderStateMixin {
   late final controller = AnimationController(vsync: this, duration: _total);
+  final finished = Completer<void>();
 
   @override
   void initState() {
     super.initState();
     if (!widget.enabled) {
       controller.value = 1;
+      finished.complete();
       return;
     }
     controller.addStatusListener((status) {
-      if (status == AnimationStatus.completed) setState(() {});
+      if (status == AnimationStatus.completed) {
+        finished.complete();
+        setState(() {});
+      }
     });
     // 课表从第一帧起就建在开屏底下：它的首帧最重（毛玻璃、壁纸），放在动画之前
     // 做完，淡出时才不会卡掉。开屏先停在和系统启动页一样的画面，等头像解码好、

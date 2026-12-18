@@ -23,6 +23,7 @@ import 'updates/badge.dart';
 /// 设置页里要回到课表页处理的操作（弹窗、权限、分享都依赖课表页状态）。
 class SettingsActions {
   const SettingsActions({
+    required this.guide,
     required this.manage,
     this.aiSettings,
     required this.openAi,
@@ -40,6 +41,7 @@ class SettingsActions {
     required this.licenses,
   });
   final Future<void> Function() manage, startDate, removed, widgets;
+  final Future<void> Function() guide;
   final Future<void> Function()? aiSettings;
   final Future<void> Function() openAi;
   final Future<void> Function() periods, appearance, disconnect, licenses;
@@ -497,6 +499,13 @@ class SettingsTab extends StatelessWidget {
           ),
           schoolGroup(context, term.school),
           aboutGroup([
+            IosRow(
+              icon: Icons.menu_book_rounded,
+              tint: const Color(0xFF3478F6),
+              title: '使用教程',
+              chevron: true,
+              onTap: () => guard(actions.guide),
+            ),
             // 检查过更新且有新版本时，右侧换成红点和「有新版本」。
             ValueListenableBuilder(
               valueListenable: newerVersion,

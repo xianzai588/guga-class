@@ -67,10 +67,60 @@ void main() {
     dir = await Directory.systemTemp.createTemp('guga-test-');
     store = WorkspaceStore(File('${dir.path}/workbook.json'));
     await store.load();
+    store.guidePending = false;
     store.book.startupAnimation = false;
   });
   tearDown(() async {
     await dir.delete(recursive: true);
+  });
+  testWidgets('使用教程仅新建本机文件时自动显示，跳过后可从设置重看并加课', (t) async {
+    final fresh = WorkspaceStore(File('${dir.path}/fresh.json'));
+    await t.runAsync(fresh.load);
+    fresh.book.startupAnimation = false;
+    await t.pumpWidget(GugaApp(store: fresh));
+    await t.pumpAndSettle();
+    await t.tap(find.text('跳过'));
+    await t.pumpAndSettle();
+    await t.pumpWidget(const SizedBox());
+    final reopened = WorkspaceStore(fresh.file);
+    await t.runAsync(reopened.load);
+    reopened.book.startupAnimation = false;
+    await t.pumpWidget(GugaApp(store: reopened));
+    await t.pumpAndSettle();
+    expect(find.text('欢迎使用咕嘎课程表'), findsNothing);
+    await t.tap(find.byKey(const ValueKey('guga-dock-settings')));
+    await t.pumpAndSettle();
+    final list = find
+        .descendant(
+          of: find.byType(SettingsTab),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    await t.scrollUntilVisible(find.text('使用教程'), 300, scrollable: list);
+    await t.drag(list, const Offset(0, -400));
+    await t.pumpAndSettle();
+    await t.tap(find.text('使用教程'));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('手动添加课程'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('手动添加课程'));
+    await t.pumpAndSettle();
+    expect(find.text('添加课程'), findsOneWidget);
+  });
+
+  testWidgets('使用教程可直接打开导入页', (t) async {
+    store.guidePending = true;
+    store.book.startupAnimation = true;
+    await t.pumpWidget(GugaApp(store: store));
+    await t.pump(const Duration(milliseconds: 600));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('去导入课表'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('去导入课表'));
+    // 学校列表异步加载时有持续动画，只等路由切换完成。
+    await t.pump();
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.byType(ImportPage), findsOneWidget);
   });
   test('检查更新只把更高的版本号当作新版本', () {
     for (final (tag, current, newer) in [

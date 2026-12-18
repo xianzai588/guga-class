@@ -269,11 +269,13 @@ class IosSettingsBar extends StatelessWidget implements PreferredSizeWidget {
     super.key,
     required this.actions,
     this.onBack,
+    this.showBack = true,
     this.busy = false,
   });
   final String title;
   final List<Widget> actions;
   final VoidCallback? onBack;
+  final bool showBack;
   final bool busy;
 
   @override
@@ -286,11 +288,16 @@ class IosSettingsBar extends StatelessWidget implements PreferredSizeWidget {
     backgroundColor: IosColors.of(context).page,
     surfaceTintColor: Colors.transparent,
     centerTitle: true,
-    leading: IconButton(
-      tooltip: '返回',
-      onPressed: busy ? null : onBack ?? () => Navigator.maybePop(context),
-      icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
-    ),
+    automaticallyImplyLeading: false,
+    leading: !showBack
+        ? null
+        : IconButton(
+            tooltip: '返回',
+            onPressed: busy
+                ? null
+                : onBack ?? () => Navigator.maybePop(context),
+            icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 20),
+          ),
     title: Text(
       title,
       maxLines: 1,

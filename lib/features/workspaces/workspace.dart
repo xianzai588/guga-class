@@ -770,6 +770,7 @@ class WorkspaceStore extends ChangeNotifier {
   WorkspaceStore(this.file);
   final File file;
   late Workbook book;
+  bool guidePending = false;
   int revision = 0;
   bool _writing = false;
   static Future<WorkspaceStore> open() async {
@@ -780,6 +781,7 @@ class WorkspaceStore extends ChangeNotifier {
   }
 
   Future<void> load() async {
+    guidePending = false;
     if (await file.exists()) {
       book = Workbook.read(jsonDecode(await file.readAsString()) as Json);
       // 旧文件没有颜色记录：先在内存里补齐，下次保存时写入。
@@ -790,6 +792,7 @@ class WorkspaceStore extends ChangeNotifier {
     } else {
       book = Workbook.initial();
       await change((_) {});
+      guidePending = true;
     }
   }
 
