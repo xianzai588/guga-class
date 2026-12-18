@@ -361,6 +361,8 @@ Future<Completion> runAgent(
     final supplement = reportPrefix != null;
     if (!supplement) plan.observe(round, researched: webRequested);
     adapter.metrics['stepLimit'] = plan.steps;
+    final exchange = ModelExchange(client, limits);
+    var bodyStarted = false;
     var retry = false;
     while (true) {
       if (!active()) throw const AiEndpointException('已停止');
@@ -549,30 +551,6 @@ Future<Completion> runAgent(
       );
       final available = limits.allocation(size, requested);
       adapter.metrics['outputAllocation'] = available;
-      limits.check(model: true);
-      stage('正在连接');
-      final exchange = ModelExchange(client, limits);
-      final req = await exchange.connect(e);
-      if (!active()) {
-        req.abort();
-        throw const AiEndpointException('已停止');
-      }
-      try {
-        limits.model(
-          input: size,
-          output: available,
-          compatibility: retry,
-          supplement: supplement,
-          deferObservation: true,
-        );
-        retry = true;
-        await run?.beforeDispatch();
-        if (!active()) throw const AiEndpointException('已停止');
-      } catch (_) {
-        req.abort();
-        rethrow;
-      }
-      run?.diagnostics?.request(prompt, schemas);
       final fields = <String, dynamic>{
         'messages': prompt,
         if (sendMax) 'max_tokens': available,
@@ -587,25 +565,45 @@ Future<Completion> runAgent(
         ...adapter.effort,
       };
       final payload = serializeStreamingRequest(e, fields);
-      if (withMemory && memoryCurrent?.call() == false) {
-        req.abort();
-        throw const AiEndpointException('记忆授权或内容已变化，请重新发送');
-      }
-      if (figurePrivacy != null &&
-          !figurePrivacy.permits(
-            payload,
-            trailing: history.length - window.current,
-          )) {
-        req.abort();
-        throw const AiEndpointException('图解历史在发送前发生变化，已停止发送');
-      }
-      writeSerializedRequest(req, e, payload);
-      limits.sent();
-      adapter.sent(fields);
-      stage('等待模型回复');
-      final result = await exchange.receive<Completion?>(req, (response) async {
+      void authorize() {
         if (!active()) throw const AiEndpointException('已停止');
-        if (response.statusCode != 200) {
+        if (withMemory && memoryCurrent?.call() == false) {
+          throw const AiEndpointException('记忆授权或内容已变化，请重新发送');
+        }
+        if (figurePrivacy != null &&
+            !figurePrivacy.permits(
+              payload,
+              trailing: history.length - window.current,
+            )) {
+          throw const AiEndpointException('图解历史在发送前发生变化，已停止发送');
+        }
+      }
+
+      Future<void> write(HttpClientRequest req, bool transientRetry) async {
+        authorize();
+        limits.model(
+          input: size,
+          output: available,
+          compatibility: retry && !transientRetry,
+          supplement: supplement,
+          deferObservation: true,
+        );
+        await run?.beforeDispatch();
+        authorize();
+        writeSerializedRequest(req, e, payload);
+        limits.sent();
+        run?.diagnostics?.request(
+          prompt,
+          schemas,
+          transientRetry: transientRetry,
+        );
+        adapter.sent(fields);
+        stage('等待模型回复');
+      }
+
+      Future<Completion?> read(int status, Stream<List<int>> response) async {
+        if (!active()) throw const AiEndpointException('已停止');
+        if (status != 200) {
           final body = await response.transform(utf8.decoder).join();
           if (!active()) throw const AiEndpointException('已停止');
           if (limits.observeUsage) {
@@ -613,9 +611,9 @@ Future<Completion> runAgent(
           }
           final error = body.toLowerCase();
           // 补充只有一次机会，不能再因字段回退或窗口调整多发请求。
-          if (supplement) throw completionProblem(response.statusCode, error);
+          if (supplement) throw completionProblem(status, error);
           canSupplement = false;
-          final rejected = ContextRejection.parse(response.statusCode, error);
+          final rejected = ContextRejection.parse(status, error);
           if (rejected != null) {
             final limit = rejected.limit;
             if (limit != null) adapter.reportedWindow(limit);
@@ -632,8 +630,8 @@ Future<Completion> runAgent(
             adapter.fallback('context', '上下文超限，本轮按 $limit 重新选取历史');
             return null;
           }
-          if ([400, 422].contains(response.statusCode)) {
-            if (adapter.rejectEffort(response.statusCode, error)) return null;
+          if ([400, 422].contains(status)) {
+            if (adapter.rejectEffort(status, error)) return null;
             final detail = ModelAdapter.rejectionDetail(error);
             if (fields.containsKey('stream_options') &&
                 detail.contains('stream_options')) {
@@ -668,7 +666,7 @@ Future<Completion> runAgent(
               throw const AiEndpointException('模型拒绝了思考参数，请检查模型或更换档位');
             }
           }
-          throw completionProblem(response.statusCode, error);
+          throw completionProblem(status, error);
         }
         stage('正在接收');
         var receivedReasoning = 0;
@@ -687,6 +685,7 @@ Future<Completion> runAgent(
                 run?.endReasoning();
               }
               if (value.text.isNotEmpty) {
+                bodyStarted = true;
                 adapter.firstContentMs ??= limits.elapsed.inMilliseconds;
               }
               if (reportPrefix != null) {
@@ -720,8 +719,18 @@ Future<Completion> runAgent(
         } finally {
           run?.endReasoning();
         }
-      });
+      }
+
+      stage('正在连接');
+      // 后续轮已经派发过工具，补写也已有首稿。只重发首轮尚未交付正文的信封。
+      final result = await exchange.send(
+        e,
+        write: write,
+        read: read,
+        canRetry: () => round == 0 && !supplement && !bodyStarted && active(),
+      );
       if (result != null) return result;
+      retry = true;
     }
   }
 

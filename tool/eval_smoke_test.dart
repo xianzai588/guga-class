@@ -631,7 +631,15 @@ void main() {
     seen.clear();
     final second = await run(resume: true);
     expect(second.exitCode, 0, reason: '${second.stdout}\n${second.stderr}');
-    expect(seen, ['two', 'three', 'four']);
+    // 持续 500 在同一次尝试内重发两次，耗尽后才继续后两题。402 仍只发一次。
+    expect(seen, ['two', 'two', 'two', 'three', 'four']);
+    final rows = evalCsvRows(
+      File('$out/turns.csv').readAsStringSync(),
+    ).toList();
+    final failed = rows.skip(1).where((row) => row.first == 'two').toList();
+    for (final field in ['modelRequests', 'usageRequests']) {
+      expect(failed.map((row) => row[rows.first.indexOf(field)]), ['1', '3']);
+    }
     expect(
       File('$out/summary.csv').readAsStringSync(),
       contains('request_failed'),

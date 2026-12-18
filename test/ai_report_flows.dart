@@ -198,17 +198,22 @@ void _reportTests() {
   });
 
   test('R4 输出截断和首轮异常不能发起补充', () async {
-    final failure = _Response(503)..chunk('busy');
-    unawaited(failure.events.close());
-    for (final r in [measured('截断', 6000, 300, reason: 'length'), failure]) {
+    for (final responses in [
+      [measured('截断', 6000, 300, reason: 'length')],
+      _gatewayFailures(503, 'busy'),
+    ]) {
       final run = AgentRun('failed')..start();
       addTearDown(run.finish);
-      final client = _Client([r]);
+      final client = _Client(responses);
       await expectLater(
         _reportRun(client, run),
         throwsA(isA<AiEndpointException>()),
       );
-      expect(client.requests, hasLength(1));
+      expect(client.requests, hasLength(responses.length));
+      expect(run.budget.reportSupplemented, isFalse);
+      for (final request in client.requests) {
+        expect(request.body, client.requests.first.body);
+      }
     }
   });
 

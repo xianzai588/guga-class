@@ -70,6 +70,41 @@ void _modelTests() {
     }
   }
 
+  testWidgets('传输重试默认等一秒和三秒，短 Retry-After 优先，超过五秒忽略', (tester) async {
+    const delay = HttpHeaders.retryAfterHeader;
+    for (final custom in [false, true]) {
+      final failures = _gatewayFailures(502, 'Bad Gateway', count: 2);
+      for (final r in failures) {
+        r.headers.values.remove(delay);
+      }
+      if (custom) {
+        failures.first.headers.set(delay, '5');
+        failures.last.headers.set(delay, '6');
+      }
+      final success = _Response(200)..delta('恢复正常');
+      unawaited(success.finish());
+      final client = _Client([...failures, success]);
+      final run = AgentRun('backoff')..start();
+      addTearDown(run.finish);
+      Completion? answer;
+      final result = _sendModel(
+        client,
+        run,
+        question: '简述潮汐',
+      ).then((v) => answer = v);
+      await flushModel(tester);
+      for (final (i, seconds) in [custom ? 5 : 1, 3].indexed) {
+        await tester.pump(Duration(milliseconds: seconds * 1000 - 1));
+        expect(client.requests, hasLength(i + 1));
+        await tester.pump(const Duration(milliseconds: 1));
+        expect(client.requests, hasLength(i + 2));
+      }
+      await flushModel(tester);
+      expect(answer?.text, '恢复正常');
+      await result;
+    }
+  });
+
   void emit(_Response response, Data delta) {
     response.chunk('data: {"choices":[{"delta":${jsonEncode(delta)}}]}\n\n');
   }
@@ -491,15 +526,18 @@ void _modelTests() {
     expect(run.state.activities.join(), contains('thinking.type=enabled'));
     expect(run.metrics['compatibilityRetries'], 1);
     for (final code in [401, 429, 502]) {
-      final response = _Response(code)..chunk('unsupported reasoning_effort');
-      unawaited(response.events.close());
-      final failed = _Client([response]);
+      final failures = _gatewayFailures(
+        code,
+        'unsupported reasoning_effort',
+        count: code == 502 ? 3 : 1,
+      );
+      final failed = _Client(failures);
       final fresh = p.adapterFor(e);
       await expectLater(
         askAiEndpoint(failed, e, '请求', adapter: fresh),
         throwsA(isA<AiEndpointException>()),
       );
-      expect(failed.requests, hasLength(1));
+      expect(failed.requests, hasLength(code == 502 ? 3 : 1));
       expect(fresh.snapshot, isEmpty);
     }
   });

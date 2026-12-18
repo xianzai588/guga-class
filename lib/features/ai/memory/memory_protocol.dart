@@ -349,7 +349,8 @@ String stripStreamingMemoryProtocol(String text) {
 const automaticCandidatePrompt =
     '自然提到本人长期背景、讲解偏好、习惯、目标或进展时，正常回答后另附一个 json 围栏 '
     '{"memory_candidates":[{"category":"preference","text":"逐字摘录用户本轮或本会话中亲自说过的连续原话","scope":"workspace"}]}。'
-    'category 选 profile/preference/routine/goal/topic/project。每条事实单独提议，保留适用学科、条件和更正的新旧值，排除转述、事实否定、假设、临时要求、剧情、实时安排和隐私。不确定就省略。'
+    'category 选 profile/preference/routine/goal/topic/project。本人说明且希望今后照顾的长期条件（饮食禁忌、过敏、作息或身体条件对安排的限制）可提议为 profile/preference。'
+    '每条事实单独提议，保留适用学科、条件和更正的新旧值，排除转述、事实否定、假设、临时要求、剧情、实时安排及他人信息、证件号、账号密码、精确住址、联系方式等隐私。不确定就省略。'
     '不为自动记忆调用工具，不声称已保存。明确要求记忆操作时只用工具提议，须确认。';
 
 final _explicitRequest = RegExp(
@@ -557,6 +558,7 @@ String? evidenceQuote(String candidate, String userText, {DateTime? spokenAt}) {
   final sentences = <String>[
     for (final s in rawSentences)
       if (!_ungroundedSentencePattern.hasMatch(s) &&
+          !otherOrDeniedFact(s) &&
           !containsForbiddenMemory(s))
         clean(s),
   ].where((s) => s.isNotEmpty).toList();
@@ -786,6 +788,50 @@ MemoryDraft? _authorizedManual(
         )
         .toList(),
   );
+}
+
+const unsavedMemoryNote = '（这条没有存进长期记忆，换个对话我不会记得；需要的话可以说“记住……”。）';
+
+final _quotedExample = RegExp(
+  r'^[ \t]*>.*$|`[^`\n]*`|“[^”\n]*”|「[^」\n]*」|"[^"\n]*"',
+  multiLine: true,
+);
+final _remember = RegExp(
+  r'我(?:也|一定|都)?(?:会|将)(?:一直|牢牢|都|好好)*(?:记住|记得|牢记|记下)|'
+  r"\bi(?:\s+will|['’]ll)\s+(?:always\s+)?(?:remember\b|keep\b.{0,50}\bin mind\b)",
+  caseSensitive: false,
+);
+final _future = RegExp(
+  r'以后|今后|往后|之后|下次|下回|将来|从今|从现在起|每次|'
+  r'\b(?:next time|from now on|going forward|(?:in|for) (?:the |all )?future|in (?:our |your )?next|whenever)\b',
+  caseSensitive: false,
+);
+final _commitment = RegExp(
+  r'我(?:以后|今后|往后|之后|下次|下回|将来|也|一定|都|每次)*会(?!不会)|'
+  r'(?<!你|他|她|不|没|不一定|可能|怎么)会(?:先|特别|尽量|主动|优先)*(?:避开|避免|注意|留意|按|照做|记住|考虑|遵循|排除|提醒|帮你|为你|给你)|'
+  r"\bi(?:\s+will|['’]ll)\s+(?!not\b|never\b)",
+  caseSensitive: false,
+);
+final _localOnly = RegExp(
+  r'(?:本次?|当前|这次?|这个)(?:对话|会话|聊天)(?:中|里|内|期间)|'
+  r'\b(?:for|during|in) (?:this|the current) (?:chat|conversation|session)\b',
+  caseSensitive: false,
+);
+
+/// 只检查展示正文。同一句内须有明确的记忆承诺，或未来时间与助手行动同时出现。
+bool promisesFutureMemory(String body) {
+  final prose = body
+      .replaceAll(fences, '\n')
+      .replaceAll(_quotedExample, ' ')
+      .replaceAll('**', '');
+  for (final sentence in prose.split(RegExp(r'[。！？!?；;\n]|\.(?=\s|$)'))) {
+    if (_localOnly.hasMatch(sentence)) continue;
+    if (_remember.hasMatch(sentence) ||
+        _future.hasMatch(sentence) && _commitment.hasMatch(sentence)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 String emptyReplyFallback({

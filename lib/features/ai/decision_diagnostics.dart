@@ -9,8 +9,11 @@ class DecisionDiagnostics {
   bool newTopic = false;
   int _system = 0, _messages = 0, _tools = 0, _repair = 0, _calls = 0;
 
-  void request(List messages, List tools) {
+  int _transientRetries = 0;
+
+  void request(List messages, List tools, {bool transientRetry = false}) {
     _calls++;
+    if (transientRetry) _transientRetries++;
     _system = (messages.first['content'] as String).runes.length;
     _messages = jsonEncode(messages).runes.length;
     _tools = tools.isEmpty ? 0 : jsonEncode(tools).runes.length;
@@ -34,6 +37,7 @@ class DecisionDiagnostics {
     'schemasChars': _tools,
     'repairChars': _repair,
     'calls': _calls,
+    if (_transientRetries > 0) 'transientRetries': _transientRetries,
   };
 
   void finish({

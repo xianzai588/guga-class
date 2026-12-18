@@ -101,6 +101,7 @@ class TurnDecision {
     required this.skill,
     required this.scene,
     required this.startsTopic,
+    required this.repeatedSubject,
     required this.schedule,
     required this.memory,
     required this.avoidSchedule,
@@ -113,6 +114,7 @@ class TurnDecision {
   final AiSkill skill;
   final ConversationScene scene;
   final bool startsTopic, schedule, memory;
+  final bool repeatedSubject;
   final bool avoidSchedule, avoidMemory, noTools;
   final Set<AiSkill> readScopes;
   final Set<String> readTools;
@@ -189,6 +191,7 @@ class TurnDecision {
     required String text,
     required AiSkill skill,
     required ConversationScene scene,
+    Iterable<String> recentQuestions = const [],
     bool contextualInput = false,
     Set<AiSkill> disabled = const {},
   }) {
@@ -213,17 +216,23 @@ class TurnDecision {
     final avoidSchedule = noTools || story || dataOnly || reads.isEmpty;
     final avoidMemory =
         noTools || story || contextualInput || _declined(text, _personalMemory);
+    // 只有自由对话推测题名，用户明确换题时所有技能都应隔离旧历史。
+    final explicit = TurnShape.switchesTopic(text);
+    final inferred =
+        !story &&
+        !contextualInput &&
+        !explicit &&
+        skill == AiSkill.free &&
+        TurnShape.startsTopic(text);
+    final repeated =
+        inferred && TurnShape.repeatsSubject(text, recentQuestions);
     return TurnDecision._(
       noTools: noTools,
       scene: scene,
       skill: story ? AiSkill.free : skill,
-      // 只有自由对话推测题名，用户明确换题时所有技能都应隔离旧历史。
       startsTopic:
-          !story &&
-          !contextualInput &&
-          (skill == AiSkill.free
-              ? TurnShape.startsTopic(text)
-              : TurnShape.switchesTopic(text)),
+          !story && !contextualInput && (explicit || inferred && !repeated),
+      repeatedSubject: repeated,
       avoidSchedule: avoidSchedule,
       avoidMemory: avoidMemory,
       schedule: !avoidSchedule && !askFirst,

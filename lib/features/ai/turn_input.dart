@@ -172,6 +172,36 @@ class TurnInput {
       !contextual;
   bool get keepDraft => retry != null || edited;
 
+  // 与追问的近期上下文一样最多看四轮，足以跨过数次更正，不让久远的同名词串题。
+  // 此时还没有记忆授权快照，只使用无需额外授权即可进入历史的完整问答。
+  static Iterable<String> _recentQuestions(
+    ChatSession session,
+    int end,
+    int? scene,
+  ) sync* {
+    final rows = session.messages;
+    for (
+      var i = end - 2;
+      i >= end - 8 && i >= session.boundary && i >= (scene ?? 0);
+      i -= 2
+    ) {
+      final q = rows[i], a = rows[i + 1];
+      if (q['role'] != 'user' ||
+          a['role'] != 'assistant' ||
+          a['story'] == true) {
+        break;
+      }
+      final text = q['content'];
+      if (text is String &&
+          !ChatSession.privateInput(q) &&
+          session.inHistory(i) &&
+          session.inHistory(i + 1)) {
+        yield text;
+      }
+      if (a['startsTopic'] == true) break;
+    }
+  }
+
   static bool containsCredential(AiProfiles profiles, String query) =>
       profiles.items.any(
         (p) => ['key', 'tavily_key'].any((name) {
@@ -294,6 +324,7 @@ class TurnInput {
         : ConversationScene.resolve(target, compress ? '' : question, end: end);
     final decision = TurnDecision.resolve(
       text: question,
+      recentQuestions: _recentQuestions(target, end, scene.from),
       disabled: disabled,
       skill: attachedEdit
           ? AiSkill.free

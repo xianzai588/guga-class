@@ -547,16 +547,20 @@ class TurnAnswer {
       }
       _check();
     }
-    final message = _record(
-      content.trim().isNotEmpty
-          ? content
-          : emptyReplyFallback(
-              savedCount: _savedCount,
-              pendingConfirmations: proposed.length,
-              hadMemoryPayload: hadMemory,
-            ),
-      hadMemory: hadMemory,
-    );
+    var body = content;
+    if (body.trim().isEmpty) {
+      body = emptyReplyFallback(
+        savedCount: _savedCount,
+        pendingConfirmations: proposed.length,
+        hadMemoryPayload: hadMemory,
+      );
+    } else if (_savedCount == 0 &&
+        proposed.isEmpty &&
+        !body.endsWith(unsavedMemoryNote) &&
+        promisesFutureMemory(body)) {
+      body = '$body\n$unsavedMemoryNote';
+    }
+    final message = _record(body, hadMemory: hadMemory);
     if (audit.delivered.isNotEmpty) {
       if (sources.isNotEmpty || turn.reply.repairSources.isNotEmpty) {
         message['privateFigures'] = true;

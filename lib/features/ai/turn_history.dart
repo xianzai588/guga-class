@@ -45,7 +45,10 @@ class TurnHistory {
   }) {
     bool visible(int i) => session.inHistory(i, memoryAllowed: memoryAllowed);
     final continuation = TurnShape.refersBack(question);
-    final lesson = decision.startsTopic || continuation && !decision.story
+    final lesson =
+        decision.startsTopic ||
+            decision.repeatedSubject ||
+            continuation && !decision.story
         ? session.lessonStart(newTopic: decision.startsTopic)
         : null;
     final scene = decision.scene.from;
