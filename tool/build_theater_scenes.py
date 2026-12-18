@@ -4,7 +4,7 @@
 命名为 {today,week,ai,settings}-{light,dark}.png；课表、设置页另要一张把「下一节」拖进底栏后截的
 {week,settings}-{light,dark}-folded.png，用来补出胶囊底下那一段真实内容。
 输出：
-  site/assets/theater/<name>.png   540 宽、抹掉底栏和「正在上课」胶囊的画面（网页上的底栏是实时画的）
+  site/assets/theater/<name>.webp  540 宽、抹掉底栏和「正在上课」胶囊的画面（网页上的底栏是实时画的）
   site/assets/theater/scenes.js    每张画面底部一条的内联图（data URL），给液态玻璃折射取样用；
                                    内联是为了直接双击打开 index.html（file://）时 WebGL 也能读到像素。
 用法：python tool/build_theater_scenes.py <截图目录>
@@ -70,11 +70,11 @@ def main(src):
         for mode in ('light', 'dark'):
             name = f'{tab}-{mode}'
             img = clean(Path(src) / f'{name}.png', CLEAN_FROM[tab])
-            img.save(OUT / f'{name}.png', optimize=True)
+            img.save(OUT / f'{name}.webp', 'WEBP', quality=85, method=6)
             top = img.height - STRIP
             buf = io.BytesIO()
             img.crop((0, top, WIDTH, img.height)).save(buf, 'JPEG', quality=90)
-            scenes[f'./assets/theater/{name}.png'] = {
+            scenes[f'./assets/theater/{name}.webp'] = {
                 'src': 'data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode(),
                 'top': top,
                 'width': WIDTH,

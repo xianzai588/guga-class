@@ -605,7 +605,7 @@
   const DOCK_SCREENS = ['today', 'week', 'ai', 'settings'];
   // App 走系统字体：安卓上是 Roboto + 思源黑体。
   const GLASS_FONT = 'Roboto, "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
-  const shot = (name) => ({ light: `./assets/theater/${name}-light.png`, dark: `./assets/theater/${name}-dark.png` });
+  const shot = (name) => ({ light: `./assets/theater/${name}-light.webp`, dark: `./assets/theater/${name}-dark.webp` });
 
   const STORY_DATA = {
     today: {
@@ -657,7 +657,7 @@
       ],
     },
     detail: {
-      img: { light: './assets/theater/course-detail.png', dark: './assets/theater/course-detail.png' },
+      img: { light: './assets/theater/course-detail.webp', dark: './assets/theater/course-detail.webp' },
       alt: '咕嘎课程表课程详情预览',
       accessory: false,
       heading: '点开任意课程，调整安排两步就能记好',
@@ -1930,7 +1930,8 @@
     const available = ['arm64', 'universal', 'ios'].some(key => state?.files[key]);
     document.getElementById('hero-version').textContent = state?.tag || channelName;
     document.getElementById('hero-release-status').textContent =
-      state && !available ? label + '暂无安装包' : status;
+      state && !available ? label + '暂无安装包'
+        : state ? '最新' + channelName + (state.date ? ' · ' + formatDate(state.date) : '') : status;
     document.getElementById('dl-version').textContent = state?.tag || channelName;
     document.getElementById('dl-date').textContent = state?.date ? '发布于 ' + formatDate(state.date) : '';
     document.getElementById('dl-source').textContent = state && !available

@@ -4,8 +4,16 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>咕嘎课程表：不用注册的本机课程表与 AI 校园学习工具</title>
-  <meta name="description" content="咕嘎课程表是一款开源校园学习工具，课表保存在本机。内置 333 个高校教务入口与液态玻璃底栏，提供纯粹课表版与带互动教学图解、PDF/Office 课件研读、复习规划及双层加密记忆的 AI 完整版。">
+  <meta name="description" content="咕嘎课程表是开源、免注册的课程表 App，课表只存在你手机上。内置 333 个高校教务入口，列表外的学校填教务网址也能导入。预览版还提供咕嘎 AI：互动图解、课件研读和复习规划。">
   <link rel="icon" type="image/png" href="./assets/icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="咕嘎课程表">
+  <meta property="og:title" content="咕嘎课程表：开源、免注册的本机课程表">
+  <meta property="og:description" content="咕嘎课程表是开源、免注册的课程表 App，课表只存在你手机上。内置 333 个高校教务入口，列表外的学校填教务网址也能导入。">
+  <meta property="og:url" content="https://zhouwu97.github.io/guga-class/">
+  <meta property="og:image" content="https://zhouwu97.github.io/guga-class/assets/icon.png">
+  <meta name="twitter:card" content="summary">
+  <link rel="apple-touch-icon" href="./assets/icon.png">
   <link rel="preconnect" href="https://fonts.loli.net" crossorigin>
   <link rel="preconnect" href="https://gstatic.loli.net" crossorigin>
   <link href="https://fonts.loli.net/css2?family=M+PLUS+Rounded+1c:wght@500;700;800&family=Noto+Sans+SC:wght@400;500;700&display=swap" rel="stylesheet">
@@ -27,7 +35,7 @@
           <li><a href="#schools">查学校</a></li>
           <li><a href="./docs.html">使用文档</a></li>
           <li><a href="https://github.com/zhouwu97/guga-class" target="_blank" rel="noopener noreferrer">源代码</a></li>
-          <li><a href="#download">选择安装包</a></li>
+          <li><a href="#download">下载</a></li>
         </ul>
       </nav>
 
@@ -37,7 +45,7 @@
             <path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"></path>
           </svg>
         </a>
-        <a class="btn btn--primary btn--sm" href="#download">立即下载</a>
+        <a class="btn btn--primary btn--sm" href="#download">下载</a>
       </div>
     </div>
   </header>
@@ -63,12 +71,12 @@
             <img class="hero-app-icon" id="hero-app-icon" src="./assets/icon.png" alt="咕嘎课程表应用图标" width="112" height="112">
             <div class="hero-icon-meta">
               <h1 id="hero-title">咕嘎课程表</h1>
-              <span class="hero-icon-tag">本机课程表 · AI 校园学习工具（双发行版）</span>
+              <span class="hero-icon-tag">开源 · 免注册 · 课表只存在你手机里</span>
             </div>
           </div>
 
-          <p class="hero-tagline">打开就是今天的课，也能陪你把知识学透</p>
-          <p class="hero-lead">课表存在手机上，无需注册。支持 333 个教务入口。用预览版的 <a class="inline-link" href="#learning">咕嘎 AI</a> 读课件、逐步推演算法，再把复习安排到没课的时间。</p>
+          <p class="hero-tagline">打开就是今天的课，上到哪节一眼就知道</p>
+          <p class="hero-lead">选学校、登录教务，整学期的课直接导进来。内置 333 个教务入口，列表外的学校填教务网址也能导入。想边上课边学？<a class="inline-link" href="#learning">咕嘎 AI</a>正在预览版里测试。</p>
 
           <div class="hero-actions">
             <a class="btn btn--primary" id="hero-download-btn" href="#download">
@@ -77,7 +85,7 @@
                 <path d="m7 10 5 5 5-5"></path>
                 <path d="M5 20h14"></path>
               </svg>
-              <span id="hero-download-label">选择安装包</span>
+              <span id="hero-download-label">下载</span>
             </a>
             <a class="hero-secondary-link" href="./docs.html">阅读使用文档</a>
           </div>
@@ -91,10 +99,10 @@
         <div class="hero-visual-col" id="hero-visual-col">
           <div class="hero-fan" id="hero-fan">
             <figure class="phone-card is-front" id="hero-card-today" tabindex="0" role="button" aria-label="点击切换今天与周课表卡片前后顺序" title="点击切换前后展示">
-              <img src="./assets/screenshots/today.png" alt="咕嘎课程表今天视图，展示正在上的课、近期考试和课程时间轴" width="1080" height="2424">
+              <img src="./assets/screenshots/today.webp" alt="咕嘎课程表今天视图，展示正在上的课、近期考试和课程时间轴" width="1080" height="2424">
             </figure>
             <figure class="phone-card is-back" id="hero-card-week" tabindex="0" role="button" aria-label="点击将周课表切到前面展示" title="点击切到前面">
-              <img src="./assets/screenshots/week.png" alt="咕嘎课程表周视图，完整呈现整周排课与底部玻璃导航栏" width="1080" height="2424">
+              <img src="./assets/screenshots/week.webp" alt="咕嘎课程表周视图，完整呈现整周排课与底部玻璃导航栏" width="1080" height="2424">
             </figure>
           </div>
           <span class="hero-swap-hint" id="hero-swap-hint">点击卡片切换「今天」与「周课表」前后展示</span>
@@ -114,8 +122,8 @@
       <div class="container">
         <div class="theater-head" data-reveal>
           <div>
-            <h2 id="theater-title">液态玻璃底栏，按住拖动试试</h2>
-            <p class="theater-lead">轻点或按住底栏左右拖动，切换今天、课表、AI 和设置。试试右下角的圆钮，在 AI 页点铅笔展开输入框，在设置页点月亮切换深色外观。</p>
+            <h2 id="theater-title">装之前，先在网页里摸一摸</h2>
+            <p class="theater-lead">这台手机和 App 用的是同一套界面。点底栏切换今天、课表、AI 和设置；按住底栏左右拖一下，看看液态玻璃的折射。</p>
           </div>
         </div>
 
@@ -123,7 +131,7 @@
           <div class="theater-device-col" id="theater-device-col">
             <figure class="theater-phone" id="theater-phone" data-phone-theme="light">
               <div class="phone-glare" aria-hidden="true"></div>
-              <img class="phone-screen-img" id="theater-img" src="./assets/theater/today-light.png" alt="咕嘎课程表今天页面预览" width="344" height="745">
+              <img class="phone-screen-img" id="theater-img" src="./assets/theater/today-light.webp" alt="咕嘎课程表今天页面预览" width="344" height="745">
 
               <div class="phone-dock-scrim" aria-hidden="true"></div>
 
@@ -218,7 +226,7 @@
         <div class="section-head" data-reveal>
           <div>
             <h2 id="learning-title">咕嘎 AI，带着课表一起学</h2>
-            <p class="section-desc">拖动图解看变化，读完课件出题自测，按考试时间找空档。选一个场景试试。</p>
+            <p class="section-desc">目前在预览版中提供。拖动图解看变化，读完课件出题自测，按考试时间找空档复习。选一个场景试试。</p>
           </div>
           <a class="inline-link" href="./docs.html#ai-study">配置模型与使用指南 →</a>
         </div>
@@ -289,12 +297,12 @@
               <small>无需接口也能试玩爬楼梯、二分查找和二次函数。生成自己的题目和追问需要配置模型。</small>
             </div>
             <div class="app-shots">
-              <a href="./assets/screenshots/ai-dp.png" target="_blank" rel="noopener">
-                <img src="./assets/screenshots/ai-dp.png" width="540" height="1212" alt="逐格推演 · 对话生成，点击查看大图" loading="lazy">
+              <a href="./assets/screenshots/ai-dp.webp" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/ai-dp.webp" width="540" height="1212" alt="逐格推演 · 对话生成，点击查看大图" loading="lazy">
                 <span>逐格推演 · 对话生成</span>
               </a>
-              <a href="./assets/screenshots/ai-search.png" target="_blank" rel="noopener">
-                <img src="./assets/screenshots/ai-search.png" width="540" height="1212" alt="二分查找 · 离线体验，点击查看大图" loading="lazy">
+              <a href="./assets/screenshots/ai-search.webp" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/ai-search.webp" width="540" height="1212" alt="二分查找 · 离线体验，点击查看大图" loading="lazy">
                 <span>二分查找 · 离线体验</span>
               </a>
             </div>
@@ -308,12 +316,12 @@
               <small>模型还可以用平面几何、树、图和矩阵演示推理过程，配合公式逐步讲解。</small>
             </div>
             <div class="app-shots">
-              <a href="./assets/screenshots/ai-physics.png" target="_blank" rel="noopener">
-                <img src="./assets/screenshots/ai-physics.png" width="540" height="1212" alt="动能实验 · 对话生成，点击查看大图" loading="lazy">
+              <a href="./assets/screenshots/ai-physics.webp" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/ai-physics.webp" width="540" height="1212" alt="动能实验 · 对话生成，点击查看大图" loading="lazy">
                 <span>动能实验 · 对话生成</span>
               </a>
-              <a href="./assets/screenshots/ai-plot.png" target="_blank" rel="noopener">
-                <img src="./assets/screenshots/ai-plot.png" width="540" height="1212" alt="二次函数 · 离线体验，点击查看大图" loading="lazy">
+              <a href="./assets/screenshots/ai-plot.webp" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/ai-plot.webp" width="540" height="1212" alt="二次函数 · 离线体验，点击查看大图" loading="lazy">
                 <span>二次函数 · 离线体验</span>
               </a>
             </div>
@@ -327,12 +335,12 @@
               <small>支持 PDF、DOCX、XLSX 和源码。文件在本机解析，接口按需读取内容，短文件可能一次读完。</small>
             </div>
             <div class="app-shots">
-              <a href="./assets/screenshots/ai-pdf.png" target="_blank" rel="noopener">
-                <img src="./assets/screenshots/ai-pdf.png" width="1080" height="2424" alt="附上课件再提问，点击查看大图" loading="lazy">
+              <a href="./assets/screenshots/ai-pdf.webp" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/ai-pdf.webp" width="1080" height="2424" alt="附上课件再提问，点击查看大图" loading="lazy">
                 <span>附上课件再提问</span>
               </a>
-              <a href="./assets/screenshots/study-plan.png" target="_blank" rel="noopener">
-                <img src="./assets/screenshots/study-plan.png" width="1080" height="2424" alt="预览计划并检查冲突，点击查看大图" loading="lazy">
+              <a href="./assets/screenshots/study-plan.webp" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/study-plan.webp" width="1080" height="2424" alt="预览计划并检查冲突，点击查看大图" loading="lazy">
                 <span>预览计划并检查冲突</span>
               </a>
             </div>
@@ -346,12 +354,12 @@
               <small>图片会发给所选模型。课表没有其他变更时，可在当前会话撤销最近一次应用。</small>
             </div>
             <div class="app-shots">
-              <a href="./assets/screenshots/week.png" target="_blank" rel="noopener">
-                <img src="./assets/screenshots/week.png" width="1080" height="2424" alt="核对原来的上课时间，点击查看大图" loading="lazy">
+              <a href="./assets/screenshots/week.webp" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/week.webp" width="1080" height="2424" alt="核对原来的上课时间，点击查看大图" loading="lazy">
                 <span>核对原来的上课时间</span>
               </a>
-              <a href="./assets/screenshots/exams.png" target="_blank" rel="noopener">
-                <img src="./assets/screenshots/exams.png" width="1080" height="2424" alt="查看近期考试安排，点击查看大图" loading="lazy">
+              <a href="./assets/screenshots/exams.webp" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/exams.webp" width="1080" height="2424" alt="查看近期考试安排，点击查看大图" loading="lazy">
                 <span>查看近期考试安排</span>
               </a>
             </div>
@@ -365,12 +373,12 @@
               <small>聊天和记忆在本机加密保存。临时对话不保留记录、不读写记忆，问题仍会发给所选模型。</small>
             </div>
             <div class="app-shots">
-              <a href="./assets/screenshots/ai-memory.png" target="_blank" rel="noopener">
-                <img src="./assets/screenshots/ai-memory.png" width="1080" height="2424" alt="设置记忆的适用范围，点击查看大图" loading="lazy">
+              <a href="./assets/screenshots/ai-memory.webp" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/ai-memory.webp" width="1080" height="2424" alt="设置记忆的适用范围，点击查看大图" loading="lazy">
                 <span>设置记忆的适用范围</span>
               </a>
-              <a href="./assets/screenshots/ai-settings.png" target="_blank" rel="noopener">
-                <img src="./assets/screenshots/ai-settings.png" width="1080" height="2424" alt="管理接口与记忆，点击查看大图" loading="lazy">
+              <a href="./assets/screenshots/ai-settings.webp" target="_blank" rel="noopener">
+                <img src="./assets/screenshots/ai-settings.webp" width="1080" height="2424" alt="管理接口与记忆，点击查看大图" loading="lazy">
                 <span>管理接口与记忆</span>
               </a>
             </div>
@@ -462,14 +470,14 @@
           <div class="bento-stack">
             <div class="bento-card">
               <div class="big-stat">0</div>
-              <h3>无账号，无自建服务器</h3>
-              <p class="bento-body">课表默认保存在手机里，无需注册咕嘎账号。使用 AI 对话时，消息和按需读取的内容会发送到你配置的接口。</p>
+              <h3>不用注册，也没有咕嘎服务器</h3>
+              <p class="bento-body">课表只存在你的手机里。只有你主动用 AI 对话时，消息和它需要读的内容才会发到你自己配置的模型接口。</p>
             </div>
 
             <div class="bento-card">
               <div class="big-stat" id="bento-school-count">333</div>
               <h3>教务网址与多格式导入</h3>
-              <p class="bento-body">学校没在列表里时填写正方、强智、青果或乘方教务网址即可导入；也支持完整备份、CSV（兼容 WakeUp 模板）、ICS 与截图识图。</p>
+              <p class="bento-body">学校不在列表里？填正方、强智、青果或乘方的教务网址也能导入。还能从备份、CSV（兼容 WakeUp 模板）、ICS 日历或课表截图导入。</p>
             </div>
           </div>
         </div>
@@ -477,17 +485,17 @@
         <div class="pillars-grid" id="editions" data-reveal>
           <div class="bento-card">
             <h3>调课不改教务原值</h3>
-            <p class="bento-body">停课、调课、临时补课和换教室都独立保存为调整项；以后重新从教务刷新课表时保留本机修改，随时可以恢复原值。</p>
+            <p class="bento-body">停课、调课、补课、换教室都单独记下来。以后从教务重新刷新课表，你改过的地方不会丢，想撤回也随时能恢复。</p>
           </div>
 
           <div class="bento-card">
             <h3>提醒、小组件与日历</h3>
-            <p class="bento-body">Android 通知栏常驻倒计时与「今日课表 / 近期考试」桌面小组件，iOS 灵动岛与锁屏实时活动；同步到系统日历时单独建本，关闭同步整本清理。</p>
+            <p class="bento-body">Android 通知栏显示上课倒计时，桌面有「今日课表」和「近期考试」小组件；iOS 支持灵动岛和锁屏实时活动。同步到系统日历时单独建一个日历，关掉同步就整个删掉，不弄乱你原来的日程。</p>
           </div>
 
           <div class="bento-card">
             <h3>轻松导出与换机迁移</h3>
-            <p class="bento-body">一键导出完整备份、课程明细 JSON、WakeUp 模板 CSV、ICS 日历或本周长图，换手机时导入完整备份即可原样恢复。</p>
+            <p class="bento-body">可以导出完整备份、JSON、WakeUp 模板 CSV、ICS 日历或本周长图。换手机时导入完整备份，课表原样恢复。</p>
           </div>
         </div>
 
@@ -497,7 +505,7 @@
               <tr>
                 <th scope="col">发行版</th>
                 <th scope="col">定位</th>
-                <th scope="col">AI 学习与识图能力</th>
+                <th scope="col">AI 功能</th>
                 <th scope="col">更新与适配</th>
               </tr>
             </thead>
@@ -505,14 +513,14 @@
               <tr>
                 <td>GitHub 完整版</td>
                 <td>课表 + AI 学习助手</td>
-                <td>自填兼容接口与 API Key，完整支持互动教学图解、PDF/Office 课件研读、结合考试排复习、双层加密记忆、识图录课/调课、联网搜索与远程 MCP。</td>
-                <td>支持应用内检查 Gitee 与 GitHub 新版（不静默下载），并可手动更新经签名校验的学校适配资源。</td>
+                <td>填入自己的模型接口和 API Key 后可用：互动图解、读 PDF/Office 课件、按考试排复习、加密保存的长期记忆、拍照录课和调课、联网查资料、接入第三方工具（MCP）。</td>
+                <td>App 内可检查 Gitee 和 GitHub 上的新版本，只提醒、不自动下载；学校适配可以单独更新，下载后会校验签名。</td>
               </tr>
               <tr>
                 <td>应用商店版</td>
-                <td>纯粹本机课程表</td>
-                <td>包内不含任何模型调用、记忆或生成式界面代码；需要 AI 协助整理课表时，复制提示词发给外部任意对话工具再粘回结果即可。</td>
-                <td>随包内置完整学校适配，版本分发与更新交由应用商店负责。</td>
+                <td>只有课程表</td>
+                <td>不含任何 AI 功能，也不会调用模型。想让 AI 帮忙整理课表，可以复制提示词到任意聊天工具，再把结果粘回来。</td>
+                <td>学校适配随安装包内置，更新跟随应用商店。</td>
               </tr>
             </tbody>
           </table>
@@ -526,7 +534,7 @@
         <div class="section-head">
           <div>
             <h2 id="download-title">下载咕嘎课程表</h2>
-            <p class="section-desc">日常使用可选正式版。体验本页的 AI 学习功能，请选「预览版」和「完整版」，升级前先备份课表。</p>
+            <p class="section-desc">大多数人选正式版、下载第一个安装包就行。想抢先试本页的 AI 学习功能，把发布渠道切到「预览版」，安装前先备份课表。</p>
           </div>
         </div>
 
