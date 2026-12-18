@@ -7,6 +7,7 @@ import 'dart:ui' as ui;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:timetable/campus_theme.dart';
@@ -2010,35 +2011,57 @@ class _TabSwitcherState extends State<_TabSwitcher>
   static const _in = Interval(70 / 290, 1, curve: _quint);
   static const _tint = Interval(0, 260 / 290, curve: _quint);
 
-  late final animation =
-      AnimationController(
-        vsync: this,
-        duration: const Duration(milliseconds: 290),
-        value: 1,
-      )..addStatusListener((s) {
-        if (s == AnimationStatus.completed && previous != null) {
-          setState(() => previous = null);
-        }
-      });
+  /// 切换进度 0–1。不用 AnimationController 按真实时间走：新页第一次画出来那一帧
+  /// 常卡一两百毫秒（debug 包、首次编译着色器），按真实时间算会把动画直接跳过大半，
+  /// 看着像没有动效。这里每帧最多推进 [_maxStep]，卡顿时只是稍慢，每一段都播得到。
+  final animation = ValueNotifier(1.0);
+  late final Ticker _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _ticker = createTicker(_tick);
+  }
+
+  Duration _last = Duration.zero;
+  static const _duration = 290000; // 微秒
+  static const _maxStep = 33000;
 
   /// 正在淡出的旧页；没在切换时为空。
   int? previous;
+
+  void _tick(Duration elapsed) {
+    final step = math.min((elapsed - _last).inMicroseconds, _maxStep);
+    _last = elapsed;
+    final t = math.min(1.0, animation.value + step / _duration);
+    if (t < 1) {
+      animation.value = t;
+      return;
+    }
+    _ticker.stop();
+    animation.value = 1;
+    setState(() => previous = null);
+  }
 
   @override
   void didUpdateWidget(_TabSwitcher old) {
     super.didUpdateWidget(old);
     if (old.tab == widget.tab) return;
+    _ticker.stop();
     if (MediaQuery.disableAnimationsOf(context)) {
       previous = null;
       animation.value = 1;
       return;
     }
     previous = old.tab;
-    animation.forward(from: 0);
+    animation.value = 0;
+    _last = Duration.zero;
+    _ticker.start();
   }
 
   @override
   void dispose() {
+    _ticker.dispose();
     animation.dispose();
     super.dispose();
   }
@@ -2048,7 +2071,9 @@ class _TabSwitcherState extends State<_TabSwitcher>
     animation: animation,
     builder: (context, _) {
       final t = animation.value, from = previous, tab = widget.tab;
-      final shown = from == null ? 1.0 : _in.transform(t);
+      // 透明度不落到 0：为 0 时新页不绘制，最重的首次绘制会拖到它刚露出来的那一帧。
+      // 1/255 肉眼看不见，让这一帧发生在旧页还完整显示的时候。
+      final shown = from == null ? 1.0 : math.max(_in.transform(t), 1 / 255);
       return Stack(
         key: const ValueKey('guga-tab-pages'),
         fit: StackFit.expand,
