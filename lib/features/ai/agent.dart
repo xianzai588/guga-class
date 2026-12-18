@@ -565,6 +565,7 @@ Future<Completion> runAgent(
         ...adapter.effort,
       };
       final payload = serializeStreamingRequest(e, fields);
+      final bytes = utf8.encode(payload);
       void authorize() {
         if (!active()) throw const AiEndpointException('已停止');
         if (withMemory && memoryCurrent?.call() == false) {
@@ -590,7 +591,7 @@ Future<Completion> runAgent(
         );
         await run?.beforeDispatch();
         authorize();
-        writeSerializedRequest(req, e, payload);
+        writeStreamingBytes(req, e, bytes);
         limits.sent();
         run?.diagnostics?.request(
           prompt,
@@ -601,7 +602,9 @@ Future<Completion> runAgent(
         stage('等待模型回复');
       }
 
+      var pendingToolCall = false;
       Future<Completion?> read(int status, Stream<List<int>> response) async {
+        pendingToolCall = false;
         if (!active()) throw const AiEndpointException('已停止');
         if (status != 200) {
           final body = await response.transform(utf8.decoder).join();
@@ -675,6 +678,7 @@ Future<Completion> runAgent(
             response,
             (value) {
               if (!active()) throw const AiEndpointException('已停止');
+              pendingToolCall = value.calls.isNotEmpty && !value.finished;
               final reported = value.publicReasoning;
               if (run != null && reported.length > receivedReasoning) {
                 receivedReasoning = reported.length;
@@ -722,12 +726,13 @@ Future<Completion> runAgent(
       }
 
       stage('正在连接');
-      // 后续轮已经派发过工具，补写也已有首稿。只重发首轮尚未交付正文的信封。
+      // 重试只重发本次请求的字节。工具结果已在历史中，完整回复才交给执行器。
       final result = await exchange.send(
         e,
         write: write,
         read: read,
-        canRetry: () => round == 0 && !supplement && !bodyStarted && active(),
+        canRetry: () => !supplement && !bodyStarted && active(),
+        hasPendingToolCall: () => pendingToolCall,
       );
       if (result != null) return result;
       retry = true;

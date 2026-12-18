@@ -25,6 +25,12 @@ void writeSerializedRequest(
   HttpClientRequest req,
   AiEndpoint endpoint,
   String serialized,
+) => writeStreamingBytes(req, endpoint, utf8.encode(serialized));
+
+void writeStreamingBytes(
+  HttpClientRequest req,
+  AiEndpoint endpoint,
+  List<int> bytes,
 ) {
   req.followRedirects = false;
   req.headers.contentType = ContentType.json;
@@ -34,7 +40,7 @@ void writeSerializedRequest(
   );
   req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
   req.headers.set(HttpHeaders.authorizationHeader, 'Bearer ${endpoint.key}');
-  req.add(utf8.encode(serialized));
+  req.add(bytes);
 }
 
 /// 只采信明确的窗口拒绝及其正整数上限。不能用报错中回显的输入长度来扩大窗口。
@@ -337,6 +343,11 @@ class Completion {
   }
 }
 
+/// 流结束时缺少完整回答，区别于服务端明确拒绝或输出达到限制。
+class IncompleteCompletion extends AiEndpointException {
+  const IncompleteCompletion() : super('未收到完整回答，请重试');
+}
+
 Future<Completion> readCompletion(
   Stream<List<int>> bytes,
   void Function(Completion) update, {
@@ -414,7 +425,7 @@ Future<Completion> _readCompletion(
   }
   if (!result.finished ||
       (result.text.trim().isEmpty && result.calls.isEmpty)) {
-    throw const AiEndpointException('未收到完整回答，请重试');
+    throw const IncompleteCompletion();
   }
   if (beforeToolProtocol(result.text, streaming: false) != result.text) {
     throw const AiEndpointException('模型把工具指令当成了正文，未执行这条指令，请重试');

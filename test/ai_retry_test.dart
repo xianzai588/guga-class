@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,9 +7,22 @@ import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
+import 'package:guga_schedule/features/ai/chat_turn.dart';
+import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
+import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/task_recovery.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
+
+class _FigurePrivacy extends FigureHistoryPrivacy {
+  _FigurePrivacy() : super(const []);
+  bool allowed = true;
+
+  @override
+  bool permits(String serialized, {required int trailing}) =>
+      allowed && super.permits(serialized, trailing: trailing);
+}
 
 void main() {
   late ModelLoopback server;
@@ -36,14 +50,19 @@ void main() {
     run = start();
   });
 
-  Future<Completion> send() => runAgent(
+  const question = '帮我核算五加九';
+  Future<Completion> send({
+    String text = question,
+    FigureHistoryPrivacy? privacy,
+  }) => runAgent(
     client,
     server.endpoint,
     term,
     [
-      {'role': 'user', 'content': '帮我核算五加九'},
+      {'role': 'user', 'content': text},
     ],
     budget: 32000,
+    figurePrivacy: privacy,
     run: run,
     onTool: tools.add,
     update: (v) {
@@ -189,24 +208,394 @@ void main() {
     expect(server.bytes, hasLength(3));
   });
 
-  test('预算已有工具执行记录时首轮也不能重试', () async {
+  test('预算已有工具执行记录时首轮繁忙仍可重试', () async {
     run.budget.tool('calculate', 1);
     error(503);
-    await expectLater(send(), throwsA(isA<AiEndpointException>()));
-    expect(server.bytes, hasLength(1));
+    server.reply('十四');
+    expect((await send()).text, '十四');
+    expect(server.bytes, hasLength(2));
+    expect(server.bytes.last, server.bytes.first);
+    expect(run.budget.counts['toolAttempts'], 1);
+    expect(tools, isEmpty);
   });
 
-  test('工具已执行，后续繁忙不重试也不重放工具', () async {
-    server.tool('calculate', {
-      'expr': {
-        'op': 'add',
-        'args': [5, 9],
-      },
-    });
+  const calculation = {
+    'expr': {
+      'op': 'add',
+      'args': [5, 9],
+    },
+  };
+
+  test('工具后繁忙仅重发带结果的第二轮，观测开关不改变任何请求字节', () async {
+    for (final observe in [true, false]) {
+      if (!observe) run = start(AgentBudget(observeUsage: false));
+      tools.clear();
+      server.tool('calculate', calculation);
+      error(503);
+      server.reply('十四', usage: {'prompt_tokens': 21, 'completion_tokens': 3});
+      expect((await send()).text, '十四');
+      expect(tools, hasLength(1));
+      expect(run.budget.counts['toolAttempts'], 1);
+      expect(run.budget.counts['modelRequests'], 3);
+      expect(run.budget.counts, isNot(contains('compatibilityRetries')));
+      expect(run.diagnostics!.snapshot['transientRetries'], 1);
+      expect(run.metrics['parameterRecords'], 3);
+      expect(
+        run.budget.requestUsage.map((r) => r['reportedInputTokens']),
+        observe ? [null, 6, 21] : isEmpty,
+      );
+    }
+    expect(server.bytes, hasLength(6));
+    expect(server.bytes.skip(3), server.bytes.take(3));
+    expect(server.bytes[2], server.bytes[1]);
+    final result = server.bodies[1]['messages'].last;
+    expect(result['role'], 'tool');
+    expect(jsonDecode(result['content'])['value'], 14);
+  });
+
+  test('第二轮连续繁忙只重试两次，保留原错误且不重放工具', () async {
+    server.tool('calculate', calculation);
+    for (var i = 0; i < 3; i++) {
+      error(503);
+    }
+    server.reply('不应送达');
+    await expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>()
+            .having((e) => e.statusCode, '状态', 503)
+            .having((e) => e.message, '原错误', '模型服务繁忙，请稍后重试'),
+      ),
+    );
+    expect(tools, hasLength(1));
+    expect(run.budget.counts['toolAttempts'], 1);
+    expect(server.bytes, hasLength(4));
+    expect(server.bytes.skip(2), everyElement(equals(server.bytes[1])));
+    expect(run.budget.usageCounts['reportedRequests'], 3);
+    expect(run.diagnostics!.snapshot['transientRetries'], 2);
+  });
+
+  test('第一轮和第二轮各有两次重试额度', () async {
+    error(502);
     error(503);
-    await expectLater(send(), throwsA(isA<AiEndpointException>()));
+    server.tool('calculate', calculation);
+    error(200, text: '系统繁忙');
+    error(529);
+    server.reply('十四');
+    expect((await send()).text, '十四');
+    expect(tools, hasLength(1));
+    expect(server.bytes, hasLength(6));
+    expect(server.bytes.take(3), everyElement(equals(server.bytes[0])));
+    expect(server.bytes.skip(3), everyElement(equals(server.bytes[3])));
+    expect(run.budget.counts['modelRequests'], 6);
+    expect(run.diagnostics!.snapshot['transientRetries'], 4);
+  });
+
+  String event(Map<String, dynamic> delta) {
+    final data = jsonEncode({
+      'choices': [
+        {'delta': delta},
+      ],
+    });
+    return 'data: $data\n\n';
+  }
+
+  test('首轮正文后调用工具，第二轮首字节前断连可重试', () async {
+    server.replies.add((res) {
+      res.write(
+        event({
+          'content': '我先查一下',
+          'tool_calls': [
+            {
+              'id': 'first',
+              'type': 'function',
+              'function': {
+                'name': 'calculate',
+                'arguments': jsonEncode(calculation),
+              },
+            },
+          ],
+        }),
+      );
+      res.write('data: [DONE]\n\n');
+    });
+    server.replies.add((res) async {
+      final socket = await res.detachSocket(writeHeaders: false);
+      socket.destroy();
+    });
+    server.reply('十四');
+    expect((await send()).text, '十四');
+    expect(visible, ['我先查一下', '十四']);
+    expect(tools, hasLength(1));
+    expect(server.bytes, hasLength(3));
+    expect(server.bytes[2], server.bytes[1]);
+  });
+
+  void disconnectAfter(Map<String, dynamic> delta) {
+    server.replies.add((res) async {
+      final socket = await res.detachSocket(writeHeaders: false);
+      socket.add(
+        utf8.encode(
+          'HTTP/1.1 200 OK\r\nContent-Length: 500\r\nRetry-After: 0\r\n\r\n'
+          '${event(delta)}',
+        ),
+      );
+      await socket.flush();
+      await socket.close();
+    });
+  }
+
+  test('第二轮流出正文后断连不重试', () async {
+    server.tool('calculate', calculation);
+    disconnectAfter({'content': '结果是'});
+    server.reply('不应送达');
+    await expectLater(send(), throwsA(isA<IOException>()));
+    expect(visible, ['结果是']);
     expect(tools, hasLength(1));
     expect(server.bytes, hasLength(2));
+  });
+
+  const partialCall = {
+    'tool_calls': [
+      {
+        'index': 0,
+        'id': 'discarded',
+        'function': {'name': 'calculate', 'arguments': '{"expr":'},
+      },
+    ],
+  };
+
+  test('工具增量断连后，重试仅收到 SSE 心跳就结束时不再重试', () async {
+    disconnectAfter(partialCall);
+    // 心跳有字节但不触发增量回调。若误发第三次请求，让它也报同样的错误。
+    for (var i = 0; i < 2; i++) {
+      server.replies.add((res) {
+        res.headers.set('Retry-After', '0');
+        res.write(': keep-alive\n\n');
+      });
+    }
+    await expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>().having(
+          (e) => e.message,
+          '原错误',
+          '未收到完整回答，请重试',
+        ),
+      ),
+    );
+    expect(server.bytes, hasLength(2));
+    expect(run.budget.counts['modelRequests'], 2);
+    expect(run.budget.hasToolAttempts, isFalse);
+    expect(tools, isEmpty);
+  });
+
+  test('第二轮工具增量断连后只执行新回复的工具一次', () async {
+    server.tool('calculate', calculation);
+    disconnectAfter(partialCall);
+    server.tool('describe_numbers', {
+      'values': [5, 9],
+    });
+    server.reply('总和是十四');
+    expect((await send()).text, '总和是十四');
+    expect(tools, ['计算表达式', '统计数值']);
+    expect(run.budget.snapshot['tools'], {
+      'calculate': 1,
+      'describe_numbers': 1,
+    });
+    expect(server.bytes, hasLength(4));
+    expect(server.bytes[2], server.bytes[1]);
+    expect(utf8.decode(server.bytes.last), isNot(contains('discarded')));
+    expect(
+      jsonDecode(server.bodies.last['messages'].last['content'])['sum'],
+      14,
+    );
+  });
+
+  test('工具增量后流提前结束可重试，明确达到输出限制时不重试', () async {
+    server.tool('calculate', calculation);
+    server.replies.add((res) {
+      res.headers.set('Retry-After', '0');
+      res.write(event(partialCall));
+    });
+    server.replies.add((res) {
+      res.write(event(partialCall));
+      res.write('data: {"choices":[{"finish_reason":"length"}]}\n\n');
+    });
+    server.reply('不应送达');
+    await expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>().having(
+          (e) => e.message,
+          '截断',
+          contains('输出达到限制'),
+        ),
+      ),
+    );
+    expect(server.bytes, hasLength(3));
+    expect(server.bytes[2], server.bytes[1]);
+    expect(run.budget.counts['toolAttempts'], 1);
+    expect(tools, hasLength(1));
+  });
+
+  test('第二轮退避中取消立即停止', () async {
+    server.tool('calculate', calculation);
+    final busy = Completer<void>();
+    server.replies.add((res) {
+      res.statusCode = 503;
+      res.headers.set('Retry-After', '5');
+      busy.complete();
+    });
+    final outcome = expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>().having((e) => e.message, '停止', '用户取消'),
+      ),
+    );
+    await busy.future;
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    run.budget.cancel(reason: '用户取消');
+    await outcome.timeout(const Duration(seconds: 1));
+    expect(tools, hasLength(1));
+    expect(server.bytes, hasLength(2));
+  });
+
+  test('第二轮退避中到达任务截止点不再发送', () async {
+    run = start(AgentBudget(deadline: const Duration(seconds: 1)));
+    server.tool('calculate', calculation);
+    error(503, after: '5');
+    await expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>().having(
+          (e) => e.message,
+          '截止',
+          contains('任务超时'),
+        ),
+      ),
+    ).timeout(const Duration(seconds: 3));
+    expect(tools, hasLength(1));
+    expect(server.bytes, hasLength(2));
+  });
+
+  test('第二轮重发不得缩减输出或突破任务请求数上限', () async {
+    for (final capped in [true, false]) {
+      run = start(AgentBudget(policy: TaskLimits(output: capped ? 12000 : 0)));
+      if (!capped) {
+        for (var i = 0; i < AgentBudget.maxModels - 2; i++) {
+          run.budget.model();
+        }
+      }
+      server.tool('calculate', calculation);
+      error(502);
+      await expectLater(
+        send(),
+        throwsA(
+          isA<AiEndpointException>().having(
+            (e) => e.message,
+            '上限',
+            contains(capped ? '预算不足' : '请求次数已达上限'),
+          ),
+        ),
+      );
+      expect(
+        run.budget.counts['modelRequests'],
+        capped ? 2 : AgentBudget.maxModels,
+      );
+      expect(run.budget.counts['toolAttempts'], 1);
+      expect(server.bytes, hasLength(capped ? 2 : 4));
+    }
+  });
+
+  test('第二轮重发写检查点后再次核对会话、记忆授权和图解隐私', () async {
+    for (final (index, reason) in ['已停止', '记忆授权', '图解历史'].indexed) {
+      final privacy = _FigurePrivacy();
+      current = allowed = true;
+      run = start();
+      run.checkpoint = ({required bool unsafe}) async {
+        if (run.budget.counts['modelRequests'] != 3) return;
+        current = index != 0;
+        allowed = index != 1;
+        privacy.allowed = index != 2;
+      };
+      server.tool('calculate', calculation);
+      error(502);
+      await expectLater(
+        send(privacy: privacy),
+        throwsA(
+          isA<AiEndpointException>().having(
+            (e) => e.message,
+            '拦截',
+            contains(reason),
+          ),
+        ),
+      );
+      expect(server.bytes, hasLength(2 * (index + 1)));
+      expect(run.budget.requestUsage, hasLength(2));
+      expect(run.budget.counts['toolAttempts'], 1);
+    }
+  });
+
+  test('工具后的报告补写繁忙只保留首稿', () async {
+    server.tool('calculate', calculation);
+    server.reply('## 一、核算结果\n总计十四。');
+    error(503);
+    server.reply('不应送达');
+    expect((await send(text: '请写一份核算报告')).text, '## 一、核算结果\n总计十四。');
+    expect(run.budget.counts['reportSupplements'], 1);
+    expect(tools, hasLength(1));
+    expect(server.bytes, hasLength(3));
+    expect(run.diagnostics!.snapshot, isNot(contains('transientRetries')));
+  });
+
+  test('从 pendingTask 恢复后繁忙可重试，不重放已完成工具', () async {
+    const policy = TaskLimits(recovery: true);
+    final root = await Directory('build').createTemp('retry-recovery-');
+    addTearDown(() => root.delete(recursive: true));
+    final storage = ChatStorage(
+      root: root,
+      keyProvider: () async => List.filled(32, 7),
+    );
+    final turn = ChatTurn(
+      target: ChatSession(term.id),
+      budget: AgentBudget(policy: policy),
+      isCurrent: () => true,
+      publish: (_) {},
+      onTimeout: () => fail('恢复前不应超时'),
+    );
+    addTearDown(() => turn.finish(success: false));
+    TaskRecovery(storage, turn, server.endpoint, question, term).install();
+    run = turn.run..start();
+    server.tool('calculate', calculation);
+    error(401);
+    await expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>().having((e) => e.statusCode, '中断', 401),
+      ),
+    );
+    turn.finish(success: false);
+    final saved = (await storage.list(term.id)).single;
+    final restored = await TaskRecovery.inspect(
+      saved,
+      term,
+      server.endpoint,
+      policy,
+    );
+    expect(restored.steps, ['计算表达式']);
+    expect(restored.budget.counts['modelRequests'], 2);
+    run = start(restored.budget);
+    error(503);
+    server.reply('十四');
+    expect((await send(text: restored.question)).text, '十四');
+    expect(tools, ['计算表达式']);
+    expect(run.state.toolNames, isEmpty);
+    expect(run.budget.counts['toolAttempts'], 1);
+    expect(run.budget.counts['modelRequests'], 4);
+    expect(run.budget.requestUsage, hasLength(2));
+    expect(server.bytes, hasLength(4));
+    expect(server.bytes[3], server.bytes[2]);
   });
 
   test('退避中取消立即停止', () async {

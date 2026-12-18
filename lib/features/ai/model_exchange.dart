@@ -3,6 +3,7 @@ import 'dart:io';
 
 import '../../ai_endpoint.dart';
 import 'agent_budget.dart';
+import 'completion.dart' show IncompleteCompletion;
 
 /// 从发出请求等到首个有效输出，包含等待响应头。推理、摘要、正文和工具增量都算进度。
 class ModelExchange {
@@ -36,12 +37,13 @@ class ModelExchange {
   }
 
   /// 兼容降级可重建信封，但共享这次模型调用的两次传输重试额度。
-  /// 只有接收阶段的服务错误或首字节前断连可重试；本地检查和写入失败直接上抛。
+  /// 接收阶段允许服务错误、首字节前断连及工具增量中断。本地检查和写入失败直接上抛。
   Future<T> send<T>(
     AiEndpoint endpoint, {
     required FutureOr<void> Function(HttpClientRequest, bool retry) write,
     required Future<T> Function(int status, Stream<List<int>> bytes) read,
     required bool Function() canRetry,
+    bool Function()? hasPendingToolCall,
   }) async {
     var retry = false;
     while (true) {
@@ -67,20 +69,23 @@ class ModelExchange {
         });
       } on Exception catch (error) {
         final status = response?.statusCode;
+        final disconnected = error is SocketException || error is HttpException;
         final transient = switch (status) {
           401 || 402 || 403 || 404 || 429 => false,
           500 || 502 || 503 || 504 || 529 => true,
+          200
+              when hasPendingToolCall?.call() == true &&
+                  (disconnected || error is IncompleteCompletion) =>
+            true,
           // 部分网关直接结束空响应，客户端不会抛出连接异常。
           200 when !received && error is AiEndpointException => true,
           _ when error is AiEndpointException => error.busy,
-          null || 200 =>
-            !received && (error is SocketException || error is HttpException),
+          null || 200 => !received && disconnected,
           _ => false,
         };
         if (!transient ||
             _retries >= _backoff.length ||
             !budget.active ||
-            budget.hasToolAttempts ||
             !canRetry()) {
           rethrow;
         }
