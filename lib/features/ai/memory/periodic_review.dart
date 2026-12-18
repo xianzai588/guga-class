@@ -76,6 +76,12 @@ class PeriodicMemoryReviewer {
       m['excludeFromReview'] != true &&
       m['reviewOrigin'] == policy.providerOrigin;
 
+  // 旧存档与自动压缩都可能让审查游标落在可见边界之前。
+  int _start(ChatSession session) => session.reviewedMessages.clamp(
+    session.boundary.clamp(0, session.messages.length),
+    session.messages.length,
+  );
+
   /// 检查当前会话是否满足周期审查触发条件。
   bool shouldTrigger(ChatSession session, MemoryPolicy policy) {
     if (_running) return false;
@@ -83,11 +89,11 @@ class PeriodicMemoryReviewer {
     if (!decision.isAllowed) return false;
     final interval = policy.periodicReviewTurns;
     if (interval <= 0) return false;
-    final unreviewedMessages =
-        session.messages.length - session.reviewedMessages;
+    final start = _start(session);
+    final unreviewedMessages = session.messages.length - start;
     if (unreviewedMessages < interval * 2) return false;
     final unreviewedValidUsers = session.messages
-        .skip(session.reviewedMessages.clamp(0, session.messages.length))
+        .skip(start)
         .where((m) => _eligible(m, policy))
         .length;
     return unreviewedValidUsers >= interval;
@@ -186,10 +192,7 @@ class PeriodicMemoryReviewer {
       bool unchanged() => generation == store.generation;
       if (!valid() || snapshot.readOnlyProtected) return cancelled;
       final clock = now ?? DateTime.now();
-      final startCursor = session.reviewedMessages.clamp(
-        0,
-        session.messages.length,
-      );
+      final startCursor = _start(session);
       var endCursor = session.messages.length;
       final recentSlice = <Map<String, String>>[];
       final sources = <({int index, int? sentAt, String text})>[];
@@ -197,7 +200,8 @@ class PeriodicMemoryReviewer {
           valid() &&
           sources.every((s) {
             final m = session.messages.elementAtOrNull(s.index);
-            return m != null &&
+            return s.index >= session.boundary &&
+                m != null &&
                 _eligible(m, policy) &&
                 m['sentAt'] == s.sentAt &&
                 m['content'] == s.text;
