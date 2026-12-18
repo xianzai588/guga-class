@@ -72,6 +72,8 @@ void main() {
                 'prompt_tokens': 123,
                 'completion_tokens': 8,
                 'total_tokens': 131,
+                if (q == fact) 'prompt_tokens_details': {'cached_tokens': 0},
+                if (q == '接着讲') 'prompt_tokens_details': {'cached_tokens': 246},
               },
             }),
           );
@@ -144,7 +146,23 @@ void main() {
         expect(turns[2]['memoryCount'], '1');
         expect(turns.last['memoryCount'], '0');
         expect(turns.last['undoAvailable'], 'false');
+        expect(turns.first['cacheReadTokens'], '0');
+        expect(turns.first['cacheHitRate'], '0.0');
+        expect(turns[1]['cacheHitRate'], '2.0');
+        expect(turns[1]['cacheAnomalies'], '1');
+        expect(turns.last['cacheReadTokens'], '');
+        expect(turns.last['cacheHitRate'], '');
+        expect(turns.last['cacheComparableRequests'], '0');
         for (final row in turns) {
+          expect(row['usageRequests'], '1');
+          expect(row['reportedRequests'], '1');
+          expect(row['reportedOutputTokens'], '8');
+          expect(row['cacheWriteTokens'], '');
+          expect(int.parse(row['estimatedInputTokens']!), greaterThan(0));
+          expect(
+            jsonDecode(row['requestUsage']!).single['reportedInputTokens'],
+            123,
+          );
           expect(row['status'], 'completed');
           expect(row['inputTokens'], '123');
           expect(row['reportedInputTokens'], '123');

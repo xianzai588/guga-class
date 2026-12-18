@@ -97,6 +97,7 @@ class ChatTurn {
       allowTavily: allowTavily,
       beforeSearch: run.budget.search,
       onSearchUsage: run.budget.usage,
+      onSearchReport: run.budget.observeUsage ? run.budget.observe : null,
       onSearchEffort: (level) => adapter.sent({
         if (level != null) 'reasoning_effort': level,
       }, responses: true),

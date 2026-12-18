@@ -10,6 +10,7 @@ import 'agent_run.dart';
 import 'model_adapter.dart';
 import 'model_exchange.dart';
 import 'agent_budget.dart';
+import 'token_usage.dart';
 import 'agent_runtime.dart';
 import 'calculation_tools.dart';
 import 'context_request.dart';
@@ -562,6 +563,7 @@ Future<Completion> runAgent(
           output: available,
           compatibility: retry,
           supplement: supplement,
+          deferObservation: true,
         );
         retry = true;
         await run?.beforeDispatch();
@@ -598,14 +600,18 @@ Future<Completion> runAgent(
         throw const AiEndpointException('图解历史在发送前发生变化，已停止发送');
       }
       writeSerializedRequest(req, e, payload);
+      limits.sent();
       adapter.sent(fields);
       stage('等待模型回复');
       final result = await exchange.receive<Completion?>(req, (response) async {
         if (!active()) throw const AiEndpointException('已停止');
         if (response.statusCode != 200) {
-          final error = (await response.transform(utf8.decoder).join())
-              .toLowerCase();
+          final body = await response.transform(utf8.decoder).join();
           if (!active()) throw const AiEndpointException('已停止');
+          if (limits.observeUsage) {
+            limits.observe(TokenUsage.fromErrorBody(body));
+          }
+          final error = body.toLowerCase();
           // 补充只有一次机会，不能再因字段回退或窗口调整多发请求。
           if (supplement) throw completionProblem(response.statusCode, error);
           canSupplement = false;
@@ -696,6 +702,8 @@ Future<Completion> runAgent(
             },
             progress: exchange.progress,
             active: active,
+            observeUsage: limits.observeUsage,
+            onReport: limits.observe,
           );
           if (!active()) throw const AiEndpointException('已停止');
           adapter.accepted(fields);
@@ -703,7 +711,7 @@ Future<Completion> runAgent(
           if (canSupplement &&
               result.calls.isEmpty &&
               ((result.finishReason != null && result.finishReason != 'stop') ||
-                  (result.outputTokens ??
+                  (result.chatOutputTokens ??
                           estimateTokens(result.text + result.reasoning)) >=
                       available)) {
             canSupplement = false;
@@ -909,10 +917,11 @@ String _appendReport(String first, String extra) => extra.trim().isEmpty
     : '${first.trimRight()}\n\n${extra.trimLeft()}';
 
 void _meter(AgentBudget budget, Completion result) {
-  if (result.inputTokens case final int i when result.outputTokens != null) {
-    budget.usage(i, result.outputTokens!);
+  if (result.chatInputTokens case final int i
+      when result.chatOutputTokens != null) {
+    budget.usage(i, result.chatOutputTokens!);
   } else {
-    budget.totalUsage(result.usage);
+    budget.totalUsage(result.contextUsage);
   }
 }
 
@@ -992,6 +1001,9 @@ Future<String> repairUiCompletion(
         if (!active()) return '';
         if (response.statusCode != 200) {
           final error = await response.transform(utf8.decoder).join();
+          if (limits.observeUsage && active()) {
+            limits.observe(TokenUsage.fromErrorBody(error));
+          }
           if (active() &&
               adapter.rejectEffort(
                 response.statusCode,
@@ -1008,6 +1020,8 @@ Future<String> repairUiCompletion(
           (_) {},
           progress: exchange.progress,
           active: () => limits.active && active(),
+          observeUsage: limits.observeUsage,
+          onReport: limits.observe,
         );
         if (!active()) return '';
         adapter.accepted(fields(allocated));

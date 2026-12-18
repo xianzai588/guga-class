@@ -11,6 +11,7 @@ import 'features/ai/agent_budget.dart';
 import 'features/ai/model_picker.dart';
 import 'features/ai/model_adapter.dart';
 import 'features/ai/web_search.dart';
+import 'features/ai/token_usage.dart';
 import 'glass_dock.dart';
 import 'ios.dart';
 
@@ -169,6 +170,7 @@ class AiProfiles {
     void Function({required bool responses})? beforeSearch,
     void Function(String)? onSummary,
     void Function(int input, int output)? onSearchUsage,
+    void Function(TokenUsage?)? onSearchReport,
     int? maxSearchOutputTokens,
     void Function(String?)? onSearchEffort,
   }) => !useTavily && (!allowTavily || tavilyKey.isEmpty)
@@ -177,6 +179,7 @@ class AiProfiles {
           endpoint!,
           onSummary: onSummary,
           onUsage: onSearchUsage,
+          onReport: onSearchReport,
           maxOutputTokens: maxSearchOutputTokens,
           onEffort: onSearchEffort,
           beforeSend: () => beforeSearch?.call(responses: true),

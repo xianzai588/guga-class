@@ -418,7 +418,7 @@ class TurnAnswer {
     _check();
     final answer = await _complete(currentPolicy);
     _check();
-    usage = answer.usage;
+    usage = answer.contextUsage;
     final previous = turn.reply.assemble(answer);
     _checkEvidence(answer, previous);
     // 正文交付后可能进入记忆提交或辅助请求，先撤销可继续状态。

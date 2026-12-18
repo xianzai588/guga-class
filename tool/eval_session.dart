@@ -245,9 +245,18 @@ Future<EvalAnswer> askEvalCase(
       } finally {
         if (!finished) turn.finish(success: false);
         final m = turn.run.metrics;
+        final budget = turn.run.budget;
+        final usage = budget.usageCounts;
+        final denominator = usage['cacheComparableInputTokens'];
         row.addAll({
-          'inputTokens': turn.run.budget.snapshot['input'],
-          'reportedInputTokens': m['inputTokens'],
+          'inputTokens': budget.snapshot['input'],
+          if (budget.observeUsage) ...{
+            ...usage,
+            'requestUsage': budget.requestUsage,
+            if (denominator != null && denominator > 0)
+              'cacheHitRate': usage['cacheComparableReadTokens']! / denominator,
+          } else
+            'reportedInputTokens': m['inputTokens'],
           'firstTextMs': m['firstTextMs'],
           'elapsedMs': m['elapsedMs'],
           'modelRequests': m['modelRequests'],

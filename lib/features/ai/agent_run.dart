@@ -478,7 +478,11 @@ class AgentRun {
     if (stopped) {
       _emit(const ag.CustomEvent(name: 'guga.cancelled', value: null));
     }
-    diagnostics?.finish(failed: failed, stopped: stopped);
+    diagnostics?.finish(
+      failed: failed,
+      stopped: stopped,
+      usage: budget.usageCounts,
+    );
     _emit(
       failed || stopped
           ? ag.RunErrorEvent(

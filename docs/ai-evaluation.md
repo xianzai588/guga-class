@@ -45,7 +45,10 @@ three,接着解释,介绍矩阵|换个例子|介绍函数|继续,maybe,3|5,no
 
 - `metrics.md` 头部记录档位，末尾给出每次尝试的逐轮表。出图与修复统计仍按已完成题的最后一轮计算。`summary.csv` 保留旧字段顺序，末列 `turns` 为该次尝试的 JSON 数组。`elapsedSeconds` 含前置问题和离屏截图。
 - `turns.csv` 每次尝试、每个已处理轮次一行。`id,attempt,session,turn` 定位记录。`status` 区分完成与请求失败。整题中止前未发送的轮次没有记录。缺少观测的字段留空。
-- `inputTokens` 是预算账本，已拆分上报的请求用实际输入，其余沿用本机预留估算。`reportedInputTokens` 只累计接口拆分返回的输入，可能只覆盖部分请求。`firstTextMs` 是首次可见正文，`elapsedMs` 为启动至结束，含模型调用、交付检查与记忆提交，不含导出文件、截图和副本撤销检查。`modelRequests` 计入兼容重试和修订。`parameters` 记录实际档位、思考字段和降级次数。
+- `inputTokens` 保留原预算账本口径，已结算的请求用拆分输入，其余沿用本机预留。`modelRequests` 是预算计数，含兼容重试和修订。`firstTextMs` 是首次可见正文，`elapsedMs` 含模型调用、交付检查与记忆提交，不含导出文件、截图和副本撤销检查。`parameters` 记录实际档位、思考字段和降级次数。
+- `requestUsage` 按发出顺序记录本轮各请求的数值。逐轮表按列累加 `estimatedInputTokens`（发送时的本机输入估算）、`reportedInputTokens`（实报总输入）、`reportedOutputTokens`、`cacheReadTokens`、`cacheWriteTokens`。每列只累加有效上报，全部缺失留空，显式零保留。OpenAI 的缓存读已含在输入内。Anthropic 的总输入加上单列的缓存读写。旧汇总缺失项不回填。
+- `reportedRequests / usageRequests` 表示本次观测中至少有一项有效用量（含只报总量）的请求数与发出数。预留后被授权拦下的请求不计入发出数。恢复点中的旧请求不补造观测。开关为 `GUGA_OBSERVE_USAGE`，默认开启，关闭时保留旧表的预算和拆分输入读数。
+- `cacheComparableRequests` 是同时具有读取量和同口径输入的请求数。按同一次尝试的所有轮次分别累加 `cacheComparableReadTokens` 和 `cacheComparableInputTokens` 再相除。逐轮比值 `cacheHitRate` 以 1 表示 100%，分母无效留空。`cacheAnomalies` 统计读取超过输入或口径混杂的请求，前者保留原值，后者不纳入比值。发现异常需回看请求明细。
 - `memoryCount` 取自正式回答的记忆引用条数，表示送入上下文的条目，是否正确使用需核对回答。`remembered` 只列成功保存的变更原文。`undoAvailable` 表示有变更且能在该轮的密文副本上依次执行版本化撤销，原库留给下一轮。
 - `answer` 是交付正文。初稿有差异时 `original` 保留模型原文。`answerFile` 指向本次导出的正文文件。末轮原文以 `id.md` 命名，前置轮为 `id.md.prior-N.md`，交付有变化时追加 `.final.md`。重试可覆盖同名文件，用逐轮表区分各次尝试。末轮图解保留原来的 PNG 编号和修订前后截图。
 - [公开验收规范](ai-acceptance.md)还要求记录实际响应型号、构建、独立请求、人工介入和评判依据。工具内的活动统计不能替代接收方的外部记录。

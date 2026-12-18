@@ -4,6 +4,7 @@ import 'dart:io';
 import '../../ai_endpoint.dart';
 import 'completion.dart';
 import 'session.dart' show Data;
+import 'token_usage.dart';
 
 enum WebSearchMode {
   auto('自动联网'),
@@ -197,6 +198,7 @@ class ResponsesWebSearchProvider implements SearchProvider {
     this.endpoint, {
     this.onSummary,
     this.onUsage,
+    this.onReport,
     this.maxOutputTokens,
     this.beforeSend,
     this.onEffort,
@@ -207,6 +209,7 @@ class ResponsesWebSearchProvider implements SearchProvider {
   final void Function()? beforeSend;
   final void Function(String)? onSummary;
   final void Function(int input, int output)? onUsage;
+  final void Function(TokenUsage?)? onReport;
   final int? maxOutputTokens;
 
   @override
@@ -225,6 +228,7 @@ class ResponsesWebSearchProvider implements SearchProvider {
     active: active,
     onSummary: onSummary,
     onUsage: onUsage,
+    onReport: onReport,
     maxOutputTokens: maxOutputTokens,
     beforeSend: beforeSend,
     onEffort: onEffort,
@@ -318,6 +322,7 @@ Future<WebSearchResult> searchWeb(
   required bool Function() active,
   void Function(String)? onSummary,
   void Function(int input, int output)? onUsage,
+  void Function(TokenUsage?)? onReport,
   int? maxOutputTokens,
   void Function()? beforeSend,
   void Function(String?)? onEffort,
@@ -364,6 +369,7 @@ Future<WebSearchResult> searchWeb(
     active: active,
     onSummary: onSummary,
     onUsage: onUsage,
+    onReport: onReport,
   );
 }
 
@@ -375,11 +381,13 @@ Future<WebSearchResult> readSearchEvents(
   required bool Function() active,
   void Function(String)? onSummary,
   void Function(int input, int output)? onUsage,
+  void Function(TokenUsage?)? onReport,
 }) async {
   final plain = StringBuffer();
   final summaries = <(Object?, Object?), String>{};
   final proof = _WebEvidence();
   WebSearchResult completed(Object? data) {
+    if (data is Map) onReport?.call(TokenUsage.parse(data['usage']));
     if (data case {
       'usage': {'input_tokens': int input, 'output_tokens': int output},
     }) {

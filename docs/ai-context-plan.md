@@ -125,12 +125,12 @@ C0–C3 的失败记录证明现有方法不足之前，不讨论语义检索、
 
 ### 公开回归与真实入口
 
-从仓库根目录按 [README](../README.md) 准备依赖。以下是 C0 首轮检查入口，C0 新增的两个测试文件交付后加入第二条命令。发布前仍执行完整检查和两种构建的适用验收。
+从仓库根目录按 [README](../README.md) 准备依赖。以下是 C0 首轮检查入口。第二组测试中的正式聊天场景只在完整版启用，需再加 `--dart-define=GUGA_EDITION=full` 验证。发布前仍执行完整检查和两种构建的适用验收。
 
 ```powershell
 flutter analyze
 flutter test --no-pub --reporter expanded test/ai_history_window_test.dart test/ai_context_request_test.dart test/ai_resend_context_test.dart
-flutter test --no-pub --reporter expanded test/ai_agent_runtime_test.dart test/ai_task_recovery_test.dart test/ai_figure_delivery_test.dart
+flutter test --no-pub --reporter expanded test/ai_agent_runtime_test.dart test/ai_task_recovery_test.dart test/ai_figure_delivery_test.dart test/ai_usage_test.dart test/ai_context_boundary_test.dart
 flutter test --no-pub --reporter expanded tool/eval_smoke_test.dart
 ```
 

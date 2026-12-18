@@ -1,0 +1,83 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/ai_endpoint.dart';
+import 'package:guga_schedule/features/ai/session.dart';
+
+class LoopbackHttp extends HttpOverrides {}
+
+/// 保留接收端原始字节，响应可等到宿主撤权或切换会话之后再放行。
+class ModelLoopback {
+  ModelLoopback._(this.server);
+
+  final HttpServer server;
+  final bytes = <List<int>>[];
+  final replies = <FutureOr<void> Function(HttpResponse)>[];
+  List<Data> get bodies => [
+    for (final b in bytes) jsonDecode(utf8.decode(b)) as Data,
+  ];
+  AiEndpoint get endpoint => (
+    url: 'http://127.0.0.1:${server.port}/v1',
+    key: 'local-test-key',
+    model: 'test',
+    effort: null,
+  );
+
+  static Future<ModelLoopback> start() async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final model = ModelLoopback._(server);
+    server.listen((request) async {
+      model.bytes.add(
+        await request.fold<List<int>>([], (a, b) => a..addAll(b)),
+      );
+      final response = request.response;
+      response.headers.contentType = ContentType.json;
+      if (model.replies.isEmpty) {
+        response.statusCode = 500;
+      } else {
+        await model.replies.removeAt(0)(response);
+      }
+      await response.close();
+    });
+    return model;
+  }
+
+  static Data answer(String text, {Data? usage}) => {
+    'choices': [
+      {
+        'message': {'content': text},
+      },
+    ],
+    if (usage != null) 'usage': usage,
+  };
+
+  void reply(String text, {Data? usage}) {
+    replies.add((res) => res.write(jsonEncode(answer(text, usage: usage))));
+  }
+
+  void tool(String name, Data args, {Data? usage}) {
+    replies.add(
+      (res) => res.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'tool_calls': [
+                  {
+                    'id': 'call-1',
+                    'type': 'function',
+                    'function': {'name': name, 'arguments': jsonEncode(args)},
+                  },
+                ],
+              },
+            },
+          ],
+          if (usage != null) 'usage': usage,
+        }),
+      ),
+    );
+  }
+}

@@ -36,10 +36,14 @@ class DecisionDiagnostics {
     'calls': _calls,
   };
 
-  void finish({required bool failed, required bool stopped}) {
+  void finish({
+    required bool failed,
+    required bool stopped,
+    Map<String, int> usage = const {},
+  }) {
     if (kDebugMode) {
       debugPrint(
-        '[GugaDecision] ${jsonEncode({...snapshot, 'status': stopped
+        '[GugaDecision] ${jsonEncode({...snapshot, ...usage, 'status': stopped
             ? 'cancelled'
             : failed
             ? 'failed'

@@ -1,0 +1,42 @@
+# AI 上下文派生内容清单
+
+C0 · 基于 `b4c3d5e` 的代码核查和本地回环测试。表中注明本轮修复，其余记录现状。路径相对于应用支持目录。会话和记忆文件通过各自的存储类解密读取。下文的“定位”指能从派生内容反查当时的源对象和版本，找到同名对象或当前列表下标只能算部分定位。
+
+## 会话、任务和检索
+
+| 内容和存放位置 | 生成方式和代码 | 来源定位 | 删除、重置或失效 |
+| --- | --- | --- | --- |
+| 压缩摘要、剧情标记和边界，`ai_sessions/<id>.json` 的 `summary/storySummary/boundary` | [ChatTurn.compact](../lib/features/ai/chat_turn.dart) 将可见前缀和旧摘要交给模型，按完整问答推进 [ChatSession.compact](../lib/features/ai/session.dart) | **不能逐条定位**。只有会话和结束下标，没有所用消息、摘要代次、附件或记忆版本。压缩与重置共用一个起点 | `reset` 清摘要并移至末尾。`forkBefore` 切入边界之前会丢弃摘要。任意中间删除不会自动重建已有摘要。原文留在原记录，普通请求与授权回查都从边界之后开始 |
+| 标题、上下文长度与连续讲解，标题在会话文件，权重及 `lastLessonRunId` 在内存 | [ChatSession.record/tokens/forkBefore](../lib/features/ai/session.dart) 以首段文字取题名，用消息弱引用缓存长度。[LessonTopic.previous](../lib/features/ai/lesson_topic.dart) 按最近讲解提取题名 | 标题**不能定位**首条原版本，用户也可重命名。长度按消息对象、角色、正文及语言匹配。讲解按 `runId` 与相邻问答复查 | 原地编辑保留标题，重置不删除本地标题。计数只使用仍可见的消息。讲解标识不随分支复制，新话题和边界限制回溯 |
+| 历史窗口、近文、一次回查和保护值，只在本轮内存及请求副本 | [TurnHistory.prepare/recall](../lib/features/ai/turn_history.dart)、[HistoryWindow.select](../lib/features/ai/history_window.dart)、[ContextRequestTool.execute](../lib/features/ai/context_request.dart)、[SearchPrivacy](../lib/features/ai/research.dart) | 选窗词频、命中和稀有度都是临时数组，按过滤后的位置定位。回查返回至多三条去重原话，**没有消息版本**。没有独立落盘的历史索引 | 下一轮重新选取。回查按当前会话、场景、边界和私有来源过滤。已组装的副本不会自动跟踪任意列表编辑。单次授权结果的隔离见下文 |
+| 回复、工具步骤和状态，随原消息落盘 | [TurnAnswer._record](../lib/features/ai/turn_answer.dart)、[AgentRun.finishTool](../lib/features/ai/agent_run.dart)、[ChatDispatch.fail](../lib/features/ai/chat_dispatch.dart) | 新回复有 `runId`，用户消息一般有 `sentAt`。工具步骤记录标签、正文偏移及可选公开查询和来源号，**没有逐句来源或工具结果版本** | 随消息删除。独立的历史回答不会因删掉某条记忆就改写。记忆来源失效会限制再次外发。失败、联网、远程记录有额外过滤 |
+| 任务恢复点，所在会话的 `pendingTask` | [TaskRecovery.install/_checkpoint/inspect/discard](../lib/features/ai/task_recovery.dart) 在派发前存目标、预算、步骤及作用范围 | 部分定位。含运行、会话、学期、课表摘要值、模型、地址和时间。`version` 是格式版本，**没有原消息版本或附件、记忆依赖表** | 一天内核对范围和课表版本，重新走授权。高风险派发、交付、取消及重置撤销入口，编辑分支不复制。不能按任一已删源逐个撤销旧检查点 |
+| 停止和后台中断副本 | [ChatTurn.committedCopy/captureStopped/interruptedCopy/finish](../lib/features/ai/chat_turn.dart)、[AssistantPage](../lib/features/ai/assistant.dart) | 发送前快照关联目标会话。本页停止态可带文字、图片引用和部分正文，**无完整依赖版本** | 停止态只在内存，失效轮回滚。后台中断副本可把问题与失败提示写入会话，成功后覆盖。迟到正文不能当作交付落盘 |
+
+## 记忆和来源
+
+| 内容和存放位置 | 生成方式和代码 | 来源定位 | 删除、重置或失效 |
+| --- | --- | --- | --- |
+| 记忆、证据及旧修订，`ai_memory/memories.json` | [MemoryService.candidates/_commit](../lib/features/ai/memory/memory_service.dart)、[groundedDraft](../lib/features/ai/memory/memory_protocol.dart)、[MemoryItem](../lib/features/ai/memory/memory_model.dart) 处理自动候选、周期整理和显式操作 | 记忆可用 `id/revision` 定位。自动证据可含 `sessionId/messageId/timestamp/quote`，`m下标` 会随编辑移动，显式、导入和旧记录可缺证据。**不能稳定定位原消息版本** | 删除单条记忆清除该项及随附历史。删除来源会话时用户可选择 [removeBySession](../lib/features/ai/panels.dart)。单删或编辑消息不级联清理独立记忆，重置不会重写记忆库 |
+| 记忆恢复快照、墓碑和遗忘时间，`ai_memory/memories.bak.json` 和主库 | [MemoryStore._writeRaw/removeBatch/undoChange](../lib/features/ai/memory/memory_store.dart) 串行覆盖，正常备份上一版 | 快照有当时的条目版本，墓碑只有条目 ID、归一化文本指纹和删除时间，**不反查原消息** | 遗忘操作刷新或移除含旧值的恢复副本，推进 `reviewAfter`。快照有效期 7 天，墓碑保留期 90 天，时间界线不等于逐条依赖 |
+| 核心画像、相关记忆、工具读数与聊天引用 | [MemoryRecall](../lib/features/ai/memory/memory_recall.dart)、[MemoryService.search](../lib/features/ai/memory/memory_service.dart)、[ChatDispatch.execute](../lib/features/ai/chat_dispatch.dart)、[TurnAnswer](../lib/features/ai/turn_answer.dart) 按本轮快照和范围构造 | 选择和词法评分在内存。回答可存 `memories` 的 ID、类别等及 `memoryOrigin/memoryAt/memoryRevisions`，自动召回可核对版本。主动工具读取的来源**不一定逐项登记** | 新轮按权限、版本与遗忘时间检查，失效问答被过滤。删除后下次检索使用当前库。原始工具正文不另存，模型转述仍可能在聊天正文中 |
+| 其他会话的证据，临时片段和标题，回答的 `chatReferences` | [ChatStorage.newestEncrypted](../lib/features/ai/session.dart) 按文件时间解密，[ChatEvidence.retrieve](../lib/features/ai/memory/chat_evidence.dart) 在独立授权下筛选同工作区、同来源记录 | 只记来源会话 ID 与一个时间，同会话多处命中合并，**缺少每个片段的消息 ID 和版本** | 删会话后不参与后续扫描，发送前核对删除计数。带聊天引用的问答不进入后续历史。测试中的跨会话隔离指未开启此额外授权且记忆限定在会话内 |
+| 周期整理材料和游标 | [PeriodicMemoryReviewer](../lib/features/ai/memory/periodic_review.dart) 从未审查的合格原话和已有自动条目生成临时提示。会话保存 `reviewedMessages` | 工作期间核对下标、`sentAt`、正文、授权来源和库代次。游标本身**没有版本或来源清单** | 重置把游标移到末尾，编辑分支设为切点。C0 修复后触发和取材起点均不早于 `boundary`，发送与提交复查边界。游标不证明单条已删除消息的依赖已经清理 |
+
+## 附件、图解与业务成果
+
+| 内容和存放位置 | 生成方式和代码 | 来源定位 | 删除、重置或失效 |
+| --- | --- | --- | --- |
+| 图片引用、缩略展示与追问原图 | [TurnInput.recordQuestion/messageImages/carriedImages](../lib/features/ai/turn_input.dart)、[ChatStorage.saveImage/readImage/pruneImages](../lib/features/ai/session.dart) 将图片加密为 `ai_sessions/media/<id>.img`，会话存引用和尺寸 | 图片 UUID 可取回原件，**没有独立版本和逐图接收方记录**。追问检查会话的服务商来源及最近用户消息 | 失去引用、越过边界、换服务商或文件损坏时不能自动携带该原图。编辑分支可共享文件。完整扫描且最后修改满一小时后才可清理孤儿图片，清理需被调用 |
+| 文档目录和读段 | [SelectedDocument.parse](../lib/features/ai/files/document.dart)、[selectedFileTools](../lib/features/ai/files/file_tools.dart)、[TurnInput.content](../lib/features/ai/turn_input.dart) 按本轮选择解析目录、分段、检索与统计 | 当前轮可定位文件序号、页行或单元格，**没有跨轮附件 ID 或版本**。内置文档正文只在内存，原消息可保留文件名，旧合并正文无法可靠拆分 | 更换附件重建本轮工具，旧序号不授权旧文件。原消息、文件名和模型的正文转述不会随撤下附件自动改写 |
+| 图解摘要、源码定位、交互读数和旧图解查找锚点 | 消息正文保留原图或采纳的修订版。[HistoryFigure](../lib/features/ai/generative_ui/figure_context.dart) 弱缓存首帧和摘要，[状态注册表](../lib/features/ai/generative_ui/state.dart) 保存操作帧，[TurnHistory](../lib/features/ai/turn_history.dart) 生成出站副本 | 按消息对象、正文和 `uiLanguage` 匹配。实时帧按工作区、会话、`runId` 或位置、图块下标和源码复核。**旧位置回退缺少稳定版本** | 正文或语言改变会重算。失去可见源消息时不再选用其图，注册表内存项不保证即时销毁。旧摘要或已转述的数值不能逐句追溯 |
+| 空档筛选、课程变更预览和待确认项 | [AvailabilityBinding](../lib/features/ai/components/availability_binding.dart)、[CardStateStore](../lib/features/ai/components/card_state.dart)、[对话页](../lib/features/ai/assistant.dart) 将工具结果与回答卡片绑定，预览和批准在内存，原卡及可选操作状态在消息中 | 通过会话、运行、卡片和工作区修订等核对，**没有通用的源文件或原工具结果版本** | 切换清除本轮确认，正式应用前复核。回放不重放批准。用户已应用的课程与考试按工作区操作管理 |
+| 检索出处、摘录和公开证据 | [AgentResearch](../lib/features/ai/research.dart)、[ChatTurn.searchOnce](../lib/features/ai/chat_turn.dart) 生成。会话保存 `webSources`、可选 `planSources` 和步骤，[ChatSession._persistentMessage](../lib/features/ai/session.dart) 移除摘录 `evidence` | 可按本轮编号和网址定位，**没有网页内容版本** | 本地随消息删除。联网记录不当作一般对话历史，站点变化不会更新既存正文 |
+| 已确认保存的复习计划，`ai_plans/plans.json` | [PlanConfirmation](../lib/features/ai/plans/plan_confirmation.dart) 核对预览和权限后交给 [StudyPlanStore](../lib/features/ai/plans/study_plan_store.dart) | 计划有自己的 ID、工作区、时间与修订历史。`origin` 用运行或会话 ID、位置和卡片键去重，可附来源网址。**不等同于原消息版本** | 属于独立成果。删除聊天、记忆或附件不撤销计划，按计划自身权限修改或删除 |
+
+## 计量与授权痕迹
+
+- [模型适配器](../lib/features/ai/model_adapter.dart) 按接口和模型汇总字段兼容性、时延和工具计数，由 [AiProfiles](../lib/ai_settings.dart) 写入安全存储。它们不定位消息，删会话不重置接口画像。记忆授权按标准化来源、用途与有效期独立判断，参见 [MemoryPolicy](../lib/features/ai/security/memory_policy.dart)。
+- [AgentRun.metrics](../lib/features/ai/agent_run.dart) 随会话消息的 `runMetrics` 落盘。[AgentBudget.snapshot](../lib/features/ai/agent_budget.dart) 随恢复点落盘，周期整理也以它恢复剩余额度。C0 的 `usageCounts` 与 `requestUsage` 只存在当前预算实例内，未接入上述两份数据。调试控制台仅用汇总数字。评测导出在操作者指定的私有输出目录，不能据此反查应用中的原始消息。
+- 本轮 [回归测试](../test/ai_context_boundary_test.dart) 证实两条原有外发路径。单次授权工具返回的记忆可被回答复述，删除后仍随历史发出。现在 [inHistory](../lib/features/ai/session.dart) 按已有的成功工具标签排除该问答，压缩与授权回查共用此判断。另一路是周期整理游标早于压缩边界，修复见上表。两处均保留本地历史和旧文件格式。
+- 这两项修复约束后续选取。既有摘要中无法定位来源的片段、手动复制到独立消息的文字及第三方已经收到的内容不能据此回收。当前没有单独删除中间问答的产品入口，测试以删除后的有序消息列表保存、重开、回查。C2 开放原文回查前仍需解决表中缺少稳定定位或失效关联的项目。

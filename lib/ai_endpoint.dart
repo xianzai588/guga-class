@@ -5,6 +5,7 @@ import 'edition.dart';
 import 'features/ai/agent_budget.dart';
 import 'features/ai/model_adapter.dart';
 import 'features/ai/model_exchange.dart';
+import 'features/ai/token_usage.dart';
 
 /// AI 直接识别只编进 GitHub 完整版：构建时传 `--dart-define=GUGA_EDITION=full`。
 /// 应用商店版不传，[aiBuiltinEnabled] 为常量 false，依赖它的分支在编译期整段去掉，包里没有调用模型的代码。
@@ -189,15 +190,18 @@ Future<String> askAiEndpoint(
               (res.statusCode, await res.transform(utf8.decoder).join()),
         );
         limits.check();
-        if (model.rejectEffort(status, body)) {
-          retry = true;
-          continue;
-        }
         Object? data;
         try {
           data = jsonDecode(body);
         } on FormatException {
           data = null;
+        }
+        if (limits.observeUsage && data is Map) {
+          limits.observe(TokenUsage.parse(data['usage']));
+        }
+        if (model.rejectEffort(status, body)) {
+          retry = true;
+          continue;
         }
         if (endpointTimeout(status, data) case final error?) {
           throw error;

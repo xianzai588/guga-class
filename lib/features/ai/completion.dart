@@ -5,6 +5,7 @@ import 'dart:io';
 import '../../ai_endpoint.dart';
 import 'model_adapter.dart';
 import 'session.dart' show Data;
+import 'token_usage.dart';
 
 /// 对话、连接测试、组件修复共用相同的传输和解析方式。
 void writeStreamingRequest(
@@ -215,10 +216,24 @@ String beforeToolProtocol(String text, {bool streaming = true}) {
 }
 
 class Completion {
+  Completion({this.observeUsage = observeTokenUsage});
+
+  final bool observeUsage;
   String text = '', reasoning = '';
   String summary = '';
   String get publicReasoning => summary.isEmpty ? reasoning : summary;
-  int? usage, inputTokens, outputTokens;
+  // 原预算只接受 Chat 的完整拆分。其他口径和部分报告仅用于观测。
+  int? contextUsage, chatInputTokens, chatOutputTokens;
+  TokenUsage? reportedUsage;
+  int? get usage => switch (reportedUsage) {
+    TokenUsage(total: final int n) => n,
+    TokenUsage(input: final int i, output: final int o) => i + o,
+    _ => contextUsage,
+  };
+  int? get inputTokens => reportedUsage?.input ?? chatInputTokens;
+  int? get outputTokens => reportedUsage?.output ?? chatOutputTokens;
+  int? get cacheReadTokens => reportedUsage?.read;
+  int? get cacheWriteTokens => reportedUsage?.write;
   final calls = <int, Data>{};
   int _toolLength = 0;
   // 摘要可能遮住仍在增加的推理内容，计时需分别检查各段实际追加的字符。
@@ -228,18 +243,32 @@ class Completion {
   String? finishReason;
   void add(Object? event) {
     if (event is! Data) throw const FormatException('无效的回复');
+    if (event['usage'] case final Map raw) {
+      // 自动压缩沿用原读数，优先显式总量，否则沿用首次完整拆分的和。
+      if (raw['total_tokens'] case final int n when n >= 0) contextUsage = n;
+      if (raw case {
+        'prompt_tokens': final int i,
+        'completion_tokens': final int o,
+      } when i >= 0 && o >= 0) {
+        chatInputTokens = i;
+        chatOutputTokens = o;
+        contextUsage ??= i + o;
+      }
+    }
+    if (observeUsage) {
+      final raw = switch (event) {
+        {'type': 'response.completed', 'response': {'usage': final value}} =>
+          value,
+        _ => event['usage'],
+      };
+      final next = TokenUsage.parse(raw);
+      if (next != null && (next.complete || reportedUsage?.complete != true)) {
+        reportedUsage = next;
+      }
+    }
     if (event['error'] != null || event['type'] == 'error') {
       // 部分网关通过 HTTP 200 的 SSE 传回错误，保留结构化的 code 和 type。
       throw completionProblem(200, event);
-    }
-    if (event['usage'] case {'total_tokens': final int n}) usage = n;
-    if (event['usage'] case {
-      'prompt_tokens': final int i,
-      'completion_tokens': final int o,
-    } when i >= 0 && o >= 0) {
-      inputTokens = i;
-      outputTokens = o;
-      usage ??= i + o;
     }
     final choices = event['choices'];
     if (choices == null) return;
@@ -316,8 +345,33 @@ Future<Completion> readCompletion(
   Duration idleTimeout = const Duration(minutes: 2),
   void Function()? progress,
   bool Function()? active,
+  bool observeUsage = observeTokenUsage,
+  void Function(TokenUsage?)? onReport,
 }) async {
-  final result = Completion();
+  final result = Completion(observeUsage: observeUsage);
+  try {
+    return await _readCompletion(
+      bytes,
+      update,
+      result,
+      idleTimeout,
+      progress,
+      active,
+    );
+  } finally {
+    // 错误、截断或协议拒绝也可能有实报。只交付一次，不在这里结算预算。
+    if (observeUsage) onReport?.call(result.reportedUsage);
+  }
+}
+
+Future<Completion> _readCompletion(
+  Stream<List<int>> bytes,
+  void Function(Completion) update,
+  Completion result,
+  Duration idleTimeout,
+  void Function()? progress,
+  bool Function()? active,
+) async {
   void receive(Object? data) {
     final before = result._progressLength;
     result.add(data);

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 import '../../ai_endpoint.dart';
+import 'token_usage.dart';
 
 /// 费用使用用户填写的同一货币，每百万 Token 单价。只估计模型部分。
 class TaskLimits {
@@ -48,12 +49,33 @@ class TaskLimits {
 /// 每次发送创建一个预算。兼容重试、辅助请求及从安全断点继续时沿用同一账本。
 class AgentBudget {
   AgentBudget({
+    this.observeUsage = observeTokenUsage,
     this.deadline = const Duration(minutes: 3),
     this.policy = const TaskLimits(),
   });
   static const maxModels = 9, maxSearches = 3, maxPages = 2, maxTools = 24;
   final Duration deadline;
   final TaskLimits policy;
+  final bool observeUsage;
+  // counts 会随消息写盘，snapshot 会进恢复点。观测仅覆盖本次进程实际发出的请求。
+  final _requests = <Map<String, int>>[];
+  List<Map<String, int>> get requestUsage => [
+    for (final row in _requests) Map.unmodifiable(row),
+  ];
+  Map<String, int> get usageCounts {
+    if (!observeUsage) return const {};
+    final sums = {
+      'usageRequests': _requests.length,
+      'reportedRequests': 0,
+      'cacheComparableRequests': 0,
+      'cacheAnomalies': 0,
+    };
+    for (final row in _requests) {
+      row.forEach((key, value) => sums[key] = (sums[key] ?? 0) + value);
+    }
+    return sums;
+  }
+
   final _elapsed = Stopwatch()..start();
   int _spentMs = 0, _models = 0, _searches = 0, _pages = 0, _mcp = 0;
   int _repairs = 0, _compatibility = 0, _supplements = 0;
@@ -161,6 +183,7 @@ class AgentBudget {
     bool repair = false,
     bool supplement = false,
     bool compatibility = false,
+    bool deferObservation = false,
   }) {
     if (repair && _repairs != 0) throw const AiEndpointException('本轮已发起修订');
     if (supplement && reportSupplemented) {
@@ -177,11 +200,30 @@ class AgentBudget {
     _output += output;
     _reservedInput = input;
     _reservedOutput = output;
+    if (!deferObservation) sent();
+  }
+
+  /// 主请求需先预留并写检查点，到实际写出时才计入观测分母。
+  void sent() {
+    if (observeUsage) _requests.add({'estimatedInputTokens': _reservedInput!});
+  }
+
+  void observe(TokenUsage? report) {
+    if (!observeUsage ||
+        report == null ||
+        !active ||
+        _reservedInput == null ||
+        _requests.isEmpty ||
+        _requests.last.containsKey('reportedRequests')) {
+      return;
+    }
+    _requests.last.addAll(report.counts);
   }
 
   /// 只在供应商返回拆分用量时结算预留。失败或没有计量的调用保留预估。
   void usage(int input, int output) {
     if (_reservedInput == null || input < 0 || output < 0 || !active) return;
+    if (observeUsage) observe(TokenUsage(input: input, output: output));
     _input += input - _reservedInput!;
     _output += output - _reservedOutput!;
     _reportedIn += input;
@@ -192,6 +234,7 @@ class AgentBudget {
 
   void totalUsage(int? total) {
     if (total == null || total < 0 || _reservedInput == null || !active) return;
+    if (observeUsage) observe(TokenUsage(total: total));
     _reportedTotal += total;
     _reservedInput = _reservedOutput = null;
   }

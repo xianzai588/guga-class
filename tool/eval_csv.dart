@@ -1,3 +1,19 @@
+// 追加在旧逐轮表末尾。reportedInputTokens 复用旧列，避免改变已有列的位置。
+const evalUsageFields = [
+  'estimatedInputTokens',
+  'reportedOutputTokens',
+  'cacheReadTokens',
+  'cacheWriteTokens',
+  'usageRequests',
+  'reportedRequests',
+  'cacheComparableRequests',
+  'cacheComparableInputTokens',
+  'cacheComparableReadTokens',
+  'cacheAnomalies',
+  'cacheHitRate',
+  'requestUsage',
+];
+
 // 评测输入和汇总共用同一套 CSV 转义。
 Iterable<List<String>> evalCsvRows(String csv) sync* {
   final row = <String>[];
