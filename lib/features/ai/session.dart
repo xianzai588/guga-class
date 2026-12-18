@@ -93,6 +93,13 @@ bool sanitizeSessionMessage(
 
 class ChatSession {
   ChatSession(this.term) : id = const Uuid().v4();
+
+  /// 原地编辑沿用同一会话编号，落盘时直接替换原对话。
+  ChatSession._replacing(ChatSession source)
+    : term = source.term,
+      id = source.id,
+      title = source.title,
+      pinned = source.pinned;
   ChatSession.read(Data data)
     : term = data['term'],
       id = data['id'],
@@ -142,8 +149,9 @@ class ChatSession {
   }
 
   /// 编辑后沿用问题之前的有效上下文。已清空或压缩的原文不能重新发给模型。
-  ChatSession forkBefore(int index) {
-    return ChatSession(term)
+  /// [inPlace] 为真时保留会话编号、标题与置顶，保存后替换这条消息及后续对话。
+  ChatSession forkBefore(int index, {bool inPlace = false}) {
+    return (inPlace ? ChatSession._replacing(this) : ChatSession(term))
       ..messages = messages.take(index).map(Data.from).toList()
       ..summary = index < boundary ? '' : summary
       ..storySummary = index >= boundary && storySummary
@@ -245,10 +253,13 @@ class ChatSession {
   }
 
   // 图片不随历史重发，只告诉模型这一条带过图，避免把空文字当成没说话。
+  // 标记写明图已在当轮看过，模型要再看需请用户点「重新发送」，不能声称从没收到。
   static String _withImages(Data m, String text) {
     if (m['hasImages'] != true) return text;
     final count = (m['images'] as List?)?.length ?? 0;
-    final mark = count > 1 ? '[图片 ×$count]' : '[图片]';
+    final mark = count > 1
+        ? '[图片 ×$count：仅随该轮发送，后续轮次看不到原图；需要再看图片时请用户点这条消息的「重新发送」]'
+        : '[图片：仅随该轮发送，后续轮次看不到原图；需要再看图片时请用户点这条消息的「重新发送」]';
     return text.isEmpty ? mark : '$mark $text';
   }
 

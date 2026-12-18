@@ -1337,9 +1337,9 @@ void main() {
         expect(chat.saved, isNull);
         expect(find.text('临时对话'), findsOneWidget);
       } else {
-        expect(chat.saved!.id, isNot(original!.id));
+        // 原地编辑：沿用原会话编号，保存后替换这条消息及后续对话。
+        expect(chat.saved!.id, original!.id);
         expect(chat.saved!.messages, hasLength(4));
-        expect(original.messages, hasLength(6));
       }
       expect(find.text('未发的草稿'), findsOneWidget);
       expect(find.text('后续追问'), findsNothing);

@@ -14,6 +14,7 @@ class UserMessage extends StatefulWidget {
     required this.text,
     required this.sentAt,
     required this.onEdit,
+    this.onResend,
     this.images = const [],
     this.loadImage,
   });
@@ -21,6 +22,7 @@ class UserMessage extends StatefulWidget {
   final String text;
   final int? sentAt;
   final VoidCallback? onEdit;
+  final VoidCallback? onResend;
 
   /// 随消息发出的图片，按发送顺序。
   final List<ChatImageRef> images;
@@ -127,6 +129,12 @@ class _UserMessageState extends State<UserMessage> {
                       ? const AiIcon(AiIcons.copy, size: 17)
                       : const Icon(Icons.check_rounded, size: 18),
                 ),
+              IconButton(
+                tooltip: '重新发送',
+                style: action,
+                onPressed: widget.onResend,
+                icon: const AiIcon(AiIcons.retry, size: 17),
+              ),
               IconButton(
                 tooltip: '编辑消息',
                 style: action,
@@ -333,12 +341,7 @@ Future<String?> editMessageDialog(
                         '$images 张图片会随消息一起重发。'
                       else if (hasImages)
                         '原图已不在本机，仅发送文字。',
-                      if (inPlace)
-                        '修改后将重新发送这条消息。'
-                      else
-                        temporary
-                            ? '重新发送会替换这条消息及后续对话。'
-                            : '将在新对话中继续，原对话保留在历史记录里。',
+                      if (inPlace) '修改后将重新发送这条消息。' else '重新发送会替换这条消息及后续对话。',
                     ].join(),
                     style: TextStyle(
                       fontSize: 13,

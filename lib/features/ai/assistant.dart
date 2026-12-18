@@ -1773,7 +1773,12 @@ class _AssistantState extends State<AssistantPage>
     beginTyping();
   }
 
-  Future<void> editMessage(int index) async {
+  Future<void> editMessage(int index) => _rewriteMessage(index, ask: true);
+
+  /// 原样重发这条消息（连同本机还在的原图），替换它之后的对话。
+  Future<void> resendMessage(int index) => _rewriteMessage(index, ask: false);
+
+  Future<void> _rewriteMessage(int index, {required bool ask}) async {
     final owner = _memoryEpoch;
     await Future.wait([_preferencesReady, _profilesReady]);
     if (!mounted ||
@@ -1799,14 +1804,28 @@ class _AssistantState extends State<AssistantPage>
         session != before) {
       return;
     }
-    final text = await editMessageDialog(
-      context,
-      original: source['content'] as String,
-      temporary: incognito,
-      hasImages: source['hasImages'] == true,
-      images: images.length,
-      missingImages: refs.length - images.length,
-    );
+    final original = source['content'] as String;
+    final String? text;
+    if (ask) {
+      text = await editMessageDialog(
+        context,
+        original: original,
+        temporary: incognito,
+        hasImages: source['hasImages'] == true,
+        images: images.length,
+        missingImages: refs.length - images.length,
+      );
+    } else {
+      if (source['hasImages'] == true && images.isEmpty) {
+        if (mergedAttachments(source) || original.trim().isEmpty) {
+          return notice('原图已不在本机，请重新添加图片');
+        }
+        notice('原图已不在本机，仅重发文字');
+      } else if (images.length < refs.length) {
+        notice('部分原图已不在本机，将重发剩余 ${images.length} 张图片');
+      }
+      text = original;
+    }
     if (!mounted ||
         !widget.active ||
         owner != _memoryEpoch ||
@@ -1818,7 +1837,7 @@ class _AssistantState extends State<AssistantPage>
         session.messages.elementAtOrNull(index) != source) {
       return;
     }
-    final target = session.forkBefore(index);
+    final target = session.forkBefore(index, inPlace: true);
     final reply = session.messages.elementAtOrNull(index + 1);
     final edit = MessageEdit.fromMessage(
       target,
@@ -2057,6 +2076,21 @@ class _AssistantState extends State<AssistantPage>
         webQuery = question.trim();
       }
       if (search && webQuery == null) return false;
+      // 追问沿用上一轮的原图，避免模型只看到占位却要用户重发。
+      var carried = const <ChatAttachment>[];
+      if (edit == null &&
+          webQuery == null &&
+          !compress &&
+          !fromCard &&
+          retryExplanation == null &&
+          current != null &&
+          !attachments.any((f) => f.image != null)) {
+        final refs = carriedImages(session, normalizeApiOrigin(current.url));
+        if (refs.isNotEmpty) {
+          carried = await _restoreImages(refs.take(_attachmentLimit).toList());
+          if (!currentDraft() || busy || _preparing) return false;
+        }
+      }
       final prepared = TurnInput.prepare(
         session: session,
         input: original,
@@ -2069,6 +2103,7 @@ class _AssistantState extends State<AssistantPage>
         retry: retryExplanation,
         webQuery: webQuery,
         edit: edit,
+        carried: carried,
       );
       if (prepared == null) return false;
       await _runRequest(budget, prepared, () => completed = true);
@@ -3584,6 +3619,7 @@ class _AssistantState extends State<AssistantPage>
             images: messageImages(m),
             loadImage: _image,
             onEdit: saving || external ? null : () => editMessage(i),
+            onResend: saving || external ? null : () => resendMessage(i),
           )
         else ...[
           process(m),

@@ -92,7 +92,7 @@ void main() {
     expect(restored.context.map((m) => m['content']), [
       '上一轮',
       '上一轮回答',
-      '[图片]',
+      startsWith('[图片：仅随该轮发送'),
       '图片已收到',
     ]);
     expect(messageImages(restored.messages[2]), [_image]);
@@ -139,5 +139,100 @@ void main() {
     await reopened.save(restored, delete: true);
     expect(await reopened.pruneImages(), 1);
     expect(await reopened.readImage(ref.id), isNull);
+  });
+
+  test('原地编辑沿用会话编号，保存后替换原对话而不是新建', () async {
+    final store = open();
+    final session = ChatSession('term')
+      ..record('user', '导入考试')
+      ..record('assistant', '答非所问')
+      ..pinned = true;
+    await store.save(session);
+    final edited = session.forkBefore(0, inPlace: true)
+      ..record('user', '导入考试。')
+      ..record('assistant', '已识别 4 门考试');
+    expect(edited.id, session.id);
+    expect(edited.title, session.title);
+    await store.save(edited);
+    final restored = (await open().list(null)).single;
+    expect(restored.id, session.id);
+    expect(restored.pinned, isTrue);
+    expect(restored.messages.map((m) => m['content']), ['导入考试。', '已识别 4 门考试']);
+    expect(session.forkBefore(0).id, isNot(session.id));
+  });
+
+  test('只带图片的消息编辑或重发时保留用户原话', () {
+    final photo = {
+      'role': 'user',
+      'content': '导入考试。',
+      'hasAttachments': true,
+      'hasImages': true,
+      'hasFiles': false,
+    };
+    final edit = MessageEdit.fromMessage(ChatSession('term'), photo);
+    expect(edit.attached, isFalse);
+    // 旧记录没有 hasFiles：正文没有附件行即视为纯图片。
+    expect(mergedAttachments({...photo}..remove('hasFiles')), isFalse);
+    expect(
+      mergedAttachments(
+        {...photo, 'content': '看看\n[课表.pdf]第一周'}..remove('hasFiles'),
+      ),
+      isTrue,
+    );
+    expect(mergedAttachments({...photo, 'hasFiles': true}), isTrue);
+  });
+
+  test('追问沿用上一轮原图：仅同一服务商、最近一条带图，本条不重复记图', () {
+    const origin = 'https://api.example.com';
+    final session = ChatSession('term')..provider = origin;
+    final turn = sendPhoto(session);
+    session.record('assistant', '收到两张图');
+    expect(turn.finish(success: true), isTrue);
+    expect(carriedImages(session, origin), [_image]);
+    expect(carriedImages(session, 'https://other.example.com'), isEmpty);
+
+    final carried = (
+      name: 'IMG_1.jpg',
+      image: tinyPng,
+      mime: 'png',
+      content: null,
+      view: _image,
+    );
+    final follow = TurnInput.prepare(
+      session: session,
+      input: '导入啊',
+      profiles: AiProfiles([]),
+      files: const [],
+      disabled: {},
+      notice: fail,
+      carried: [carried],
+    )!;
+    expect(follow.contextual, isTrue);
+    final content = follow.content as List;
+    expect(content.first['text'], contains('导入啊'));
+    expect(content.first['text'], contains('再次附上'));
+    expect(content.where((p) => p['type'] == 'image_url'), hasLength(1));
+    follow.recordQuestion(reviewOrigin: null);
+    final row = session.messages.last;
+    expect(row['hasImages'], isNull);
+    expect(row['carriedImages'], 1);
+    expect(row['excludeFromReview'], isTrue);
+    expect(mergedAttachments(row), isFalse);
+    session.record('assistant', '已导入');
+    // 只看最近一条用户消息：它没带图，就不再往前找。
+    expect(carriedImages(session, origin), isEmpty);
+
+    // 编辑不沿用上一轮的图。
+    final edited = TurnInput.prepare(
+      session: session,
+      input: '',
+      profiles: AiProfiles([]),
+      files: const [],
+      disabled: {},
+      notice: fail,
+      edit: MessageEdit.fromMessage(session.forkBefore(2), {'content': '再试'}),
+      carried: [carried],
+    )!;
+    expect(edited.content, isA<String>());
   });
 }
