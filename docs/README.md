@@ -19,6 +19,7 @@
 | 需要了解的内容 | 入口 |
 | --- | --- |
 | 演进方向（草案）：自适应上下文工程、职责解耦、边查边写、交互语义与 A/B/C 实测门禁 | [下一阶段计划](ai-next-plan.md) |
+| 上下文实施顺序、原文与产物回查、删除与撤权、真实任务对照和回退 | [个人 Agent 上下文实施计划](ai-context-plan.md) |
 | 规范与文献对照：Agent Skills、Tool Search、Prompt Caching 与源码锚点 | [参考规范与文献](ai-next-references.md) |
 
 ## 应用架构与维护
