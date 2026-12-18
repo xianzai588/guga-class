@@ -772,6 +772,7 @@ extension _Panels on _AssistantState {
       List<String>.from(profiles.active['models'] ?? []),
     );
     if (v == null || v == e.model || !mounted) return;
+    _abortBackground();
     profiles.active['model'] = v;
     profiles.active['effort'] = profiles.endpoint?.effort;
     await profiles.persist();
@@ -932,9 +933,11 @@ extension _Panels on _AssistantState {
   }
 
   Future<void> _saveSessionMeta(ChatSession s) async {
-    final running = _turn;
-    if (running != null && identical(s, running.target)) {
+    final owner = identical(_background?.target, s) ? _background : _foreground;
+    if (owner != null && identical(s, owner.target)) {
+      final running = owner.turn;
       running.syncTitle(s.title);
+      if (running.keepInterrupted) return _saveInterrupted(owner);
       if (!running.hasCommittedMessages) return;
       final copy = running.committedCopy();
       await storage.save(copy);
@@ -983,7 +986,8 @@ extension _Panels on _AssistantState {
         deleteDerivedMemories = choice == '同时删除对话和派生记忆';
       }
     }
-    if (s.id == session.id) _abortTurn(rebuild: true);
+    if (s.id == session.id) _abortTurn(rebuild: true, deleting: true);
+    if (s.id == _background?.target.id) _abortBackground(deleting: true);
     try {
       _chatTitles.remove(s.id);
       await storage.save(s, delete: true);
@@ -1104,11 +1108,17 @@ extension _Panels on _AssistantState {
   /// 本课表的对话（置顶在前、当前项灰底），底部是配置圆钮和黑色「新对话」。
   Future<void> sidebar() async {
     _dismissMemoryGuide();
+    // 扫描目录或停留在抽屉期间可能刚好完成回复，始终操作同一个会话对象。
+    final background = _background?.target;
     List<ChatSession> items;
     try {
       items = [
         for (final s in await storage.list(termId))
-          s.id == session.id ? session : s,
+          s.id == session.id
+              ? session
+              : s.id == background?.id
+              ? background!
+              : s,
       ];
     } catch (_) {
       items = [];
@@ -1473,7 +1483,9 @@ extension _Panels on _AssistantState {
     if (!mounted) return;
     if (next != null) {
       if (next.id != session.id) switchSession(next);
-      if (session.pendingTask != null) await resumeTask();
+      if (session.id == next.id && session.pendingTask != null) {
+        await resumeTask();
+      }
     }
     after?.call();
   }

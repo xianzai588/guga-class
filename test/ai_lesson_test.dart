@@ -2154,7 +2154,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('等待回复时支持打开侧栏、更多菜单、重命名、新对话与编辑重发，且不落盘未完成轮次', (tester) async {
+  testWidgets('等待回复时支持侧栏、更多、重命名与编辑重发，仅切走时保存中断快照', (tester) async {
     if (!aiBuiltinEnabled) return;
     _size(tester, const Size(393, 900));
     _seed();
@@ -2231,17 +2231,33 @@ void main() {
     expect(jsonEncode(client.requests.last.body), contains('动态规划入门'));
     expect(chat.saved, isNull);
 
-    // 4. 等待新请求时可直接点右上角「新对话」中止当前请求并立即发新消息。
+    // 4. 新对话立即可用，原对话保留编辑后的问题。
     await tester.tap(find.byTooltip('新对话'));
     await tester.pump(const Duration(milliseconds: 300));
-    unawaited(edited.finish());
     expect(find.byTooltip('停止'), findsNothing);
     expect(find.text('咕嘎 AI'), findsOneWidget);
-    expect(chat.saved, isNull);
+    expect(chat.saved!.messages.first['content'], '动态规划入门');
+    expect(chat.saved!.messages.first['failed'], isTrue);
 
-    // 5. 等待中从侧栏切到历史对话也会中止当前请求并切换过去。
+    // 上一轮仍在后台，当前对话可以立即发问。
     await send('临时中途提问');
     expect(client.requests, hasLength(3));
+    expect(find.byTooltip('停止'), findsOneWidget);
+    edited.delta('动态规划的讲解。');
+    unawaited(edited.finish());
+    for (
+      var i = 0;
+      i < 100 && chat.saved!.messages.last['failed'] == true;
+      i++
+    ) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 10)),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(chat.saved!.messages.last['content'], '动态规划的讲解。');
+
+    // 5. 等待中从侧栏切到历史对话也保存刚才的问题。
     expect(find.byTooltip('停止'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('guga-ai-sidebar')));
     // 先让异步历史列表挂载，下一帧才有抽屉动画的起点。
@@ -2250,11 +2266,13 @@ void main() {
     expect(find.text('历史旧对话').hitTestable(), findsOneWidget);
     await tester.tap(find.text('历史旧对话'));
     await tester.pump(const Duration(milliseconds: 500));
+    switched.delta('第二个回答。');
     unawaited(switched.finish());
     await tester.pumpAndSettle();
     expect(find.byTooltip('停止'), findsNothing);
     expect(find.text('旧回答'), findsOneWidget);
-    expect(chat.saved, isNull);
+    expect(chat.saved!.messages.first['content'], '临时中途提问');
+    expect(chat.saved!.id, isNot(history.id));
     expect(tester.takeException(), isNull);
   });
 

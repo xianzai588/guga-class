@@ -77,6 +77,15 @@ enum _ComposerMenu { attachments, effort }
 
 enum _AttachmentSource { camera, photos, files }
 
+/// 页面只保留当前轮和一个在其他会话继续的轮次。切换时整体交接。
+class _PageTurn {
+  _PageTurn(this.turn, this.consents);
+  final ChatTurn turn;
+  final ProviderConsentStore consents;
+  TaskRecovery? recovery;
+  ChatSession get target => turn.target;
+}
+
 /// 底栏和 AI 输入卡共用一段收展动画，反向时从当前位置继续。
 class AiDock extends ChangeNotifier {
   bool typing = false;
@@ -322,8 +331,8 @@ class _AssistantState extends State<AssistantPage>
   late ChatSession session = ChatSession(termId);
   AiProfiles profiles = AiProfiles([]);
   AiEndpoint? get endpoint => aiBuiltinEnabled ? profiles.endpoint : null;
-  ChatTurn? _turn;
-  TaskRecovery? _recovery;
+  _PageTurn? _foreground, _background;
+  ChatTurn? get _turn => _foreground?.turn;
   StoppedTurn? _stopped;
   bool saving = false;
   bool get busy => _turn != null || saving;
@@ -424,31 +433,52 @@ class _AssistantState extends State<AssistantPage>
   bool _previewing = false;
   final _confirmations = <Data, List<PendingMemoryConfirmation>>{};
   final _expiry = <PendingMemoryConfirmation, Timer>{};
-  void _abortTurn({bool cancelBudget = true, bool rebuild = false}) {
+  void _abortTurn({
+    bool cancelBudget = true,
+    bool rebuild = false,
+    bool deleting = false,
+  }) {
     _periodicReviewer?.cancel();
     if (cancelBudget) {
       _activeBudget?.cancel();
       _activeBudget = null;
     }
-    final running = _turn;
+    final running = _foreground;
     if (running == null) return;
-    _turn = null;
-    final recovery = _recovery;
-    _recovery = null;
-    if (recovery != null) {
+    _foreground = null;
+    _cancel(running, deleting: deleting);
+    if (rebuild && mounted) setState(() {});
+  }
+
+  void _cancel(_PageTurn running, {bool deleting = false}) {
+    final turn = running.turn;
+    final recovery = running.recovery;
+    if (!deleting && turn.keepInterrupted) {
+      unawaited(_saveInterrupted(running, stopped: true));
+    } else if (!deleting && recovery != null) {
       unawaited(
         recovery.discard().catchError((Object _) {
           if (mounted) notice('未能清除本次恢复点');
         }),
       );
     }
-    running.finish(success: false);
-    if (rebuild && mounted) setState(() {});
+    turn.finish(success: false);
   }
 
-  void _invalidateMemory({bool cancelBudget = true, bool rebuild = false}) {
+  void _abortBackground({bool deleting = false}) {
+    final running = _background;
+    _background = null;
+    if (running != null) _cancel(running, deleting: deleting);
+  }
+
+  void _invalidateMemory({
+    bool cancelBudget = true,
+    bool rebuild = false,
+    bool includeBackground = true,
+  }) {
     _memoryEpoch++;
     _abortTurn(cancelBudget: cancelBudget, rebuild: rebuild);
+    if (includeBackground) _abortBackground();
     providerConsents.clearOnce();
     _rejectConfirmations();
   }
@@ -456,12 +486,20 @@ class _AssistantState extends State<AssistantPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) unawaited(_saveGuide());
-    if (state == AppLifecycleState.paused && _turn != null) {
+    if (state == AppLifecycleState.paused &&
+        (_turn != null || _background != null)) {
       // 已发出的一轮在后台继续，回到前台照常显示。只撤销待确认的记忆写入，
       // 并先把问题落盘，系统在后台回收进程时不会连问题带会话一起丢掉。
       _periodicReviewer?.cancel();
       _rejectConfirmations();
-      _saveInterrupted(_turn!);
+      if (_foreground case final running?) {
+        unawaited(_saveInterrupted(running));
+      } else {
+        _invalidateMemory(includeBackground: false);
+      }
+      if (_background case final running?) {
+        unawaited(_saveInterrupted(running));
+      }
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
       final kept = _captureRunning();
@@ -481,17 +519,16 @@ class _AssistantState extends State<AssistantPage>
     _confirmations.clear();
   }
 
-  /// 只在会话落盘的模式下保存。恢复点已接管时不覆盖它写下的继续入口。
-  void _saveInterrupted(ChatTurn running) {
-    if (incognito || _recovery != null || !identical(running.target, session)) {
-      return;
-    }
-    final copy = running.interruptedCopy();
+  Future<void> _saveInterrupted(
+    _PageTurn running, {
+    bool stopped = false,
+  }) async {
+    if (incognito || !running.turn.sent) return;
+    final copy = running.turn.interruptedCopy(reason: stopped ? '已停止' : null);
     if (copy == null) return;
-    copy.sanitize(
-      stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
-    );
-    unawaited(storage.save(copy).catchError((Object _) {}));
+    running.turn.keepInterrupted = true;
+    if (!stopped) copy.pendingTask = running.recovery?.pending;
+    await _persistSession(copy);
   }
 
   /// 本轮被打断时保留问题，和手动停止一样可以重发或修改。
@@ -678,21 +715,22 @@ class _AssistantState extends State<AssistantPage>
     } catch (_) {}
   }
 
-  MemoryPolicy _buildMemoryPolicy({String? providerUrl}) => MemoryPolicy(
-    builtinEnabled: aiBuiltinEnabled,
-    incognito: incognito,
-    memoryEnabled: memoryEnabled,
-    autoMemory: autoMemory,
-    referenceChats: referenceChats,
-    credentials: profiles.reservedTokens,
-    periodicReviewTurns: periodicReviewTurns,
-    providerUrl: providerUrl ?? endpoint?.url,
-    consents: providerConsents,
-    capabilities: capabilityPolicy,
-    activeWorkspaceId: termId,
-    activeSessionId: session.id,
-    storeReadOnlyProtected: memory?.readOnlyProtected ?? false,
-  );
+  MemoryPolicy _buildMemoryPolicy({String? providerUrl, _PageTurn? owner}) =>
+      MemoryPolicy(
+        builtinEnabled: aiBuiltinEnabled,
+        incognito: incognito,
+        memoryEnabled: memoryEnabled,
+        autoMemory: autoMemory,
+        referenceChats: referenceChats,
+        credentials: profiles.reservedTokens,
+        periodicReviewTurns: periodicReviewTurns,
+        providerUrl: providerUrl ?? endpoint?.url,
+        consents: owner?.consents ?? providerConsents,
+        capabilities: capabilityPolicy,
+        activeWorkspaceId: termId,
+        activeSessionId: owner?.target.id ?? session.id,
+        storeReadOnlyProtected: memory?.readOnlyProtected ?? false,
+      );
 
   @override
   void setState(VoidCallback fn) {
@@ -791,10 +829,6 @@ class _AssistantState extends State<AssistantPage>
     ownSink.dispose();
     cheer?.cancel();
     petSpeechTimer?.cancel();
-    _activeBudget?.cancel();
-    _activeBudget = null;
-    _turn?.stop();
-    _turn = null;
     _replayCards?.dispose();
     if (widget.cardStateStore == null) _cardState?.dispose();
     _incognitoCardState?.clearEphemeral();
@@ -1001,18 +1035,22 @@ class _AssistantState extends State<AssistantPage>
 
   Future<void> persist() async {
     if (incognito) return;
+    await _persistSession(session);
+  }
+
+  Future<void> _persistSession(ChatSession target) async {
     try {
-      session.sanitize(
+      target.sanitize(
         stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
       );
-      await storage.save(session);
+      await storage.save(target);
     } catch (_) {
       notice('会话保存失败，请检查可用空间');
     }
   }
 
   void resetContext() {
-    _invalidateMemory();
+    _invalidateMemory(includeBackground: false);
     setState(() {
       session.reset();
       _stopped = null;
@@ -1030,6 +1068,14 @@ class _AssistantState extends State<AssistantPage>
     bool keepBudget = false,
   }) {
     if (saving) return;
+    final normal = !incognito && !temporary;
+    final returning = normal && _background?.target.id == next.id
+        ? _background
+        : null;
+    final leaving = normal && _turn?.sent == true ? _foreground : null;
+    if (leaving != null && _background != null && returning == null) {
+      return notice('两个对话都在回复中，请等待其中一个完成或先停止回复');
+    }
     final leavingIncognito = incognito && !(aiBuiltinEnabled && temporary);
     if (leavingIncognito) {
       for (final id in _volatileImages.keys) {
@@ -1042,9 +1088,21 @@ class _AssistantState extends State<AssistantPage>
       _incognitoUiRegistry?.disposeAll();
       _incognitoUiRegistry = null;
     }
-    _invalidateMemory(cancelBudget: !keepBudget);
+    if (leaving != null) {
+      unawaited(_saveInterrupted(leaving));
+      leaving.consents.clearOnce();
+      _foreground = null;
+      _activeBudget = null;
+    }
+    _invalidateMemory(cancelBudget: !keepBudget, includeBackground: !normal);
+    if (returning != null) _background = null;
+    if (leaving != null) _background = leaving;
     setState(() {
-      session = next;
+      _foreground = returning;
+      if (returning != null) _activeBudget = returning.turn.run.budget;
+      session = returning?.target ?? next;
+      live.value = returning?.turn.run.view ?? const AgentRunView();
+      _runOpen = null;
       _stopped = null;
       _pausedFollow = false;
       _preferBottom = false;
@@ -1137,7 +1195,7 @@ class _AssistantState extends State<AssistantPage>
     });
   }
 
-  void parse(Data m, int revision) {
+  void parse(Data m, int revision, {bool expired = false}) {
     if (m['externalTool'] == true ||
         m['webSources'] != null ||
         m['story'] == true) {
@@ -1152,10 +1210,11 @@ class _AssistantState extends State<AssistantPage>
     }
     try {
       final items = parseAiReply(raw, term);
+      m['status'] = '待确认';
+      if (expired) return;
       pending[m] = items;
       checked[m] = items.where((c) => !c.deleting).toSet();
       stamps[m] = revision;
-      m['status'] = '待确认';
     } on FormatException catch (e) {
       m['error'] = e.message;
     }
@@ -2000,8 +2059,23 @@ class _AssistantState extends State<AssistantPage>
           !widget.active) {
         return;
       }
+      // 旧检查点只有目标。切走后的快照还含本轮失败问答，恢复只替换同一 run。
+      final rows = target.messages;
+      final index = rows.length - 2;
+      final replace =
+          index >= target.boundary &&
+          rows[index]['role'] == 'user' &&
+          rows[index]['content'] == recovery.question &&
+          rows[index]['failed'] == true &&
+          rows.last['role'] == 'assistant' &&
+          rows.last['failed'] == true &&
+          checkpoint['run'] is String &&
+          rows.last['runId'] == checkpoint['run'];
       await request(
-        edit: MessageEdit.fromMessage(target, {'content': recovery.question}),
+        edit: MessageEdit.fromMessage(
+          replace ? target.forkBefore(index, inPlace: true) : target,
+          {'content': recovery.question},
+        ),
         continued: recovery.budget,
       );
     } on AiEndpointException catch (error) {
@@ -2150,7 +2224,7 @@ class _AssistantState extends State<AssistantPage>
       return;
     }
     if (!aiBuiltinEnabled) return;
-    var sent = false;
+    final temporary = incognito;
     final requestSettings = profiles;
     final originalInput = input.text;
     final originalFiles = [...files];
@@ -2160,10 +2234,9 @@ class _AssistantState extends State<AssistantPage>
         epoch == _memoryEpoch &&
         term.id == termId &&
         identical(requestSettings, profiles) &&
-        (sent ||
-            (originalInput == input.text &&
-                listEquals(originalFiles, files) &&
-                store.revision == revision)) &&
+        originalInput == input.text &&
+        listEquals(originalFiles, files) &&
+        store.revision == revision &&
         endpoint == e;
     bool active() => budget.active && stillHere();
     if (prepared.attachments.isNotEmpty) {
@@ -2244,24 +2317,46 @@ class _AssistantState extends State<AssistantPage>
 
     var ok = false;
     late final ChatTurn turn;
+    late final _PageTurn owner;
+    bool visible() =>
+        mounted &&
+        widget.active &&
+        identical(_foreground, owner) &&
+        identical(session, target);
+    bool valid() =>
+        mounted &&
+        widget.active &&
+        term.id == termId &&
+        incognito == temporary &&
+        endpoint == e &&
+        (turn.sent || stillHere()) &&
+        (visible() || identical(_background, owner));
+    void inform(String text) {
+      if (visible()) notice(text);
+    }
+
+    Future<bool> approve(Future<bool> Function() ask) async {
+      if (!visible() || !turn.active()) return false;
+      final visit = _memoryEpoch;
+      return await ask() && visit == _memoryEpoch && visible() && turn.active();
+    }
+
     turn = ChatTurn(
       target: target,
       budget: budget,
-      isCurrent: () =>
-          stillHere() && identical(_turn, turn) && session == target,
+      isCurrent: valid,
       onTimeout: () {
+        if (!visible()) return;
         _periodicReviewer?.cancel();
         // 超时同样保留问题和已收到的部分，不随回滚一起消失。
-        if (mounted && identical(_turn, turn) && identical(session, target)) {
-          final kept = turn.captureStopped();
-          if (kept != null) setState(() => _stopped = kept);
-        }
+        final kept = turn.captureStopped();
+        if (kept != null) setState(() => _stopped = kept);
         if (_stopped == null) {
           notice(budget.stopReason ?? budget.timeoutMessage);
         }
       },
       publish: (view) {
-        if (!turn.active()) return;
+        if (!visible() || !turn.active()) return;
         live.value = view;
         if ((view.body.isNotEmpty ||
                 view.thinking ||
@@ -2276,6 +2371,10 @@ class _AssistantState extends State<AssistantPage>
         }
       },
     );
+    // 固定本轮的服务商授权，不能借用另一个对话稍后取得的「本次允许」。
+    final consents = ProviderConsentStore()
+      ..record(e.url, providerConsents.decisionFor(e.url));
+    owner = _PageTurn(turn, consents);
     if (webQuery == null) {
       final media = MediaQuery.of(context);
       turn.reply.renderCheck = GugaRenderProbe(
@@ -2289,7 +2388,7 @@ class _AssistantState extends State<AssistantPage>
       ).check;
     }
     setState(() {
-      _turn = turn;
+      _foreground = owner;
       _runOpen = null;
       _stopped = null;
       _menu = null;
@@ -2304,7 +2403,7 @@ class _AssistantState extends State<AssistantPage>
         prepared.retry == null &&
         prepared.question.isNotEmpty &&
         !TurnInput.containsCredential(profiles, prepared.question)) {
-      _recovery = TaskRecovery(storage, turn, e, prepared.question, term)
+      owner.recovery = TaskRecovery(storage, turn, e, prepared.question, term)
         ..install();
     }
     final dispatch = ChatDispatch(
@@ -2313,7 +2412,7 @@ class _AssistantState extends State<AssistantPage>
       settings: requestSettings,
       endpoint: e,
       term: term,
-      policy: _buildMemoryPolicy(providerUrl: e.url),
+      policy: _buildMemoryPolicy(providerUrl: e.url, owner: owner),
       service: memoryService!,
       archive: storage,
       figures: activeUiRegistry,
@@ -2326,13 +2425,15 @@ class _AssistantState extends State<AssistantPage>
             autoCompact &&
             tokens > profiles.effectiveWindow * autoCompactThreshold / 100 &&
             session.split > session.boundary,
-        informRecipient: () => showTavilyNotice(context),
+        informRecipient: () => approve(() => showTavilyNotice(context)),
         readPage: widget.readPage,
-        approveMcp: (request) => askMcp(context, request),
-        approveContext: (access) =>
-            confirm(access.title, access.description(Uri.parse(e.url).host)),
+        approveMcp: (request) => approve(() => askMcp(context, request)),
+        approveContext: (access) => approve(
+          () =>
+              confirm(access.title, access.description(Uri.parse(e.url).host)),
+        ),
         onSent: () {
-          sent = true;
+          turn.markSent();
           _keepImages(prepared.attachments);
           setState(() {
             _figureOffset = null;
@@ -2350,17 +2451,24 @@ class _AssistantState extends State<AssistantPage>
           });
           bottom(force: true);
         },
-        notice: notice,
+        notice: inform,
         currentPolicy: () =>
-            WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed
-            ? _buildMemoryPolicy()
+            valid() &&
+                WidgetsBinding.instance.lifecycleState ==
+                    AppLifecycleState.resumed
+            ? _buildMemoryPolicy(owner: owner)
             : null,
       );
       if (!done || !turn.active()) return;
-      if (dispatch.compressed) usage = null;
+      if (visible() && dispatch.compressed) usage = null;
       final answer = dispatch.answer;
       final message = dispatch.message;
-      if (answer != null && message != null) {
+      if (!visible() && message != null) {
+        parse(message, revision, expired: true);
+        if (answer?.proposed.isNotEmpty == true) {
+          message['status'] = '待确认';
+        }
+      } else if (answer != null && message != null) {
         if (_runOpen == true && message['toolSteps'] == null) {
           opened.add(message);
           // 保留展开的执行记录，任务结束后将流式思考折入可单独打开的摘要。
@@ -2380,30 +2488,25 @@ class _AssistantState extends State<AssistantPage>
       ok = true;
       onSuccess();
     } catch (error) {
-      dispatch.fail(error, notice);
+      dispatch.fail(error, inform);
     } finally {
+      final background = identical(_background, owner);
+      final interrupted =
+          (background || visible()) && !turn.active() && turn.keepInterrupted
+          ? turn.interruptedCopy()
+          : null;
       final accepted = turn.finish(success: ok);
-      if (identical(turn, _turn)) {
-        final recovery = _recovery;
-        _recovery = null;
-        if (!accepted && recovery != null) {
-          try {
-            await recovery.discard();
-          } catch (_) {
-            if (mounted) notice('未能清除本次恢复点');
-          }
-        }
-      }
       final answer = dispatch.answer;
-      if ((!accepted || !ok) && answer != null) {
+      if ((background || !accepted || !ok) && answer != null) {
         for (final action in answer.proposed) {
           action.reject();
           _expiry.remove(action)?.cancel();
         }
       }
+      if (background) _background = null;
       if (mounted && identical(turn, _turn)) {
         setState(() {
-          _turn = null;
+          _foreground = null;
           cheering = accepted && ok;
         });
         if (accepted && ok) {
@@ -2420,18 +2523,41 @@ class _AssistantState extends State<AssistantPage>
           }
         }
       }
-      if ((dispatch.sent || (compress && ok)) &&
-          accepted &&
-          session == target) {
-        await persist();
+      if (interrupted != null) {
+        interrupted.pendingTask = owner.recovery?.pending;
+        if (background) {
+          target
+            ..messages = interrupted.messages
+            ..title = interrupted.title
+            ..pendingTask = interrupted.pendingTask;
+        }
+        await _persistSession(interrupted);
+      } else if (accepted &&
+          !temporary &&
+          (dispatch.sent || (compress && ok))) {
+        if (!ok && turn.keepInterrupted && owner.recovery?.pending != null) {
+          target.pendingTask = owner.recovery?.pending;
+          target.messages.last['runId'] = turn.run.runId;
+        }
+        final visit = _memoryEpoch;
+        await _persistSession(target);
+        bool reviewing() =>
+            mounted &&
+            widget.active &&
+            !background &&
+            _background == null &&
+            visit == _memoryEpoch &&
+            term.id == termId &&
+            endpoint == e &&
+            identical(requestSettings, profiles) &&
+            identical(session, target) &&
+            !busy &&
+            !incognito;
         final message = dispatch.message;
         if (ok &&
             message != null &&
             dispatch.answer?.canReview == true &&
-            stillHere() &&
-            identical(session, target) &&
-            !busy &&
-            !incognito) {
+            reviewing()) {
           periodicReviewer!.schedule(
             session: target,
             endpoint: e,
@@ -2439,13 +2565,11 @@ class _AssistantState extends State<AssistantPage>
             delivered: budget,
             adapter: turn.run.modelFor(e),
             currentPolicy: () =>
-                stillHere() &&
-                    !busy &&
-                    identical(session, target) &&
+                reviewing() &&
                     WidgetsBinding.instance.lifecycleState ==
                         AppLifecycleState.resumed &&
                     ModalRoute.of(context)?.isCurrent != false
-                ? _buildMemoryPolicy()
+                ? _buildMemoryPolicy(owner: owner)
                 : null,
             finished: (result, remaining) {
               setState(() {
@@ -2455,6 +2579,14 @@ class _AssistantState extends State<AssistantPage>
               unawaited(persist());
             },
           );
+        }
+      } else if (!accepted &&
+          !turn.keepInterrupted &&
+          identical(_activeBudget, budget)) {
+        try {
+          await owner.recovery?.discard();
+        } catch (_) {
+          if (mounted) notice('未能清除本次恢复点');
         }
       }
     }
@@ -2697,6 +2829,7 @@ class _AssistantState extends State<AssistantPage>
   Future<void> saveEffort(String value) async {
     final profile = profiles.active;
     if (profile['effort'] == value) return;
+    _abortBackground();
     final previous = profile['effort'];
     setState(() => profile['effort'] = value);
     try {

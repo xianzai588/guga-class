@@ -253,10 +253,17 @@ class ChatTurn {
 
   bool get hasCommittedMessages => _before.messages.isNotEmpty;
 
+  // 重试会替换上一对失败消息，问题未必在原消息列表的末尾。
+  int? _questionIndex;
+  void markSent() => _questionIndex = target.messages.length - 1;
+  bool get sent => _questionIndex != null;
+  bool keepInterrupted = false;
+
   /// 仅供当前页面展示，不加入下轮历史。联网未审查的片段不对外展示。
   StoppedTurn? captureStopped() {
-    if (target.messages.length <= _before.messages.length) return null;
-    final first = target.messages[_before.messages.length];
+    final index = _questionIndex ?? _before.messages.length;
+    if (target.messages.length <= index) return null;
+    final first = target.messages[index];
     final text = first['content'];
     if (first['role'] != 'user' ||
         first['fromCard'] == true ||
@@ -291,9 +298,10 @@ class ChatTurn {
 
   /// 进入后台时的落盘快照：已提交内容加上本轮问题，二者标为中断。
   /// 回复照常继续，成功后整段覆盖；进程若在后台被系统回收，重开仍能看到并重发问题。
-  ChatSession? interruptedCopy() {
-    if (target.messages.length <= _before.messages.length) return null;
-    final first = target.messages[_before.messages.length];
+  ChatSession? interruptedCopy({String? reason}) {
+    final index = _questionIndex ?? _before.messages.length;
+    if (target.messages.length <= index) return null;
+    final first = target.messages[index];
     final text = first['content'];
     if (first['role'] != 'user' ||
         text is! String ||
@@ -301,6 +309,8 @@ class ChatTurn {
       return null;
     }
     final copy = committedCopy();
+    if (index < copy.messages.length) copy.messages.length = index;
+    final partial = interruptedReply(reply.visible.trim()).text;
     if (copy.title.isEmpty) {
       copy.title = text.trim().isEmpty
           ? '图片'
@@ -310,7 +320,13 @@ class ChatTurn {
       ..add({...Data.from(first), 'failed': true})
       ..add({
         'role': 'assistant',
-        'content': '回复途中应用被系统关闭，请重新发送',
+        'content': [
+          if (partial.isNotEmpty) partial,
+          reason ?? run.budget.stopReason ?? '回复中断，请重新发送',
+        ].join('\n'),
+        'runId': run.runId,
+        'uiLanguage': 'v2',
+        if (!reply.localFigures) 'localFigures': false,
         'failed': true,
       });
     return copy;

@@ -22,7 +22,14 @@ class TaskRecovery {
   final AiEndpoint endpoint;
   final String question;
   final LocalTerm term;
-  bool _armed = true, _saved = false;
+  bool _armed = true;
+  Data? _pending;
+  Data? get pending => _pending;
+
+  // 已切走的会话要同时保住问题和安全恢复点。撤销继续入口也不能删掉问题。
+  ChatSession _copy() =>
+      (turn.keepInterrupted ? turn.interruptedCopy() : null) ??
+      turn.committedCopy();
   late final _version = _digest(term);
   static Future<String> _digest(LocalTerm t) async => base64Encode(
     (await Sha256().hash(utf8.encode(jsonEncode(t.toJson())))).bytes,
@@ -47,7 +54,7 @@ class TaskRecovery {
     }
     final version = await _version;
     if (!_armed || !turn.active()) return;
-    final copy = turn.committedCopy();
+    final copy = _copy();
     final run = turn.run;
     copy.pendingTask = {
       'version': 1,
@@ -63,16 +70,16 @@ class TaskRecovery {
       'steps': run.state.tools,
     };
     if (copy.title.isEmpty) copy.title = '未完成的任务';
-    _saved = true;
+    _pending = copy.pendingTask;
     await storage.save(copy);
   }
 
   Future<void> discard() async {
     _armed = false;
-    if (!_saved) return;
-    final before = turn.committedCopy()..pendingTask = null;
-    await storage.save(before, delete: !turn.hasCommittedMessages);
-    _saved = false;
+    if (_pending == null) return;
+    _pending = null;
+    final before = _copy()..pendingTask = null;
+    await storage.save(before, delete: before.messages.isEmpty);
   }
 
   /// 仅由用户在原会话内主动调用。校验通过也必须走完整的发送和授权流程。
