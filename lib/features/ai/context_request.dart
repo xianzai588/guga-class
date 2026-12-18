@@ -167,7 +167,7 @@ class ContextRequestTool {
       },
       optional: const {'from', 'to'},
     ),
-    '查询本次授权的资料',
+    contextRequestLabel,
     execute,
   );
 

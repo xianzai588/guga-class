@@ -14,6 +14,9 @@ import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
 
 typedef Data = Map<String, dynamic>;
 
+// 旧会话的 tools 只保存成功工具的标签，不能从中恢复单次授权的资料类型。
+const contextRequestLabel = '查询本次授权的资料';
+
 const _sessionVault = FlutterSecureStorage(
   aOptions: AndroidOptions(encryptedSharedPreferences: true),
   iOptions: IOSOptions(
@@ -178,6 +181,11 @@ class ChatSession {
     final i = m['role'] == 'user' ? index + 1 : index;
     if (i >= messages.length || messages[i]['role'] != 'assistant') return true;
     final a = messages[i], q = i > boundary ? messages[i - 1] : null;
+    // 单次授权只覆盖当轮。回答可能复述工具结果，后续历史、压缩和回查均排除该问答。
+    if (a['tools'] case final List tools
+        when tools.contains(contextRequestLabel)) {
+      return false;
+    }
     // 省略已失效的整个问答，避免重发被遗忘的原话或用回答把它带出。
     if (a['chatReferences'] != null ||
         (a['memoryOrigin'] != null || a['memories'] != null) &&
