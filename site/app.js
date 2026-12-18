@@ -296,7 +296,7 @@
             }
           });
         },
-        { rootMargin: '0px 0px -48px 0px', threshold: 0.05 }
+        { rootMargin: '0px 0px 20% 0px', threshold: 0 }
       );
       revealTargets.forEach((el) => observer.observe(el));
     }
@@ -435,60 +435,24 @@
   }
 
   /* --------------------------------------------------------------------------
-   * 2c. Collapsible Top Navbar -> Circular Orb Button on Scroll
+   * 2c. 顶部导航：往下滚收起，往回滚就出现
    * -------------------------------------------------------------------------- */
   function initCollapsibleHeader() {
     const header = document.getElementById('site-header');
-    const orbBtn = document.getElementById('header-orb-btn');
-    if (!header || !orbBtn) return;
-
-    let manuallyExpanded = false;
+    if (!header) return;
     let lastScrollY = window.scrollY || 0;
 
     function syncHeader() {
       const y = window.scrollY || 0;
-      const shouldCollapse = y > 150 && !manuallyExpanded;
-      header.classList.toggle('is-collapsed', shouldCollapse);
-      orbBtn.classList.toggle('is-visible', shouldCollapse);
-      orbBtn.setAttribute('aria-expanded', String(!shouldCollapse));
-      if (y <= 110) {
-        manuallyExpanded = false;
-      }
+      if (y <= 150) header.classList.remove('is-hidden');
+      else if (y > lastScrollY + 4) header.classList.add('is-hidden');
+      else if (y < lastScrollY - 4) header.classList.remove('is-hidden');
+      if (Math.abs(y - lastScrollY) > 4 || y <= 150) lastScrollY = y;
     }
 
-    orbBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      manuallyExpanded = true;
-      syncHeader();
-    });
-
-    header.querySelectorAll('a').forEach((link) => {
-      link.addEventListener('click', () => {
-        manuallyExpanded = false;
-        window.setTimeout(syncHeader, 80);
-      });
-    });
-
-    document.addEventListener('click', (e) => {
-      if (manuallyExpanded && !header.contains(e.target) && !orbBtn.contains(e.target)) {
-        manuallyExpanded = false;
-        syncHeader();
-      }
-    });
-
-    window.addEventListener(
-      'scroll',
-      () => {
-        const y = window.scrollY || 0;
-        if (manuallyExpanded && Math.abs(y - lastScrollY) > 70) {
-          manuallyExpanded = false;
-        }
-        lastScrollY = y;
-        syncHeader();
-      },
-      { passive: true }
-    );
-
+    // 键盘用户 Tab 进导航时让它露出来
+    header.addEventListener('focusin', () => header.classList.remove('is-hidden'));
+    window.addEventListener('scroll', syncHeader, { passive: true });
     syncHeader();
   }
 
@@ -1703,7 +1667,7 @@
         return;
       }
 
-      const visible = matched.slice(0, 48);
+      const visible = matched.slice(0, 12);
       const frag = document.createDocumentFragment();
       visible.forEach((item) => {
         const li = document.createElement('li');

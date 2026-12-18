@@ -25,8 +25,8 @@ section[id] {
 /* Progressive scroll-reveal with clear tactile lift (visible by default without JS) */
 html.js-ready [data-reveal] {
   opacity: 0;
-  transform: translateY(36px) scale(0.975);
-  transition: opacity 620ms var(--ease-out), transform 620ms var(--ease-out);
+  transform: translateY(14px);
+  transition: opacity 420ms var(--ease-out), transform 420ms var(--ease-out);
 }
 
 html.js-ready [data-reveal].is-visible {
@@ -366,60 +366,10 @@ html.js-ready .rail-dot:focus-visible .rail-dot-label {
   will-change: transform, opacity;
 }
 
-.site-header.is-collapsed .header-pill {
+.site-header.is-hidden .header-pill {
   opacity: 0;
-  transform: translate3d(0, -10px, 0) scale(0.84);
+  transform: translate3d(0, -24px, 0) scale(0.96);
   pointer-events: none;
-}
-
-/* Collapsed Circular Orb Button (replaces wide navbar after scrolling down) */
-.header-orb-btn {
-  appearance: none;
-  pointer-events: none;
-  position: fixed;
-  top: var(--space-md);
-  right: var(--gutter);
-  z-index: var(--z-sticky-nav);
-  width: 56px;
-  height: 56px;
-  padding: var(--space-2xs);
-  border: 1.5px solid var(--color-rule);
-  border-radius: 50%;
-  background: var(--color-surface);
-  box-shadow: var(--shadow-nav);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transform: scale(0.65) translate3d(0, -10px, 0);
-  transition: transform 320ms var(--ease-out), opacity 220ms var(--ease-out), border-color var(--dur-short) var(--ease-out);
-  will-change: transform, opacity;
-}
-
-html.js-ready .header-orb-btn:not(.is-visible) {
-  opacity: 0;
-}
-
-.header-orb-btn.is-visible {
-  opacity: 1;
-  pointer-events: auto;
-  transform: scale(1) translate3d(0, 0, 0);
-}
-
-.header-orb-btn:hover {
-  border-color: var(--color-accent);
-  transform: scale(1.06) translate3d(0, 0, 0);
-}
-
-.header-orb-btn:active {
-  transform: scale(0.95) translate3d(0, 0, 0);
-}
-
-.header-orb-btn img {
-  width: 42px;
-  height: 42px;
-  border-radius: 50%;
-  object-fit: cover;
 }
 
 .header-pill::before {
@@ -2457,10 +2407,6 @@ html.js-ready .phone-settings-view:not(.is-active) {
 }
 
 /* Package Download Rows (Clean Ruled Table Inside Hub — No Nested Cards) */
-.package-list {
-  border-top: var(--rule-hair) solid var(--color-rule);
-}
-
 .package-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
@@ -2761,7 +2707,7 @@ html.js-ready .phone-settings-view:not(.is-active) {
 
 .footer-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1.4fr) repeat(4, minmax(0, 1fr));
   gap: var(--space-xl);
   align-items: start;
   padding-bottom: var(--space-xl);
@@ -3515,6 +3461,10 @@ html.js-ready .phone-settings-view:not(.is-active) {
   .footer-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .footer-brand {
+    grid-column: 1 / -1;
+  }
 }
 
 @media (max-width: 46rem) {
@@ -3746,10 +3696,6 @@ html.js-ready .phone-settings-view:not(.is-active) {
     display: none;
   }
 
-  .header-orb-btn {
-    right: var(--space-md);
-  }
-
   .hero-fan {
     width: min(320px, 100%);
     height: clamp(390px, 112vw, 440px);
@@ -3867,4 +3813,28 @@ html.js-ready .phone-settings-view:not(.is-active) {
   .footer-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* ---- 下载区折叠项、交互预览高度、手机页脚 ---- */
+.theater { min-height: 0; }
+.more-packages {
+  padding-top: var(--space-sm);
+}
+.other-editions {
+  border-top: var(--rule-hair) solid var(--color-rule);
+  padding-top: var(--space-md);
+}
+.more-packages > summary, .other-editions > summary {
+  cursor: pointer; list-style: none; font-weight: 700; color: var(--color-ink-2);
+  font-size: var(--text-sm); min-height: 44px; display: flex; align-items: center; gap: var(--space-xs);
+}
+.more-packages > summary::-webkit-details-marker, .other-editions > summary::-webkit-details-marker { display: none; }
+.more-packages > summary::before, .other-editions > summary::before { content: '▸'; transition: transform 200ms; }
+.more-packages[open] > summary::before, .other-editions[open] > summary::before { transform: rotate(90deg); }
+.more-packages[open] > .package-row:first-of-type { margin-top: var(--space-sm); }
+.other-editions .release-options { margin-top: var(--space-sm); }
+@media (max-width: 46rem) {
+  .footer-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-lg) var(--space-md); }
+  .footer-brand { grid-column: 1 / -1; }
+  .footer-col li { margin-block: 0; }
 }

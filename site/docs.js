@@ -25,42 +25,23 @@
 
   document.documentElement.classList.add('js-ready');
 
-  /* 1. Top Scroll Progress Beam + Collapsible Header Orb + Navbar Cursor Sheen */
+  /* 1. Top Scroll Progress Beam + Hide-on-scroll Header + Navbar Cursor Sheen */
   const header = document.getElementById('site-header');
-  const orbBtn = document.getElementById('header-orb-btn');
-  let headerManuallyExpanded = false;
   let lastDocScrollY = window.scrollY || 0;
 
+  // 往下滚收起导航，往回滚就出现
   function syncDocHeader() {
-    if (!header || !orbBtn) return;
+    if (!header) return;
     const y = window.scrollY || 0;
-    const shouldCollapse = y > 150 && !headerManuallyExpanded;
-    header.classList.toggle('is-collapsed', shouldCollapse);
-    orbBtn.classList.toggle('is-visible', shouldCollapse);
-    orbBtn.setAttribute('aria-expanded', String(!shouldCollapse));
-    if (y <= 110) headerManuallyExpanded = false;
+    if (y <= 150) header.classList.remove('is-hidden');
+    else if (y > lastDocScrollY + 4) header.classList.add('is-hidden');
+    else if (y < lastDocScrollY - 4) header.classList.remove('is-hidden');
+    if (Math.abs(y - lastDocScrollY) > 4 || y <= 150) lastDocScrollY = y;
   }
-
-  if (orbBtn && header) {
-    orbBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      headerManuallyExpanded = true;
-      syncDocHeader();
-    });
-    document.addEventListener('click', (e) => {
-      if (headerManuallyExpanded && !header.contains(e.target) && !orbBtn.contains(e.target)) {
-        headerManuallyExpanded = false;
-        syncDocHeader();
-      }
-    });
-  }
+  if (header) header.addEventListener('focusin', () => header.classList.remove('is-hidden'));
 
   function updateProgress() {
     const y = window.scrollY || 0;
-    if (headerManuallyExpanded && Math.abs(y - lastDocScrollY) > 70) {
-      headerManuallyExpanded = false;
-    }
-    lastDocScrollY = y;
     syncDocHeader();
     if (!progressEl) return;
     const vh = window.innerHeight || 800;

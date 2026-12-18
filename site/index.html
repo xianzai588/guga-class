@@ -50,9 +50,6 @@
     </div>
   </header>
 
-  <button class="header-orb-btn" id="header-orb-btn" type="button" aria-label="展开顶部导航栏" aria-expanded="false" title="展开导航栏">
-    <img src="./assets/icon.png" alt="展开导航" width="42" height="42">
-  </button>
 
   <main id="top">
     <!-- Hero: Prominent Mascot Icon + Headline + 2 Layered Full-Size Phones -->
@@ -127,7 +124,7 @@
           </div>
         </div>
 
-        <div class="theater-grid" data-reveal>
+        <div class="theater-grid">
           <div class="theater-device-col" id="theater-device-col">
             <figure class="theater-phone" id="theater-phone" data-phone-theme="light">
               <div class="phone-glare" aria-hidden="true"></div>
@@ -534,23 +531,11 @@
         <div class="section-head">
           <div>
             <h2 id="download-title">下载咕嘎课程表</h2>
-            <p class="section-desc">大多数人选正式版、下载第一个安装包就行。想抢先试本页的 AI 学习功能，把发布渠道切到「预览版」，安装前先备份课表。</p>
+            <p class="section-desc">大多数安卓手机下载推荐的那个安装包就行。想抢先试本页的 AI 学习功能，在下方「其他版本」里切到预览版，安装前先备份课表。</p>
           </div>
         </div>
 
-        <div class="download-hub" data-reveal>
-          <div class="release-options" id="release-options" hidden>
-            <fieldset>
-              <legend>发布渠道</legend>
-              <label><input type="radio" name="channel" value="stable" checked>正式版</label>
-              <label><input type="radio" name="channel" value="preview">预览版</label>
-            </fieldset>
-            <fieldset>
-              <legend>发行版</legend>
-              <label><input type="radio" name="edition" value="full" checked>完整版</label>
-              <label><input type="radio" name="edition" value="store">应用商店版</label>
-            </fieldset>
-          </div>
+        <div class="download-hub">
           <div class="download-hero-bar">
             <div class="download-identity">
               <img class="download-app-icon" src="./assets/icon.png" alt="咕嘎课程表图标" width="84" height="84">
@@ -566,25 +551,13 @@
             <button class="btn btn--secondary btn--sm" type="button" id="refresh-release-btn">刷新最新版</button>
           </div>
 
-          <details class="mirror-settings" hidden>
-            <summary class="mirror-label">选择 GitHub 加速镜像</summary>
-            <div class="mirror-bar">
-              <div class="mirror-chips" role="group" aria-label="选择 GitHub 镜像加速节点">
-                <button class="mirror-chip" type="button" data-mirror="https://ghfast.top/" aria-pressed="true">ghfast.top</button>
-                <button class="mirror-chip" type="button" data-mirror="https://gh-proxy.com/" aria-pressed="false">gh-proxy.com</button>
-                <button class="mirror-chip" type="button" data-mirror="https://mirror.ghproxy.com/" aria-pressed="false">mirror.ghproxy.com</button>
-              </div>
-              <label class="visually-hidden" for="custom-mirror-input">自定义镜像前缀</label>
-              <input class="mirror-custom-input" id="custom-mirror-input" type="url" pattern="https://.+" placeholder="或输入 HTTPS 镜像前缀">
-            </div>
-          </details>
 
           <div class="package-list" id="package-list" hidden>
             <div class="package-row">
               <div class="package-info">
                 <div class="package-name-row">
                   <span class="package-name">Android 7.0+（arm64）</span>
-                  <span class="recommend-tag">绝大多数手机推荐</span>
+                  <span class="recommend-tag">推荐 · 绝大多数安卓手机</span>
                 </div>
                 <div class="package-file" id="file-arm64"></div>
                 <div class="package-desc">大多数安卓手机选择此安装包。</div>
@@ -592,6 +565,8 @@
               <div class="channel-links" id="links-arm64"></div>
             </div>
 
+            <details class="more-packages">
+              <summary>其他安装包：Android 通用版、iOS、校验文件</summary>
             <div class="package-row">
               <div class="package-info">
                 <div class="package-name-row">
@@ -624,7 +599,37 @@
               </div>
               <div class="channel-links" id="links-sums"></div>
             </div>
+            </details>
           </div>
+
+          <details class="mirror-settings" hidden>
+            <summary class="mirror-label">选择 GitHub 加速镜像</summary>
+            <div class="mirror-bar">
+              <div class="mirror-chips" role="group" aria-label="选择 GitHub 镜像加速节点">
+                <button class="mirror-chip" type="button" data-mirror="https://ghfast.top/" aria-pressed="true">ghfast.top</button>
+                <button class="mirror-chip" type="button" data-mirror="https://gh-proxy.com/" aria-pressed="false">gh-proxy.com</button>
+                <button class="mirror-chip" type="button" data-mirror="https://mirror.ghproxy.com/" aria-pressed="false">mirror.ghproxy.com</button>
+              </div>
+              <label class="visually-hidden" for="custom-mirror-input">自定义镜像前缀</label>
+              <input class="mirror-custom-input" id="custom-mirror-input" type="url" pattern="https://.+" placeholder="或输入 HTTPS 镜像前缀">
+            </div>
+          </details>
+
+          <details class="other-editions">
+            <summary>其他版本：预览版（抢先体验 AI 学习）、应用商店版（不含 AI）</summary>
+          <div class="release-options"  id="release-options" hidden>
+            <fieldset>
+              <legend>发布渠道</legend>
+              <label><input type="radio" name="channel" value="stable" checked>正式版</label>
+              <label><input type="radio" name="channel" value="preview">预览版</label>
+            </fieldset>
+            <fieldset>
+              <legend>发行版</legend>
+              <label><input type="radio" name="edition" value="full" checked>完整版</label>
+              <label><input type="radio" name="edition" value="store">应用商店版</label>
+            </fieldset>
+          </div>
+          </details>
 
           <div class="release-pages">
             <a class="inline-link" href="https://github.com/zhouwu97/guga-class/releases">GitHub 全部版本</a>
@@ -682,6 +687,14 @@
             <li><a href="https://github.com/zhouwu97/guga-class/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT 开源许可</a></li>
           </ul>
         </div>
+
+        <div class="footer-col">
+          <h3>友情链接</h3>
+          <ul>
+            <li><a href="https://www.sylulive.online/" target="_blank" rel="noopener">沈理校园</a></li>
+            <li><a href="https://eoa.kagg886.top/" target="_blank" rel="noopener">EOA · 沈理教务助手</a></li>
+          </ul>
+        </div>
       </div>
 
       <div class="footer-bottom">
@@ -697,7 +710,7 @@
       <span class="rail-dot-bar" aria-hidden="true"></span>
     </a>
     <a class="rail-dot" href="#theater">
-      <span class="rail-dot-label">液态玻璃</span>
+      <span class="rail-dot-label">交互预览</span>
       <span class="rail-dot-bar" aria-hidden="true"></span>
     </a>
     <a class="rail-dot" href="#learning">
