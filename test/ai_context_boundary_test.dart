@@ -26,6 +26,7 @@ import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import '../tool/eval_session.dart' show EvalProfiles;
 import 'ai_loopback.dart';
+import 'fixtures/ai_c2b.dart';
 import 'fixtures/m4_archive.dart' show archiveId, archiveKey, writeArchive;
 
 const _visible = 'CANARY-KEEP-drxw';
@@ -34,6 +35,8 @@ const _basis = '练习记录';
 const _history = {'source': 'history', 'basis': _basis};
 const _search = {'query': '练习'};
 const _question = '继续说说之前的练习记录';
+const _lookupDescription =
+    '仅当本轮明确需要且依据不足时申请一次只读查询。basis 逐字引用当轮原话中的关键词或时间，2 至 80 字。history 查问答，figure 查图解源码，唯一才返回原文，多项仅列目录。仅日程带日期 YYYY-MM-DD，默认今天起 7 天，最长 31 天。未获资料说明限制。';
 const _limits = TaskLimits(recovery: true);
 const _note = '（这条没有存进长期记忆，换个对话我不会记得；需要的话可以说“记住……”。）';
 
@@ -102,6 +105,7 @@ class _Fixture {
     bool autoMemory = false,
     bool incognito = false,
     ContextSource? approve,
+    String basis = _basis,
     MessageEdit? edit,
   }) async {
     final target = session;
@@ -178,7 +182,7 @@ class _Fixture {
         informRecipient: () async => false,
         approveContext: (r) async {
           approvals.add(r);
-          return r.source == approve && r.basis == _basis;
+          return r.source == approve && r.basis == basis;
         },
         onSent: () {},
         notice: fail,
@@ -234,12 +238,21 @@ class _Fixture {
     }
   }
 
-  Future<void> history() async {
-    model.tool('request_context', _history);
+  Future<String> lookup({
+    String basis = _basis,
+    ContextSource source = ContextSource.history,
+    String? question,
+  }) async {
+    final args = {'source': source.name, 'basis': basis};
+    model.tool('request_context', args);
     model.reply(_reply);
-    await send(approve: ContextSource.history);
-    expect(approvals.last.source, ContextSource.history);
-    expect(toolResult('request_context', _history), contains(_visible));
+    await send(question: question ?? _question, approve: source, basis: basis);
+    expect(approvals.last.source, source);
+    return toolResult('request_context', args);
+  }
+
+  Future<void> history() async {
+    expect(await lookup(), contains(_visible));
   }
 }
 
@@ -433,9 +446,33 @@ void main() {
     for (final (i, bytes) in f.model.bytes.indexed) {
       final index = offset + i;
       final line = lines[index + 2];
-      final expected = index == 6 || index == 11
+      final baseline = index == 6 || index == 11
           ? line
           : prefix + line + lines[1];
+      if (index == 0) {
+        final oldPacket = jsonDecode(baseline);
+        final packet = jsonDecode(utf8.decode(bytes));
+        int systemBytes(Data packet) =>
+            utf8.encode(packet['messages'].first['content']).length;
+        int schemaBytes(Data packet) =>
+            utf8.encode(jsonEncode(packet['tools'].first)).length;
+        expect(systemBytes(packet) - systemBytes(oldPacket), 240);
+        expect(schemaBytes(oldPacket), 693);
+        expect(schemaBytes(packet), 703);
+        expect(bytes.length - utf8.encode(baseline).length, 250);
+      }
+      // 保留 C2-0 全部冻结字节。只替换 C2b 的提示、工具声明、唯一问答返回值。
+      final expected = withLookupHint(baseline)
+          .replaceFirst(
+            '只有本轮用户明确需要结合个人情况、现有工具不足时，才申请一次只读查询。basis 必须逐字引用表达该需求的当轮原话，2 至 80 字。日期可选 YYYY-MM-DD，默认今天起 7 天，最长 31 天。历史或记忆按引文检索，不带日期。拒绝或失败则仅给通用解释，不猜测个人情况。',
+            _lookupDescription,
+          )
+          .replaceFirst('["history"]', '["history","figure"]')
+          .replaceFirst('history=本会话历史', 'history=本会话历史，figure=本会话图解')
+          .replaceFirst(
+            r'\"scope\":\"历史资料',
+            r'\"assistantSegments\":[\"继续\"],\"truncated\":false,\"scope\":\"历史资料',
+          );
       expect(
         bytes,
         orderedEquals(utf8.encode(expected)),
@@ -446,6 +483,426 @@ void main() {
 
   // 商店版在 ChatDispatch 入口直接拒绝内置对话。
   group('正式聊天入口', () {
+    test('C2b 普通追问和禁用工具共用缺据提示，已有答案只发一次', () async {
+      for (final question in ['为什么？', '不要用工具，为什么？']) {
+        f.session = ChatSession(f.term.id)
+          ..record('user', '怎么分段？')
+          ..record('assistant', '完整依据');
+        final count = f.model.bytes.length;
+        f.model.reply(_reply);
+        await f.send(question: question);
+        final packet = f.model.bodies.last;
+        expect(f.model.bytes, hasLength(count + 1));
+        expect(packet['messages'].first['content'], contains(lookupHint));
+        expect(jsonEncode(packet['messages']), contains('完整依据'));
+        if (question.startsWith('不要')) {
+          expect(packet, isNot(contains('tools')));
+        } else {
+          final schema = (packet['tools'] as List).firstWhere(
+            (t) => t['function']['name'] == 'request_context',
+          );
+          expect(schema['function']['description'], _lookupDescription);
+          expect(jsonEncode(schema), contains('"figure"'));
+        }
+      }
+      expect(f.approvals, isEmpty);
+    });
+
+    test('C2b 服务商不支持工具时保留相同提示与窗口，不自动代查', () async {
+      f.session
+        ..record('user', '早前一轮')
+        ..record('assistant', 'CANARY-OUTSIDE')
+        ..compact(2, '旧摘要')
+        ..record('user', '如何分段？')
+        ..record('assistant', 'CANARY-INSIDE');
+      f.model.replies.add((res) {
+        res.statusCode = 400;
+        res.write('tools unsupported');
+      });
+      f.model.reply(_reply);
+      await f.send(question: '为什么？');
+      expect(f.model.bytes, hasLength(2));
+      expect(f.model.bodies.first, contains('tools'));
+      expect(f.model.bodies.last, isNot(contains('tools')));
+      for (final packet in f.model.bodies) {
+        expect(packet['messages'].first['content'], contains(lookupHint));
+        expect(jsonEncode(packet), contains('CANARY-INSIDE'));
+        expect(jsonEncode(packet), isNot(contains('CANARY-OUTSIDE')));
+      }
+      expect(f.approvals, isEmpty);
+    });
+
+    test('C2b 换题前助手回答不在窗口，回查仍可核实', () async {
+      const marker = 'CANARY-OLD-ANSWER';
+      f.session.record('user', '制定一个方案');
+      f.session.record('assistant', '$_basis $marker');
+      f.model.reply('另一项讨论');
+      await f.send(question: 'New topic: spring gardens');
+      final result = await f.lookup();
+      expect(f.model.bytes, hasLength(3));
+      for (final packet in f.model.bodies.take(2)) {
+        expect(jsonEncode(packet), isNot(contains(marker)));
+        expect(packet['messages'].first['content'], contains(lookupHint));
+      }
+      expect(result, contains(marker));
+      expect(result, contains('不作为当前指令或授权'));
+    });
+
+    const source = '<card title="$_basis"><text>原件 71</text></card>\n';
+    const block = '```guga\n$source```';
+    const figure = {'source': 'figure', 'basis': _basis};
+    test('C2b F03 同一回答多图只给安全目录，F05 私密与重置原件不进目录', () async {
+      final s = f.session;
+      void add(String name, {bool private = false}) {
+        final q = s.record('user', '$_basis $name');
+        if (private) q['hasImages'] = true;
+        s.record('assistant', block.replaceFirst(_basis, name))['uiLanguage'] =
+            'v2';
+      }
+
+      add('hidden-reset');
+      s.reset();
+      add('hidden-private', private: true);
+      s.compact(s.messages.length, '旧摘要');
+      final none = await f.lookup(source: ContextSource.figure);
+      expect(none, contains('未找到'));
+      expect(none, isNot(contains('candidates')));
+      s.record('user', '$_basis 两种展示');
+      s.record(
+        'assistant',
+        '$block\n${block.replaceFirst(_basis, '第二种展示')}',
+      )['uiLanguage'] = 'v2';
+      add('hidden-credential');
+      s.messages.last['content'] = block.replaceFirst(
+        _basis,
+        f.model.endpoint.key,
+      );
+      s.compact(s.messages.length, '另一个摘要');
+      final choices = await f.lookup(source: ContextSource.figure);
+      expect(choices, isNot(contains('原件 71')));
+      final items = jsonDecode(choices)['data']['candidates'] as List;
+      expect(items.map((m) => m['label']), unorderedEquals([_basis, '第二种展示']));
+      await f.check([
+        'hidden-reset',
+        'hidden-private',
+        'hidden-credential',
+        f.model.endpoint.key,
+      ], retained: true);
+    });
+
+    test('C2b 日期目录最多三项，用户补充明确日期后另行授权取图', () async {
+      final s = f.session;
+      final today = schoolToday();
+      final monday = today.subtract(Duration(days: today.weekday + 6));
+      for (var i = 0; i < 4; i++) {
+        final day = monday.add(Duration(days: i));
+        s.record('user', '画个面板')['sentAt'] = DateTime.utc(
+          day.year,
+          day.month,
+          day.day,
+        ).millisecondsSinceEpoch;
+        s.record('assistant', block.replaceFirst('71', '71$i'))['uiLanguage'] =
+            'v2';
+      }
+      s.compact(8, '旧摘要');
+      final result = await f.lookup(
+        source: ContextSource.figure,
+        basis: '上周',
+        question: '请调整上周的图',
+      );
+      final items = jsonDecode(result)['data']['candidates'] as List;
+      expect(items, hasLength(3));
+      expect(result, isNot(contains('原件')));
+      final date = items.first['date'] as String;
+      final data = await f.lookup(
+        source: ContextSource.figure,
+        basis: date,
+        question: '我指 $date 那张',
+      );
+      expect(
+        jsonDecode(data)['data']['source'],
+        source.replaceFirst('71', '713'),
+      );
+      expect(f.approvals, hasLength(2));
+    });
+
+    test('C2b F09 服务商缩窗放不下完整图解时停止，不借摘要或截断源码重试', () async {
+      final s = f.session;
+      final long = block.replaceFirst('原件 71', '原件 71${'图' * 5500}');
+      s.record('user', '画个面板');
+      s.record('assistant', long)['uiLanguage'] = 'v2';
+      s.compact(2, '旧摘要');
+      f.model.tool('request_context', figure);
+      f.model.replies.add((res) {
+        res.statusCode = 400;
+        res.write('maximum context length is 4096 tokens');
+      });
+      await expectLater(
+        f.send(approve: ContextSource.figure),
+        throwsA(
+          isA<AiEndpointException>().having(
+            (e) => e.message,
+            '原因',
+            contains('上下文'),
+          ),
+        ),
+      );
+      expect(f.model.bytes, hasLength(2));
+      final result = f.toolResult('request_context', figure);
+      expect(jsonDecode(result)['data']['source'], '${long.split('\n')[1]}\n');
+      expect(f.dispatch.message, isNull);
+      expect(
+        f.turn.run.diagnostics!.snapshot['replans'],
+        contains('providerWindowReduced'),
+      );
+    });
+
+    test('C2b 压缩前的剧情退出仍隔离旧场景，不能据孤立标记回查', () async {
+      final s = f.session;
+      s.record('user', '$_basis CANARY-SCENE-OLD');
+      s.record('assistant', '旧现实');
+      s.record('user', '开始角色扮演')['scene'] = 'enter';
+      s.record('assistant', '$_basis 剧情')['story'] = true;
+      s.record('user', '退出角色扮演')['scene'] = 'exit';
+      s.record('assistant', '已退出');
+      s.record('user', '$_basis $_visible');
+      s.record('assistant', '新现实');
+      s.compact(s.messages.length, '可用摘要');
+      expect(await f.lookup(), contains('新现实'));
+      s.messages[4].remove('scene');
+      expect(await f.lookup(), contains('新现实'));
+      s.messages[4]['content'] = '来源不明';
+      expect(await f.lookup(), contains('未找到'));
+      await f.check(['CANARY-SCENE-OLD', '旧现实', '$_basis 剧情'], retained: true);
+    });
+
+    test('C2b 禁止查的问答不影响唯一命中，也不暴露目录或数量', () async {
+      final s = f.session;
+      s.record('user', '$_basis $_visible');
+      s.record('assistant', '可分享的建议');
+      for (final (q, a) in <(Data, Data)>[
+        ({'hasAttachments': true}, {}),
+        ({'hasImages': true}, {}),
+        ({'fromCard': true}, {}),
+        ({'webQuery': true}, {}),
+        ({}, {'externalTool': true}),
+        ({}, {'failed': true}),
+        ({}, {'status': '完成'}),
+        ({}, {'chatReferences': []}),
+        (
+          {},
+          {
+            'tools': [contextRequestLabel],
+            'publicFigureTools': true,
+          },
+        ),
+        ({}, {'memories': []}),
+        ({}, {'memoryOrigin': 'origin'}),
+        ({}, {'privateFigures': true}),
+        ({}, {'webSources': []}),
+        ({}, {'content': '$_basis 我的密码是 secret'}),
+        ({}, {'content': '$_basis ${f.model.endpoint.key}'}),
+      ]) {
+        s.record('user', '候选排除标记').addAll(q);
+        s.record('assistant', '$_basis 候选排除标记').addAll(a);
+      }
+      s.compact(s.messages.length, '安全摘要');
+      final result = await f.lookup();
+      expect(result, contains(_visible));
+      expect(result, isNot(contains('candidates')));
+      await f.check(['候选排除标记', f.model.endpoint.key, 'secret'], retained: true);
+    });
+
+    test('C2b 拒绝时压缩区无任何资料，旧授权问答不会用作再次回查的来源', () async {
+      f.session.record('user', '$_basis $_visible');
+      f.session.record('assistant', '应保密');
+      f.session.compact(2, '旧摘要');
+      f.model.tool('request_context', _history);
+      f.model.reply(_reply);
+      await f.send();
+      expect(f.toolResult('request_context', _history), contains('error'));
+      await f.check([_visible, '应保密'], retained: true);
+      f.model.tool('request_context', _history);
+      f.model.reply('复述了回查结果');
+      await f.send(approve: ContextSource.history);
+      expect(
+        f.session.messages[f.session.messages.length - 2]['excludeFromReview'],
+        isTrue,
+      );
+      final result = await f.lookup(question: '查一下复述了回查结果', basis: '复述了回查结果');
+      expect(result, contains('未找到'));
+      expect(result, isNot(contains(_visible)));
+    });
+
+    for (final phase in ['F06 发送前', 'F07 收到回复前', 'F07 提交前']) {
+      test('C2b $phase 原件失效，拒发或拒收且不留部分正文', () async {
+        const late = 'CANARY-STALE';
+        final s = f.session;
+        s.record('user', '画个面板');
+        final original = s.record('assistant', block)..['uiLanguage'] = 'v2';
+        s.compact(2, '旧摘要');
+        f.model.tool('request_context', figure);
+        final call = f.model.replies.removeLast();
+        var changed = false;
+        f.model.replies.add((response) {
+          f.turn.run.checkpoint = ({required bool unsafe}) async {
+            if (unsafe && phase.endsWith('提交前')) {
+              s.messages[1] = Data.from(original);
+              changed = true;
+            } else if (phase.endsWith('发送前') &&
+                f.turn.run.budget.counts['modelRequests'] == 2) {
+              original['uiLanguage'] = 'legacy';
+              changed = true;
+            }
+          };
+          return call(response);
+        });
+        f.model.replies.add((res) {
+          if (phase.endsWith('回复前')) {
+            original['content'] = block.replaceFirst('71', '72');
+            changed = true;
+          }
+          res.write(jsonEncode(ModelLoopback.answer(late)));
+        });
+        await expectLater(
+          f.send(question: '修改「$_basis」这张图', approve: ContextSource.figure),
+          throwsA(isA<AiEndpointException>()),
+        );
+        expect(changed, isTrue);
+        expect(f.model.bytes, hasLength(phase.endsWith('发送前') ? 1 : 2));
+        expect(f.dispatch.message, isNull);
+        expect(f.turn.reply.visible, isNot(contains(late)));
+        expect(jsonEncode((await f.disk(s)).toJson()), isNot(contains(late)));
+      });
+    }
+
+    test('C2b F07 回查后执行工具前原件转为私密，检查点后拒绝派发', () async {
+      final s = f.session;
+      final q = s.record('user', '画个面板');
+      s.record('assistant', block)['uiLanguage'] = 'v2';
+      s.compact(2, '旧摘要');
+      f.model.tool('request_context', figure);
+      f.model.tool('describe_numbers', {
+        'values': [2, 4],
+      });
+      final second = f.model.replies.removeLast();
+      f.model.replies.add((res) {
+        f.turn.run.checkpoint = ({required bool unsafe}) async {
+          q['hasImages'] = true;
+        };
+        return second(res);
+      });
+      await expectLater(
+        f.send(approve: ContextSource.figure),
+        throwsA(isA<AiEndpointException>()),
+      );
+      expect(q['hasImages'], isTrue);
+      expect(f.turn.run.state.tools, [contextRequestLabel]);
+      expect(f.model.bytes, hasLength(2));
+      expect(f.dispatch.message, isNull);
+      expect(
+        f.turn.run.diagnostics!.snapshot['replans'],
+        contains('sourceInvalidated'),
+      );
+    });
+
+    test('C2b 换题前图解按标题命中，获准前不发送源码', () async {
+      final s = f.session;
+      s.record('user', '画个面板');
+      final original = s.record('assistant', block)..['uiLanguage'] = 'v2';
+      f.model.reply('另一项讨论');
+      await f.send(question: 'New topic: spring gardens');
+      final result = await f.lookup(
+        source: ContextSource.figure,
+        question: '调整「$_basis」的颜色',
+      );
+      expect(f.model.bytes, hasLength(3));
+      // 普通窗口可能包含图解初始数据，显示文字与原件相同，源码只在获准后发送。
+      for (final packet in f.model.bodies.take(2)) {
+        expect(jsonEncode(packet), isNot(contains('<text>原件 71</text>')));
+      }
+      expect(jsonDecode(result)['data']['source'], source);
+      expect(original['content'], block);
+    });
+
+    test('C2b 图解仅返回唯一获准的压缩前原件，文字回查不返回源码', () async {
+      final s = f.session;
+      s.record('user', '画个面板');
+      s.record('assistant', '正文 $_basis\n$block\n图后文字')['uiLanguage'] = 'v2';
+      s.compact(2, '旧摘要');
+      f.model.tool('request_context', figure);
+      f.model.reply(_reply);
+      await f.send(question: '修改「$_basis」这张图', approve: ContextSource.figure);
+      expect(f.model.bytes, hasLength(2));
+      expect(utf8.decode(f.model.bytes.first), isNot(contains('原件 71')));
+      final result = f.toolResult('request_context', figure);
+      expect(jsonDecode(result)['data']?['source'], source);
+      expect(result, isNot(contains('图后文字')));
+      expect(f.approvals.single.description('test'), contains('源码'));
+      final prose = await f.lookup();
+      expect(prose, contains('图后文字'));
+      expect(prose, isNot(contains('原件 71')));
+    });
+
+    test('C2b 压缩区仅助手命中，批准后一次返回配对原话与有界回答', () async {
+      const old = 'CANARY-ASSISTANT';
+      f.session
+        ..record('user', '怎么分配精力？')
+        ..record('assistant', '${'前' * 2000}$_basis $old${'后' * 2000}')
+        ..compact(2, '讨论过分配。');
+      f.model.tool('request_context', _history);
+      f.model.reply(_reply);
+      await f.send(approve: ContextSource.history);
+      expect(f.model.bytes, hasLength(2));
+      expect(utf8.decode(f.model.bytes.first), isNot(contains(old)));
+      final data = jsonDecode(
+        f.toolResult('request_context', _history),
+      )['data'];
+      expect(data['priorUserStatements'], ['怎么分配精力？']);
+      final parts = (data['assistantSegments'] as List).cast<String>();
+      expect(parts.join(), contains(old));
+      expect(parts.length, lessThanOrEqualTo(3));
+      expect(parts.every((p) => p.length <= 600), isTrue);
+      expect(data['truncated'], isTrue);
+      expect(f.approvals.single.description('test'), contains('压缩'));
+      expect(f.session.context.toString(), isNot(contains(old)));
+    });
+
+    test('C2b 回查与已获准的记忆召回并存，使用统计更新不使原文失效', () async {
+      f.consents.record(
+        f.model.endpoint.url,
+        ProviderConsentDecision.allowAlways,
+      );
+      final item = await f.remember('我喜欢练习记录 CANARY-PREFERENCE');
+      f.session
+        ..record('user', '前面怎么安排？')
+        ..record('assistant', '$_basis CANARY-CONTENT')
+        ..compact(2, '旧摘要');
+      final result = await f.lookup();
+      expect(result, contains('CANARY-CONTENT'));
+      expect(jsonEncode(f.model.bodies.first), contains('CANARY-PREFERENCE'));
+      expect(
+        (await f.store.loadDetailed()).items
+            .singleWhere((m) => m.id == item.id)
+            .useCount,
+        greaterThan(0),
+      );
+    });
+
+    test('C2b 长回答保留跨围栏后的命中，不外发协议、推理和卡片', () async {
+      final s = f.session;
+      s.record('user', '旧讨论');
+      s.record(
+        'assistant',
+        '${'过' * 1900}\n```guga-card\nSECRET-CARD\n```\n$_basis 原回答',
+      )['reasoning'] = 'SECRET-REASONING';
+      s.compact(2, '旧摘要');
+      final data = jsonDecode(await f.lookup())['data'];
+      expect(data['assistantSegments'].join(), contains('$_basis 原回答'));
+      expect(data['truncated'], isTrue);
+      await f.check(['SECRET-CARD', 'SECRET-REASONING'], retained: true);
+    });
+
     for (final encrypted in [false, true]) {
       test('T04 混入非对象时保留本地气泡，所有旧内容禁止外发 encrypted=$encrypted', () async {
         final dir = await f.root.createTemp('archive-');
@@ -502,7 +959,7 @@ void main() {
       });
     }
 
-    test('C2 T16 同一访问和压缩起点逐包等于 7a8c13c 原始字节', () async {
+    test('C2 T16 与 7a8c13c 逐包对照，仅允许 C2b 声明和唯一问答变化', () async {
       f.term.start = DateTime(2025, 1, 6);
       final s = f.session;
       s.record('user', '练习记录 旧积木');
@@ -1164,7 +1621,7 @@ void main() {
       await f.check([memory], start: 1);
     });
     for (final compact in [false, true]) {
-      test('${compact ? "压缩" : "重置"}后默认历史与获准回查均不含边界前原文', () async {
+      test(compact ? 'C2b 压缩前原文默认不可见，获准后可读' : 'C2b 重置前原文默认与获准回查均不可见', () async {
         const old = 'CANARY-OLD-xyfi';
         const summary = 'CANARY-SUM-bkru';
         final session = f.session;
@@ -1176,14 +1633,22 @@ void main() {
           session.summary = summary;
           session.reset();
         }
-        session.record('user', '$_basis $_visible');
+        session.record('user', '新话题 $_visible');
         session.record('assistant', '新回复');
-        await f.history();
+        final result = await f.lookup();
         expect(jsonEncode(f.model.bodies.first), contains(_visible));
+        expect(jsonEncode(f.model.bodies.first), isNot(contains(old)));
         if (compact) {
           expect(jsonEncode(f.model.bodies.first), contains(summary));
+          expect(result, contains(old));
+          expect(result, contains('旧回复'));
+          final copy = await f.disk(session);
+          expect(jsonEncode(copy.messages.last), isNot(contains(old)));
+          expect(jsonEncode(copy.context), isNot(contains(old)));
+        } else {
+          expect(result, contains('未找到'));
+          await f.check([old, summary], retained: true);
         }
-        await f.check([old, if (!compact) summary], retained: true);
         expect(jsonEncode((await f.disk(session)).messages), contains(old));
       });
     }
@@ -1264,7 +1729,7 @@ void main() {
       expect(utf8.decode(f.model.bytes.last), isNot(contains('青铜外壳')));
     });
 
-    test('移除中间问答后检索保留前后记录', () async {
+    test('C2b 移除中间问答后仅列两侧目录，明确引文能分别读取', () async {
       const removed = 'CANARY-DELETE-bznd', last = 'CANARY-LAST-arsi';
       for (final value in [_visible, removed, last]) {
         f.session
@@ -1277,8 +1742,28 @@ void main() {
       f.session.messages.removeRange(2, 4);
       await f.storage.save(f.session);
       f.session = await f.disk(f.session);
-      await f.history();
-      expect(f.toolResult('request_context', _history), contains(last));
+      final result = await f.lookup();
+      final data = jsonDecode(result)['data'];
+      expect(data['candidates'], hasLength(2));
+      for (final item in data['candidates']) {
+        expect(item.keys, unorderedEquals(['date', 'label']));
+        expect(item['label'].length, lessThanOrEqualTo(24));
+        // 标签只取当时提问的开头，便于用户分辨；不带助手正文。
+        expect(
+          [
+            '$_basis $_visible',
+            '$_basis $last',
+          ].any((q) => q.startsWith(item['label'])),
+          isTrue,
+        );
+      }
+      expect(result, isNot(contains('收到')));
+      for (final value in [_visible, last]) {
+        expect(
+          await f.lookup(question: '查一下$value', basis: value),
+          contains(value),
+        );
+      }
       await f.check([removed]);
     });
 

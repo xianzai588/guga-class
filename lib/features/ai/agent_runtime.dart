@@ -179,6 +179,7 @@ class AgentRuntime {
     required this.model,
     required this.validate,
     this.offered,
+    this.beforeTool,
     this.stepLimit,
     this.budget,
     this.toolResult,
@@ -197,6 +198,7 @@ class AgentRuntime {
   model;
   final void Function(Completion answer, bool hasActions) validate;
   final bool Function(String name)? offered;
+  final void Function()? beforeTool;
   final int Function()? stepLimit;
   final AgentBudget? budget;
   final void Function(bool success)? toolResult;
@@ -255,6 +257,7 @@ class AgentRuntime {
               await run?.beforeDispatch(unsafe: unsafe);
             }
             _checkActive();
+            beforeTool?.call();
             // 超时中止整轮，不能让未完成的副作用与下一轮并发。
             final value = await limits
                 .wait(Future.sync(() => tool.execute(args)))

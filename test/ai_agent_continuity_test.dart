@@ -18,6 +18,7 @@ import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'package:timetable/timetable.dart' show timetableWeekdayNames;
 
 import 'ai_loopback.dart';
+import 'fixtures/ai_c2b.dart';
 
 class _Privacy extends FigureHistoryPrivacy {
   _Privacy(super.rows);
@@ -156,29 +157,35 @@ void main() {
     (1, '不要用工具，解释一下这个概念', 4947),
     (2, '你好', 6482),
   ]) {
-    test('C1-${24 + i} ${i == 1 ? "明确禁用工具" : "开放工具但直接回答"}完整请求等于改前字节', () async {
-      // 004dfb7 的回环原始字节，第一行是两个请求的共同前缀。仅替换当天日期和星期。
-      final captured = File(
-        'test/fixtures/ai_c1_requests.txt',
-      ).readAsLinesSync();
-      final day = schoolToday();
-      final expected =
-          captured.first +
-          captured[i]
-              .replaceFirst('今天是 2026-12-20', '今天是 ${calendarDate(day)}')
-              .replaceFirst(
-                '，周日。第一周',
-                '，周${timetableWeekdayNames[day.weekday - 1]}。第一周',
-              );
-      model.reply('收到');
-      await send(question: text);
-      expect(model.bytes.single, orderedEquals(utf8.encode(expected)));
-      expect(run.budget.snapshot['input'], input);
-      expect(run.budget.snapshot['output'], 4096);
-      expect(tools, isEmpty);
-      expect(getReasons(), isEmpty);
-      expect(stages, isNot(contains('正在选取相关历史')));
-    });
+    test(
+      'C1-${24 + i} ${i == 1 ? "明确禁用工具" : "开放工具但直接回答"}完整请求只增加 C2b 提示',
+      () async {
+        // 004dfb7 的原始字节保留。日期和星期照常替换，C2b 新增 80 个全角字符。
+        final captured = File(
+          'test/fixtures/ai_c1_requests.txt',
+        ).readAsLinesSync();
+        final day = schoolToday();
+        final expected =
+            captured.first +
+            captured[i]
+                .replaceFirst('今天是 2026-12-20', '今天是 ${calendarDate(day)}')
+                .replaceFirst(
+                  '，周日。第一周',
+                  '，周${timetableWeekdayNames[day.weekday - 1]}。第一周',
+                );
+        model.reply('收到');
+        await send(question: text);
+        expect(
+          model.bytes.single,
+          orderedEquals(utf8.encode(withLookupHint(expected))),
+        );
+        expect(run.budget.snapshot['input'], input + 100);
+        expect(run.budget.snapshot['output'], 4096);
+        expect(tools, isEmpty);
+        expect(getReasons(), isEmpty);
+        expect(stages, isNot(contains('正在选取相关历史')));
+      },
+    );
   }
 
   test('C1-01 三次请求只追加，原始历史副本不受外部可变 Map 影响', () async {

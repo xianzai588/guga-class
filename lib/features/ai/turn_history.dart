@@ -12,7 +12,6 @@ import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/state.dart';
 import 'research.dart' show SearchPrivacy;
 import 'security/repair_privacy.dart';
-import 'memory/memory_filter.dart' show containsForbiddenMemory;
 import 'session.dart';
 import 'turn_decision.dart';
 import 'turn_shape.dart';
@@ -292,52 +291,6 @@ class TurnHistory {
       matches.add(replies.first.figures.single);
     }
     return matches.singleOrNull;
-  }
-
-  /// 仅在用户批准单次历史回查后执行。不得跨会话、跨场景，不能进入摘要之前的原文。
-  static List<String> recall(
-    ChatSession session,
-    String basis, {
-    required int? sceneStart,
-    void Function(String, bool Function())? onSource,
-  }) {
-    final key = basis.toLowerCase().trim();
-    if (key.length < 2 || key.length > 80) return const [];
-    final rows = session.messages;
-    final found = <String>[];
-    final from = math.max(session.historyFrom, sceneStart ?? 0);
-    for (var i = rows.length - 2; i >= from && found.length < 3; i--) {
-      final m = rows[i];
-      if (m['role'] != 'user' ||
-          !session.inHistory(i) ||
-          !ChatSession.inConversation(m) ||
-          ChatSession.privateInput(m) ||
-          m['scene'] != null) {
-        continue;
-      }
-      final text = m['content'];
-      if (text is! String ||
-          !text.toLowerCase().contains(key) ||
-          containsForbiddenMemory(text) ||
-          text.contains('```')) {
-        continue;
-      }
-      if (!found.contains(text)) {
-        found.add(text);
-        onSource?.call(
-          text,
-          () =>
-              i >= session.historyFrom &&
-              identical(session.messages.elementAtOrNull(i), m) &&
-              m['role'] == 'user' &&
-              m['content'] == text &&
-              !ChatSession.privateInput(m) &&
-              m['scene'] == null &&
-              session.inHistory(i),
-        );
-      }
-    }
-    return found.reversed.toList();
   }
 
   static final _selection = RegExp('刚选|选中|所选|我选|筛选|[这那](一?[段天]|个时[间段])');

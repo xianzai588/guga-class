@@ -212,7 +212,9 @@ Future<EvalAnswer> askEvalCase(
           allowTavily: false,
           autoCompact: false,
           informRecipient: () async => false,
-          approveContext: (_) async => false,
+          // 默认拒绝单次授权；GUGA_EVAL_APPROVE_CONTEXT=1 时模拟用户同意，用于评测按需回查。
+          approveContext: (_) async =>
+              Platform.environment['GUGA_EVAL_APPROVE_CONTEXT'] == '1',
           onSent: () {},
           notice: (_) {},
           currentPolicy: () => policy,

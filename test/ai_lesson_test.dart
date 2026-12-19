@@ -55,6 +55,7 @@ import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
 import 'fake_photo_library.dart';
+import 'fixtures/ai_c2b.dart';
 import 'fixtures/tcp_reassembly.dart';
 
 part 'ai_chat_flows.dart';
@@ -665,9 +666,10 @@ void main() {
     expect(system, isNot(contains('不可泄露')));
     expect(system, isNot(contains('"kind"')));
     expect(system, startsWith('# 咕嘎图解手册'));
-    // 手册加入数据色规则后放宽到 9600。
+    // 单独核对 C2b 的共享提示，其余内容仍受原有 9600 字符上限约束。
     debugPrint('不启用工具的系统提示 ${system.length} 字符');
-    expect(system.length, lessThan(9600));
+    expect(system, contains(lookupHint));
+    expect(system.replaceFirst(lookupHint, '').length, lessThan(9600));
   });
   test('连接测试不信任 200 中的错误、畸形选择项或工具参数，也不回显服务端原文', () async {
     _seed();

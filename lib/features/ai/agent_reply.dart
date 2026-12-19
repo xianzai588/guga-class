@@ -21,6 +21,8 @@ class AgentReply {
   final bool Function() active;
   final void Function(AgentRunView view) publish;
   bool Function(String)? withhold;
+  // 失败、停止和后台副本也从 visible 取正文。失效后整段撤回，包括工具前缀。
+  bool Function()? historyCurrent;
   GugaFrameCheck? renderCheck;
   final _renderErrors = <String, String>{};
   void recordRenderError(String source, String message) {
@@ -90,6 +92,7 @@ class AgentReply {
   }
 
   String get visible {
+    if (historyCurrent?.call() == false) return '';
     final tail = stripStreamingMemoryProtocol(
       stripGugaUiDecisionMarker(_prose(_partial?.text ?? ''), streaming: true),
     );
@@ -150,6 +153,14 @@ class AgentReply {
     }
   }
 
+  void _checkCurrent() {
+    if (!active()) throw const AiEndpointException('已停止');
+    if (historyCurrent?.call() == false) {
+      run.present('');
+      throw const AiEndpointException('本次授权或历史资料已变化，请重新发送');
+    }
+  }
+
   Future<String> finalize(
     Completion answer, {
     required String question,
@@ -166,7 +177,7 @@ class AgentReply {
     _memoryProtocol |= stripped.trim() != modelText.trim();
     final protocol = _protocol ?? ReplyProtocol(question);
     final body = protocol.present(stripped, streaming: false);
-    if (!active()) throw const AiEndpointException('已停止');
+    _checkCurrent();
     run.present(body);
     final checked = await checkGugaReply(
       body,
@@ -183,7 +194,7 @@ class AgentReply {
         return repair(prompt);
       },
     );
-    if (!active()) throw const AiEndpointException('已停止');
+    _checkCurrent();
     run.alignSteps(body, checked);
     run.present(checked);
     return checked;

@@ -10,6 +10,7 @@ import 'decision_diagnostics.dart';
 import 'generative_ui/decision_marker.dart';
 import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/repair.dart';
+import 'history_lookup.dart';
 import 'lesson_topic.dart';
 import 'memory/chat_evidence.dart';
 import 'memory/memory_evidence.dart';
@@ -117,6 +118,10 @@ class TurnAnswer {
       policy.evaluate(op).isAllowed;
 
   void _check() {
+    if (turn.reply.historyCurrent?.call() == false) {
+      turn.run.present('');
+      throw const AiEndpointException('本次授权或历史资料已变化，请重新发送');
+    }
     if (!turn.active() ||
         !_evidenceCurrent ||
         term.id != _session.term ||
@@ -193,8 +198,45 @@ class TurnAnswer {
 
   Future<Completion> _complete(MemoryPolicy? Function() currentPolicy) {
     final reply = turn.reply;
+    final checks = <bool Function()>[];
+    bool historyCurrent() => checks.every((valid) => valid());
+    bool sourcesCurrent() =>
+        historyCurrent() &&
+        (memorySnapshot == null ||
+            service.store.generation == memorySnapshot!.generation) &&
+        _evidenceCurrent;
+    Data recall(ContextRequest request) {
+      final credentials = settings.reservedTokens;
+      checks.add(
+        () =>
+            settings.endpoint == endpoint &&
+            credentials.containsAll(settings.reservedTokens),
+      );
+      final result = lookupHistory(
+        _session,
+        request.basis,
+        figure: request.source == ContextSource.figure,
+        spokenAt: spokenAt,
+        sceneStart: decision.scene.from,
+        credentials: credentials,
+        privacy: turn.research?.privacy,
+        onSource: checks.add,
+      );
+      // 单次授权只在本轮存活。runAgent 返回后还有异步检查点、图解校验和入库。
+      reply.historyCurrent = () {
+        final live = currentPolicy();
+        return live != null &&
+            live.builtinEnabled &&
+            live.activeWorkspaceId == term.id &&
+            live.activeSessionId == _session.id &&
+            live.providerUrl == endpoint.url &&
+            live.incognito == policy.incognito &&
+            historyCurrent();
+      };
+      return result;
+    }
+
     if (edited) turn.run.diagnostics?.replan(ReplanReason.userCorrection);
-    List<bool Function()>? historyChecks;
     return turn.run.budget.wait(
       runAgent(
         turn.client,
@@ -204,33 +246,13 @@ class TurnAnswer {
         figurePrivacy: history.figurePrivacy,
         budget: settings.effectiveWindow,
         extraTools: extraTools,
-        priorMessages: contextualInput || decision.story
-            ? null
-            : (basis) {
-                final result = <String>[];
-                TurnHistory.recall(
-                  _session,
-                  basis,
-                  sceneStart: decision.scene.from,
-                  onSource: (text, valid) {
-                    if (!TurnInput.containsCredential(settings, text)) {
-                      result.add(text);
-                      (historyChecks ??= []).add(valid);
-                    }
-                  },
-                );
-                return result.reversed.toList();
-              },
+        priorMessages: contextualInput || decision.story ? null : recall,
         hasAttachments: contextualInput,
         approveContext: approveContext,
         capabilities: policy.capabilities,
         memorySection: _section,
         currentPolicy: currentPolicy,
-        sourceCurrent: () =>
-            (historyChecks?.every((valid) => valid()) ?? true) &&
-            (memorySnapshot == null ||
-                service.store.generation == memorySnapshot!.generation) &&
-            _evidenceCurrent,
+        sourceCurrent: sourcesCurrent,
         memoryCurrent: memorySnapshot == null
             ? null
             : () {
@@ -350,6 +372,9 @@ class TurnAnswer {
   Data _record(String content, {required bool hadMemory}) {
     final run = turn.run;
     final state = run.state;
+    if (state.tools.contains(contextRequestLabel)) {
+      _session.messages.last['excludeFromReview'] = true;
+    }
     if (_attempted || _remote) {
       final user = _session.messages.last;
       if (_attempted) user['webQuery'] = true;
@@ -517,9 +542,11 @@ class TurnAnswer {
     );
     if (_recalled.isNotEmpty && !policy.incognito) {
       try {
-        await service.store.recordUsage([
-          for (final item in _recalled) item.id,
-        ], canCommit: turn.active);
+        await service.store.recordUsage(
+          [for (final item in _recalled) item.id],
+          canCommit: () =>
+              turn.active() && turn.reply.historyCurrent?.call() != false,
+        );
       } on Exception {
         // 使用统计不影响回复或记忆本身。
       } on StateError {

@@ -153,7 +153,9 @@ Future<List<Data>> _chat(
               scene: const ConversationScene(),
             ),
       userText: contextApproval == null ? '' : question,
-      priorMessages: (_) => ['授权内容'],
+      priorMessages: (_) => {
+        'priorUserStatements': ['授权内容'],
+      },
       sessionId: 's',
       memoryService: contextApproval == null
           ? null

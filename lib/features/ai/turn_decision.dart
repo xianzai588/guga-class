@@ -45,6 +45,7 @@ class ConversationScene {
     ChatSession session,
     String text, {
     int? end,
+    bool forRecall = false,
   }) {
     final stop = end ?? session.messages.length;
     final change = _directive(text);
@@ -54,8 +55,16 @@ class ConversationScene {
     }
     int? earliest = change == _SceneChange.join ? stop : null;
     var continuing = false;
-    for (var i = stop - 1; i >= session.compactedTo; i--) {
+    final lower = forRecall ? session.accessFrom : session.compactedTo;
+    for (var i = stop - 1; i >= lower; i--) {
       final entry = session.messages[i];
+      // 压缩可能已经吞掉退出标记。倒查时若先遇到孤立的剧情记录，
+      // 不能以更早的退出标记证明当前仍属同一场景。
+      if (forRecall &&
+          (entry['story'] == true ||
+              entry['scene'] != null && entry['scene'] != 'exit')) {
+        return const ConversationScene(story: true);
+      }
       if (entry['role'] != 'user' ||
           entry['content'] is! String ||
           entry['fromCard'] == true ||

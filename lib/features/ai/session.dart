@@ -177,7 +177,7 @@ class ChatSession {
   /// 默认请求从这里开始取原文，之前只使用仍然有效的摘要。
   int get compactedTo => _compactedTo;
 
-  /// 本阶段的原文读取仍受压缩限制，包括获准查询、记忆取证和图解。
+  /// 默认原文、记忆取证、恢复和控件追问均受压缩限制。
   int get historyFrom => max(accessFrom, compactedTo);
 
   /// C1 的后台中断副本在末尾保留了同一运行的失败问答。
@@ -244,13 +244,43 @@ class ChatSession {
       m['fromCard'] == true;
 
   /// 图的授权按原始问答成对判断。不能在删掉来源后把相邻消息误配给一张图。
-  bool inHistory(int index, {bool Function(Data)? memoryAllowed}) {
-    if (index < historyFrom || index >= messages.length) return false;
+  bool inHistory(int index, {bool Function(Data)? memoryAllowed}) =>
+      _inHistory(index, historyFrom, memoryAllowed);
+
+  /// 只给已批准的本会话回查使用。问答两侧都必须合格，不能借助手的
+  /// 转述恢复私密输入，也不能借此授权读取记忆或其他会话的证据。
+  bool canRecallPair(int i) {
+    if (i < accessFrom || i + 1 >= messages.length) return false;
+    final q = messages[i], a = messages[i + 1];
+    if (q['role'] != 'user' || a['role'] != 'assistant') return false;
+    for (final row in [q, a]) {
+      if (row['content'] is! String ||
+          privateInput(row) ||
+          row['status'] != null ||
+          row['scene'] != null ||
+          row['story'] == true ||
+          row['privateFigures'] == true ||
+          row['insufficientEvidence'] == true) {
+        return false;
+      }
+    }
+    final tools = a['tools'];
+    if (tools != null &&
+        (tools is! List ||
+            tools.isNotEmpty && a['publicFigureTools'] != true)) {
+      return false;
+    }
+    return _inHistory(i, accessFrom, null) &&
+        _inHistory(i + 1, accessFrom, null);
+  }
+
+  bool _inHistory(int index, int from, bool Function(Data)? memoryAllowed) {
+    if (index < from || index >= messages.length) return false;
     final m = messages[index];
     if (!inConversation(m)) return false;
     final i = m['role'] == 'user' ? index + 1 : index;
     if (i >= messages.length || messages[i]['role'] != 'assistant') return true;
-    final a = messages[i], q = i > historyFrom ? messages[i - 1] : null;
+    final a = messages[i], q = i > from ? messages[i - 1] : null;
     // 单次授权只覆盖当轮。回答可能复述工具结果，后续历史、压缩和回查均排除该问答。
     if (a['tools'] case final List tools
         when tools.contains(contextRequestLabel)) {

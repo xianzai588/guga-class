@@ -5,12 +5,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
+import 'package:guga_schedule/features/ai/history_lookup.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/memory/periodic_review.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/task_recovery.dart';
-import 'package:guga_schedule/features/ai/turn_history.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
@@ -206,7 +206,17 @@ void main() {
     }
     pair(s, '可见');
     s.record('user', '继续');
-    expect(TurnHistory.recall(s, '练习记录', sceneStart: 0), ['练习记录 可见']);
+    expect(lookupHistory(s, '练习记录 可见', sceneStart: 0)['priorUserStatements'], [
+      '练习记录 可见',
+    ]);
+    expect(lookupHistory(s, '练习记录 第二次', sceneStart: 0)['priorUserStatements'], [
+      '练习记录 第二次',
+    ]);
+    // 多词项打分下，其余可读记录也含“练习记录”，可能给出目录；重置区原文始终不可得。
+    final reset = lookupHistory(s, '练习记录 第一次', sceneStart: 0);
+    expect(jsonEncode(reset), isNot(contains('第一次')));
+    expect(reset, isNot(contains('priorUserStatements')));
+    expect(lookupHistory(s, '第一次', sceneStart: 0)['status'], '未找到');
     s.reset();
     bounds(s, 9, 9);
     expect(s.reviewedMessages, 9);

@@ -2469,6 +2469,7 @@ class _AssistantState extends State<AssistantPage>
         notice: inform,
         currentPolicy: () =>
             valid() &&
+                (turn.reply.historyCurrent == null || visible()) &&
                 WidgetsBinding.instance.lifecycleState ==
                     AppLifecycleState.resumed
             ? _buildMemoryPolicy(owner: owner)

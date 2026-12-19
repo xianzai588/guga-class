@@ -141,7 +141,7 @@ Future<Completion> runAgent(
   LessonTopic? previousTopic,
   void Function(String)? onFreeTime,
   List<AgentTool> extraTools = const [],
-  List<String> Function(String)? priorMessages,
+  Data Function(ContextRequest)? priorMessages,
   bool hasAttachments = false,
 }) async {
   final request = messages.where((m) => m['role'] == 'user').lastOrNull;
@@ -414,6 +414,21 @@ Future<Completion> runAgent(
   var lastFunctions = functions;
   var lastPolicy = (false, false, false);
   var invalidated = false;
+  Never deny(ReplanReason reason, String message) {
+    invalidated = true;
+    diagnostics?.replan(reason);
+    throw AiEndpointException(message);
+  }
+
+  void checkSources() {
+    if (sourceCurrent?.call() == false) {
+      deny(ReplanReason.sourceInvalidated, '记忆或历史资料已变化，请重新发送');
+    }
+    if (contextTool?.invalidReason case final reason?) {
+      deny(reason, '本次授权或资料已变化，请重新发送');
+    }
+  }
+
   late final hasFigureState = messages.any(
     (row) =>
         row['role'] == 'assistant' &&
@@ -587,21 +602,6 @@ Future<Completion> runAgent(
       final payload = serializeStreamingRequest(e, fields);
       if (first) context.freeze(payload);
       final bytes = utf8.encode(payload);
-      Never deny(ReplanReason reason, String message) {
-        invalidated = true;
-        diagnostics?.replan(reason);
-        throw AiEndpointException(message);
-      }
-
-      void checkSources() {
-        if (sourceCurrent?.call() == false) {
-          deny(ReplanReason.sourceInvalidated, '记忆或历史资料已变化，请重新发送');
-        }
-        if (contextTool?.invalidReason case final reason?) {
-          deny(reason, '本次授权或资料已变化，请重新发送');
-        }
-      }
-
       void authorize() {
         if (!active()) throw const AiEndpointException('已停止');
         if (withMemory && memoryCurrent?.call() == false) {
@@ -999,6 +999,9 @@ Future<Completion> runAgent(
     onStage: stage,
     model: model,
     offered: (name) => offered.contains(name),
+    beforeTool: () {
+      if (contextTool?.read == true) checkSources();
+    },
     validate: validate,
     run: run,
   );

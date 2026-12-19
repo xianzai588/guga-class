@@ -122,6 +122,10 @@ List<int> _novelTurns(_Input input, List<_Turn> turns) {
   });
 }
 
+/// 授权回查与选窗共用同一套词项切分与边界规则。
+List<String> historyTerms(String raw) => _terms(raw);
+bool historyContains(String text, String term) => _contains(text, term);
+
 /// 标识符保留整词，无空格的文字取相邻字串。只为查询出现过的词统计文档频率。
 /// 不为整段历史建立永久索引，关闭会话后不会留下另一份内容。
 List<String> _terms(String raw) {
