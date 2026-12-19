@@ -421,9 +421,9 @@ Future<Completion> runAgent(
     List<Data> history,
     List<Data> registered,
     int round, {
-    String? reportPrefix,
+    String Function(String)? appendReport,
   }) async {
-    final supplement = reportPrefix != null;
+    final supplement = appendReport != null;
     if (!supplement) plan.observe(round, researched: webRequested);
     adapter.metrics['stepLimit'] = plan.steps;
     final exchange = ModelExchange(client, limits);
@@ -738,6 +738,7 @@ Future<Completion> runAgent(
         }
         stage('正在接收');
         var receivedReasoning = 0;
+        Completion? partial;
         try {
           final result = await readCompletion(
             response,
@@ -757,16 +758,16 @@ Future<Completion> runAgent(
                 bodyStarted = true;
                 adapter.firstContentMs ??= limits.elapsed.inMilliseconds;
               }
-              if (reportPrefix != null) {
-                if (validReferences(value.text)) {
-                  update(
-                    Completion()
-                      ..text = _appendReport(reportPrefix, value.text),
-                  );
+              if (appendReport != null) {
+                if (value.calls.isEmpty &&
+                    !_reportProtocol.hasMatch(value.text) &&
+                    validReferences(value.text)) {
+                  update(Completion()..text = appendReport(value.text));
                 }
               } else if (!forceWeb) {
                 update(value);
               }
+              if (canSupplement && !forceWeb) partial = value;
             },
             progress: exchange.progress,
             active: active,
@@ -776,15 +777,31 @@ Future<Completion> runAgent(
           if (!active()) throw const AiEndpointException('已停止');
           adapter.accepted(fields);
           _meter(limits, result);
-          if (canSupplement &&
-              result.calls.isEmpty &&
-              ((result.finishReason != null && result.finishReason != 'stop') ||
-                  (result.chatOutputTokens ??
-                          estimateTokens(result.text + result.reasoning)) >=
-                      available)) {
-            canSupplement = false;
-          }
           return result;
+        } on Exception catch (error) {
+          // readCompletion 在回调交付末片后抛出 length。仅报告首稿可以恢复
+          // 已收到的正文，绝不能把截断的工具参数送进工具循环。
+          final draft = partial;
+          if (draft == null || !active() || draft.calls.isNotEmpty) rethrow;
+          final limited =
+              error is AiEndpointException && draft.finishReason == 'length';
+          final disconnected =
+              !draft.finished &&
+              (error is IncompleteCompletion ||
+                  error is SocketException ||
+                  error is HttpException);
+          if (!limited && !disconnected) rethrow;
+          _meter(limits, draft);
+          if (supplement ||
+              draft.text.trim().isEmpty ||
+              _reportProtocol.hasMatch(draft.text) ||
+              beforeToolProtocol(draft.text) != draft.text ||
+              queryFromText(draft.text) != null ||
+              changePayload(draft.text) != null ||
+              withoutMemoryPayload(draft.text) != draft.text) {
+            rethrow;
+          }
+          return draft;
         } finally {
           run?.endReasoning();
         }
@@ -893,9 +910,12 @@ Future<Completion> runAgent(
     );
   }
 
-  // 工具循环已结束。只用当前轮的正文判断篇幅，仍在原历史、权限与预算内补一次。
+  // 工具循环已结束。只核对本轮交付，仍在原历史、权限与预算内补一次。
   Future<Completion> finishReport(List<Data> history, Completion first) async {
-    if (!canSupplement || !active() || changePayload(first.text) != null) {
+    if (!canSupplement ||
+        !active() ||
+        !const {null, 'stop', 'length'}.contains(first.finishReason) ||
+        changePayload(first.text) != null) {
       return first;
     }
     String prose(String s) =>
@@ -914,31 +934,58 @@ Future<Completion> runAgent(
           prose(row['content']),
       last,
     ].join('\n\n');
-    final prompt = ReportWriting.supplement(written);
-    if (prompt == null) return first;
+    final gap = ReportWriting.supplement(
+      written,
+      question: question,
+      truncated: first.finishReason == 'length',
+      interrupted: !first.finished,
+    );
+    if (gap == null) {
+      if (!first.finished) throw const IncompleteCompletion();
+      return first;
+    }
+    String append(String extra) {
+      // 部分接口会把作为上下文发送的首稿原样带回。
+      if (extra.startsWith(last)) extra = extra.substring(last.length);
+      if (extra.trim().isEmpty) return first.text;
+      if (gap.openFence &&
+          !first.text.endsWith('\n') &&
+          RegExp(r'^(?:`{3,}|~{3,})[ \t]*(?:\r?\n|$)').hasMatch(extra)) {
+        return '${first.text}\n$extra';
+      }
+      if (gap.continuous) return first.text + extra;
+      return '${first.text.trimRight()}\n\n${extra.trimLeft()}';
+    }
+
     try {
       final extra = await model(
         [
           ...history,
           {'role': 'assistant', 'content': last},
-          {'role': 'user', 'content': prompt},
+          {'role': 'user', 'content': gap.prompt},
         ],
         const [],
         plan.steps,
-        reportPrefix: first.text,
+        appendReport: append,
       );
       if ((extra.finishReason != null && extra.finishReason != 'stop') ||
           !validReferences(extra.text)) {
         throw const AiEndpointException('补充未完整交付或引用无效');
       }
       if (extra.calls.isNotEmpty ||
+          _reportProtocol.hasMatch(extra.text) ||
           queryFromText(extra.text) != null ||
           changePayload(extra.text) != null) {
         throw const AiEndpointException('补充包含未授权操作');
       }
       // 上下文读数取最后一份请求的用量。整轮费用由 limits 逐次结算。
-      extra.text = _appendReport(first.text, prose(extra.text));
-      if (changePayload(extra.text) != null) {
+      extra.text = append(
+        withoutMemoryPayload(stripGugaUiDecisionMarker(extra.text)),
+      );
+      if (_reportProtocol.hasMatch(extra.text) ||
+          changePayload(extra.text) != null ||
+          queryFromText(extra.text) != null ||
+          beforeToolProtocol(extra.text, streaming: false) != extra.text) {
         throw const AiEndpointException('补充包含未授权操作');
       }
       run?.activity('报告补充 1 次');
@@ -982,9 +1029,11 @@ Future<Completion> runAgent(
   return answer;
 }
 
-String _appendReport(String first, String extra) => extra.trim().isEmpty
-    ? first
-    : '${first.trimRight()}\n\n${extra.trimLeft()}';
+// 断点可能在 JSON 中间，不能等完整解码后才识别操作指令。
+final _reportProtocol = RegExp(
+  r'^[ \t]*\{\s*"(?:tool|tool_calls|courses|exams|memory|memory_candidates)"\s*:',
+  multiLine: true,
+);
 
 void _meter(AgentBudget budget, Completion result) {
   if (result.chatInputTokens case final int i

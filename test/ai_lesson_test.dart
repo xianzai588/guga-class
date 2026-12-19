@@ -28,7 +28,7 @@ import 'package:guga_schedule/features/ai/assistant.dart';
 import 'package:guga_schedule/features/ai/components/cards.dart'
     show FreeTimeCard;
 import 'package:guga_schedule/features/ai/completion.dart'
-    show testAiConnection;
+    show IncompleteCompletion, testAiConnection;
 import 'package:guga_schedule/features/ai/generative_ui/lesson.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lesson_view.dart';
@@ -53,6 +53,7 @@ import 'package:guga_schedule/features/ai/security/capabilities.dart'
     show AiCapability;
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
+import 'ai_loopback.dart';
 import 'fake_photo_library.dart';
 import 'fixtures/tcp_reassembly.dart';
 

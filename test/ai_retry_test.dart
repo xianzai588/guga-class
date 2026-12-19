@@ -8,9 +8,14 @@ import 'package:guga_schedule/features/ai/agent.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_run.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/task_recovery.dart';
+import 'package:guga_schedule/features/ai/tools.dart' show agentPrompt;
+import 'package:guga_schedule/features/ai/skills.dart' show AiSkill;
+import 'package:guga_schedule/features/ai/security/capabilities.dart'
+    show AiCapabilityPolicy;
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
@@ -537,12 +542,48 @@ void main() {
     }
   });
 
+  test('M3a 非报告题即使以残句结尾也保持原请求字节', () async {
+    const text = '不要用工具，解释一下这个概念';
+    server.reply('例如，');
+    expect((await send(text: text)).text, '例如，');
+    final bytes = server.bytes.single;
+    final context = agentPrompt(
+      term,
+      true,
+      AiSkill.free,
+      '',
+      '',
+      '',
+      AiCapabilityPolicy.allowAll,
+      '',
+      false,
+      null,
+      false,
+    );
+    final expected = jsonEncode({
+      'model': server.endpoint.model,
+      'stream': true,
+      'messages': [
+        {
+          'role': 'system',
+          'content':
+              '$gugaHandbook\n$gugaAnswerStrategy\n'
+              '本轮禁止使用工具。仅依据已有知识和用户提供的内容回答，不声称已查询资料。\n$context',
+        },
+        {'role': 'user', 'content': text},
+      ],
+      'stream_options': {'include_usage': true},
+    });
+    expect(bytes, orderedEquals(utf8.encode(expected)));
+    expect(run.budget.reportSupplemented, isFalse);
+  });
+
   test('工具后的报告补写繁忙只保留首稿', () async {
     server.tool('calculate', calculation);
     server.reply('## 一、核算结果\n总计十四。');
     error(503);
     server.reply('不应送达');
-    expect((await send(text: '请写一份核算报告')).text, '## 一、核算结果\n总计十四。');
+    expect((await send(text: '请写一份核算报告，附核验清单')).text, '## 一、核算结果\n总计十四。');
     expect(run.budget.counts['reportSupplements'], 1);
     expect(tools, hasLength(1));
     expect(server.bytes, hasLength(3));

@@ -5,9 +5,11 @@ import 'turn_shape.dart';
 /// 本轮的写作要求。只影响表达与输出预留，不改变工具权限。
 abstract final class ReportWriting {
   static const prompt = '''报告写法（仅本轮）
-先在心里规划 5–7 个编号小节，按题选取和排序，不照搬目录。可选总览指标、分项变化、逐项诊断、目标设定、时间或资源分配、行动清单或打卡、总结。开篇一句话给出核心判断。
-小节标题用「## 一、标题」并连续编号。每节先给结论，数据或结构允许时用一个独立的 guga 围栏呈现支撑结论的图，图后用 2–4 句解读依据、影响或取舍。别只列标题和一句话，别用图重复正文。对比多项时逐项给判断，覆盖全部对象，不能只评最好和最差。
-建议写明频次、时长或检查方式。用户未提供的数值只可作示例，先写明假设，如「按四科等权估算」「以每周 20 小时为例」。学分、目标和可用时间都不能当作已知事实。最后一节简短总结最重要的下一步，不复述前文。''';
+开篇直接给出核心判断。篇幅和结构由用户要求和任务范围决定。按内容组织小节，标题概括要点，编号可选。
+本轮按用户要求和主要结论安排配图，优先于通用的按节配图规则。用户明确要求可视化、图解或图表时，把图解作为交付要求。凡有数据、结构、时间线、对比或流程支撑的主要结论，都要在对应位置用图呈现。每幅图用独立的 guga 围栏，展示关键数值、关系或变化，图后解读其意义，不用图重复正文。用户只要文字或明确不要图时不画图。未指定形式时按内容需要配图。
+范围大的任务，首稿就要完整覆盖各组成部分。写前梳理任务涉及的对象、阶段和交付项，逐一展开，不能只写摘要或列标题。评估时从总体表现深入到分项，逐项诊断差异及成因，提出有针对性的对策。说明演变过程要按阶段展开关键节点、转折原因和后续影响。制定行动方案要写清阶段目标、具体安排、优先顺序、频次或时长，说明检查方式和偏离目标时如何调整。
+每节先给结论，再用具体事实、数据或例子讲透依据、关键推导和适用条件。对比时用一致的标准逐项判断，覆盖全部对象，说明各自优劣、适用情形和选择理由。区分事实和推断，缺少依据要说明，示例数值先注明假设。
+交付前核对用户点名的要求和文中预告是否都已兑现。结尾总结关键取舍或下一步。简单问题直接回答，不为篇幅添加无关内容。''';
 
   static final _intent = RegExp(
     r'报告|复盘|梳理|(?<![核校针])对比(?!度)|发展历程|发展阶段|学习规划|评估|'
@@ -47,59 +49,143 @@ abstract final class ReportWriting {
         !_other.hasMatch(text);
   }
 
-  static final _heading = RegExp(
-    r'^[ \t]{0,3}(?<markdown>#{1,6}[ \t]*)?(?:\*\*)?'
-    r'(?:第[一二三四五六七八九十\d]+(?:节|章|部分)|[（(][一二三四五六七八九十\d]+[）)]|'
-    r'[一二三四五六七八九十\d]{1,3}(?:[、.．:：)）](?!\d)|(?<space>[ \t]+))|[①-⑩])[ \t]*(?<title>\S[^\r\n]*)'
-    r'|^[ \t]{0,3}#{1,6}[ \t]+(?<unnumbered>\S[^\r\n]*)',
+  // 只接受有明确结构的标题。普通有序列表和无句号的短行可以自然收尾。
+  static final _emptyHeading = RegExp(
+    r'^(?:#{1,6}(?:\s|$)|第[一二三四五六七八九十\d]+(?:节|章|部分)(?=[\s、：:]|$)|'
+    r'[一二三四五六七八九十]+、(?:总结|结论|下一步|建议|行动计划)$)',
+  );
+  static final _unfinished = RegExp(
+    r'(?:[,，、（(「“]|(?:因为|所以|但是|因此|例如|包括|分别为|取决于|从而|以便|接下来)|'
+    r'\b(?:because|such as|in order to|which means))$',
+    caseSensitive: false,
+  );
+  static final _promise = RegExp(
+    r'(?:^|(?<=[。！？\n]))[ \t]*(?:接下来|下文|下面|下一?[节章]|后文)'
+    r'(?:我们?会|将会?|会|再)?(?:给出|列出|提供|附上|说明|分析|讨论|介绍|展开|对比)'
+    r'([^。！？：:，,\n]*)[。！]?(?=$|\n|(?<=[。！]))',
+  );
+
+  // 匹配明确要求的产物或引号点名的栏目，避免把背景资料中的名词当作指令。
+  static final _request = RegExp(
+    r'(?:单独列出|单列)\s*[:：]?\s*([\u4e00-\u9fff\w]{1,16})$|'
+    r'(?:[+＋]|给出|给我|附(?!件|近|录)上?|包含|包括|提供|加上|列出|列明|需要|制作|生成|做出|'
+    r'(?<=对比|比较|清单|排期|表|报告|时间线)[和与及、]|'
+    r'\b(?:include|provide|with|add)\s+)\s*[:：]?\s*(?:一[份张个]|an?\s+)?'
+    r'(?:[「“《"]([\u4e00-\u9fff\w ]{1,32})[」”》"]|'
+    r'([\u4e00-\u9fff]{0,12}?(?:时间表|日程表|进度表|清单|对照表|对比表|预算表|路线图|时间线|排期)|'
+    r'timeline|schedule|checklist))(?=$|[\s，。；、！？,;.!?+＋和与及并])',
+    caseSensitive: false,
+  );
+  static final _optional = RegExp(
+    r'不要|不必|不需要|不用|无需|(?<![分区])别|可选|可以不|可省略|如有|如果|酌情|按需|视情况|'
+    r'\b(?:no|not|without|optional|if)\b',
+    caseSensitive: false,
+  );
+  static final _schedule = RegExp(
+    r'时间表|日程表|进度表|排期|时间线|timeline|schedule',
+    caseSensitive: false,
+  );
+  static final _timed = RegExp(
+    r'时间安排|进度安排|日程|里程碑|周[一二三四五六日天]|第[一二三四五六七八九十\d]+[天周月年]|'
+    r'\d+月\d+日|\d{4}-\d\d?-\d\d?|\d{1,2}:\d\d|[|｜]\s*(?:日期|时间|周期|时段)\s*[|｜]|'
+    r'\b(?:week|day|month)\s+\d+',
+    caseSensitive: false,
+  );
+  static final _list = RegExp(
+    r'^\s*(?:[-*+] |\d+[.)] |[□☐✓])',
     multiLine: true,
   );
-  static final _closing = RegExp(
-    r'^(?:\*\*|__)?(?:总结|小结|结语|结论|收尾|下一步|行动起点|(?:今天|今日|今晚|本周|这周)先)',
-  );
 
-  /// 只看本次回答的结构。代码示例、协议和图解内部的标题不计入正文。
-  static String? supplement(String text) {
-    var cursor = 0, titled = 0, plain = 0, figures = 0;
-    var lastTitle = '';
-    void count(String prose) {
-      for (final match in _heading.allMatches(prose)) {
-        // 未编号的标题能说明最后一节是否收尾，但不计入编号小节数。
-        if (match.namedGroup('unnumbered') case final title?) {
-          lastTitle = title;
-          continue;
-        }
-        if (match.namedGroup('markdown') != null) {
-          titled++;
-        } else if (titled == 0 && match.namedGroup('space') == null) {
-          plain++;
-        } else {
-          continue;
-        }
-        lastTitle = match.namedGroup('title')!;
+  static bool _delivered(String item, String body) {
+    if (body.contains(item)) return true;
+    if (_schedule.hasMatch(item)) {
+      return _schedule.hasMatch(body) || _timed.hasMatch(body);
+    }
+    if (item.endsWith('清单') || item == 'checklist') {
+      final topic = item == 'checklist'
+          ? ''
+          : item.substring(0, item.length - 2);
+      return body.contains(topic) &&
+          (_list.hasMatch(body) ||
+              body.contains('<checkbox') ||
+              body.contains('|'));
+    }
+    return item.endsWith('表') &&
+        body.contains('|') &&
+        body.contains(item.substring(0, item.length - 1));
+  }
+
+  static Iterable<String> _required(String question) sync* {
+    for (final clause in question.split(RegExp(r'[，。；！？\n,;!?]'))) {
+      if (_optional.hasMatch(clause)) continue;
+      for (final match in _request.allMatches(clause)) {
+        yield (match[1] ?? match[2] ?? match[3]!).trim();
       }
     }
+  }
 
+  /// 只用本轮可见交付内容。连续拼接时保留原始空白，避免拆开半个词或围栏源码。
+  static ({String prompt, bool continuous, bool openFence})? supplement(
+    String text, {
+    String question = '',
+    bool truncated = false,
+    bool interrupted = false,
+  }) {
+    final prose = StringBuffer(), visual = StringBuffer();
+    var cursor = 0, open = false;
     for (final block in replyBlocks(text)) {
-      count(text.substring(cursor, block.start));
-      if (!block.raw &&
-          !block.incomplete &&
-          const {'guga', 'guga-card', 'guga_card'}.contains(block.language) &&
-          block.source.trim().isNotEmpty) {
-        figures++;
+      prose.write(text.substring(cursor, block.start));
+      prose.write('\n\uFFFC\n');
+      if (block.incomplete) {
+        open = true;
+      } else if (const {
+        'guga',
+        'guga-card',
+        'guga_card',
+      }.contains(block.language)) {
+        visual.writeln(block.source);
       }
       cursor = block.end;
     }
-    count(text.substring(cursor));
-    // 已有带编号的 Markdown 标题时，节内的普通有序列表不另算小节。
-    final sections = titled == 0 ? plain : titled;
-    if (sections >= 4 && figures >= 2) return null;
-    final bridge = _closing.hasMatch(lastTitle)
-        ? '上一节已收尾。承接其中的结论或行动，另开新分析小节说明如何落实或检验。最后给出新的简短收尾，用一句话点明下一步。'
-        : '';
-    return '接着上文补齐报告，当前有 $sections 个编号小节、$figures 个图解围栏。'
-        '沿用已有编号，补充缺少的分析和可执行建议，用独立 guga 围栏展示有依据的比较、结构或行动。'
-        '$bridge'
-        '只输出新增内容，不重复已写段落，不重新写开头，不提续写过程。只用已有资料，不调用工具、不输出操作或记忆协议。';
+    prose.write(text.substring(cursor));
+    final body = prose.toString().trimRight();
+    final tail = body.substring(body.lastIndexOf('\n') + 1).trim();
+    final heading = _emptyHeading.hasMatch(tail);
+    // 预告本身不能算作交付证据。屏蔽示例的占位符保留了块相对标题的位置。
+    final promises = _promise.allMatches(body).toList();
+    final announced = promises.lastOrNull?.end == body.length;
+    final fragment =
+        !heading &&
+        !announced &&
+        (_unfinished.hasMatch(tail) ||
+            (truncated || interrupted) &&
+                !RegExp(r'[。！？.!?…」”）)\]|｜\uFFFC]$').hasMatch(tail) &&
+                !_list.hasMatch(tail));
+    final evidence = '${body.replaceAll(_promise, '')}\n$visual'.toLowerCase();
+    final missing = <String>{
+      for (final item in [
+        ..._required(question),
+        for (final promise in promises) ..._required('包含${promise[1]}'),
+      ])
+        if (!_delivered(item.toLowerCase(), evidence)) item,
+    };
+    final reasons = [
+      if (open)
+        '从未闭合围栏的断点继续，写完并闭合原围栏，不要重开。'
+      else if (heading || announced || tail.endsWith('：') || tail.endsWith(':'))
+        '写完末尾标题或预告引出的内容，不重复标题。'
+      else if (fragment || truncated)
+        '从输出断点接续，先接完被截断的内容。',
+      if (missing.isNotEmpty) '补上明确要求但尚未交付的「${missing.join("、")}」。',
+    ];
+    if (reasons.isEmpty) return null;
+    return (
+      continuous: open || fragment,
+      openFence: open,
+      prompt:
+          '接着上文，只补以下缺口。${reasons.join()}'
+          '只输出新增内容，不重复已写段落，不重新写开头，不提续写过程。'
+          '只用已有资料，不调用工具、不输出操作或记忆协议。',
+    );
   }
 }

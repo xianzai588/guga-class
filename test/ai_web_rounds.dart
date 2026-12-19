@@ -83,7 +83,7 @@ void _webRoundTests() {
       paths: paths,
     );
     await flow.start(model: 'gpt-6.2-sol');
-    await flow.send('帮我做一份甲馆展期的对比报告');
+    await flow.send('帮我做一份甲馆展期的对比报告，附核验清单');
     flow.requestTool(0, 'web_search', {'query': '甲馆 展期'});
     await flow.flush(8);
     await result(flow, 1, 'spring');
