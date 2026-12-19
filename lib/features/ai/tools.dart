@@ -16,25 +16,29 @@ const toolNames = {
 List<Data> toolsFor(
   AiSkill skill, {
   AiCapabilityPolicy capabilities = AiCapabilityPolicy.allowAll,
-}) => [
-  for (final entry in toolNames.entries)
-    if (capabilities.allowsTool(skill, entry.key))
-      {
-        'type': 'function',
-        'function': {
-          'name': entry.key,
-          'description':
-              '${entry.value}，起止日期均包含，格式 YYYY-MM-DD。默认从今天开始 7 天，最多 31 天。统计默认全学期。',
-          'parameters': {
-            'type': 'object',
-            'properties': {
-              'from': {'type': 'string'},
-              'to': {'type': 'string'},
+  Set<String>? queries,
+}) {
+  final allowed = capabilities.allowedTools(skill.scope, queries);
+  return [
+    for (final entry in toolNames.entries)
+      if (allowed.contains(entry.key))
+        {
+          'type': 'function',
+          'function': {
+            'name': entry.key,
+            'description':
+                '${entry.value}，起止日期均包含，格式 YYYY-MM-DD。默认从今天开始 7 天，最多 31 天。统计默认全学期。',
+            'parameters': {
+              'type': 'object',
+              'properties': {
+                'from': {'type': 'string'},
+                'to': {'type': 'string'},
+              },
             },
           },
         },
-      },
-];
+  ];
+}
 
 String agentPrompt(
   LocalTerm t,
@@ -48,13 +52,21 @@ String agentPrompt(
   bool webRequested = false,
   Set<String>? queryTools,
   bool schedule = true,
+  Set<ChangeKind>? changeKinds,
 ]) {
-  final allowedTools = queryTools ?? capabilities.allowedToolsFor(skill);
-  final readOnlyEffective =
-      !schedule ||
-      webRequested ||
-      skill.readOnly ||
-      !capabilities.allows(AiCapability.proposeChanges);
+  final allowedTools = schedule
+      ? capabilities.allowedTools(skill.scope, queryTools)
+      : const <String>{};
+  bool allowed(ChangeKind kind) =>
+      schedule &&
+      !webRequested &&
+      skill.scope.changes.contains(kind) &&
+      (changeKinds == null || changeKinds.contains(kind)) &&
+      capabilities.allowsKind(kind);
+  final add = allowed(ChangeKind.addCourse);
+  final adjust = allowed(ChangeKind.adjustCourse);
+  final exam = allowed(ChangeKind.addExam);
+  final edit = allowed(ChangeKind.editExam);
   return [
     if (!allowedTools.contains('get_schedule'))
       '你是咕嘎 AI。今天是 ${calendarDate(schoolToday())}。'
@@ -72,20 +84,19 @@ String agentPrompt(
     if (webRequested) '本轮涉及网页资料。禁止输出 HTML、记忆操作或变更指令。需要交互时使用原生图解或学习计划卡片。',
     if (!functions && allowedTools.isNotEmpty)
       '查询时只返回 {"tool":"${allowedTools.first}","from":"YYYY-MM-DD","to":"YYYY-MM-DD"}。可用工具：${{for (final name in allowedTools) name: toolNames[name]}}，默认未来7天，最多31天，统计默认全学期。',
-    if (readOnlyEffective)
+    if (!add && !adjust && !exam && !edit)
       '只读任务，禁止输出变更 JSON 或声称执行了修改。'
     else ...[
       '仅用户明确要求变更时，先说明，再输出一个 json 围栏块供确认，绝不能声称已经保存。仅填写变动项，信息不明先追问。',
-      if (skill != AiSkill.exams)
-        '课程用 {"courses":[{"op":"${skill == AiSkill.adjust ? 'move' : 'add'}","name":"示例","weekday":1,"weeks":[1,2],"start_section":1,"end_section":2,"teacher":"","location":""}]}。课程可用 date 代替 weekday 和 weeks。',
-      if (skill == AiSkill.free || skill == AiSkill.adjust)
-        '停课用 cancel，调课或换教室用 move，加 to_date、to_start_section、to_end_section、location 中需要的项，原时间用 date 和 start_section。删除整门手动课用 delete，指定其一次原时间。处理调课时禁止新增。',
-      if (skill != AiSkill.adjust)
+      if (add || adjust)
+        '课程用 {"courses":[{"op":"${add ? 'add' : 'move'}","name":"示例","weekday":1,"weeks":[1,2],"start_section":1,"end_section":2,"teacher":"","location":""}]}。课程可用 date 代替 weekday 和 weeks。',
+      if (adjust)
+        '停课用 cancel，调课或换教室用 move，加 to_date、to_start_section、to_end_section、location 中需要的项，原时间用 date 和 start_section。删除整门手动课用 delete，指定其一次原时间。',
+      if (adjust && !add) '处理调课时禁止新增。',
+      if (exam)
         '考试用 {"exams":[{"op":"add","name":"示例","date":"2026-12-19","start":"09:00","end":"11:00","location":"","seat":"","note":""}]}。',
-      if (skill == AiSkill.exams || skill == AiSkill.free)
-        '考试修改用 update、删除用 delete，带查询所得 id、name 和变动字段。',
-      if (skill == AiSkill.free || skill == AiSkill.scan)
-        '混合变更时 courses 与 exams 放入同一个对象。',
+      if (edit) '考试修改用 update、删除用 delete，带查询所得 id、name 和变动字段。',
+      if ((add || adjust) && exam) '混合变更时 courses 与 exams 放入同一个对象。',
     ],
   ].join('\n');
 }

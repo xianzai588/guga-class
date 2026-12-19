@@ -1195,7 +1195,13 @@ class _AssistantState extends State<AssistantPage>
     });
   }
 
-  void parse(Data m, int revision, {bool expired = false}) {
+  void parse(
+    Data m,
+    int revision,
+    TurnDecision decision, {
+    bool expired = false,
+    List<AiChange>? verified,
+  }) {
     if (m['externalTool'] == true ||
         m['webSources'] != null ||
         m['story'] == true) {
@@ -1209,7 +1215,15 @@ class _AssistantState extends State<AssistantPage>
       return;
     }
     try {
-      final items = parseAiReply(raw, term);
+      // 仅外部粘贴在此解析，内置回答复用交付前校验过的对象。
+      final items = verified ?? parseAiReply(raw, term);
+      if (items.isEmpty ||
+          !items.every(
+            (c) => capabilityPolicy.allowsChange(c, decision.changeKinds),
+          )) {
+        m['error'] = '变更超出本轮权限范围，未生成课表变更。';
+        return;
+      }
       m['status'] = '待确认';
       if (expired) return;
       pending[m] = items;
@@ -1232,6 +1246,13 @@ class _AssistantState extends State<AssistantPage>
         stamps[m] != store.revision ||
         term.id != termId) {
       return;
+    }
+    if (!items.every(
+      (c) =>
+          pending[m]!.contains(c) &&
+          capabilityPolicy.allowsKind(ChangeKind.of(c)),
+    )) {
+      return notice('课表变更权限已变化，请重新提出请求');
     }
     final before = term;
     setState(() => saving = true);
@@ -2212,7 +2233,7 @@ class _AssistantState extends State<AssistantPage>
         'assistant',
         aiBuiltinEnabled ? visibleReply(prepared.text) : prepared.text,
       );
-      parse(session.messages.last, revision);
+      parse(session.messages.last, revision, decision);
       setState(() {
         _stopped = null;
         input.clear();
@@ -2464,7 +2485,13 @@ class _AssistantState extends State<AssistantPage>
       final answer = dispatch.answer;
       final message = dispatch.message;
       if (!visible() && message != null) {
-        parse(message, revision, expired: true);
+        parse(
+          message,
+          revision,
+          decision,
+          expired: true,
+          verified: answer?.changes ?? const [],
+        );
         if (answer?.proposed.isNotEmpty == true) {
           message['status'] = '待确认';
         }
@@ -2483,7 +2510,7 @@ class _AssistantState extends State<AssistantPage>
           _queueConfirmation(message, action);
         }
         usage = answer.usage;
-        parse(message, revision);
+        parse(message, revision, decision, verified: answer.changes);
       }
       ok = true;
       onSuccess();
@@ -3996,8 +4023,7 @@ class _AssistantState extends State<AssistantPage>
     final free = availabilityRequest('guga-card', body) != null;
     Widget render() {
       final canRead =
-          term.id == termId &&
-          capabilityPolicy.allowsTool(AiSkill.free, 'find_free_time');
+          term.id == termId && capabilityPolicy.allowsTool('find_free_time');
       final tools = streaming ? _turn?.run.state.tools : message['tools'];
       final queried =
           tools is List && tools.contains(toolNames['find_free_time']);

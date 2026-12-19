@@ -98,7 +98,8 @@ void main() {
       expect(turn.schedule || turn.memory, isFalse);
       expect(turn.avoidMemory && turn.avoidSchedule, isTrue);
       expect(turn.readTools, isEmpty);
-      expect(turn.readScopes, isEmpty);
+      expect(turn.guidance, isEmpty);
+      expect(turn.changeKinds, isEmpty);
       expect(
         TurnInput.directSearch(ChatSession('w'), text, WebSearchMode.auto),
         isFalse,

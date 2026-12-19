@@ -774,17 +774,41 @@ void _draftSuggestionTests() {
 }
 
 void _combinedReadTests() {
-  testWidgets('跨技能只读请求按本轮多个目标调度，仍沿用原只读权限', (tester) async {
+  testWidgets('只读技能拒绝跨工具轮次拼出的完整变更', (tester) async {
+    final chat = _Chat();
+    final first = _Response(200);
+    final flow = _ChatFlow(tester, [first, _Response(200)], chat: chat);
+    await flow.start();
+    await flow.send('/课时统计 统计课时');
+    first.delta('说明。\n```json\n{');
+    await flow.query(0, 'get_statistics', {});
+    await flow.reply(
+      1,
+      '"courses":[{"name":"线代","weekday":1,"weeks":[1],"start_section":1,"end_section":2}]}\n```',
+    );
+    final last = chat.saved!.messages.last;
+    expect(last['failed'], isTrue);
+    expect(last['status'], isNot('待确认'));
+    expect(flow.store.book.active.blocks, isEmpty);
+  });
+
+  testWidgets('自然语言组合查询保留空档卡，显式统计仅授权课时', (tester) async {
     final chat = _Chat();
     final flow = _ChatFlow(
       tester,
-      List.generate(4, (_) => _Response(200)),
+      List.generate(5, (_) => _Response(200)),
       chat: chat,
     );
     await flow.start();
     await flow.send('这周的课时、考试时间和空档一起列一下。');
     final first = jsonEncode(flow.client.requests.single.body['tools']);
-    for (final tool in ['get_statistics', 'get_exams', 'find_free_time']) {
+    for (final tool in [
+      'get_statistics',
+      'get_exams',
+      'find_free_time',
+      'get_schedule',
+      'check_conflicts',
+    ]) {
       expect(first, contains(tool));
     }
     for (final (i, name) in [
@@ -821,6 +845,18 @@ void _combinedReadTests() {
     expect(answer['tools'], hasLength(3));
     expect(answer['skill'], 'stats');
     expect(answer['content'], contains('"type":"free_time"'));
+    await flow.send('/课时统计 这周的课时、考试时间和空档一起列一下。');
+    final scoped = jsonEncode(flow.client.requests.last.body['tools']);
+    expect(scoped, contains('get_statistics'));
+    for (final name in [
+      'get_schedule',
+      'get_exams',
+      'find_free_time',
+      'check_conflicts',
+    ]) {
+      expect(scoped, isNot(contains(name)));
+    }
+    await flow.reply(4, '本次仅统计课时。');
   });
 }
 
@@ -1054,17 +1090,21 @@ void _turnPolicyTests() {
     expect(flow.client.requests, hasLength(6));
   });
 
-  testWidgets('同轮讲解和查本地安排同时成立，工具最小授权且取到结果后保留教学要求', (tester) async {
+  testWidgets('同轮讲解和查询保留教学要求与记忆拒绝，显式空闲限定查询', (tester) async {
     final chat = _Chat();
     final first = _Response(200);
-    final flow = _ChatFlow(tester, [first, _Response(200)], chat: chat);
+    final flow = _ChatFlow(tester, [
+      first,
+      _Response(200),
+      _Response(200),
+    ], chat: chat);
     await flow.start();
     await flow.send('向初学者解释相位差，然后看我的空档，推荐今天适合做练习的时段。不要用记忆。');
     final request = flow.client.requests.single.body;
     expect(request['messages'].first['content'], contains(gugaAnswerStrategy));
     final tools = jsonEncode(request['tools']);
     expect(tools, contains('find_free_time'));
-    expect(tools, isNot(contains('get_schedule')));
+    expect(tools, contains('get_schedule'));
     expect(tools, isNot(contains('update_memory')));
     first.chunk(
       'data: ${jsonEncode({
@@ -1092,6 +1132,12 @@ void _turnPolicyTests() {
     await flow.reply(1, '将同一周期的两个位置相比较。');
     expect(chat.saved!.messages.last['uiLanguage'], 'v2');
     expect(chat.saved!.messages.last['tools'], hasLength(1));
+    await flow.send('/查找空闲 看我的空档，不要用记忆。');
+    final scoped = jsonEncode(flow.client.requests.last.body['tools']);
+    expect(scoped, contains('find_free_time'));
+    expect(scoped, isNot(contains('get_schedule')));
+    expect(scoped, isNot(contains('update_memory')));
+    await flow.reply(2, '本次仅查空档。');
   });
 }
 

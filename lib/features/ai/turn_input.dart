@@ -220,6 +220,7 @@ class TurnInput {
       !TurnDecision.declinesTools(question) &&
       !declinesWeb(question) &&
       explicitlyRequestsWeb(question) &&
+      AiSkill.command(question) == null &&
       AiSkill.route(question) == AiSkill.free &&
       publicKeywords(question.trim(), limit: 1200) &&
       !RegExp(
@@ -234,6 +235,7 @@ class TurnInput {
     required List<ChatAttachment> files,
     required Set<AiSkill> disabled,
     required void Function(String message) notice,
+    AiSkill? selectedSkill,
     bool compress = false,
     bool fromCard = false,
     Data? retry,
@@ -281,6 +283,15 @@ class TurnInput {
         ? webQuery ?? edit?.text ?? input.trim()
         : rows[end]['content'] as String;
     final question = fromCard || attachedEdit ? '' : draft;
+    for (final skill in [
+      selectedSkill,
+      AiSkill.command(question),
+    ].whereType<AiSkill>()) {
+      if (skill.toggleable && disabled.contains(skill)) {
+        notice('「${skill.title}」技能已禁用，请先启用或直接提问');
+        return null;
+      }
+    }
     final attachments = List<ChatAttachment>.unmodifiable(
       retry == null && !compress && !fromCard
           ? (edit == null ? files : edit.images)
@@ -326,14 +337,8 @@ class TurnInput {
       text: question,
       recentQuestions: _recentQuestions(target, end, scene.from),
       disabled: disabled,
-      skill: attachedEdit
-          ? AiSkill.free
-          : AiSkill.route(
-              draft,
-              image:
-                  carry.isNotEmpty || attachments.any((f) => f.image != null),
-              disabled: disabled,
-            ),
+      skill: selectedSkill,
+      image: carry.isNotEmpty || attachments.any((f) => f.image != null),
       scene: scene,
       contextualInput: contextual,
     );
@@ -355,7 +360,8 @@ class TurnInput {
     );
   }
 
-  List<AgentTool> fileTools(bool Function() active) => decision.noTools
+  List<AgentTool> fileTools(bool Function() active) =>
+      decision.noTools || decision.story
       ? const []
       : selectedFileTools([
           for (final f in attachments)
@@ -365,7 +371,8 @@ class TurnInput {
   Object get content {
     final directory = <Data>[];
     for (final f in attachments) {
-      if (f.content case final SelectedDocument d when !decision.noTools) {
+      if (f.content case final SelectedDocument d
+          when !decision.noTools && !decision.story) {
         directory.add({
           'file': directory.length + 1,
           'name': f.name,

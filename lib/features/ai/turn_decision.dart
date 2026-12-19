@@ -107,21 +107,31 @@ class TurnDecision {
     required this.avoidSchedule,
     required this.avoidMemory,
     required this.noTools,
-    required this.readScopes,
+    required this.explicitSkill,
+    required this.guidance,
+    required this.changeKinds,
+    required this.contextualInput,
     required this.readTools,
   });
 
+  /// 仅用于历史标签和诊断，不能用作权限。
   final AiSkill skill;
+  final AiSkill? explicitSkill;
+  AiSkill get effectiveSkill => explicitSkill ?? AiSkill.free;
+  bool get openConversation => effectiveSkill == AiSkill.free;
+  final bool contextualInput;
+  final Set<AiSkill> guidance;
+  int get maxSteps => guidance.contains(AiSkill.study)
+      ? AiSkill.study.maxSteps
+      : AiSkill.free.maxSteps;
+  final Set<ChangeKind> changeKinds;
   final ConversationScene scene;
   final bool startsTopic, schedule, memory;
   final bool repeatedSubject;
   final bool avoidSchedule, avoidMemory, noTools;
-  final Set<AiSkill> readScopes;
   final Set<String> readTools;
   bool allowsQuery(String name, AiCapabilityPolicy capabilities) =>
-      schedule &&
-      readTools.contains(name) &&
-      readScopes.any((scope) => capabilities.allowsTool(scope, name));
+      schedule && readTools.contains(name) && capabilities.allowsTool(name);
   bool get story => scene.story;
 
   // 本机图解可派生课程、考试与空档，不能借控件扩大本轮查询权限。
@@ -141,7 +151,7 @@ class TurnDecision {
   static bool declinesTools(String text) => _noTools.hasMatch(text);
 
   static final _scheduleRequest = RegExp(
-    r'我的(?:安排|课|考试|日程|计划|空档)|查.{0,12}(?:课表|课程|考试|空档)|结合.{0,12}(?:课表|复习计划)|my (?:schedule|classes|exams|timetable)',
+    r'我的(?:安排|课|考试|日程|计划|空档|空闲)|查.{0,12}(?:课表|课程|考试|空档)|结合.{0,12}(?:课表|复习计划)|(?:今天|明天|本周|下周|未来.{1,5}[天周月]).{0,8}(?:课程|考试|空闲|空档)|my (?:schedule|classes|exams|timetable)',
     caseSensitive: false,
   );
   static final _noPersonal = RegExp(
@@ -187,60 +197,124 @@ class TurnDecision {
     caseSensitive: false,
   );
 
+  // 以操作的目标为界，避免把课程、考试等名词作定语的文档问题视作授权。
+  static const _targetEnd =
+      r'(?=$|[\s，。！？、,.;；:：?!]|和|与|及|并|再|或|时间|安排|日程|信息|有|吗)';
+  static final _add = RegExp(
+    r'(?:识别|扫描|导入|新增|添加|录入)[^，。；\n]{0,16}(?:课表|课程|考表|考试)'
+    '$_targetEnd',
+  );
+  static final _adjust = RegExp(
+    r'(?:调整|更改|修改|取消|移动|删除).{0,8}(?:课程|课表)'
+    '$_targetEnd'
+    r'|(?:课|课程).{0,8}(?:调到|改到|改至|调至)|(?:处理|执行|办理).{0,6}(?:调课|停课|换教室)'
+    r'|(?:^|请|帮我|按通知)(?:调课|停课|换教室)'
+    '$_targetEnd',
+  );
+  static final _query = RegExp(
+    r'(?:查|列出|核对|哪些|有没有|什么时候|找|看看)[^，。；\n]{0,16}(?:日程|课表|课程|考试|空档|有空|空闲|课时)'
+    '$_targetEnd'
+    r'|(?:结合|对照|参考)我的(?:课表|日程|考试安排|空档)'
+    r'|(?:空闲|空档|有空|考试|课程)(?:时间|安排)?(?:有哪|在什么|吗)',
+  );
+
+  /// 附件只是素材。只检查输入框原文，不对文件名或正文匹配意图。
+  static OperationScope? _attachmentScope(String text, AiSkill? selected) {
+    if (text.trim().isEmpty) return null;
+    if (selected != null && selected != AiSkill.free) return selected.scope;
+    if (_add.hasMatch(text)) return OperationScope.additions;
+    if (_adjust.hasMatch(text)) return OperationScope.adjustments;
+    if (RegExp('统计.{0,12}(?:课时|课程|上课|节课)$_targetEnd').hasMatch(text)) {
+      return OperationScope.statistics;
+    }
+    return _query.hasMatch(text) ? OperationScope.open : null;
+  }
+
   factory TurnDecision.resolve({
     required String text,
-    required AiSkill skill,
+    // 仅接受调用方明确指定的技能，自动匹配在本方法内完成。
+    AiSkill? skill,
+    bool image = false,
     required ConversationScene scene,
     Iterable<String> recentQuestions = const [],
     bool contextualInput = false,
     Set<AiSkill> disabled = const {},
   }) {
     final story = scene.story;
-    final noTools = declinesTools(text);
-    // 无明确数据范围的个人背景请求先走一次性资料授权，不能直接读全量数据。
+    final command = AiSkill.command(text);
+    final selected = skill == null || skill == AiSkill.free
+        ? command ?? skill
+        : skill;
+    final blocked = [
+      skill,
+      command,
+    ].whereType<AiSkill>().any((s) => s.toggleable && disabled.contains(s));
+    final noTools = blocked || declinesTools(text);
+    final open = selected == null || selected == AiSkill.free;
+    final label =
+        selected ?? AiSkill.route(text, image: image, disabled: disabled);
+    final guidance = noTools || story
+        ? const <AiSkill>{}
+        : open
+        ? AiSkill.guidance(text.trim(), disabled)
+        : {
+            if (selected == AiSkill.freeTime || selected == AiSkill.study)
+              selected,
+          };
+    // 无明确数据范围的个人背景请求先走一次性资料授权。
     final askFirst =
-        skill == AiSkill.free &&
+        open &&
         RegExp(r'(?:结合|参考|依据|根据|按照)\s*我').hasMatch(text) &&
         !_scheduleRequest.hasMatch(text);
-    final scopes = contextualInput ? {skill} : skill.readScopes(text, disabled);
+    final scope = contextualInput
+        ? _attachmentScope(text, selected)
+        : selected?.scope ?? OperationScope.open;
     final restricted = _restrictedQueries(text);
+    final namedOnly = contextualInput && scope == OperationScope.open
+        ? AiSkill.namedQueries(text)
+        : null;
     final reads = {
-      for (final scope in scopes)
-        for (final tool in scope.allowed)
-          if (restricted == null || restricted.contains(tool)) tool,
+      for (final tool in scope?.tools ?? const <String>{})
+        if ((restricted == null || restricted.contains(tool)) &&
+            (namedOnly == null || namedOnly.contains(tool)))
+          tool,
     };
-    final dataOnly =
-        contextualInput &&
-        (text.trim().isEmpty ||
-            skill == AiSkill.free && !_scheduleRequest.hasMatch(text));
-    final avoidSchedule = noTools || story || dataOnly || reads.isEmpty;
+    final avoidSchedule = noTools || story || reads.isEmpty;
+    final schedule = !avoidSchedule && !askFirst;
+    // 显式专用技能沿用自身范围。附件自然语言仅开放明确的新增或调课。
+    final writable =
+        schedule &&
+        restricted == null &&
+        (!contextualInput ||
+            !open ||
+            scope == OperationScope.additions ||
+            scope == OperationScope.adjustments);
     final avoidMemory =
         noTools || story || contextualInput || _declined(text, _personalMemory);
-    // 只有自由对话推测题名，用户明确换题时所有技能都应隔离旧历史。
+    // 自然语言都可衔接话题，用户明确换题时所有技能都应隔离旧历史。
     final explicit = TurnShape.switchesTopic(text);
     final inferred =
         !story &&
         !contextualInput &&
         !explicit &&
-        skill == AiSkill.free &&
+        open &&
         TurnShape.startsTopic(text);
     final repeated =
         inferred && TurnShape.repeatsSubject(text, recentQuestions);
     return TurnDecision._(
       noTools: noTools,
       scene: scene,
-      skill: story ? AiSkill.free : skill,
+      skill: story ? AiSkill.free : label,
+      explicitSkill: selected,
+      contextualInput: contextualInput,
+      guidance: Set.unmodifiable(guidance),
+      changeKinds: writable ? scope!.changes : const {},
       startsTopic:
           !story && !contextualInput && (explicit || inferred && !repeated),
       repeatedSubject: repeated,
       avoidSchedule: avoidSchedule,
       avoidMemory: avoidMemory,
-      schedule: !avoidSchedule && !askFirst,
-      readScopes: avoidSchedule
-          ? const {}
-          : Set.unmodifiable(
-              scopes.where((s) => s.allowed.any(reads.contains)),
-            ),
+      schedule: schedule,
       readTools: avoidSchedule ? const {} : Set.unmodifiable(reads),
       memory: !avoidMemory && (!askFirst || explicitMemoryIntent(text)),
     );

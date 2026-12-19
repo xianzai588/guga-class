@@ -20,6 +20,7 @@ import 'skills.dart';
 import 'turn_answer.dart';
 import 'turn_history.dart';
 import 'turn_input.dart';
+import 'turn_shape.dart';
 import 'web_search.dart';
 
 /// 一次已经完成输入检查与服务商授权的请求。与页面无关，所有分支共用同一个
@@ -115,11 +116,14 @@ class ChatDispatch {
         !input.keepDraft &&
         settings.webMode != WebSearchMode.required &&
         !decision.story &&
-        decision.skill == AiSkill.free;
+        decision.openConversation;
     final previousTopic = sameContext
         ? LessonTopic.previous(session, decision, question)
         : null;
-    final continuing = sameContext && !decision.startsTopic
+    final continuing =
+        sameContext &&
+            !decision.startsTopic &&
+            (decision.repeatedSubject || TurnShape.refersBack(question))
         ? session.lastLessonRunId
         : null;
     // 仅在这次讲解完成后重新建立衔接。失败、停止和切走都不能沿用旧题名。
@@ -131,7 +135,7 @@ class ChatDispatch {
         availability: AvailabilityBinding(
           turn.availability,
           question,
-          automatic: decision.readScopes.contains(AiSkill.freeTime),
+          automatic: decision.guidance.contains(AiSkill.freeTime),
           allowed: () =>
               turn.active() &&
               session.term == term.id &&
@@ -220,10 +224,7 @@ class ChatDispatch {
       contextualInput: input.contextual,
       figures: figures,
       cards: cards,
-      allowAvailability: policy.capabilities.allowsTool(
-        AiSkill.free,
-        'find_free_time',
-      ),
+      allowAvailability: policy.capabilities.allowsTool('find_free_time'),
       privacy: turn.research?.privacy,
       credentials: settings.reservedTokens,
     );

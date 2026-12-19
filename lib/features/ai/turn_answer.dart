@@ -1,4 +1,5 @@
 import '../../ai_endpoint.dart';
+import '../../ai_import.dart' show AiChange;
 import '../../ai_settings.dart';
 import '../workspaces/workspace.dart';
 import 'agent.dart';
@@ -75,6 +76,7 @@ class TurnAnswer {
   bool get _remote =>
       turn.run.state.toolNames.any((name) => name.startsWith('mcp_'));
   final proposed = <PendingMemoryConfirmation>[];
+  List<AiChange> changes = const [];
   final cache = <String, MemoryItem>{};
   int? usage;
   bool get canReview =>
@@ -133,7 +135,7 @@ class TurnAnswer {
         .toList();
     final result = recallMemoriesHierarchical(
       available,
-      skill: decision.skill,
+      skill: decision.effectiveSkill,
       query: question,
       recentContext: history.recent,
       requireRelevanceForUnpinnedUser: true,
@@ -206,8 +208,7 @@ class TurnAnswer {
                       )
                       .where((s) => !TurnInput.containsCredential(settings, s))
                       .toList(),
-        hasAttachments: hasAttachments,
-        selectedSkill: decision.skill,
+        hasAttachments: contextualInput,
         approveContext: approveContext,
         capabilities: policy.capabilities,
         memorySection: _section,
@@ -269,8 +270,8 @@ class TurnAnswer {
         review.summary(refs)
       else
         '本轮未取得联网证据，不能据此给出联网结论。',
-      if (decision.skill == AiSkill.study || decision.skill == AiSkill.freeTime)
-        if (_insufficient || decision.skill != AiSkill.study)
+      if (decision.guidance.isNotEmpty)
+        if (_insufficient || !decision.guidance.contains(AiSkill.study))
           turn.availability.localReport
         else
           turn.availability.preview(answer.text),
@@ -366,7 +367,7 @@ class TurnAnswer {
           ],
       } else if (_attempted)
         'webQuery': true,
-      if (decision.startsTopic && decision.skill == AiSkill.free ||
+      if (decision.startsTopic && decision.openConversation ||
           continuedLessonRunId != null ||
           state.figures > 0 ||
           retry)
@@ -420,6 +421,16 @@ class TurnAnswer {
     _check();
     usage = answer.contextUsage;
     final previous = turn.reply.assemble(answer);
+    final external = _attempted || _remote;
+    if (previous.isNotEmpty) {
+      validatedChanges(
+        answer.text,
+        term,
+        decision.changeKinds,
+        policy.capabilities,
+        external: external,
+      );
+    }
     _checkEvidence(answer, previous);
     // 正文交付后可能进入记忆提交或辅助请求，先撤销可继续状态。
     if (turn.run.checkpoint != null) {
@@ -480,6 +491,14 @@ class TurnAnswer {
       ),
     );
     _check();
+    // 拼接、去协议和卡片校验均可能改变正文，只允许最终通过的对象进入确认队列。
+    changes = validatedChanges(
+      content,
+      term,
+      decision.changeKinds,
+      policy.capabilities,
+      external: external,
+    );
     if (_recalled.isNotEmpty && !policy.incognito) {
       try {
         await service.store.recordUsage([
@@ -569,7 +588,7 @@ class TurnAnswer {
       }
       HistoryFigure.inMessage(message, checked: audit.delivered);
     }
-    if (decision.skill == AiSkill.free &&
+    if (decision.openConversation &&
         sources.isEmpty &&
         _recalled.isEmpty &&
         !_insufficient &&

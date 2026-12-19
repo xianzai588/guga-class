@@ -1,7 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/lesson_topic.dart';
 import 'package:guga_schedule/features/ai/session.dart';
-import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 
 void main() {
@@ -20,11 +19,7 @@ void main() {
   LessonTopic? previous(ChatSession session, [String current = '弹性形变']) =>
       LessonTopic.previous(
         session,
-        TurnDecision.resolve(
-          text: current,
-          skill: AiSkill.fromMessage(current),
-          scene: const ConversationScene(),
-        ),
+        TurnDecision.resolve(text: current, scene: const ConversationScene()),
         current,
       );
 

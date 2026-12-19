@@ -83,7 +83,6 @@ Future<Data> capture(
   try {
     final decision = TurnDecision.resolve(
       text: q,
-      skill: AiSkill.route(q),
       scene: const ConversationScene(),
     );
     await runAgent(
@@ -103,7 +102,6 @@ Future<Data> capture(
       sessionId: 's',
       memoryService: services ? MemoryService(store: MemoryStore()) : null,
       memoryPolicy: services ? policy : null,
-      selectedSkill: decision.skill,
       userText: q,
     );
     return requests.single;
@@ -198,11 +196,9 @@ void main() {
       expect(names(r), {
         'get_schedule',
         'get_exams',
-        if (AiSkill.route(q) != AiSkill.agenda) ...[
-          'check_conflicts',
-          'find_free_time',
-          'get_statistics',
-        ],
+        'check_conflicts',
+        'find_free_time',
+        'get_statistics',
         'web_search',
         'calculate',
         'describe_numbers',
@@ -210,6 +206,16 @@ void main() {
         if (aiBuiltinEnabled) ...memoryToolNames.keys,
       });
     }
+    final agenda = await capture('/查询日程 今天的课和考试');
+    expect(names(agenda), containsAll(['get_schedule', 'get_exams']));
+    expect(
+      names(
+        agenda,
+      ).intersection({'check_conflicts', 'get_statistics', 'find_free_time'}),
+      isEmpty,
+    );
+    expect(system(agenda), contains('只读任务'));
+    expect(system(agenda), isNot(contains('课程用 {')));
     if (aiBuiltinEnabled) {
       File('build/v2-system-prompt.md').writeAsStringSync(common!);
       stdout.writeln(

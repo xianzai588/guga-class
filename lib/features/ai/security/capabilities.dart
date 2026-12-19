@@ -1,5 +1,4 @@
 import '../../../ai_import.dart';
-import '../skills.dart';
 
 /// 独立于技能开关的能力权限。
 /// 技能开关只决定某项专用工作流是否自动启用；
@@ -35,7 +34,56 @@ enum AiCapability {
   }
 }
 
-/// 统一能力策略：即使在自由对话技能下，也不能绕过被关闭的能力。
+enum ChangeKind {
+  addCourse,
+  adjustCourse,
+  addExam,
+  editExam;
+
+  static ChangeKind of(AiChange change) {
+    if (change.course != null) return addCourse;
+    if (change.block != null) return adjustCourse;
+    return change.previous == null && !change.deleting ? addExam : editExam;
+  }
+}
+
+/// 显式工作流和附件可进一步限制宿主范围。这里的集合本身不授予能力。
+enum OperationScope {
+  open(
+    {
+      'get_schedule',
+      'get_exams',
+      'find_free_time',
+      'check_conflicts',
+      'get_statistics',
+    },
+    {
+      ChangeKind.addCourse,
+      ChangeKind.adjustCourse,
+      ChangeKind.addExam,
+      ChangeKind.editExam,
+    },
+  ),
+  additions(
+    {'get_schedule', 'get_exams', 'check_conflicts'},
+    {ChangeKind.addCourse, ChangeKind.addExam},
+  ),
+  adjustments({'get_schedule', 'check_conflicts'}, {ChangeKind.adjustCourse}),
+  agenda({'get_schedule', 'get_exams'}),
+  availability({'find_free_time'}),
+  exams(
+    {'get_exams', 'check_conflicts'},
+    {ChangeKind.addExam, ChangeKind.editExam},
+  ),
+  study({'get_schedule', 'get_exams', 'find_free_time', 'check_conflicts'}),
+  statistics({'get_statistics'});
+
+  const OperationScope(this.tools, [this.changes = const {}]);
+  final Set<String> tools;
+  final Set<ChangeKind> changes;
+}
+
+/// 宿主统一检查原始和派生数据的读取依赖。
 class AiCapabilityPolicy {
   const AiCapabilityPolicy({this.disabled = const {}});
 
@@ -45,9 +93,7 @@ class AiCapabilityPolicy {
 
   bool allows(AiCapability capability) => !disabled.contains(capability);
 
-  /// 检查某个本地课表/考试工具是否被技能与能力策略同时允许。
-  bool allowsTool(AiSkill skill, String toolName) {
-    if (!skill.allowed.contains(toolName)) return false;
+  bool allowsTool(String toolName) {
     return switch (toolName) {
       'get_schedule' || 'get_statistics' => allows(AiCapability.readSchedule),
       'get_exams' => allows(AiCapability.readExams),
@@ -61,6 +107,11 @@ class AiCapabilityPolicy {
     };
   }
 
+  Set<String> allowedTools(OperationScope scope, Set<String>? queries) => {
+    for (final name in scope.tools)
+      if ((queries == null || queries.contains(name)) && allowsTool(name)) name,
+  };
+
   /// 检查某个记忆工具是否被能力策略允许。
   bool allowsMemoryTool(String toolName) => switch (toolName) {
     'search_memories' ||
@@ -71,17 +122,19 @@ class AiCapabilityPolicy {
     _ => false,
   };
 
-  /// 检查模型生成的课表/考试变更提案是否被技能与能力策略同时允许。
-  /// 自由对话也必须遵守 `proposeChanges` 能力开关。
-  bool allowsChange(AiSkill skill, AiChange change) {
-    if (!allows(AiCapability.proposeChanges)) return false;
-    return skill.permits(change);
-  }
+  bool allowsKind(ChangeKind kind) =>
+      allows(AiCapability.proposeChanges) &&
+      switch (kind) {
+        ChangeKind.addCourse ||
+        ChangeKind.adjustCourse => allows(AiCapability.readSchedule),
+        ChangeKind.addExam ||
+        ChangeKind.editExam => allows(AiCapability.readExams),
+      };
 
-  Set<String> allowedToolsFor(AiSkill skill) => {
-    for (final name in skill.allowed)
-      if (allowsTool(skill, name)) name,
-  };
+  bool allowsChange(AiChange change, Set<ChangeKind> scope) {
+    final kind = ChangeKind.of(change);
+    return scope.contains(kind) && allowsKind(kind);
+  }
 
   List<String> serializeDisabled() => [for (final c in disabled) c.name];
 

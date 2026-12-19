@@ -379,7 +379,7 @@ extension _Panels on _AssistantState {
         epoch == _memoryEpoch &&
         !busy &&
         !_preparing &&
-        capabilityPolicy.allowsTool(AiSkill.free, 'check_conflicts');
+        capabilityPolicy.allowsTool('check_conflicts');
     if (_previewing || !current()) return false;
     final origin = PlanConfirmation.origin(message, session.id, index, key);
     final confirmation = PlanConfirmation(

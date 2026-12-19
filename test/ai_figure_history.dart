@@ -98,7 +98,6 @@ class _FigureChat {
         figurePrivacy: history.figurePrivacy,
         decision: input.decision,
         userText: question,
-        selectedSkill: input.decision.skill,
         budget: budget,
         update: (_) {},
         onTool: fail,

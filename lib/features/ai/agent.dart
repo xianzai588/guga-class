@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../../ai_endpoint.dart';
-import '../../ai_import.dart' show parseAiReply;
+import '../../ai_import.dart' show AiChange, parseAiReply;
 import '../workspaces/workspace.dart';
 import 'answer.dart' show changePayload;
 import 'completion.dart';
@@ -49,16 +49,19 @@ String executeQuery(
   Object? raw,
   void Function(String) onTool, {
   AiCapabilityPolicy capabilities = AiCapabilityPolicy.allowAll,
+  Set<String>? queries,
 }) {
-  final allowed = capabilities.allowedToolsFor(skill);
   String error(String reason) => jsonEncode({
     'error': reason,
-    'allowed': allowed.toList(),
+    'allowed': capabilities.allowedTools(skill.scope, queries).toList(),
     'retry': '核对工具和日期后重试，无法修正时请询问用户。',
   });
   if (!toolNames.containsKey(name)) return error('未知工具');
-  if (!skill.allowed.contains(name)) return error('当前技能不允许该查询');
-  if (!capabilities.allowsTool(skill, name)) return error('当前能力权限已禁用该查询');
+  if (!skill.scope.tools.contains(name) ||
+      (queries != null && !queries.contains(name))) {
+    return error('当前技能不允许该查询');
+  }
+  if (!capabilities.allowsTool(name)) return error('当前能力权限已禁用该查询');
   try {
     final args = raw is String
         ? (raw.trim().isEmpty ? <String, dynamic>{} : jsonDecode(raw))
@@ -73,6 +76,30 @@ String executeQuery(
     return error(
       raw is String && e.source != null ? '参数 JSON 格式错误' : e.message,
     );
+  }
+}
+
+/// 单段、合并正文和最终展示内容共用同一解析和逐项校验。混合提案整组拒绝。
+List<AiChange> validatedChanges(
+  String text,
+  LocalTerm term,
+  Set<ChangeKind> kinds,
+  AiCapabilityPolicy policy, {
+  required bool external,
+}) {
+  final raw = changePayload(text);
+  if (raw == null) return const [];
+  if (external) {
+    throw const AiEndpointException('联网回答不能生成课表变更，请单独提出变更请求');
+  }
+  try {
+    final items = parseAiReply(raw, term);
+    if (!items.every((change) => policy.allowsChange(change, kinds))) {
+      throw const AiEndpointException('变更超出本轮权限范围，未生成课表变更。');
+    }
+    return List.unmodifiable(items);
+  } on FormatException catch (e) {
+    throw AiEndpointException(e.message);
   }
 }
 
@@ -118,37 +145,79 @@ Future<Completion> runAgent(
 }) async {
   final request = messages.where((m) => m['role'] == 'user').lastOrNull;
   final content = request?['content'];
-  final question = userText.isNotEmpty || decision != null
+  // 附件消息的序列化内容不能还原授权。缺少输入框原文时按纯素材处理。
+  final image =
+      content is List &&
+      content.any((p) => p is Map && p['type'] == 'image_url');
+  final merged =
+      decision == null &&
+      content is String &&
+      RegExp(r'^\[.*?\]', multiLine: true).hasMatch(content);
+  hasAttachments =
+      hasAttachments || image || merged || decision?.contextualInput == true;
+  final question = userText.isNotEmpty || decision != null || hasAttachments
       ? userText
       : content is String
       ? content
       : '';
-  final skill =
-      selectedSkill ??
-      AiSkill.fromMessage(request?['content'], disabled: disabledSkills);
-  final explicitMemory = explicitMemoryIntent(userText);
-  final window = HistoryWindow(question, messages.length - 1);
-  final quota = MemoryToolBudget();
-  final limits = run?.budget ?? budgetOverride ?? AgentBudget();
-  onSkill?.call(skill);
   final access =
       decision ??
       TurnDecision.resolve(
         text: question,
-        skill: skill,
-        scene: const ConversationScene(),
+        skill: selectedSkill,
+        image: image,
+        scene: ConversationScene.resolve(ChatSession(term.id), question),
         contextualInput: hasAttachments,
         disabled: disabledSkills,
       );
+  if (disabledSkills.isNotEmpty) {
+    for (final candidate in [
+      selectedSkill,
+      access.explicitSkill,
+      AiSkill.command(question),
+    ].whereType<AiSkill>()) {
+      if (candidate.toggleable && disabledSkills.contains(candidate)) {
+        throw AiEndpointException('「${candidate.title}」技能已禁用，请先启用或直接提问');
+      }
+    }
+  }
+  if (decision != null && hasAttachments && !decision.contextualInput) {
+    throw const AiEndpointException('附件与本轮授权不一致');
+  }
+  final skill = selectedSkill == null || selectedSkill == AiSkill.free
+      ? access.effectiveSkill
+      : selectedSkill;
+  final kinds = access.changeKinds.intersection(skill.scope.changes);
+  final explicitMemory = explicitMemoryIntent(question);
+  final window = HistoryWindow(question, messages.length - 1);
+  final quota = MemoryToolBudget();
+  final limits = run?.budget ?? budgetOverride ?? AgentBudget();
+  onSkill?.call(access.skill);
   final story = access.story;
   final noTools = access.noTools;
-  if (noTools) extraTools = const [];
+  if (noTools || story) extraTools = const [];
   final local = access.schedule;
-  final withMemory = !hasAttachments && access.memory;
+  // 记忆工具由传入的策略限定工作区。一次性资料授权还要绑定实际查询的课表。
+  final matchingSession =
+      memoryPolicy == null ||
+      memoryPolicy.providerUrl == e.url &&
+          memoryPolicy.activeSessionId == sessionId;
+  final withMemory = !hasAttachments && access.memory && matchingSession;
+  if (!withMemory ||
+      !capabilities.allows(AiCapability.readMemory) ||
+      memoryPolicy?.evaluate(MemoryOperation.autoRecall).isAllowed == false) {
+    memorySection = '';
+  }
+  automaticCandidates =
+      automaticCandidates &&
+      withMemory &&
+      capabilities.allows(AiCapability.writeMemory) &&
+      memoryPolicy?.evaluate(MemoryOperation.autoWrite).isAllowed != false;
+  final pending = <PendingMemoryConfirmation>[];
   final fileTools = extraTools.where((t) => t.source == ToolSource.attachment);
   final remoteTools = extraTools.where((t) => t.source == ToolSource.remote);
   var remoteRequested = false;
-  run?.diagnostics?.skill = skill.name;
+  run?.diagnostics?.skill = access.skill.name;
   bool active() =>
       (stillActive?.call() ?? true) &&
       !(run?.state.ended ?? false) &&
@@ -190,8 +259,7 @@ Future<Completion> runAgent(
           approveContext == null ||
           memoryService == null ||
           memoryPolicy == null ||
-          memoryPolicy.providerUrl != e.url ||
-          memoryPolicy.activeSessionId != sessionId ||
+          !matchingSession ||
           memoryPolicy.activeWorkspaceId != term.id
       ? null
       : ContextRequestTool(
@@ -224,39 +292,36 @@ Future<Completion> runAgent(
               args,
               (_) {},
               capabilities: capabilities,
+              queries: access.readTools,
             );
             if (name == 'find_free_time') onFreeTime?.call(result);
             return result;
           },
         );
-  // 只合并读取范围。每个查询保留提供它的原技能，变更验证始终由主技能负责。
-  final queries = <String, ({AiSkill owner, Data schema})>{};
-  if (local) {
-    final scopes = access.readScopes;
-    for (final scope in scopes) {
-      for (final schema in toolsFor(scope, capabilities: capabilities)) {
-        final name = schema['function']['name'] as String;
-        if (!access.allowsQuery(name, capabilities)) {
-          continue;
-        }
-        queries.putIfAbsent(name, () => (owner: scope, schema: schema));
-      }
-    }
-  }
+  final queries = {
+    if (local)
+      for (final schema in toolsFor(
+        skill,
+        capabilities: capabilities,
+        queries: access.readTools,
+      ))
+        schema['function']['name'] as String: schema,
+  };
   final registry = <AgentTool>[
     if (hasAttachments) ...fileTools,
     if (!story && !hasAttachments && extended && web?.mustSearch != true)
       ...remoteTools,
     if (contextTool != null && contextTool.available) contextTool.tool,
     for (final MapEntry(key: name, value: query) in queries.entries)
-      AgentTool(query.schema, toolNames[name]!, (args) {
+      AgentTool(query, toolNames[name]!, (args) {
         final result = executeQuery(
           term,
-          query.owner,
+          skill,
           name,
           args,
           (_) {},
           capabilities: capabilities,
+          queries: access.readTools,
         );
         if (name == 'find_free_time') {
           onFreeTime?.call(result);
@@ -274,6 +339,9 @@ Future<Completion> runAgent(
             args,
           ) {
             final String name = schema['function']['name'];
+            if (!capabilities.allowsMemoryTool(name)) {
+              return toolError('当前能力权限已禁用该记忆操作');
+            }
             if ((webRequested || remoteRequested) && writes(name)) {
               return toolError('联网轮次不能修改记忆');
             }
@@ -284,15 +352,12 @@ Future<Completion> runAgent(
               rawArgs: args,
               requireConfirmation: true,
               isExplicitUserRequest: explicitMemory,
-              userText: userText,
+              userText: question,
               spokenAt: spokenAt,
               budget: quota,
               stillActive: active,
               sessionId: sessionId,
-              onPendingConfirmation: (action) {
-                run?.requestApproval('memory');
-                onPendingMemoryConfirmation?.call(action);
-              },
+              onPendingConfirmation: pending.add,
               onMemorySaved: onMemorySaved,
             ).then((result) {
               if (!writes(name)) privacy.protectText(result);
@@ -339,7 +404,7 @@ Future<Completion> runAgent(
     question,
     tools: registry.isNotEmpty,
     research: web?.mustSearch == true,
-    ceiling: skill.maxSteps,
+    ceiling: access.maxSteps,
     story: story,
   );
   var capacity = budget;
@@ -398,10 +463,9 @@ Future<Completion> runAgent(
           agentPrompt(
             term,
             functions,
-            AiSkill.free,
-            withMemory ? memorySection : '',
+            skill,
+            memorySection,
             automaticCandidates &&
-                    withMemory &&
                     !webRequested &&
                     !remoteRequested &&
                     round == 0
@@ -417,6 +481,7 @@ Future<Completion> runAgent(
             webRequested || remoteRequested,
             queries.keys.toSet(),
             local,
+            kinds,
           ),
         if (fileTools.isNotEmpty)
           functions
@@ -758,13 +823,10 @@ Future<Completion> runAgent(
     if (!functions && requested.isNotEmpty) {
       throw const AiEndpointException('模型请求了未启用的工具');
     }
-    if ((story || !local) &&
-        (changePayload(answer.text) != null ||
-            (hasActions &&
-                (requested.isEmpty ||
-                    requested.any(
-                      (name) => !registry.any((t) => t.name == name),
-                    ))))) {
+    if (!local &&
+        hasActions &&
+        (requested.isEmpty ||
+            requested.any((name) => !byName.containsKey(name)))) {
       throw const AiEndpointException('本轮未授权的操作请求已忽略');
     }
     if (hasActions) {
@@ -810,40 +872,25 @@ Future<Completion> runAgent(
         memoryRequested = true;
       }
       if (web != null && requested.contains('web_search')) webRequested = true;
+      if (webRequested || remoteRequested) {
+        for (final action in pending) {
+          action.reject();
+        }
+        pending.clear();
+      }
       if (changePayload(answer.text) != null) {
         throw const AiEndpointException('工具查询期间不能生成课表变更');
       }
       onToolRound?.call(answer);
       return;
     }
-    final raw = changePayload(answer.text);
-    if (raw != null) {
-      if (webRequested ||
-          remoteRequested ||
-          (hasAttachments &&
-              skill != AiSkill.scan &&
-              skill != AiSkill.adjust)) {
-        throw const AiEndpointException('联网回答不能生成课表变更，请单独提出变更请求');
-      }
-      if (!capabilities.allows(AiCapability.proposeChanges)) {
-        throw const AiEndpointException('当前能力权限已禁用课表变更提案，未生成变更。');
-      }
-      if (skill != AiSkill.free) {
-        if (skill.readOnly) {
-          throw AiEndpointException('${skill.title}是只读技能，未生成变更。');
-        }
-        try {
-          if (!parseAiReply(
-            raw,
-            term,
-          ).every((c) => capabilities.allowsChange(skill, c))) {
-            throw AiEndpointException('变更超出${skill.title}的范围，请分开提出请求。');
-          }
-        } on FormatException catch (e) {
-          throw AiEndpointException(e.message);
-        }
-      }
-    }
+    validatedChanges(
+      answer.text,
+      term,
+      kinds,
+      capabilities,
+      external: webRequested || remoteRequested,
+    );
   }
 
   // 工具循环已结束。只用当前轮的正文判断篇幅，仍在原历史、权限与预算内补一次。
@@ -891,6 +938,9 @@ Future<Completion> runAgent(
       }
       // 上下文读数取最后一份请求的用量。整轮费用由 limits 逐次结算。
       extra.text = _appendReport(first.text, prose(extra.text));
+      if (changePayload(extra.text) != null) {
+        throw const AiEndpointException('补充包含未授权操作');
+      }
       run?.activity('报告补充 1 次');
       return extra;
     } on Exception {
@@ -903,7 +953,7 @@ Future<Completion> runAgent(
 
   final runtime = AgentRuntime(
     tools: registry,
-    maxSteps: skill.maxSteps,
+    maxSteps: access.maxSteps,
     stepLimit: () => plan.steps,
     budget: limits,
     toolResult: (success) {
@@ -921,9 +971,15 @@ Future<Completion> runAgent(
     validate: validate,
     run: run,
   );
-  return limits.withinDeadline(
+  final answer = await limits.withinDeadline(
     () => runtime.execute(messages, finish: plan.report ? finishReport : null),
   );
+  // 所有工具轮结束后才公开待确认项，之后的联网请求可以撤销先前的提案。
+  for (final action in pending) {
+    run?.requestApproval('memory');
+    onPendingMemoryConfirmation?.call(action);
+  }
+  return answer;
 }
 
 String _appendReport(String first, String extra) => extra.trim().isEmpty

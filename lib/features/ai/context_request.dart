@@ -139,8 +139,8 @@ class ContextRequestTool {
           if (source != ContextSource.memories &&
               source != ContextSource.history &&
               decision.readTools.contains(source.tool) &&
-              hostCapabilities.allowsTool(decision.skill, source.tool) &&
-              policy.capabilities.allowsTool(decision.skill, source.tool))
+              hostCapabilities.allowsTool(source.tool) &&
+              policy.capabilities.allowsTool(source.tool))
             source,
       if (!decision.memory &&
           !decision.avoidMemory &&
