@@ -45,6 +45,7 @@ class _Fixture {
   final term = LocalTerm.create('测试学期');
   late ChatSession session = ChatSession(term.id);
   final consents = ProviderConsentStore();
+  MemoryPolicy? livePolicy;
   final figures = GugaUiStateRegistry();
   Future<List<int>> key() async => List.filled(32, 42);
   late final storage = ChatStorage(
@@ -96,6 +97,7 @@ class _Fixture {
     bool autoMemory = false,
     bool incognito = false,
     ContextSource? approve,
+    MessageEdit? edit,
   }) async {
     final target = session;
     final endpoint = (provider ?? model).endpoint;
@@ -121,6 +123,7 @@ class _Fixture {
     final input = TurnInput.prepare(
       session: target,
       input: question,
+      edit: edit,
       profiles: profiles,
       files: files,
       carried: carried,
@@ -173,7 +176,7 @@ class _Fixture {
         },
         onSent: () {},
         notice: fail,
-        currentPolicy: () => running.active() ? policy : null,
+        currentPolicy: () => running.active() ? livePolicy ?? policy : null,
       );
     } catch (error) {
       request.fail(error, (_) {});
@@ -734,7 +737,219 @@ void main() {
       });
     }
 
-    test('工具往返之间撤销授权，阻止带记忆的后续请求', () async {
+    test('C1-05 工具后的候选不写入长期记忆', () async {
+      f.consents.record(
+        f.model.endpoint.url,
+        ProviderConsentDecision.allowAlways,
+      );
+      const fact = '我偏好无糖茶';
+      f.model.tool('describe_numbers', {
+        'values': [2, 4],
+      });
+      f.model.reply('收到。\n${_candidate(fact)}');
+      await f.send(question: '$fact，帮我算一下均值', autoMemory: true);
+      expect(
+        f.model.bodies.first['messages'].first['content'],
+        contains('memory_candidates'),
+      );
+      expect(
+        f.model.bodies.last['messages'].last['content'],
+        contains('不要输出记忆'),
+      );
+      expect((await f.store.loadDetailed()).items, isEmpty);
+      expect(f.dispatch.answer!.saved, isEmpty);
+    });
+
+    test('C1-12 已召回记忆在工具后被删除，后续包立即停止', () async {
+      f.consents.record(
+        f.model.endpoint.url,
+        ProviderConsentDecision.allowAlways,
+      );
+      final item = await f.remember('我喜欢练习记录 CANARY-DELETED');
+      f.model.tool('describe_numbers', {
+        'values': [2, 4],
+      });
+      final first = f.model.replies.removeLast();
+      f.model.replies.add((response) async {
+        await f.store.remove(item.id);
+        await first(response);
+      });
+      f.model.reply('不应发出');
+      await expectLater(f.send(), throwsA(isA<AiEndpointException>()));
+      expect(f.model.bytes, hasLength(1));
+      expect(f.dispatch.message, isNull);
+      expect(
+        f.turn.run.diagnostics!.snapshot['replans'],
+        contains('sourceInvalidated'),
+      );
+    });
+
+    for (final source in ['记忆删除', '记忆撤权', '历史删除', '课表变更']) {
+      test('C1-13 单次授权后检查点发生$source，禁止发出旧结果', () async {
+        const marker = 'CANARY-ONCE-DELETE';
+        final item = await f.remember('我喜欢练习记录 $marker');
+        final history = source == '历史删除';
+        if (history) {
+          f.session.record('user', '我的练习记录 $marker');
+          f.session.record('assistant', '好的');
+        }
+        final kind = switch (source) {
+          '历史删除' => ContextSource.history,
+          '课表变更' => ContextSource.courses,
+          _ => ContextSource.memories,
+        };
+        f.model.tool('request_context', {'source': kind.name, 'basis': _basis});
+        final first = f.model.replies.removeLast();
+        var changed = false;
+        f.model.replies.add((response) {
+          f.turn.run.checkpoint = ({required bool unsafe}) async {
+            if (changed || f.turn.run.budget.counts['modelRequests'] != 2) {
+              return;
+            }
+            changed = true;
+            if (history) {
+              f.session.messages.removeRange(0, 2);
+            } else if (kind == ContextSource.courses) {
+              f.term.weeks++;
+            } else if (source == '记忆删除') {
+              await f.store.remove(item.id);
+            } else {
+              f.consents.record(
+                f.model.endpoint.url,
+                ProviderConsentDecision.deny,
+              );
+            }
+          };
+          return first(response);
+        });
+        f.model.reply('不应发出');
+        await expectLater(
+          f.send(question: '请结合我的练习记录', approve: kind),
+          throwsA(isA<AiEndpointException>()),
+        );
+        expect(changed, isTrue);
+        expect(f.approvals.single.source, kind);
+        expect(f.model.bytes, hasLength(1));
+        expect(f.turn.run.budget.requestUsage, hasLength(1));
+        expect(f.dispatch.message, isNull);
+        expect(
+          f.turn.run.diagnostics!.snapshot['replans'],
+          contains(
+            source == '记忆撤权' ? 'authorizationChanged' : 'sourceInvalidated',
+          ),
+        );
+        expect(
+          jsonEncode(f.turn.run.diagnostics!.snapshot),
+          isNot(contains(marker)),
+        );
+      });
+    }
+
+    for (final change in ['撤销主动检索许可', '切换服务商']) {
+      test('C1-13 单次记忆读取后实时策略$change，阻止下一包', () async {
+        final url = f.model.endpoint.url;
+        f.consents.record(url, ProviderConsentDecision.allowAlways);
+        await f.remember('我喜欢练习记录 CANARY-LIVE-POLICY');
+        // 保持原策略及其授权存储不变，切换服务商时新服务商本身也获准检索。
+        final other = change == '切换服务商' ? await ModelLoopback.start() : null;
+        final updated = ProviderConsentStore.fromJson(f.consents.toJson());
+        if (other == null) {
+          updated.revokeOrigin(url);
+        } else {
+          updated.record(
+            other.endpoint.url,
+            ProviderConsentDecision.allowAlways,
+          );
+        }
+        f.model.tool('request_context', {
+          'source': 'memories',
+          'basis': _basis,
+        });
+        final first = f.model.replies.removeLast();
+        f.model.replies.add((response) {
+          f.turn.run.checkpoint = ({required bool unsafe}) async {
+            if (f.turn.run.budget.counts['modelRequests'] != 2) return;
+            f.livePolicy = MemoryPolicy(
+              activeWorkspaceId: f.term.id,
+              activeSessionId: f.session.id,
+              providerUrl: other?.endpoint.url ?? url,
+              consents: updated,
+            );
+          };
+          return first(response);
+        });
+        f.model.reply('不应发出');
+
+        AiEndpointException? stopped;
+        try {
+          await f.send(question: '请结合我的练习记录', approve: ContextSource.memories);
+        } on AiEndpointException catch (e) {
+          stopped = e;
+        }
+        expect(f.dispatch.answer!.memorySnapshot, isNull);
+        expect(f.approvals.single.source, ContextSource.memories);
+        expect(f.turn.run.state.tools, [contextRequestLabel]);
+        expect(f.livePolicy, isNotNull);
+        expect(f.consents.isAllowed(url), isTrue);
+        expect(f.model.bytes.length, 1);
+        if (other != null) expect(other.bytes, isEmpty);
+        expect(f.turn.run.budget.requestUsage, hasLength(1));
+        expect(stopped, isNotNull);
+        expect(f.dispatch.message, isNull);
+        final reasons = f.turn.run.diagnostics!.snapshot['replans'] as Map;
+        expect(reasons['authorizationChanged'], 1);
+      });
+    }
+
+    test('C1-13 单次记忆在回复期间失效时拒收，不受未读取的课表变化影响', () async {
+      final item = await f.remember('我喜欢练习记录 CANARY-ONCE-LATE');
+      f.model.tool('request_context', {'source': 'memories', 'basis': _basis});
+      final first = f.model.replies.removeLast();
+      f.model.replies.add((response) {
+        f.turn.run.checkpoint = ({required bool unsafe}) async {
+          f.term.weeks++;
+        };
+        return first(response);
+      });
+      f.model.reply('过期结果');
+      final second = f.model.replies.removeLast();
+      f.model.replies.add((response) async {
+        await f.store.remove(item.id);
+        await second(response);
+      });
+      await expectLater(
+        f.send(question: '请结合我的练习记录', approve: ContextSource.memories),
+        throwsA(isA<AiEndpointException>()),
+      );
+      expect(f.model.bytes, hasLength(2));
+      expect(f.dispatch.message, isNull);
+      expect(
+        f.turn.run.diagnostics!.snapshot['replans'],
+        contains('sourceInvalidated'),
+      );
+    });
+
+    test('C1-17 编辑后更换目标，旧轮上下文和工具结果不复用', () async {
+      f.model.tool('describe_numbers', {
+        'values': [2, 4],
+      });
+      f.model.reply('原回答');
+      await f.send(question: '核算 CANARY-BEFORE');
+      final source = f.session.messages.first;
+      f.session = f.session.forkBefore(0);
+      final edit = MessageEdit.fromMessage(f.session, source, text: '改为三点开始');
+      f.model.reply('好');
+      await f.send(edit: edit);
+      final rows = f.model.bodies.last['messages'] as List;
+      expect(rows.last['content'], '改为三点开始');
+      expect(jsonEncode(rows), isNot(contains('CANARY-BEFORE')));
+      expect(rows.where((m) => m['role'] == 'tool'), isEmpty);
+      expect(f.turn.run.diagnostics!.snapshot['replans'], {
+        'userCorrection': 1,
+      });
+    });
+
+    test('C1-11 工具往返之间撤销授权，阻止带记忆的后续请求', () async {
       const memory = 'CANARY-REVOKED-pcat';
       f.consents.record(
         f.model.endpoint.url,
@@ -760,6 +975,10 @@ void main() {
         ),
       );
       expect(jsonEncode(f.model.bodies.single), contains(memory));
+      expect(
+        f.turn.run.diagnostics!.snapshot['replans'],
+        contains('authorizationChanged'),
+      );
       expect(f.turn.run.budget.usageCounts['usageRequests'], 1);
       expect(f.dispatch.message, isNull);
       expect(

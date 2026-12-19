@@ -106,8 +106,17 @@ class _ChatFlow {
   Future<void> query(int index, String name, Map<String, dynamic> args) async {
     requestTool(index, name, args);
     await until(() => client.requests.length == index + 2);
-    final result = client.requests.last.body['messages'].last;
+    final messages = client.requests.last.body['messages'] as List;
+    final control = messages.last['role'] == 'user';
+    if (control) {
+      expect(
+        messages.last['content'],
+        anyOf(startsWith('已进入工具流程'), startsWith('现在只交付最终回答')),
+      );
+    }
+    final result = messages[messages.length - (control ? 2 : 1)];
     expect(result['role'], 'tool');
+    expect(result['tool_call_id'], 'read-$index');
     expect(result['content'], isNot(contains('"error"')));
   }
 
@@ -250,6 +259,7 @@ void _editSearchTests() {
 void _contextRequestTests() {
   for (final allowed in [true, false]) {
     testWidgets('正式入口回查只发送用户批准的同会话原话 · $allowed', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final chat = _Chat(), tool = _Response(200);
       final flow = _ChatFlow(tester, [
         _Response(200),
@@ -306,6 +316,7 @@ void _contextRequestTests() {
   }
   for (final choice in ['继续', '取消', '依据不符', '离开']) {
     testWidgets('混合讲解中按本轮原话申请只读资料 · $choice', (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       final chat = _Chat(), first = _Response(200);
       final flow = _ChatFlow(tester, [first, _Response(200)], chat: chat);
       await flow.start();

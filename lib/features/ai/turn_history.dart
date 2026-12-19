@@ -299,6 +299,7 @@ class TurnHistory {
     ChatSession session,
     String basis, {
     required int? sceneStart,
+    void Function(String, bool Function())? onSource,
   }) {
     final key = basis.toLowerCase().trim();
     if (key.length < 2 || key.length > 80) return const [];
@@ -321,7 +322,20 @@ class TurnHistory {
           text.contains('```')) {
         continue;
       }
-      if (!found.contains(text)) found.add(text);
+      if (!found.contains(text)) {
+        found.add(text);
+        onSource?.call(
+          text,
+          () =>
+              i >= session.boundary &&
+              identical(session.messages.elementAtOrNull(i), m) &&
+              m['role'] == 'user' &&
+              m['content'] == text &&
+              !ChatSession.privateInput(m) &&
+              m['scene'] == null &&
+              session.inHistory(i),
+        );
+      }
     }
     return found.reversed.toList();
   }

@@ -1,0 +1,149 @@
+import 'dart:convert';
+
+import '../../ai_endpoint.dart';
+import 'decision_diagnostics.dart';
+import 'generative_ui/lang/handbook.dart';
+import 'history_window.dart';
+import 'session.dart';
+import 'turn_shape.dart';
+
+/// 单次 runAgent 的出站视图。执行器始终保有原始历史及全部工具步骤。
+class AgentContext {
+  AgentContext(this.question, this._prior, this.diagnostics);
+
+  final String question;
+  final DecisionDiagnostics? diagnostics;
+  // _prior 是出站历史条数，_consumed 是执行器历史游标，两者在选窗后不同。
+  int _prior;
+  int _consumed = 0;
+  bool _selected = false;
+  var _level = HandbookLevel.full;
+  late String _layer;
+  late List<Data> prompt;
+  bool get initial => _consumed == 0;
+  int get trailing => prompt.length - 1 - _prior;
+
+  // 首次发送直接复用已经序列化的请求。只在需要后续请求时解开一次，
+  // 隔离调用者可变的消息和多模态内容，简单问答不复制历史。
+  String? _firstPayload;
+  void freeze(String payload) => _firstPayload = payload;
+
+  Data _header() {
+    final content = _level.compose(_layer);
+    return {
+      'role': 'system',
+      'content': _selected ? '$content\n${HistoryWindow.notice}' : content,
+    };
+  }
+
+  void assemble(List<Data> history, {String? layer, String? control}) {
+    if (layer != null) _layer = layer;
+    if (initial) {
+      prompt = [_header(), ...history];
+    } else {
+      if (_firstPayload case final String payload) {
+        prompt = (jsonDecode(payload)['messages'] as List).cast<Data>();
+        _firstPayload = null;
+      }
+      if (layer != null) prompt[0] = _header();
+      // 兼容重试仍指向同一批步骤，不能重复附加结果或控制消息。
+      if (history.length > _consumed) {
+        prompt.addAll(history.skip(_consumed));
+        if (control != null) prompt.add({'role': 'user', 'content': control});
+      }
+    }
+    _consumed = history.length;
+  }
+
+  static int limit(int capacity) => capacity - (capacity ~/ 8).clamp(128, 4096);
+
+  int _estimate(List<Data> messages, List<Data> schemas) => estimateTokens(
+    jsonEncode([
+      messages,
+      schemas,
+    ]).replaceAll(RegExp('data:image/[^"]+'), '[图片]'),
+  );
+
+  int size(List<Data> schemas, int limit) {
+    var chars = 0;
+    for (final row in prompt) {
+      final text = row['content'];
+      if (text is String) chars += text.length;
+      if (chars > 4 * limit) return limit + 1;
+    }
+    return _estimate(prompt, schemas);
+  }
+
+  /// 只有首次规划使用相关性阈值。之后仅在实际放不下时缩减可见集合。
+  bool focus(int size) =>
+      _prior >= 32 && size > 12000 && !TurnShape.refersBack(question);
+
+  Future<int> fit({
+    required int input,
+    required int capacity,
+    required List<Data> schemas,
+    required bool first,
+    required bool focused,
+    required void Function(String) stage,
+    required void Function(String) activity,
+    required bool Function() active,
+  }) async {
+    var room = limit(capacity);
+    if (input > room) {
+      diagnostics?.replan(ReplanReason.capacityExceeded);
+      // 首包沿用原先的手册选择，对长历史预留原有空间。工具往返优先保留已选历史。
+      for (final level in HandbookLevel.values.skip(_level.index + 1)) {
+        if (first) {
+          final required = _estimate([
+            prompt.first,
+            ...prompt.skip(1 + _prior),
+          ], schemas);
+          final historyRoom = _prior == 0 ? 0 : (room ~/ 3).clamp(512, 2048);
+          if (required + historyRoom <= room) break;
+          if (level == HandbookLevel.core &&
+              _prior == 0 &&
+              required <= capacity - (capacity ~/ 12).clamp(128, 4096)) {
+            room = required;
+            break;
+          }
+        }
+        _level = level;
+        prompt[0] = _header();
+        if (!first) {
+          input = size(schemas, room);
+          if (input <= room) return input;
+        }
+      }
+      if (!first) room = capacity - (capacity ~/ 12).clamp(128, 4096);
+      input = size(schemas, room);
+    }
+    final selectForRelevance = focused && input > 12000;
+    if ((input > room || selectForRelevance) && _prior > 0) {
+      _selected = true;
+      prompt[0] = _header();
+      final required = _estimate([
+        prompt.first,
+        ...prompt.skip(1 + _prior),
+      ], schemas);
+      if (required > room) {
+        input = required;
+      } else {
+        final remaining = room - required - (room ~/ 12).clamp(64, 1024);
+        stage('正在选取相关历史');
+        final window = HistoryWindow(question, _prior);
+        final selected = await window.select(
+          prompt.sublist(1, 1 + _prior),
+          remaining: selectForRelevance && remaining > 8192 ? 8192 : remaining,
+        );
+        if (!active()) throw const AiEndpointException('已停止');
+        prompt.replaceRange(1, 1 + _prior, selected);
+        if (first) activity('长对话选取了 ${selected.length} / $_prior 条历史消息，原记录保留');
+        _prior = selected.length;
+        diagnostics?.selectedHistory = _prior;
+        input = size(schemas, room);
+      }
+    }
+    if (input > room) throw const AiEndpointException('上下文过长，请缩短本轮输入或调整上下文设置');
+    return input;
+  }
+}

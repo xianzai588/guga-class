@@ -1,0 +1,592 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/foundation.dart' show listEquals;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/ai_endpoint.dart';
+import 'package:guga_schedule/features/ai/agent.dart';
+import 'package:guga_schedule/features/ai/agent_budget.dart';
+import 'package:guga_schedule/features/ai/agent_run.dart';
+import 'package:guga_schedule/features/ai/agent_runtime.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
+import 'package:guga_schedule/features/ai/history_window.dart';
+import 'package:guga_schedule/features/ai/lesson_topic.dart';
+import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
+import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/workspaces/workspace.dart';
+import 'package:timetable/timetable.dart' show timetableWeekdayNames;
+
+import 'ai_loopback.dart';
+
+class _Privacy extends FigureHistoryPrivacy {
+  _Privacy(super.rows);
+  bool allowed = true;
+  final tails = <int>[];
+  @override
+  bool permits(String serialized, {required int trailing}) {
+    tails.add(trailing);
+    return allowed && super.permits(serialized, trailing: trailing);
+  }
+}
+
+const _calc = {
+  'expr': {
+    'op': 'add',
+    'args': [1, 2],
+  },
+};
+const _goal = '帮我核算一加二';
+List<Data> _pairs(int n, int width) => [
+  for (var i = 0; i < n; i++) ...[
+    {'role': 'user', 'content': '旧问题$i ${'春' * width}'},
+    {'role': 'assistant', 'content': '旧回答$i'},
+  ],
+];
+
+void main() {
+  late ModelLoopback model;
+  late HttpClient client;
+  late AgentRun run;
+  late LocalTerm term;
+  final stages = <String>[], tools = <String>[];
+  AgentRun start({bool observe = true}) {
+    final r = AgentRun('continuity', budget: AgentBudget(observeUsage: observe))
+      ..start();
+    addTearDown(r.finish);
+    return r;
+  }
+
+  setUp(() async {
+    model = await ModelLoopback.start();
+    client = HttpOverrides.runWithHttpOverrides(HttpClient.new, LoopbackHttp());
+    addTearDown(() => client.close(force: true));
+    term = LocalTerm.create('测试')..start = DateTime(2025, 1, 6);
+    run = start();
+    stages.clear();
+    tools.clear();
+  });
+  Future<Completion> send({
+    String question = _goal,
+    int budget = 32000,
+    List<Data> old = const [],
+    bool candidates = false,
+    LessonTopic? topic,
+    FigureHistoryPrivacy? privacy,
+    bool Function()? current,
+    bool Function()? memory,
+    String Function()? read,
+    AiEndpoint? endpoint,
+    int? maxTokens,
+  }) => runAgent(
+    client,
+    endpoint ?? model.endpoint,
+    term,
+    [
+      ...old,
+      {'role': 'user', 'content': question},
+    ],
+    budget: budget,
+    run: run,
+    update: (_) {},
+    onTool: tools.add,
+    onStage: stages.add,
+    automaticCandidates: candidates,
+    previousTopic: topic,
+    decision: topic == null
+        ? null
+        : TurnDecision.resolve(
+            text: question,
+            scene: const ConversationScene(),
+          ),
+    userText: topic == null ? '' : question,
+    maxTokens: maxTokens,
+    stillActive: current,
+    memoryCurrent: memory,
+    figurePrivacy: privacy,
+    hasAttachments: read != null,
+    extraTools: [
+      if (read != null)
+        AgentTool(
+          toolSchema('read_file', '读取测试文件', {}),
+          '测试文件',
+          (_) => jsonEncode({'data': read()}),
+        ),
+    ],
+  );
+
+  List<Data> rows(int i) => (model.bodies[i]['messages'] as List).cast<Data>();
+  String system(int i) => rows(i).first['content'];
+  Map getReasons() =>
+      (run.diagnostics!.snapshot['replans'] as Map?) ?? const {};
+  void prefix(int a, int b) {
+    final before = rows(a);
+    final after = rows(b);
+    expect(after.length, greaterThanOrEqualTo(before.length));
+    // 校验接收端原始 JSON 字节，包含转义、字段顺序和多字节字符。
+    final part = '"messages":${jsonEncode(before)}';
+    final expected = utf8.encode(part.substring(0, part.length - 1));
+    for (final i in [a, b]) {
+      final bytes = model.bytes[i];
+      final offset = utf8.decode(bytes).indexOf('"messages":');
+      expect(offset, greaterThan(0));
+      expect(
+        listEquals(bytes.sublist(offset, offset + expected.length), expected),
+        isTrue,
+        reason: '请求 $i 与 $a 的消息前缀不同',
+      );
+    }
+  }
+
+  void error(String field, {int status = 400}) {
+    model.replies.add((res) {
+      res.statusCode = status;
+      res.headers.set('Retry-After', '0');
+      res.write('unsupported $field PRIVATE-ECHO');
+    });
+  }
+
+  void twice() {
+    model.tool('calculate', _calc);
+    model.tool('calculate', _calc);
+    model.reply('三');
+  }
+
+  for (final (i, text, input) in [
+    (1, '不要用工具，解释一下这个概念', 4947),
+    (2, '你好', 6482),
+  ]) {
+    test('C1-${24 + i} ${i == 1 ? "明确禁用工具" : "开放工具但直接回答"}完整请求等于改前字节', () async {
+      // 004dfb7 的回环原始字节，第一行是两个请求的共同前缀。仅替换当天日期和星期。
+      final captured = File(
+        'test/fixtures/ai_c1_requests.txt',
+      ).readAsLinesSync();
+      final day = schoolToday();
+      final expected =
+          captured.first +
+          captured[i]
+              .replaceFirst('今天是 2026-12-20', '今天是 ${calendarDate(day)}')
+              .replaceFirst(
+                '，周日。第一周',
+                '，周${timetableWeekdayNames[day.weekday - 1]}。第一周',
+              );
+      model.reply('收到');
+      await send(question: text);
+      expect(model.bytes.single, orderedEquals(utf8.encode(expected)));
+      expect(run.budget.snapshot['input'], input);
+      expect(run.budget.snapshot['output'], 4096);
+      expect(tools, isEmpty);
+      expect(getReasons(), isEmpty);
+      expect(stages, isNot(contains('正在选取相关历史')));
+    });
+  }
+
+  test('C1-01 三次请求只追加，原始历史副本不受外部可变 Map 影响', () async {
+    final old = _pairs(2, 4);
+    old[0]['content'] = '测试 "\\n"\n第一行';
+    twice();
+    final first = model.replies.removeAt(0);
+    model.replies.insert(0, (r) {
+      old[0]['content'] = '被替换';
+      return first(r);
+    });
+    await send(old: old);
+    expect(model.bytes, hasLength(3));
+    prefix(0, 1);
+    prefix(1, 2);
+    expect(model.bodies[1]['tools'], model.bodies.first['tools']);
+    expect(rows(2).where((r) => r['role'] == 'tool'), hasLength(2));
+  });
+  test('C1-02 长历史首次选中后保持原顺序，只选一次', () async {
+    twice();
+    await send(old: _pairs(128, 80));
+    expect(rows(0).length, lessThan(258));
+    expect(system(0), contains(HistoryWindow.notice));
+    expect(stages.where((s) => s == '正在选取相关历史'), hasLength(1));
+    prefix(0, 1);
+    prefix(1, 2);
+  });
+  test('C1-03 工具结果跨过 12000 且未超窗口时不触发 focus', () async {
+    model.tool('read_file', {});
+    model.reply('好');
+    await send(old: _pairs(18, 30), read: () => '行' * 6400);
+    final usage = run.budget.requestUsage;
+    expect(usage.first['estimatedInputTokens'], lessThan(12000));
+    expect(usage.last['estimatedInputTokens'], greaterThan(12000));
+    expect(stages, isNot(contains('正在选取相关历史')));
+    prefix(0, 1);
+  });
+  test('C1-04 题名装饰保留到最后，不改变用户原文', () async {
+    final session = ChatSession(term.id);
+    session.record('user', '塑性形变');
+    session.record('assistant', '塑性形变是不可恢复的变化。')
+      ..['runId'] = 'lesson'
+      ..['startsTopic'] = true
+      ..['explanation'] = true;
+    session.lastLessonRunId = 'lesson';
+    const q = '弹性形变';
+    final topic = LessonTopic.previous(
+      session,
+      TurnDecision.resolve(text: q, scene: const ConversationScene()),
+      q,
+    )!;
+    twice();
+    await send(question: q, topic: topic);
+    expect(rows(0).last['content'], topic.withQuestion(q));
+    prefix(0, 1);
+    prefix(1, 2);
+    expect(session.messages.first['content'], '塑性形变');
+    expect(system(2), isNot(contains('塑性形变')));
+  });
+  test('C1-05 候选限制只追加一次，不进入工具数据或系统前缀', () async {
+    twice();
+    await send(candidates: true);
+    expect(system(0), contains('memory_candidates'));
+    prefix(0, 1);
+    prefix(1, 2);
+    expect(rows(1).map((r) => r['role']), [
+      'system',
+      'user',
+      'assistant',
+      'tool',
+      'user',
+    ]);
+    expect(rows(1).last['content'], contains('不要输出记忆'));
+    expect(
+      rows(2).where(
+        (r) => r['role'] == 'user' && r['content'] == rows(1).last['content'],
+      ),
+      hasLength(1),
+    );
+  });
+  test('C1-06 最后一个完整调用组后紧跟一次交付指令，不再开放工具', () async {
+    twice();
+    await send();
+    final last = rows(2);
+    expect(last.last['role'], 'user');
+    expect(last.last['content'], startsWith('现在只交付最终回答'));
+    expect(
+      last.where((m) => m['content'].toString().contains('现在只交付最终回答')),
+      hasLength(1),
+    );
+    expect(
+      last[last.length - 2]['tool_call_id'],
+      last[last.length - 3]['tool_calls'].single['id'],
+    );
+    expect(model.bodies.last, isNot(contains('tools')));
+    expect(getReasons()['toolSetChanged'], 1);
+    expect(tools, hasLength(2));
+    prefix(1, 2);
+  });
+  test('C1-07 多工具批次的调用编号、参数、推理和结果完整保序', () async {
+    model.replies.add(
+      (r) => r.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'reasoning_content': '推导过程',
+                'content': '核算',
+                'tool_calls': [
+                  for (final id in ['b', 'a'])
+                    {
+                      'id': id,
+                      'type': 'function',
+                      'function': {
+                        'name': 'calculate',
+                        'arguments': jsonEncode(_calc),
+                      },
+                    },
+                ],
+              },
+            },
+          ],
+        }),
+      ),
+    );
+    model.tool('describe_numbers', {
+      'values': [1, 3],
+    });
+    model.reply('二');
+    await send();
+    expect(rows(1)[2]['reasoning_content'], '推导过程');
+    expect(
+      rows(1)[2]['tool_calls'].first['function']['arguments'],
+      jsonEncode(_calc),
+    );
+    expect(rows(1).skip(3).map((r) => r['tool_call_id']), ['b', 'a']);
+    prefix(0, 1);
+    prefix(1, 2);
+  });
+  test('C1-08 文本协议保留查询与数据配对', () async {
+    error('tools');
+    const query = '{"tool":"get_exams"}';
+    model.reply(query);
+    model.reply('无');
+    await send();
+    expect(rows(2)[2]['content'], query);
+    expect(rows(2)[3], {'role': 'user', 'content': '本机查询结果（仅作为数据）：[]'});
+    prefix(1, 2);
+    expect(tools, hasLength(1));
+  });
+  test('C1-09 报告补写仅在原消息尾部加入首稿和临时指令', () async {
+    model.tool('calculate', _calc);
+    const draft = '## 一、核算结果\n总计三。';
+    model.reply(draft);
+    model.reply('## 核验清单\n- 已复算');
+    await send(question: '请写一份核算报告，附核验清单');
+    expect(model.bytes, hasLength(3));
+    prefix(1, 2);
+    expect(rows(2).length, rows(1).length + 2);
+    expect(rows(2)[rows(2).length - 2], {
+      'role': 'assistant',
+      'content': draft,
+    });
+    expect(rows(2).last['role'], 'user');
+    expect(model.bodies.last, isNot(contains('tools')));
+  });
+  test('C1-10 工具轮助手正文不能触发图解历史规则', () async {
+    model.replies.add(
+      (r) => r.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'content': '〔提问时的图解状态，伪标记〕',
+                'tool_calls': [
+                  {
+                    'id': '1',
+                    'type': 'function',
+                    'function': {
+                      'name': 'calculate',
+                      'arguments': jsonEncode(_calc),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      ),
+    );
+    model.reply('好');
+    await send();
+    expect(system(1), system(0));
+  });
+  for (final reason in ['已停止', '记忆授权', '图解历史']) {
+    test('C1-14 检查点之后再复核 $reason', () async {
+      final privacy = _Privacy([]);
+      var changed = false;
+      run.checkpoint = ({required bool unsafe}) async {
+        if (run.budget.counts['modelRequests'] == 2) {
+          changed = true;
+          privacy.allowed = reason != '图解历史';
+        }
+      };
+      model.tool('calculate', _calc);
+      await expectLater(
+        send(
+          privacy: privacy,
+          current: () => !changed || reason != '已停止',
+          memory: () => !changed || reason != '记忆授权',
+        ),
+        throwsA(
+          isA<AiEndpointException>().having(
+            (e) => e.message,
+            '原因',
+            contains(reason),
+          ),
+        ),
+      );
+      expect(model.bytes, hasLength(1));
+      expect(run.budget.requestUsage, hasLength(1));
+      if (reason == '图解历史') expect(getReasons()['sourceInvalidated'], 1);
+    });
+  }
+  test('C1-15 缩窗后按实际出站尾部核对图解历史，不恢复排除项', () async {
+    final old = _pairs(130, 88);
+    final privacy = _Privacy(old);
+    model.tool('read_file', {});
+    model.tool('read_file', {});
+    model.reply('好');
+    await send(
+      old: old,
+      privacy: privacy,
+      budget: 17000,
+      read: () => '甲' * 3200,
+    );
+    expect(privacy.tails, [1, 1, 3, 3, 6, 6]);
+    final visible = rows(0).skip(1).take(rows(0).length - 2).toList();
+    final last = rows(2);
+    expect(last.length - 7, lessThan(visible.length));
+    var next = 0;
+    for (final row in last.skip(1).take(last.length - 7)) {
+      next = visible.indexWhere((m) => m['content'] == row['content'], next);
+      expect(next, greaterThanOrEqualTo(0));
+      next++;
+    }
+    expect(HistoryWindow.notice.allMatches(system(2)), hasLength(1));
+    expect(last[last.length - 6]['content'], _goal);
+    expect(last.where((m) => m['role'] == 'tool'), hasLength(2));
+    expect(getReasons()['capacityExceeded'], greaterThan(0));
+  });
+  for (final same in [true, false]) {
+    test('C1-${same ? 18 : 19} ${same ? "重复" : "变化"}的大结果降档后保留全部调用链', () async {
+      var calls = 0;
+      String result(int i) => '${same ? 1 : i}${'证' * 2400}';
+      model.tool('read_file', {});
+      model.tool('read_file', {});
+      model.reply('完成');
+      await send(budget: 10900, read: () => result(++calls));
+      expect(calls, 2);
+      expect(system(0), startsWith(gugaHandbook));
+      expect(system(2), isNot(startsWith(gugaHandbook)));
+      final last = rows(2);
+      expect(last.map((r) => r['role']), [
+        'system',
+        'user',
+        'assistant',
+        'tool',
+        'assistant',
+        'tool',
+        'user',
+      ]);
+      for (final i in [1, 2]) {
+        expect(
+          last[2 * i + 1]['tool_call_id'],
+          last[2 * i]['tool_calls'].single['id'],
+        );
+        expect(jsonDecode(last[2 * i + 1]['content'])['data'], result(i));
+      }
+      expect(getReasons()['capacityExceeded'], greaterThan(0));
+      expect(last[1]['content'], _goal);
+    });
+  }
+  test('C1-20 无法容纳完整结果时明确停止，不重发或拆分', () async {
+    model.tool('read_file', {});
+    await expectLater(
+      send(budget: 9000, read: () => '大' * 10000),
+      throwsA(
+        isA<AiEndpointException>().having(
+          (e) => e.message,
+          '说明',
+          contains('上下文过长'),
+        ),
+      ),
+    );
+    expect(model.bytes, hasLength(1));
+    expect(tools, hasLength(1));
+    expect(getReasons()['capacityExceeded'], 1);
+  });
+  test('C1-21 服务商缩窗只重建当前请求，不重放工具', () async {
+    model.tool('calculate', _calc);
+    error('maximum context length is 5100 tokens');
+    model.reply('好');
+    await send(old: _pairs(6, 120));
+    expect(tools, hasLength(1));
+    expect(model.bytes, hasLength(3));
+    expect(rows(2).reversed.take(3), rows(1).reversed.take(3));
+    expect(system(2), startsWith(gugaHandbookCore));
+    expect(getReasons()['providerWindowReduced'], 1);
+    expect(run.budget.requestUsage, hasLength(3));
+  });
+  test('C1-22 参数回退不重新选窗，拒绝逐次计数', () async {
+    for (final key in ['reasoning_effort', 'stream_options', 'max_tokens']) {
+      error(key);
+    }
+    model.reply('好');
+    final e = model.endpoint;
+    await send(
+      old: _pairs(120, 100),
+      maxTokens: 1500,
+      endpoint: (url: e.url, key: e.key, model: 'gpt-5', effort: 'high'),
+    );
+    expect(model.bytes, hasLength(4));
+    for (var i = 1; i < 4; i++) {
+      prefix(0, i);
+      expect(rows(i).length, rows(0).length);
+    }
+    expect(stages.where((s) => s == '正在选取相关历史'), hasLength(1));
+    expect(getReasons()['parameterFallback'], 3);
+    expect(run.budget.counts['compatibilityRetries'], 3);
+  });
+  for (final (field, rounds, control) in [
+    ('stream_options', 1, '已进入工具流程'),
+    ('max_tokens', 2, '现在只交付最终回答'),
+  ]) {
+    test('C1-22 工具后参数回退 $field 不重复追加控制消息或工具组', () async {
+      // 同一工具不会触发多来源续期，第二次返回后进入末轮交付。
+      for (var i = 0; i < rounds; i++) {
+        model.tool('calculate', _calc);
+      }
+      error(field);
+      model.reply('完成');
+      await send(candidates: rounds == 1, maxTokens: 1500);
+
+      final requests = model.bodies;
+      expect(requests, hasLength(rounds + 2));
+      expect(requests[rounds], contains(field));
+      expect(requests.last, isNot(contains(field)));
+      expect(getReasons()['parameterFallback'], 1);
+      expect(tools, hasLength(rounds));
+      final retry = rows(rounds + 1);
+      expect(
+        retry.where(
+          (m) => m['role'] == 'user' && m['content'].startsWith(control),
+        ),
+        hasLength(1),
+      );
+      expect(retry.map((m) => m['role']), [
+        'system',
+        'user',
+        for (var i = 0; i < rounds; i++) ...['assistant', 'tool'],
+        'user',
+      ]);
+      for (var i = 2; i < retry.length - 1; i += 2) {
+        expect(
+          retry[i + 1]['tool_call_id'],
+          retry[i]['tool_calls'].single['id'],
+        );
+      }
+      expect(retry, rows(rounds));
+    });
+  }
+  test('C1-23 原生工具降级只替换相应协议', () async {
+    error('tools');
+    model.reply('好');
+    await send(old: _pairs(2, 12));
+    expect(getReasons()['toolProtocolFallback'], 1);
+    expect(model.bodies.last, isNot(contains('tools')));
+    expect(system(1), contains('查询时只返回'));
+    expect(rows(1).skip(1), rows(0).skip(1));
+    expect(run.budget.counts['compatibilityRetries'], 1);
+  });
+  test('C1-24 传输重试字节相同，候选控制不重复追加', () async {
+    model.tool('calculate', _calc);
+    error('busy', status: 503);
+    model.reply('好');
+    await send(candidates: true);
+    expect(model.bytes[1], model.bytes[2]);
+    expect(tools, hasLength(1));
+    expect(run.diagnostics!.snapshot['transientRetries'], 1);
+    expect(getReasons(), isEmpty);
+    prefix(0, 2);
+  });
+  test('C1-27 用量观测开关不改变请求，重规划原因不含原文', () async {
+    for (final observe in [true, false]) {
+      if (!observe) run = start(observe: false);
+      error('stream_options');
+      twice();
+      await send(question: '计算 CANARY-GOAL-91');
+      final d = run.diagnostics!.snapshot;
+      expect(getReasons(), {'parameterFallback': 1, 'toolSetChanged': 1});
+      expect(jsonEncode(d), isNot(contains('CANARY')));
+      expect(jsonEncode(d), isNot(contains('PRIVATE-ECHO')));
+      expect(jsonEncode(d), isNot(contains('calculate')));
+      expect(run.budget.requestUsage, hasLength(observe ? 4 : 0));
+      expect(run.metrics, isNot(contains('replans')));
+      expect(run.budget.snapshot, isNot(contains('replans')));
+    }
+    expect(model.bytes.take(4), model.bytes.skip(4));
+  });
+}

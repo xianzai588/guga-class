@@ -272,6 +272,37 @@ void main() {
       for (final t in req['tools'] as List? ?? [])
         t['function']['name'] as String,
     };
+    for (final mode in ['remote', 'web', 'context']) {
+      test('C1-16 $mode 权限收紧只重建权限段并记录隔离原因', () async {
+        final action = switch (mode) {
+          'remote' => remote,
+          'web' => _call('web_search', {'query': '公开公告'}),
+          _ => context,
+        };
+        final got = await send([
+          batch([action]),
+          batch([calc]),
+          end,
+        ], approve: () {});
+        final initial = got.first['messages'] as List;
+        final after = got[1]['messages'] as List;
+        expect(after.skip(1).take(initial.length - 1), initial.skip(1));
+        expect(after.first['content'], isNot(initial.first['content']));
+        expect(got.last['messages'].first, after.first);
+        expect(names(got[1]), isNot(contains(read)));
+        expect(names(got[1]), isNot(contains('request_context')));
+        if (mode != 'web') expect(names(got[1]), isNot(contains('web_search')));
+        if (mode != 'context') {
+          expect(after.first['content'], contains('禁止输出 HTML'));
+          expect(after.first['content'], isNot(contains('课程用 {')));
+        }
+        expect(
+          (run.diagnostics!.snapshot['replans']
+              as Map)['externalPolicyChanged'],
+          1,
+        );
+      });
+    }
     test('同批远程只读、课表与计算依次执行，下一步可继续本机查找', () async {
       final got = await send([
         batch([remote, _call('get_schedule', {}), calc]),

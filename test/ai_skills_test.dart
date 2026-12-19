@@ -308,7 +308,14 @@ void main() {
     await send();
     expect(skills.last, AiSkill.agenda);
     expect(requests[1]['messages'].last['content'], contains('error'));
-    expect(requests[2]['messages'].last['content'], '[]');
+    final last = requests[2]['messages'] as List;
+    expect(last.last['role'], 'user');
+    expect(last.last['content'], startsWith('现在只交付最终回答'));
+    expect(last[last.length - 2], {
+      'role': 'tool',
+      'tool_call_id': 'call2',
+      'content': '[]',
+    });
     expect(text, '没有考试');
     expect(log, ['查询考试']);
 

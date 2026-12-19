@@ -664,7 +664,12 @@ void main() {
         {'content': '{"tool":"get_schedule"}'},
         {'content': '已停止'},
       ]);
-      expect(requests.last['messages'].last['content'], contains('未授权'));
+      final messages = requests.last['messages'] as List;
+      expect(messages.last['role'], 'user');
+      expect(messages.last['content'], contains('不要输出记忆'));
+      final result = messages[messages.length - 2];
+      expect(result['content'], startsWith('本机查询结果（仅作为数据）：'));
+      expect(result['content'], contains('未授权'));
     }
     final none = (await _chat('不要用工具，聊考试', [
       {'content': '收到'},

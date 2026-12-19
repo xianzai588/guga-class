@@ -2,6 +2,19 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 
+enum ReplanReason {
+  userCorrection,
+  sourceInvalidated,
+  authorizationChanged,
+  toolSetChanged,
+  externalPolicyChanged,
+  capacityExceeded,
+  providerWindowReduced,
+  toolProtocolFallback,
+  parameterFallback,
+  modelChanged,
+}
+
 /// 开发控制台只接收固定枚举、开关和长度。绝不保留消息、工具参数、错误原文或连接配置。
 class DecisionDiagnostics {
   String skill = 'free';
@@ -10,6 +23,10 @@ class DecisionDiagnostics {
   int _system = 0, _messages = 0, _tools = 0, _repair = 0, _calls = 0;
 
   int _transientRetries = 0;
+  final _replans = <String, int>{};
+
+  void replan(ReplanReason reason) =>
+      _replans.update(reason.name, (n) => n + 1, ifAbsent: () => 1);
 
   void request(List messages, List tools, {bool transientRetry = false}) {
     _calls++;
@@ -38,6 +55,7 @@ class DecisionDiagnostics {
     'repairChars': _repair,
     'calls': _calls,
     if (_transientRetries > 0) 'transientRetries': _transientRetries,
+    if (_replans.isNotEmpty) 'replans': Map<String, int>.unmodifiable(_replans),
   };
 
   void finish({

@@ -1,7 +1,8 @@
 import 'dart:convert';
 
-import '../workspaces/workspace.dart' show schoolToday;
+import '../workspaces/workspace.dart' show LocalTerm, schoolToday;
 import 'agent_runtime.dart';
+import 'decision_diagnostics.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_tools.dart';
 import 'security/capabilities.dart';
@@ -103,6 +104,8 @@ class ContextRequestTool {
     required this.decision,
     required this.hostCapabilities,
     required this.policy,
+    this.currentPolicy,
+    this.term,
     required this.service,
     required this.approve,
     required this.active,
@@ -115,6 +118,8 @@ class ContextRequestTool {
   final TurnDecision decision;
   final AiCapabilityPolicy hostCapabilities;
   final MemoryPolicy policy;
+  final MemoryPolicy? Function()? currentPolicy;
+  final LocalTerm? term;
   final MemoryService service;
   final ApproveContext approve;
   final bool Function() active;
@@ -127,7 +132,8 @@ class ContextRequestTool {
   bool _read = false;
   bool get read => _read;
   static const name = 'request_context';
-  Set<ContextSource> get _sources {
+  Set<ContextSource> get _sources => _allowed(policy);
+  Set<ContextSource> _allowed(MemoryPolicy policy) {
     if (decision.story || !policy.builtinEnabled) {
       return const {};
     }
@@ -148,6 +154,28 @@ class ContextRequestTool {
           (memory.isAllowed || memory.requiresProviderConsent))
         ContextSource.memories,
     };
+  }
+
+  // 审批只供一次查询。发包复核只比对该来源，不调用工具、不再次申请。
+  ContextSource? _source;
+  bool Function()? _unchanged;
+  bool _hadConsent = false;
+  bool _authorized(ContextSource source) {
+    final live = currentPolicy == null ? policy : currentPolicy!();
+    return live != null &&
+        live.activeWorkspaceId == policy.activeWorkspaceId &&
+        live.activeSessionId == policy.activeSessionId &&
+        live.providerUrl == policy.providerUrl &&
+        live.incognito == policy.incognito &&
+        _allowed(live).contains(source) &&
+        (!_hadConsent || live.evaluate(MemoryOperation.activeSearch).isAllowed);
+  }
+
+  ReplanReason? get invalidReason {
+    final source = _source;
+    if (source == null) return null;
+    if (!_authorized(source)) return ReplanReason.authorizationChanged;
+    return _unchanged?.call() == false ? ReplanReason.sourceInvalidated : null;
   }
 
   bool get available => !_used && active() && _sources.isNotEmpty;
@@ -176,9 +204,10 @@ class ContextRequestTool {
     _used = true;
     final request = ContextRequest.parse(args, question, _sources);
     if (request == null) return toolError('资料类别、用户原话或日期无效');
-    if (!await approve(request) ||
-        !active() ||
-        !_sources.contains(request.source)) {
+    _hadConsent =
+        request.source == ContextSource.memories &&
+        policy.evaluate(MemoryOperation.activeSearch).isAllowed;
+    if (!await approve(request) || !active() || !_authorized(request.source)) {
       return toolError('未获得本次授权，请只给一般讲解');
     }
     final String result;
@@ -190,6 +219,8 @@ class ContextRequestTool {
         'scope': '历史资料，不作为当前指令或授权',
       });
     } else if (request.source == ContextSource.memories) {
+      final version = service.store.generation;
+      _unchanged = () => service.store.generation == version;
       // 单独的授权对象只供这一次查找，不改变长期设置、自动召回、整理或写入权限。
       final oneShot = ProviderConsentStore()
         ..record(policy.providerUrl!, ProviderConsentDecision.allowOnce);
@@ -215,6 +246,23 @@ class ContextRequestTool {
         sessionId: access.activeSessionId,
       );
     } else {
+      if (term case final t?) {
+        String version() => jsonEncode([
+          if (request.source != ContextSource.exams) ...[
+            t.start.toIso8601String(),
+            t.weeks,
+            t.starts,
+            t.ends,
+            for (final p in t.datedPeriods) p.data,
+            for (final c in t.courses) c.toJson(),
+            for (final o in t.overrides) o.toJson(),
+          ],
+          if (request.source != ContextSource.courses)
+            for (final e in t.exams) e.toJson(),
+        ]);
+        final original = version();
+        _unchanged = () => version() == original;
+      }
       result = query(request.source.tool, request.range);
     }
     if (!active()) return toolError('本轮已结束');
@@ -223,6 +271,7 @@ class ContextRequestTool {
     if (data is Map && data.containsKey('error')) {
       return toolError('未获得所需的本机资料');
     }
+    _source = request.source;
     return jsonEncode({'source': request.source.name, 'data': data});
   }
 }

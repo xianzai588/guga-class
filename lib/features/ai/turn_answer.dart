@@ -6,6 +6,7 @@ import 'agent.dart';
 import 'agent_runtime.dart';
 import 'chat_turn.dart';
 import 'context_request.dart';
+import 'decision_diagnostics.dart';
 import 'generative_ui/decision_marker.dart';
 import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/repair.dart';
@@ -189,6 +190,8 @@ class TurnAnswer {
 
   Future<Completion> _complete(MemoryPolicy? Function() currentPolicy) {
     final reply = turn.reply;
+    if (edited) turn.run.diagnostics?.replan(ReplanReason.userCorrection);
+    List<bool Function()>? historyChecks;
     return turn.run.budget.wait(
       runAgent(
         turn.client,
@@ -200,18 +203,31 @@ class TurnAnswer {
         extraTools: extraTools,
         priorMessages: contextualInput || decision.story
             ? null
-            : (basis) =>
-                  TurnHistory.recall(
-                        _session,
-                        basis,
-                        sceneStart: decision.scene.from,
-                      )
-                      .where((s) => !TurnInput.containsCredential(settings, s))
-                      .toList(),
+            : (basis) {
+                final result = <String>[];
+                TurnHistory.recall(
+                  _session,
+                  basis,
+                  sceneStart: decision.scene.from,
+                  onSource: (text, valid) {
+                    if (!TurnInput.containsCredential(settings, text)) {
+                      result.add(text);
+                      (historyChecks ??= []).add(valid);
+                    }
+                  },
+                );
+                return result.reversed.toList();
+              },
         hasAttachments: contextualInput,
         approveContext: approveContext,
         capabilities: policy.capabilities,
         memorySection: _section,
+        currentPolicy: currentPolicy,
+        sourceCurrent: () =>
+            (historyChecks?.every((valid) => valid()) ?? true) &&
+            (memorySnapshot == null ||
+                service.store.generation == memorySnapshot!.generation) &&
+            (evidence.section.isEmpty || archive?.deletions == _deletions),
         memoryCurrent: memorySnapshot == null
             ? null
             : () {
@@ -221,10 +237,7 @@ class TurnAnswer {
                     live.activeWorkspaceId == term.id &&
                     live.activeSessionId == _session.id &&
                     live.evaluate(MemoryOperation.autoRecall).isAllowed &&
-                    service.store.generation == memorySnapshot!.generation &&
-                    (evidence.section.isEmpty ||
-                        live.referenceChats &&
-                            archive?.deletions == _deletions);
+                    (evidence.section.isEmpty || live.referenceChats);
               },
         decision: decision,
         run: turn.run,
