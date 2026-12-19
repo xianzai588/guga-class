@@ -54,7 +54,7 @@ class ConversationScene {
     }
     int? earliest = change == _SceneChange.join ? stop : null;
     var continuing = false;
-    for (var i = stop - 1; i >= session.boundary; i--) {
+    for (var i = stop - 1; i >= session.compactedTo; i--) {
       final entry = session.messages[i];
       if (entry['role'] != 'user' ||
           entry['content'] is! String ||

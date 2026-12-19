@@ -2029,6 +2029,7 @@ class _AssistantState extends State<AssistantPage>
       final originalStore = store;
       final revision = originalStore.revision;
       final originalSettings = profiles;
+      final visit = _memoryEpoch;
       final recovery = await TaskRecovery.inspect(
         target,
         term,
@@ -2039,7 +2040,9 @@ class _AssistantState extends State<AssistantPage>
           mounted &&
           widget.active &&
           session == target &&
+          visit == _memoryEpoch &&
           target.pendingTask == checkpoint &&
+          target.canResumeTask &&
           identical(store, originalStore) &&
           store.revision == revision &&
           identical(originalSettings, profiles) &&
@@ -2061,14 +2064,17 @@ class _AssistantState extends State<AssistantPage>
         notice('请先处理输入框里的草稿');
         return;
       }
+      final replace = target.hasInterruptedTask;
+      final index = target.messages.length - 2;
       target.pendingTask = null;
       try {
         await storage.save(target);
       } catch (_) {
-        target.pendingTask = checkpoint;
+        if (visit == _memoryEpoch) target.pendingTask = checkpoint;
         rethrow;
       }
       if (!mounted ||
+          visit != _memoryEpoch ||
           !identical(store, originalStore) ||
           store.revision != revision ||
           !identical(originalSettings, profiles) ||
@@ -2080,18 +2086,6 @@ class _AssistantState extends State<AssistantPage>
           !widget.active) {
         return;
       }
-      // 旧检查点只有目标。切走后的快照还含本轮失败问答，恢复只替换同一 run。
-      final rows = target.messages;
-      final index = rows.length - 2;
-      final replace =
-          index >= target.boundary &&
-          rows[index]['role'] == 'user' &&
-          rows[index]['content'] == recovery.question &&
-          rows[index]['failed'] == true &&
-          rows.last['role'] == 'assistant' &&
-          rows.last['failed'] == true &&
-          checkpoint['run'] is String &&
-          rows.last['runId'] == checkpoint['run'];
       await request(
         edit: MessageEdit.fromMessage(
           replace ? target.forkBefore(index, inPlace: true) : target,
@@ -2445,7 +2439,7 @@ class _AssistantState extends State<AssistantPage>
         autoCompact:
             autoCompact &&
             tokens > profiles.effectiveWindow * autoCompactThreshold / 100 &&
-            session.split > session.boundary,
+            session.split > session.compactedTo,
         informRecipient: () => approve(() => showTavilyNotice(context)),
         readPage: widget.readPage,
         approveMcp: (request) => approve(() => askMcp(context, request)),
@@ -3967,7 +3961,7 @@ class _AssistantState extends State<AssistantPage>
               ],
               if (!external &&
                   i == session.messages.length - 1 &&
-                  i > session.boundary &&
+                  i > session.historyFrom &&
                   m['failed'] == true &&
                   isExplanation(m))
                 TextButton(
@@ -3992,7 +3986,7 @@ class _AssistantState extends State<AssistantPage>
             ],
           ),
         ],
-        if (i + 1 == session.boundary)
+        if (i + 1 == session.compactedTo)
           TextButton(
             onPressed: contextPanel,
             child: Text(

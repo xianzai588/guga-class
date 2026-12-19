@@ -55,6 +55,7 @@ class ChatEvidence {
         !current()) {
       return const ChatEvidence();
     }
+    final revision = storage.historyRevision;
     final origin = policy.providerOrigin;
     final now = DateTime.now().millisecondsSinceEpoch;
     final removed = {for (final t in tombstones) t.textHash};
@@ -106,7 +107,9 @@ class ChatEvidence {
         <({ChatSession session, String text, int score, int stamp})>[];
     int count = 0;
     await for (final session in storage.newestEncrypted()) {
-      if (!current()) return const ChatEvidence();
+      if (!current() || storage.historyRevision != revision) {
+        return const ChatEvidence();
+      }
       if (session.term != policy.activeWorkspaceId ||
           session.provider != origin ||
           session.id == policy.activeSessionId ||
@@ -114,13 +117,13 @@ class ChatEvidence {
           session.pendingTask != null ||
           sensitive(session.title) ||
           sensitive(session.summary) ||
-          session.boundary < 0 ||
-          session.boundary >= session.messages.length ||
+          session.historyFrom < 0 ||
+          session.historyFrom >= session.messages.length ||
           session.messages.any(unsafe)) {
         continue;
       }
       var eligible = false;
-      for (var i = session.boundary; i + 1 < session.messages.length; i++) {
+      for (var i = session.historyFrom; i + 1 < session.messages.length; i++) {
         final row = session.messages[i];
         if (row['role'] != 'user' ||
             session.messages[i + 1]['role'] != 'assistant') {
@@ -156,6 +159,9 @@ class ChatEvidence {
         }
       }
       if (eligible && ++count == maxSessions) break;
+    }
+    if (!current() || storage.historyRevision != revision) {
+      return const ChatEvidence();
     }
     matches.sort(
       (a, b) => b.score != a.score

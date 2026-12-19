@@ -7,9 +7,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
+import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
+import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/task_recovery.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
@@ -55,6 +58,14 @@ class _RecordingStorage extends ChatStorage {
   _RecordingStorage({required super.root, required super.keyProvider});
 
   final writes = <String>[];
+  Completer<Directory>? nextDirectory;
+
+  @override
+  Future<Directory> directory() {
+    final result = nextDirectory;
+    nextDirectory = null;
+    return result?.future ?? super.directory();
+  }
 
   @override
   Future<void> save(ChatSession s, {bool delete = false}) {
@@ -215,6 +226,44 @@ class _Flow {
     unawaited(disk.list(null).then((_) => ready = true));
     await until(() => ready);
     return (await t.runAsync(() => reopen().list(null)))!;
+  }
+
+  // 模拟派发时进程退出。磁盘仅有已提交的消息和最新目标，尚无失败问答。
+  Future<void> saveGoal(ChatSession session, String question) async {
+    await t.runAsync(() async {
+      // 模拟旧进程的客户端不能占用 finish() 等待的本轮客户端位置。
+      final turn = HttpOverrides.runWithHttpOverrides(
+        () => ChatTurn(
+          target: session,
+          budget: AgentBudget(policy: const TaskLimits(recovery: true)),
+          isCurrent: () => true,
+          publish: (_) {},
+          onTimeout: () => fail('超时'),
+        ),
+        LoopbackHttp(),
+      );
+      TaskRecovery(
+        reopen(),
+        turn,
+        (
+          url: '$_origin/v1',
+          key: model.endpoint.key,
+          model: 'test',
+          effort: null,
+        ),
+        question,
+        store.book.active,
+      ).install();
+      try {
+        turn.run.start();
+        session.record('user', question);
+        turn.run.budget.model();
+        await turn.run.beforeDispatch();
+      } finally {
+        turn.stop();
+        turn.finish(success: false);
+      }
+    });
   }
 
   Future<void> finish(int index, String text) async {
@@ -562,6 +611,10 @@ void main() {
         expect(records.single.evidence?.sessionId, s.id);
       } else {
         expect(records, isEmpty);
+        // 设置页异步保存授权和记忆开关。等偏好写入队列排空后再清理临时目录。
+        var settled = false;
+        unawaited(f.disk.prefs().then((_) => settled = true));
+        await f.until(() => settled);
       }
       expect(find.text('确认变更'), findsNothing);
     });
@@ -678,6 +731,93 @@ void main() {
         rows.singleWhere((s) => s.id != f.history.id).messages.first['content'],
         q,
       );
+    });
+  }
+
+  testWidgets('T13 新格式压缩会话确认继续纯目标，保留可见问答且不重发隐藏原文', (t) async {
+    final f = _Flow(t);
+    await f.start(recovery: true);
+    final s = ChatSession(f.store.book.activeId)
+      ..title = '压缩会话'
+      ..record('user', '重置前原文')
+      ..record('assistant', '重置前回答')
+      ..reset()
+      ..record('user', '压缩前原文')
+      ..record('assistant', '压缩前回答')
+      ..compact(4, '已经讨论过植物')
+      ..provider = _origin
+      ..record('user', '可见问题')
+      ..record('assistant', '可见回答');
+    const q = '继续讲植物的分类';
+    await f.saveGoal(s, q);
+    final before = (await f.read()).singleWhere((row) => row.id == s.id);
+    expect(before.pendingTask?['text'], q);
+    expect(before.hasInterruptedTask, isFalse);
+    await f.select('待继续 · ${s.title}');
+    await f.until(() => find.text('继续未完成的任务？').evaluate().isNotEmpty);
+    expect(f.model.bytes, isEmpty);
+    await f.tap(find.text('继续'));
+    await f.until(() => f.model.bytes.isNotEmpty);
+    expect(f.http.clients, hasLength(1));
+    final sent = utf8.decode(f.model.bytes.single);
+    expect(sent, contains(q));
+    expect(sent, contains('可见问题'));
+    expect(sent, isNot(contains('重置前')));
+    expect(sent, isNot(contains('压缩前')));
+    await f.finish(0, '恢复完成');
+    final saved = (await f.read()).singleWhere((row) => row.id == s.id);
+    expect(saved.pendingTask, isNull);
+    expect([saved.accessFrom, saved.compactedTo], [2, 4]);
+    expect(saved.messages.skip(4).map((m) => m['content']), [
+      '可见问题',
+      '可见回答',
+      q,
+      '恢复完成',
+    ]);
+    expect(saved.messages.last['runMetrics']['modelRequests'], 2);
+  });
+
+  for (final empty in [true, false]) {
+    final scenario = empty ? '空会话取消继续' : '清除断点写盘迟到失败后置顶';
+    testWidgets('T13 $scenario，重置后恢复点不能重现', (t) async {
+      final f = _Flow(t);
+      await f.start(recovery: true);
+      final s = ChatSession(f.store.book.activeId)..title = '恢复测试';
+      if (!empty) {
+        s.record('user', '历史问题');
+        s.record('assistant', '历史回答');
+      }
+      const q = '重置前的任务目标';
+      await f.saveGoal(s, q);
+      Future<ChatSession> read() async =>
+          (await f.read()).singleWhere((row) => row.id == s.id);
+      final original = await read();
+      expect(original.pendingTask?['text'], q);
+      expect(original.messages, hasLength(empty ? 0 : 2));
+      await f.select('待继续 · ${s.title}');
+      await f.until(() => find.text('继续未完成的任务？').evaluate().isNotEmpty);
+      final blocked = Completer<Directory>();
+      if (!empty) f.disk.nextDirectory = blocked;
+      await f.tap(find.text(empty ? '取消' : '继续'));
+      expect(f.disk.nextDirectory, isNull);
+      await f.tap(find.byTooltip('更多'));
+      await f.tap(find.text('上下文'));
+      await f.tap(find.text('清空上下文，保留历史'));
+      if (!empty) {
+        // 重置已入队后才让旧保存失败，下一次元数据写入也不能带回旧目标。
+        blocked.completeError(const FileSystemException('清除恢复点失败'));
+        await f.flush();
+        expect((await read()).pendingTask, isNull);
+        await f.tap(find.byTooltip('更多'));
+        await f.tap(find.text('置顶'));
+      }
+      final saved = await read();
+      expect(saved.toJson()['boundary'], empty ? 0 : 2);
+      expect(saved.pinned, !empty);
+      expect(saved.pendingTask, isNull);
+      await f.sidebar();
+      expect(find.text('待继续 · ${s.title}'), findsNothing);
+      expect(f.model.bytes, isEmpty);
     });
   }
 

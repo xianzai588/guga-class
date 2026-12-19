@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' show max;
 
 import '../../ai_endpoint.dart';
 import '../../ai_settings.dart';
@@ -29,7 +30,7 @@ class ChatTurn {
     required void Function(AgentRunView) publish,
     required void Function() onTimeout,
   }) : run = AgentRun(target.id, budget: budget),
-       _before = _Checkpoint(target) {
+       _before = ChatCheckpoint(target) {
     reply = AgentReply(run: run, active: active, publish: publish);
     _deadline = Timer(budget.remaining, () {
       if (_closed || !isCurrent()) return;
@@ -46,7 +47,7 @@ class ChatTurn {
 
   final ChatSession target;
   final AgentRun run;
-  final _Checkpoint _before;
+  final ChatCheckpoint _before;
   final bool Function() isCurrent;
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
   void Function(bool)? _recordModel;
@@ -61,7 +62,9 @@ class ChatTurn {
   List<Data> get singleSources => _singleSources;
   bool _closed = false;
 
-  bool active() => !_closed && run.budget.active && isCurrent();
+  bool get historyCurrent => _before.current;
+  bool active() =>
+      !_closed && run.budget.active && historyCurrent && isCurrent();
 
   /// 自动检索和单次搜索共用当前轮的联网设置、隐私检查和接收方提示。
   void start({
@@ -182,7 +185,7 @@ class ChatTurn {
   }) async {
     final current = scene ?? ConversationScene.resolve(target, '');
     final from = current.from;
-    final begin = from ?? target.boundary;
+    final begin = max(from ?? 0, target.compactedTo);
     final latest = target.split;
     if (latest <= begin) {
       if (!manual) return false;
@@ -251,7 +254,7 @@ class ChatTurn {
     return true;
   }
 
-  bool get hasCommittedMessages => _before.messages.isNotEmpty;
+  bool get hasCommittedMessages => _before.length > 0;
 
   // 重试会替换上一对失败消息，问题未必在原消息列表的末尾。
   int? _questionIndex;
@@ -261,7 +264,8 @@ class ChatTurn {
 
   /// 仅供当前页面展示，不加入下轮历史。联网未审查的片段不对外展示。
   StoppedTurn? captureStopped() {
-    final index = _questionIndex ?? _before.messages.length;
+    if (!historyCurrent) return null;
+    final index = _questionIndex ?? _before.length;
     if (target.messages.length <= index) return null;
     final first = target.messages[index];
     final text = first['content'];
@@ -290,16 +294,13 @@ class ChatTurn {
   }
 
   /// 生成仅含本轮前已提交内容的副本，供生成中保存标题或置顶状态而不落盘未完成轮次。
-  ChatSession committedCopy() {
-    final copy = ChatSession.read(target.toJson());
-    _before.restore(copy);
-    return copy;
-  }
+  ChatSession committedCopy() => _before.committedCopy();
 
   /// 进入后台时的落盘快照：已提交内容加上本轮问题，二者标为中断。
   /// 回复照常继续，成功后整段覆盖；进程若在后台被系统回收，重开仍能看到并重发问题。
   ChatSession? interruptedCopy({String? reason}) {
-    final index = _questionIndex ?? _before.messages.length;
+    if (!historyCurrent) return null;
+    final index = _questionIndex ?? _before.length;
     if (target.messages.length <= index) return null;
     final first = target.messages[index];
     final text = first['content'];
@@ -348,7 +349,7 @@ class ChatTurn {
     if (_closed) return false;
     final accepted = active();
     if (accepted) _recordModel?.call(success);
-    if (!accepted) _before.restore(target);
+    if (!accepted) _before.rollback();
     run.finish(failed: !success, stopped: !accepted);
     stop();
     _closed = true;
@@ -381,34 +382,4 @@ class StoppedTurn {
   final String? reason;
   String get sessionId => edit.target.id;
   String get text => edit.text;
-}
-
-class _Checkpoint {
-  _Checkpoint(ChatSession s)
-    : messages = [...s.messages],
-      title = s.title,
-      summary = s.summary,
-      storySummary = s.storySummary,
-      provider = s.provider,
-      boundary = s.boundary,
-      reviewed = s.reviewedMessages;
-
-  final List<Data> messages;
-  String title;
-  final String summary;
-  final bool storySummary;
-  final String? provider;
-  final int boundary, reviewed;
-  void restore(ChatSession session) {
-    session.messages
-      ..clear()
-      ..addAll(messages);
-    session
-      ..title = title
-      ..summary = summary
-      ..storySummary = storySummary
-      ..provider = provider
-      ..boundary = boundary
-      ..reviewedMessages = reviewed;
-  }
 }

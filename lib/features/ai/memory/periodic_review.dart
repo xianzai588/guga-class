@@ -78,7 +78,7 @@ class PeriodicMemoryReviewer {
 
   // 旧存档与自动压缩都可能让审查游标落在可见边界之前。
   int _start(ChatSession session) => session.reviewedMessages.clamp(
-    session.boundary.clamp(0, session.messages.length),
+    session.historyFrom.clamp(0, session.messages.length),
     session.messages.length,
   );
 
@@ -200,7 +200,7 @@ class PeriodicMemoryReviewer {
           valid() &&
           sources.every((s) {
             final m = session.messages.elementAtOrNull(s.index);
-            return s.index >= session.boundary &&
+            return s.index >= session.historyFrom &&
                 m != null &&
                 _eligible(m, policy) &&
                 m['sentAt'] == s.sentAt &&

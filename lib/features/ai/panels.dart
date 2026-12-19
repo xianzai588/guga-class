@@ -905,7 +905,7 @@ extension _Panels on _AssistantState {
                   disabledBackgroundColor: ios.fill,
                   shape: const StadiumBorder(),
                 ),
-                onPressed: !busy && session.split > session.boundary
+                onPressed: !busy && session.split > session.compactedTo
                     ? () => Navigator.pop(ctx, 'compact')
                     : null,
                 child: const Text(
@@ -925,8 +925,9 @@ extension _Panels on _AssistantState {
     });
     if (!mounted) return;
     if (action == 'reset') {
+      final hadTask = session.pendingTask != null;
       resetContext();
-      if (session.messages.isNotEmpty) await persist();
+      if (session.messages.isNotEmpty || hadTask) await persist();
     } else if (action == 'compact') {
       await request(compress: true);
     }

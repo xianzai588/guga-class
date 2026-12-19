@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:timetable/timetable.dart' show timetableWeekdayNames;
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/chat_dispatch.dart';
@@ -25,6 +26,7 @@ import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import '../tool/eval_session.dart' show EvalProfiles;
 import 'ai_loopback.dart';
+import 'fixtures/m4_archive.dart' show archiveId, archiveKey, writeArchive;
 
 const _visible = 'CANARY-KEEP-drxw';
 const _reply = 'CANARY-ACCEPT-edqp';
@@ -91,7 +93,10 @@ class _Fixture {
     String question = _question,
     ModelLoopback? provider,
     List<ChatAttachment> files = const [],
+    AgentBudget? continued,
     bool checkpoint = false,
+    bool autoCompact = false,
+    bool referenceChats = false,
     bool carry = false,
     bool memoryEnabled = true,
     bool autoMemory = false,
@@ -133,6 +138,7 @@ class _Fixture {
     final policy = MemoryPolicy(
       memoryEnabled: memoryEnabled,
       autoMemory: autoMemory,
+      referenceChats: referenceChats,
       incognito: incognito,
       providerUrl: endpoint.url,
       activeWorkspaceId: term.id,
@@ -142,7 +148,7 @@ class _Fixture {
     final running = turn = HttpOverrides.runWithHttpOverrides(
       () => ChatTurn(
         target: target,
-        budget: AgentBudget(policy: _limits),
+        budget: continued ?? AgentBudget(policy: _limits),
         isCurrent: () => identical(target, session),
         publish: (_) {},
         onTimeout: () => fail('意外超时'),
@@ -168,7 +174,7 @@ class _Fixture {
     try {
       ok = await request.execute(
         allowTavily: false,
-        autoCompact: false,
+        autoCompact: autoCompact,
         informRecipient: () async => false,
         approveContext: (r) async {
           approvals.add(r);
@@ -415,8 +421,174 @@ void main() {
     expect(after, isNot(contains(task)));
   });
 
+  // 7a8c13c 的接收端原始 UTF-8，前两行保存聊天请求共有的前缀和后缀。
+  // 压缩和周期整理单独保留整包。仅日期与星期随运行当天变化。
+  void comparePackets(int offset) {
+    final lines = File('test/fixtures/ai_c2_requests.txt').readAsLinesSync();
+    final day = schoolToday();
+    final prefix = lines[0].replaceFirst(
+      '今天是 2026-12-20，周日。',
+      '今天是 ${calendarDate(day)}，周${timetableWeekdayNames[day.weekday - 1]}。',
+    );
+    for (final (i, bytes) in f.model.bytes.indexed) {
+      final index = offset + i;
+      final line = lines[index + 2];
+      final expected = index == 6 || index == 11
+          ? line
+          : prefix + line + lines[1];
+      expect(
+        bytes,
+        orderedEquals(utf8.encode(expected)),
+        reason: '第 ${index + 1} 包',
+      );
+    }
+  }
+
   // 商店版在 ChatDispatch 入口直接拒绝内置对话。
   group('正式聊天入口', () {
+    for (final encrypted in [false, true]) {
+      test('T04 混入非对象时保留本地气泡，所有旧内容禁止外发 encrypted=$encrypted', () async {
+        final dir = await f.root.createTemp('archive-');
+        final store = ChatStorage(
+          root: dir,
+          keyProvider: () async => archiveKey,
+        );
+        final file = File('${dir.path}/$archiveId.json');
+        const old = ['OLD-Q-1', 'OLD-A-1', 'OLD-Q-2', 'OLD-A-2'];
+        final data = <String, dynamic>{
+          'id': archiveId,
+          'term': f.term.id,
+          'boundary': 2,
+          if (encrypted) ...{'accessFrom': 0, 'compactedTo': 2},
+          'summary': 'OLD-SUMMARY',
+          'storySummary': true,
+          'pendingTask': {'text': 'OLD-GOAL'},
+          'messages': [
+            null,
+            {'role': 'user', 'content': old[0]},
+            {'role': 'assistant', 'content': old[1]},
+            42,
+            '损坏项',
+            {'role': 'user', 'content': old[2]},
+            {'role': 'assistant', 'content': old[3]},
+            [],
+          ],
+        };
+        if (encrypted) {
+          await writeArchive(file, data, chat: true);
+        } else {
+          await file.writeAsString(jsonEncode(data));
+        }
+        final before = await file.readAsBytes();
+        final rows = await store.list(f.term.id);
+        expect(rows, hasLength(1));
+        final s = f.session = rows.single;
+        expect(s.messages.map((m) => m['content']), old);
+        expect([s.accessFrom, s.compactedTo, s.reviewedMessages], [4, 4, 4]);
+        expect(store.invalidBoundaryReads, 1);
+        expect(s.contextFrom(0), isEmpty);
+        expect(s.summary, isEmpty);
+        expect(s.storySummary, isFalse);
+        expect(s.pendingTask, isNull);
+        await store.migrateLegacySessions();
+        expect(await file.readAsBytes(), before);
+        f.model.reply(_reply);
+        await f.send(question: '新问题');
+        expect(utf8.decode(f.model.bytes.single), contains('新问题'));
+        await f.check([...old, 'OLD-SUMMARY', 'OLD-GOAL'], retained: true);
+        final saved = await f.disk(s);
+        expect(saved.messages.take(4).map((m) => m['content']), old);
+        expect([saved.accessFrom, saved.compactedTo], [4, 4]);
+      });
+    }
+
+    test('C2 T16 同一访问和压缩起点逐包等于 7a8c13c 原始字节', () async {
+      f.term.start = DateTime(2025, 1, 6);
+      final s = f.session;
+      s.record('user', '练习记录 旧积木');
+      s.record('assistant', '旧答复');
+      s.reset();
+      void pair(String text) {
+        s.record('user', text);
+        s.record('assistant', '继续');
+      }
+
+      pair('练习记录 $_visible');
+      f.model.reply(_reply);
+      await f.send(question: '你好');
+      await f.history();
+      f.model.replies.add((response) {
+        response.statusCode = 400;
+        response.write('stream_options unsupported');
+      });
+      f.model.tool('calculate', {
+        'expr': {
+          'op': 'add',
+          'args': [1, 2],
+        },
+      });
+      f.model.reply('三');
+      await f.send(question: '帮我核算一加二', checkpoint: true);
+      s.reset();
+      s.summary = '曾讨论过练习时间';
+      for (var i = 0; i < 5; i++) {
+        pair('练习记录 第 $i 个例子');
+      }
+      f.model.reply('例题摘要');
+      f.model.reply('收到');
+      await f.send(question: '练习记录还剩几个？', autoCompact: true);
+      expect(f.model.replies, isEmpty);
+      s.reset();
+      s.record('user', '练习记录，演示图形');
+      s.record(
+        'assistant',
+        '```guga\n<card title="读数实验"><text>读数 71</text></card>\n```',
+      )['uiLanguage'] = 'v2';
+      f.model.reply('好的');
+      await f.send(question: '修改上一张图');
+      expect(utf8.decode(f.model.bytes.last), contains('读数实验'));
+      s.reset();
+      for (var i = 0; i < 160; i++) {
+        pair('案例 $i ${'春' * 200}');
+      }
+      f.model.reply('收到');
+      await f.send(question: '提到案例 32 了吗？');
+      f.session = ChatSession(f.term.id);
+      final turn = ChatTurn(
+        target: f.session,
+        budget: AgentBudget(policy: _limits),
+        isCurrent: () => true,
+        publish: (_) {},
+        onTimeout: () => fail('超时'),
+      );
+      TaskRecovery(
+        f.storage,
+        turn,
+        f.model.endpoint,
+        '核对练习进度',
+        f.term,
+      ).install();
+      turn.run.start();
+      turn.run.budget.model();
+      await turn.run.beforeDispatch();
+      turn.stop();
+      turn.finish(success: false);
+      f.session = await f.disk(f.session);
+      final task = await TaskRecovery.inspect(
+        f.session,
+        f.term,
+        f.model.endpoint,
+        _limits,
+      );
+      f.session.pendingTask = null;
+      f.model.reply('好');
+      await f.send(
+        edit: MessageEdit.fromMessage(f.session, {'content': task.question}),
+        continued: task.budget,
+      );
+      expect(f.model.bytes, hasLength(11));
+      comparePackets(0);
+    });
     Future<List<String>> questions(String question) async {
       f.model.reply('收到，我按要求整理。');
       await f.send(question: question);
@@ -614,6 +786,7 @@ void main() {
       final payload = jsonEncode(f.model.bodies.single);
       expect(payload, contains(_visible));
       expect(payload, isNot(contains(old)));
+      comparePackets(11);
     });
     test('单次授权查到的记忆在删除后不得借回答再次外发', () async {
       const old = 'CANARY-ONCE-sxqr';
@@ -1040,6 +1213,55 @@ void main() {
         ..record('assistant', '新回复');
       await f.history();
       await f.check([old, memory, task], start: 1);
+    });
+
+    test('C2 T15 其他会话取证后重置来源，不得在检查点后发送旧证据', () async {
+      final endpoint = f.model.endpoint;
+      final origin = normalizeApiOrigin(endpoint.url)!;
+      f.consents.record(endpoint.url, ProviderConsentDecision.allowAlways);
+      final source = ChatSession(f.term.id)..provider = origin;
+      void add(String marker) {
+        source.record('user', '萤石项目最后确定了$marker')['historyOrigin'] = origin;
+        source.record('assistant', '收到');
+      }
+
+      add('早期不可见');
+      source.reset();
+      add('压缩不可见');
+      source.compact(4, '摘要');
+      add('青铜外壳');
+      source.provider = origin;
+      await f.storage.save(source);
+      f.model.tool('calculate', {
+        'expr': {
+          'op': 'add',
+          'args': [1, 2],
+        },
+      });
+      final first = f.model.replies.removeLast();
+      var reset = false;
+      f.model.replies.add((response) {
+        f.turn.run.checkpoint = ({required bool unsafe}) async {
+          if (reset || f.turn.run.budget.counts['modelRequests'] != 2) return;
+          reset = true;
+          source.reset();
+          await f.storage.save(source);
+        };
+        return first(response);
+      });
+      f.model.reply('不应发出');
+      final attempt = f.send(question: '上次聊过的萤石项目用什么外壳？', referenceChats: true);
+      await expectLater(attempt, throwsA(isA<AiEndpointException>()));
+      expect(reset, isTrue);
+      final sent = utf8.decode(f.model.bytes.first);
+      expect(sent, contains('青铜外壳'));
+      expect(f.model.bytes, hasLength(1));
+      expect(sent, isNot(contains('早期不可见')));
+      expect(sent, isNot(contains('压缩不可见')));
+      f.model.replies.clear();
+      f.model.reply(_reply);
+      await f.send(question: '上次聊过的萤石项目用什么外壳？', referenceChats: true);
+      expect(utf8.decode(f.model.bytes.last), isNot(contains('青铜外壳')));
     });
 
     test('移除中间问答后检索保留前后记录', () async {

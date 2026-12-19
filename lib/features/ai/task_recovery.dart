@@ -76,7 +76,7 @@ class TaskRecovery {
 
   Future<void> discard() async {
     _armed = false;
-    if (_pending == null) return;
+    if (_pending == null || !turn.historyCurrent) return;
     _pending = null;
     final before = _copy()..pendingTask = null;
     await storage.save(before, delete: before.messages.isEmpty);
@@ -93,6 +93,7 @@ class TaskRecovery {
     final v = session.pendingTask;
     if (!limits.recovery ||
         v == null ||
+        !session.canResumeTask ||
         v['version'] != 1 ||
         v['session'] != session.id ||
         v['term'] != term.id ||
@@ -112,6 +113,9 @@ class TaskRecovery {
     }
     if (v['schedule'] != await _digest(term)) {
       throw const AiEndpointException('课表或考试已变化，请按最新安排重新提问');
+    }
+    if (!identical(session.pendingTask, v) || !session.canResumeTask) {
+      throw const AiEndpointException('任务来源已失效，请重新提问');
     }
     final budget = AgentBudget.restore(v['budget'], limits);
     return (

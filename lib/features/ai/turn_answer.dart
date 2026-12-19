@@ -71,7 +71,9 @@ class TurnAnswer {
   final MemoryService service;
   final ChatStorage? archive;
   ChatEvidence evidence = const ChatEvidence();
-  int? _deletions;
+  int? _historyRevision;
+  bool get _evidenceCurrent =>
+      evidence.section.isEmpty || archive?.historyRevision == _historyRevision;
   final List<AgentTool> extraTools;
   final bool hasAttachments;
   bool get _remote =>
@@ -116,6 +118,7 @@ class TurnAnswer {
 
   void _check() {
     if (!turn.active() ||
+        !_evidenceCurrent ||
         term.id != _session.term ||
         policy.activeWorkspaceId != term.id ||
         policy.activeSessionId != _session.id ||
@@ -129,7 +132,7 @@ class TurnAnswer {
     final loaded = memorySnapshot;
     if (loaded == null) return;
     _check();
-    _deletions = archive?.deletions;
+    _historyRevision = archive?.historyRevision;
     if (loaded.readOnlyProtected) notice('记忆库处于只读保护态，已暂停记忆写入');
     final available = loaded.items
         .where((m) => MemoryService.canShare(m, policy))
@@ -227,7 +230,7 @@ class TurnAnswer {
             (historyChecks?.every((valid) => valid()) ?? true) &&
             (memorySnapshot == null ||
                 service.store.generation == memorySnapshot!.generation) &&
-            (evidence.section.isEmpty || archive?.deletions == _deletions),
+            _evidenceCurrent,
         memoryCurrent: memorySnapshot == null
             ? null
             : () {
@@ -294,7 +297,7 @@ class TurnAnswer {
   // 只回看同会话内成功完成、当时已允许自动写入的纯文本轮次。摘要、工具与附件均不作证。
   bool _eligibleEarlier(int i) {
     final rows = _session.messages;
-    if (i < _session.boundary || i + 1 >= rows.length) return false;
+    if (i < _session.historyFrom || i + 1 >= rows.length) return false;
     final q = rows[i], a = rows[i + 1];
     final stamp = q['sentAt'];
     return q['role'] == 'user' &&
@@ -328,7 +331,7 @@ class TurnAnswer {
     );
     // 本轮有匹配但被否定、转述或引用时，不能翻找旧消息来绕过拦截。
     if (alignEvidence(draft.text, question) != null) return current;
-    for (var i = index - 2; i >= _session.boundary; i--) {
+    for (var i = index - 2; i >= _session.historyFrom; i--) {
       if (!_eligibleEarlier(i)) continue;
       final row = _session.messages[i];
       final input = row['content'] as String;

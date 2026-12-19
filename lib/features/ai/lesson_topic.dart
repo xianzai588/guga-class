@@ -51,13 +51,13 @@ final class LessonTopic {
     final rows = session.messages;
     if (!decision.startsTopic ||
         session.lastLessonRunId == null ||
-        rows.length - session.boundary < 2) {
+        rows.length - session.compactedTo < 2) {
       return null;
     }
     final current = _name(question);
     if (current == null) return null;
     // 只向上穿过同一讲解的有效追问，不能把追问本身当作题名。
-    for (int i = rows.length - 1; i > session.boundary; i -= 2) {
+    for (int i = rows.length - 1; i > session.compactedTo; i -= 2) {
       final q = rows[i - 1], a = rows[i];
       if (a['role'] != 'assistant' ||
           a['explanation'] != true ||

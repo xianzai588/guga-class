@@ -53,7 +53,7 @@ class TurnHistory {
         : null;
     final scene = decision.scene.from;
     final start = lesson == null ? scene : math.max(lesson, scene ?? 0);
-    final from = math.max(start ?? session.boundary, session.boundary);
+    final from = math.max(start ?? session.compactedTo, session.compactedTo);
     final original = session.messages;
     final protected = privacy ?? SearchPrivacy();
     final recent = <String>[];
@@ -65,7 +65,7 @@ class TurnHistory {
     // 题名推断只截断普通历史。若有真实操作，沿原场景回找一帧并核对保护值，
     // 不放宽记忆召回、源码取回或其他历史的边界。
     final figureFrom = decision.startsTopic && allow && figures.hasControlFrames
-        ? math.max(scene ?? 0, session.boundary)
+        ? math.max(scene ?? 0, session.historyFrom)
         : from;
     for (var i = original.length - 1; i >= figureFrom; i--) {
       final m = original[i];
@@ -305,7 +305,7 @@ class TurnHistory {
     if (key.length < 2 || key.length > 80) return const [];
     final rows = session.messages;
     final found = <String>[];
-    final from = math.max(session.boundary, sceneStart ?? 0);
+    final from = math.max(session.historyFrom, sceneStart ?? 0);
     for (var i = rows.length - 2; i >= from && found.length < 3; i--) {
       final m = rows[i];
       if (m['role'] != 'user' ||
@@ -327,7 +327,7 @@ class TurnHistory {
         onSource?.call(
           text,
           () =>
-              i >= session.boundary &&
+              i >= session.historyFrom &&
               identical(session.messages.elementAtOrNull(i), m) &&
               m['role'] == 'user' &&
               m['content'] == text &&

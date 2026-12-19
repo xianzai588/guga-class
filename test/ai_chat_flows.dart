@@ -1350,7 +1350,7 @@ void _conversationTests() {
     }
     await flow.reply(0, '本次答复。');
     expect(chat.saved!.messages, hasLength(turns * 2 + 2));
-    expect(chat.saved!.boundary, 0);
+    expect(chat.saved!.compactedTo, 0);
     await flow.send('退出角色扮演，开始普通对话。');
     expect(flow.client.requests.last.body['messages'], hasLength(2));
     expect(jsonEncode(flow.client.requests.last.body), isNot(contains(code)));
@@ -1363,11 +1363,13 @@ void _conversationTests() {
     final chat = _SeedChat(
       (id) => ChatSession(id)
         ..title = '会话选择检查'
-        ..provider = 'https://example.org'
-        ..boundary = 2
         ..messages = [
           {'role': 'user', 'content': '窗口外的信箱资料'},
           {'role': 'assistant', 'content': '不应重现'},
+        ]
+        ..reset()
+        ..provider = 'https://example.org'
+        ..messages.addAll([
           {'role': 'user', 'content': '我们来角色扮演，你扮演飞行员，胸牌ZY982。'},
           {'role': 'assistant', 'content': '我佩戴胸牌。'},
           for (var i = 0; i < 80; i++) ...[
@@ -1384,7 +1386,7 @@ void _conversationTests() {
           ],
           {'role': 'user', 'content': '本轮网络信息禁止沿用', 'webQuery': true},
           {'role': 'assistant', 'content': '外部网页', 'webSources': []},
-        ],
+        ]),
     );
     final flow = _ChatFlow(tester, [_Response(200)], chat: chat);
     await flow.start(limit: 4096);
@@ -1410,7 +1412,8 @@ void _conversationTests() {
       expect(items[i + 1]['role'], 'assistant');
     }
     await flow.reply(0, '答复。');
-    expect(chat.saved!.boundary, 2);
+    expect(chat.saved!.accessFrom, 2);
+    expect(chat.saved!.compactedTo, 2);
     expect(chat.saved!.messages, hasLength(168));
     expect(chat.saved!.summary, isEmpty);
   });
@@ -1619,7 +1622,8 @@ void _turnLifecycleTests() {
       isTrue,
     );
     final restored = ChatSession.read(original.toJson());
-    expect(restored.boundary, 8);
+    expect(restored.accessFrom, 0);
+    expect(restored.compactedTo, 8);
     expect(ConversationScene.resolve(restored, '下一页').story, isTrue);
     expect(
       ConversationScene.resolve(restored.forkBefore(8), '往后看').story,
@@ -1634,7 +1638,7 @@ void _turnLifecycleTests() {
     expect(ConversationScene.resolve(restored, '下一页').story, isFalse);
     turn.stop();
     expect(turn.finish(success: true), isFalse);
-    expect(original.boundary, 0);
+    expect(original.compactedTo, 0);
     expect(original.summary, isEmpty);
     original.messages.clear();
     expect(ConversationScene.resolve(original, '下一页').story, isFalse);
@@ -1655,15 +1659,15 @@ void _turnLifecycleTests() {
       isTrue,
     );
     expect(turn.run.budget.counts['modelRequests'], 1);
-    expect(target.boundary, isNot(0));
-    expect(target.boundary, isNot(target.split));
+    expect(target.compactedTo, isNot(0));
+    expect(target.compactedTo, isNot(target.split));
     final String sent =
         client.requests.single.body['messages'].single['content'];
     expect(estimateTokens(sent), lessThanOrEqualTo(900));
     expect(sent, isNot(contains('前一段对话')));
     expect(sent, contains('退出角色扮演'));
-    expect(sent, contains('reply${target.boundary ~/ 2 - 1}'));
-    expect(sent, isNot(contains('#${target.boundary ~/ 2}')));
+    expect(sent, contains('reply${target.compactedTo ~/ 2 - 1}'));
+    expect(sent, isNot(contains('#${target.compactedTo ~/ 2}')));
     target
       ..provider = 'different'
       ..reviewedMessages = 20;
@@ -1672,7 +1676,7 @@ void _turnLifecycleTests() {
     expect(turn.finish(success: true), isFalse);
     expect(turn.run.state.ended, isTrue);
     expect(target.summary, isEmpty);
-    expect(target.boundary, 0);
+    expect(target.compactedTo, 0);
     expect(target.reviewedMessages, 2);
     expect(target.provider, 'local');
     expect(target.messages, records);
@@ -1694,7 +1698,7 @@ void _turnLifecycleTests() {
     expect(turn.finish(success: false), isTrue);
     expect(turn.finish(success: true), isFalse);
     expect(target.messages, records);
-    expect(target.boundary, 0);
+    expect(target.compactedTo, 0);
   });
 }
 

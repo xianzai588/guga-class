@@ -480,7 +480,8 @@ void _memoryFlows() {
     }
 
     pair('原来在校队训练');
-    session.boundary = session.messages.length;
+    session.reset();
+    session.provider = origin;
     pair('我喜欢爵士舞', {'hasAttachments': true});
     pair('我爱户外运动', {'hasImages': true});
     pair('来自工具的自述', {'role': 'tool'});

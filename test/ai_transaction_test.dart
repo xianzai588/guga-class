@@ -45,9 +45,6 @@ void main() {
   test('长对话加密中立刻修改内存对象，冷启动仍完整读到之前的问答、边界与角色状态', () async {
     final chat = ChatStorage(root: root, keyProvider: key);
     final scene = ChatSession('field')
-      ..summary = '旅行开始'
-      ..storySummary = true
-      ..boundary = 2
       ..messages = [
         for (int i = 0; i < 1150; i++) ...[
           {
@@ -62,6 +59,7 @@ void main() {
           },
         ],
       ];
+    scene.compact(2, '旅行开始', story: true);
     final last = Map.of(scene.messages.last);
     final first = chat.save(scene);
     scene.messages.last['content'] = '后来改动';
@@ -73,7 +71,8 @@ void main() {
     ).list('field')).single;
     expect(restarted.messages.length, 2300);
     expect(restarted.messages.last, last);
-    expect(restarted.boundary, 2);
+    expect(restarted.accessFrom, 0);
+    expect(restarted.compactedTo, 2);
     expect(restarted.summary, '旅行开始');
     expect(restarted.storySummary, isTrue);
     expect(restarted.messages.first['scene'], 'story');

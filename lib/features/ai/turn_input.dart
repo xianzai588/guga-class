@@ -47,7 +47,7 @@ List<ChatImageRef> carriedImages(ChatSession session, String? providerOrigin) {
   if (providerOrigin == null || session.provider != providerOrigin) {
     return const [];
   }
-  for (var i = session.messages.length - 1; i >= session.boundary; i--) {
+  for (var i = session.messages.length - 1; i >= session.historyFrom; i--) {
     final m = session.messages[i];
     if (m['role'] != 'user') continue;
     if (m['hasImages'] != true ||
@@ -182,7 +182,7 @@ class TurnInput {
     final rows = session.messages;
     for (
       var i = end - 2;
-      i >= end - 8 && i >= session.boundary && i >= (scene ?? 0);
+      i >= end - 8 && i >= session.compactedTo && i >= (scene ?? 0);
       i -= 2
     ) {
       final q = rows[i], a = rows[i + 1];
@@ -251,7 +251,7 @@ class TurnInput {
         (edit != null ||
             compress ||
             fromCard ||
-            end < target.boundary ||
+            end < target.historyFrom ||
             rows.last != retry ||
             !isExplanation(retry) ||
             retry['failed'] != true ||
@@ -420,7 +420,7 @@ class TurnInput {
   void recordQuestion({required String? reviewOrigin, String? historyOrigin}) {
     final rows = session.messages;
     if (retry != null) {
-      if (rows.lastOrNull != retry || rows.length - session.boundary < 2) {
+      if (rows.lastOrNull != retry || rows.length - session.historyFrom < 2) {
         throw const AiEndpointException('这条消息已经改变，请重新选择');
       }
       rows.removeRange(rows.length - 2, rows.length);

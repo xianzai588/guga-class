@@ -53,6 +53,8 @@ void main() {
           ..remove('messages')
           ..remove('updated'),
         Map.of(expected)
+          ..['accessFrom'] = expected['boundary']
+          ..['compactedTo'] = expected['boundary']
           ..remove('messages')
           ..remove('updated'),
       );

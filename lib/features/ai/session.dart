@@ -102,25 +102,57 @@ class ChatSession {
     : term = source.term,
       id = source.id,
       title = source.title,
-      pinned = source.pinned;
+      pinned = source.pinned,
+      _onReset = source._onReset;
   ChatSession.read(Data data)
     : term = data['term'],
       id = data['id'],
       title = data['title'] ?? '',
       summary = data['summary'] ?? '',
       storySummary = data['storySummary'] == true,
-      boundary = (data['boundary'] as num?)?.toInt() ?? 0,
       updated = (data['updated'] as num?)?.toInt() ?? 0,
-      messages = [
-        for (final m in (data['messages'] as List? ?? const []))
-          if (m is Map) Data.from(m),
-      ],
       provider = data['provider'] is String ? data['provider'] as String : null,
       pinned = data['pinned'] == true,
       pendingTask = data['pendingTask'] is Data
           ? data['pendingTask'] as Data
           : null,
-      reviewedMessages = (data['reviewedMessages'] as num?)?.toInt() ?? 0;
+      reviewedMessages = (data['reviewedMessages'] as num?)?.toInt() ?? 0 {
+    // 与旧版一样保留所有对象。跳过非对象会使原下标失去依据，整段只供本地查看。
+    final rows = data['messages'] as List? ?? const [];
+    for (final m in rows) {
+      if (m is Map) messages.add(Data.from(m));
+    }
+    // 旧摘要即使非空，也可能经历过重置后再次压缩。旧起点一律不可跨越。
+    final hasRanges =
+        data.containsKey('accessFrom') || data.containsKey('compactedTo');
+    final legacy = hasRanges || data.containsKey('boundary')
+        ? data['boundary']
+        : 0;
+    final access = hasRanges ? data['accessFrom'] : legacy;
+    final compacted = hasRanges ? data['compactedTo'] : legacy;
+    if (messages.length == rows.length &&
+        access is int &&
+        compacted is int &&
+        legacy is int &&
+        0 <= access &&
+        access <= compacted &&
+        compacted <= messages.length &&
+        legacy == compacted) {
+      _accessFrom = access;
+      _compactedTo = compacted;
+      // C1 重写会移除双边界。每次读取都按当前文件判定，不能沿用上次的来源。
+      _legacyTaskNeedsMatch = !hasRanges && legacy > 0;
+      if (pendingTask != null && !canResumeTask) {
+        // C1 排除带恢复点的档案。丢弃目标不能让同一份文件取得聊天证据资格。
+        _droppedTaskOnRead = true;
+        pendingTask = null;
+      }
+    } else {
+      // 保留本地气泡。摘要和恢复目标也可能带出边界前的内容。
+      reset();
+      _invalidBounds = true;
+    }
+  }
 
   final String id, term;
   String title = '', summary = '';
@@ -131,7 +163,42 @@ class ChatSession {
   // 连续讲解起始轮的标识。追问沿用，不落盘、不随编辑分支复制。
   String? lastLessonRunId;
   bool pinned = false;
-  int boundary = 0, updated = 0;
+  int updated = 0;
+  int _accessFrom = 0, _compactedTo = 0;
+  int _resetEpoch = 0;
+  bool _invalidBounds = false;
+  bool _legacyTaskNeedsMatch = false;
+  bool _droppedTaskOnRead = false;
+  void Function(String)? _onReset;
+
+  /// 不可跨越的访问下限。压缩永远不移动它。
+  int get accessFrom => _accessFrom;
+
+  /// 默认请求从这里开始取原文，之前只使用仍然有效的摘要。
+  int get compactedTo => _compactedTo;
+
+  /// 本阶段的原文读取仍受压缩限制，包括获准查询、记忆取证和图解。
+  int get historyFrom => max(accessFrom, compactedTo);
+
+  /// C1 的后台中断副本在末尾保留了同一运行的失败问答。
+  bool get hasInterruptedTask {
+    final task = pendingTask;
+    final i = messages.length - 2;
+    if (task == null || i < historyFrom) return false;
+    final q = messages[i], a = messages.last;
+    return q['role'] == 'user' &&
+        q['failed'] == true &&
+        q['content'] == task['text'] &&
+        a['role'] == 'assistant' &&
+        a['failed'] == true &&
+        task['run'] is String &&
+        (task['run'] as String).isNotEmpty &&
+        a['runId'] == task['run'];
+  }
+
+  // 新版派发前可只保存目标。只有带隐藏前缀的旧档需要可见中断问答证明来源。
+  bool get canResumeTask =>
+      pendingTask != null && (!_legacyTaskNeedsMatch || hasInterruptedTask);
 
   /// 已完成周期性记忆审查的消息游标，防止重复上传或重复审查历史消息。
   int reviewedMessages = 0;
@@ -154,12 +221,14 @@ class ChatSession {
   /// 编辑后沿用问题之前的有效上下文。已清空或压缩的原文不能重新发给模型。
   /// [inPlace] 为真时保留会话编号、标题与置顶，保存后替换这条消息及后续对话。
   ChatSession forkBefore(int index, {bool inPlace = false}) {
+    RangeError.checkValueInInterval(index, 0, messages.length, 'index');
     return (inPlace ? ChatSession._replacing(this) : ChatSession(term))
       ..messages = messages.take(index).map(Data.from).toList()
-      ..summary = index < boundary ? '' : summary
-      ..storySummary = index >= boundary && storySummary
-      ..boundary = min(index, boundary)
-      ..provider = index < boundary ? null : provider
+      ..summary = index < compactedTo ? '' : summary
+      ..storySummary = index >= compactedTo && storySummary
+      .._accessFrom = min(index, accessFrom)
+      .._compactedTo = min(index, compactedTo)
+      ..provider = index < compactedTo ? null : provider
       ..reviewedMessages = index;
   }
 
@@ -176,11 +245,12 @@ class ChatSession {
 
   /// 图的授权按原始问答成对判断。不能在删掉来源后把相邻消息误配给一张图。
   bool inHistory(int index, {bool Function(Data)? memoryAllowed}) {
+    if (index < historyFrom || index >= messages.length) return false;
     final m = messages[index];
     if (!inConversation(m)) return false;
     final i = m['role'] == 'user' ? index + 1 : index;
     if (i >= messages.length || messages[i]['role'] != 'assistant') return true;
-    final a = messages[i], q = i > boundary ? messages[i - 1] : null;
+    final a = messages[i], q = i > historyFrom ? messages[i - 1] : null;
     // 单次授权只覆盖当轮。回答可能复述工具结果，后续历史、压缩和回查均排除该问答。
     if (a['tools'] case final List tools
         when tools.contains(contextRequestLabel)) {
@@ -215,12 +285,12 @@ class ChatSession {
 
   List<Data> get context => contextFrom();
   bool get hasContext =>
-      summary.isNotEmpty || messages.skip(boundary).any(inConversation);
+      summary.isNotEmpty || messages.skip(compactedTo).any(inConversation);
 
   /// 只为本轮教学请求选择历史，不移动压缩边界或删除用户的聊天记录。
   int? lessonStart({required bool newTopic}) {
     if (newTopic) return messages.length - 1;
-    for (var i = messages.length - 2; i > boundary; i -= 2) {
+    for (var i = messages.length - 2; i > compactedTo; i -= 2) {
       if (messages[i]['explanation'] != true ||
           messages[i]['failed'] == true ||
           messages[i - 1]['role'] != 'user') {
@@ -281,7 +351,11 @@ class ChatSession {
     bool Function(String)? permits,
   }) => [
     if (start == null && summary.isNotEmpty) _summary,
-    for (var i = max(boundary, start ?? boundary); i < messages.length; i++)
+    for (
+      var i = max(compactedTo, start ?? compactedTo);
+      i < messages.length;
+      i++
+    )
       // 搜索是独立的一次性请求，网页及检索词不进入后续带工具权限的对话。
       if (inHistory(i, memoryAllowed: memoryAllowed))
         _contextRow(messages[i], source: source, live: live, permits: permits),
@@ -293,12 +367,12 @@ class ChatSession {
       Expando<({String role, String body, Object? version, int weight})>();
 
   int get tokens {
-    if (messages.length - boundary < 256) {
+    if (messages.length - compactedTo < 256) {
       return estimateTokens(jsonEncode(context));
     }
     var total = 2; // []
     if (summary.isNotEmpty) total += _tokenWeight(jsonEncode(_summary));
-    for (var i = boundary; i < messages.length; i++) {
+    for (var i = compactedTo; i < messages.length; i++) {
       if (!inHistory(i)) continue;
       final m = messages[i];
       if (total > 2) total++; // ,
@@ -327,14 +401,14 @@ class ChatSession {
 
   int get split {
     var rounds = 0;
-    for (var i = messages.length - 1; i >= boundary; i--) {
+    for (var i = messages.length - 1; i >= compactedTo; i--) {
       if (messages[i]['role'] == 'user' &&
           inConversation(messages[i]) &&
           ++rounds == 2) {
         return i;
       }
     }
-    return boundary;
+    return compactedTo;
   }
 
   /// 计算当前会话中有效完成的对话轮次（未失败的用户消息数）。
@@ -342,18 +416,21 @@ class ChatSession {
       messages.where((m) => m['role'] == 'user' && inConversation(m)).length;
 
   void compact(int end, String value, {bool story = false}) {
-    if (value.trim().isEmpty || end <= boundary || end > messages.length) {
+    if (value.trim().isEmpty || end <= compactedTo || end > messages.length) {
       throw const FormatException('没有可压缩的消息');
     }
     summary = value.trim();
     storySummary = story;
-    boundary = end;
+    _compactedTo = end;
   }
 
   void reset() {
     pendingTask = null;
     reviewedMessages = messages.length;
-    boundary = messages.length;
+    _accessFrom = _compactedTo = messages.length;
+    lastLessonRunId = null;
+    _resetEpoch++;
+    _onReset?.call(id);
     summary = '';
     storySummary = false;
     provider = null;
@@ -399,14 +476,66 @@ class ChatSession {
     'title': title,
     'summary': summary,
     if (storySummary) 'storySummary': true,
-    'boundary': boundary,
+    'accessFrom': accessFrom,
+    'compactedTo': compactedTo,
+    // C1 的一个下标同时约束默认上下文和所有原文读取，取更严格的值。
+    'boundary': compactedTo,
     'messages': messages.map(_persistentMessage).toList(),
     'updated': updated,
     'provider': provider,
-    if (pendingTask != null) 'pendingTask': pendingTask,
+    if (canResumeTask) 'pendingTask': pendingTask,
     if (pinned) 'pinned': true,
     if (reviewedMessages > 0) 'reviewedMessages': reviewedMessages,
   };
+}
+
+/// 单轮事务的内存快照。只允许在同一次重置范围内撤回暂存的压缩。
+class ChatCheckpoint {
+  ChatCheckpoint(ChatSession s)
+    : _source = s,
+      _messages = [...s.messages],
+      title = s.title,
+      summary = s.summary,
+      storySummary = s.storySummary,
+      provider = s.provider,
+      _resetEpoch = s._resetEpoch,
+      accessFrom = s.accessFrom,
+      compactedTo = s.compactedTo,
+      reviewed = s.reviewedMessages;
+
+  final ChatSession _source;
+  final List<Data> _messages;
+  int get length => _messages.length;
+  String title;
+  final String summary;
+  final bool storySummary;
+  final String? provider;
+  final int _resetEpoch, accessFrom, compactedTo, reviewed;
+  bool get current => _source._resetEpoch == _resetEpoch;
+
+  ChatSession committedCopy() {
+    final copy = ChatSession.read(_source.toJson());
+    if (current) _restore(copy);
+    return copy;
+  }
+
+  void rollback() {
+    if (current) _restore(_source);
+  }
+
+  void _restore(ChatSession session) {
+    session.messages
+      ..clear()
+      ..addAll(_messages);
+    session
+      ..title = title
+      ..summary = summary
+      ..storySummary = storySummary
+      ..provider = provider
+      .._accessFrom = accessFrom
+      .._compactedTo = compactedTo
+      ..reviewedMessages = reviewed;
+  }
 }
 
 // 平台密钥只由宿主读取。大文件使用一次性 isolate，避免加解密与解析长时间占用界面。
@@ -569,6 +698,19 @@ class ChatStorage {
     return _sealSession(id, payload, bytes);
   }
 
+  int _invalidBoundaryReads = 0;
+
+  /// 每次从磁盘读到异常边界计一次，不记录会话编号或正文。
+  int get invalidBoundaryReads => _invalidBoundaryReads;
+
+  // 删除和重置同步撤销其他轮已取得的证据。写入期间和失败后不再检索旧文件。
+  int _historyRevision = 0;
+  int get historyRevision => _historyRevision;
+  final _resetting = <String, int>{};
+  void _onReset(String id) {
+    _resetting[id] = ++_historyRevision;
+  }
+
   Future<({ChatSession session, bool wasLegacyPlaintext})?> _decodeFile(
     File f,
   ) async {
@@ -576,14 +718,22 @@ class ChatStorage {
     final large = raw.length >= _largeSession;
     final decoded = large ? await _decodeEnvelope(raw) : jsonDecode(raw);
     if (decoded is! Map<String, dynamic>) return null;
-    if (decoded['enc'] == 'aes-256-gcm') {
+    final ChatSession session;
+    final encrypted = decoded['enc'] == 'aes-256-gcm';
+    if (encrypted) {
       final bytes = await (await _key()).extractBytes();
-      final session = await _openSession(decoded, bytes, large);
-      if (session == null) return null;
-      return (session: session, wasLegacyPlaintext: false);
+      final opened = await _openSession(decoded, bytes, large);
+      if (opened == null) return null;
+      session = opened;
+    } else {
+      if (decoded.containsKey('enc')) return null;
+      session = ChatSession.read(decoded);
     }
-    if (decoded.containsKey('enc')) return null;
-    return (session: ChatSession.read(decoded), wasLegacyPlaintext: true);
+    if (session._invalidBounds) _invalidBoundaryReads++;
+    // 重置尚未写入或写入失败时，侧栏重新打开的仍可能是重置前的文件。
+    if (_resetting.containsKey(session.id)) session.reset();
+    session._onReset = _onReset;
+    return (session: session, wasLegacyPlaintext: !encrypted);
   }
 
   Future<void> save(ChatSession s, {bool delete = false}) =>
@@ -594,7 +744,9 @@ class ChatStorage {
     bool delete = false,
     String Function(String)? stripInternalProtocol,
   }) {
-    if (delete) _deletions++;
+    if (delete) _historyRevision++;
+    s._onReset = _onReset;
+    final reset = _resetting[s.id];
     s.updated = DateTime.now().millisecondsSinceEpoch;
     if (!delete) {
       s.sanitize(stripInternalProtocol: stripInternalProtocol);
@@ -614,6 +766,7 @@ class ChatStorage {
         await pending.writeAsString(encoded, flush: true);
         await pending.rename(f.path);
       }
+      if (reset != null && _resetting[id] == reset) _resetting.remove(id);
     });
     _tail = task.catchError((_) {});
     return task;
@@ -641,7 +794,9 @@ class ChatStorage {
             continue;
           }
           final s = parsed.session;
-          if (f.uri.pathSegments.last != '${s.id}.json' ||
+          if (s._invalidBounds ||
+              _resetting.containsKey(s.id) ||
+              f.uri.pathSegments.last != '${s.id}.json' ||
               s.id.contains('/') ||
               s.id.contains('\\')) {
             failed++;
@@ -741,8 +896,6 @@ class ChatStorage {
   }
 
   // 不把会话正文或课表归属另建明文索引。调用方取满合格会话后立即停止解密。
-  int _deletions = 0;
-  int get deletions => _deletions;
   Stream<ChatSession> newestEncrypted() async* {
     await _tail;
     final dir = await directory();
@@ -766,6 +919,8 @@ class ChatStorage {
           final parsed = await _decodeFile(file);
           if (parsed != null &&
               !parsed.wasLegacyPlaintext &&
+              !parsed.session._droppedTaskOnRead &&
+              !_resetting.containsKey(parsed.session.id) &&
               file.uri.pathSegments.last == '${parsed.session.id}.json') {
             batch.add(parsed.session);
           }

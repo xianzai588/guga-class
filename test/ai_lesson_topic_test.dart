@@ -31,8 +31,7 @@ void main() {
     expect(previous(session, '查课表'), isNull);
     expect(previous(session.forkBefore(2)), isNull);
     expect(previous(ChatSession.read(session.toJson())), isNull);
-    expect(previous(session..boundary = 2), isNull);
-    session.boundary = 0;
+    expect(previous(taught('塑性形变')..compact(2, '摘要')), isNull);
     session.record('user', '下一题');
     session.record('assistant', '请求失败')['failed'] = true;
     expect(previous(session), isNull);
@@ -82,7 +81,7 @@ void main() {
     }
 
     expect(previous(follow())?.name, '相量法');
-    expect(previous(follow()..boundary = 2), isNull);
+    expect(previous(follow()..compact(2, '摘要')), isNull);
     for (final marker in ['failed', 'webQuery', 'startsTopic', 'story']) {
       final s = follow();
       s.messages[3][marker] = true;
