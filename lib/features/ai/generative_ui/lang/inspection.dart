@@ -44,6 +44,8 @@ class GugaInspection {
     this.stage, {
     this.error,
     this.renderError,
+    this.editFailure,
+    this.editChanges = const [],
     this.samples = 0,
     this.staticStates = const {},
     this.warnings = const [],
@@ -61,6 +63,8 @@ class GugaInspection {
   final String stage;
   final GugaLangException? error;
   final String? renderError;
+  final String? editFailure;
+  final List<String> editChanges;
   final int samples;
   final Set<String> staticStates;
   final List<String> warnings;
@@ -76,7 +80,8 @@ class GugaInspection {
   bool get initialFailure => stage != '运行抽样' && !sampleFailure;
   bool get empty => stage == '可见性';
 
-  bool get failed => error != null || renderError != null;
+  bool get failed =>
+      error != null || renderError != null || editFailure != null;
 
   GugaInspection withRenderError(
     String message, {
@@ -85,6 +90,7 @@ class GugaInspection {
   }) => GugaInspection(
     phase,
     renderError: message,
+    editChanges: editChanges,
     samples: samples,
     staticStates: staticStates,
     warnings: warnings,
@@ -99,6 +105,7 @@ class GugaInspection {
     sampleFailure: sample,
   );
   String get summary {
+    if (editFailure != null) return '原件对照失败，$editFailure';
     if (stage == '围栏' || stage == '校验') return renderError!;
     if (empty) return '无可见节点，未抽样';
     if (renderError != null) {
@@ -139,6 +146,8 @@ Iterable<Object?> _samples(GugaNode node) sync* {
 /// 连续点击在自己的分支上前进，且不跨越条件分支点击另一个按钮。
 GugaInspection inspectGuga(
   String source, {
+  String? editSource,
+  bool allowRemoval = false,
   int limit = 192,
   int frameLimit = 0,
 }) {
@@ -153,6 +162,7 @@ GugaInspection inspectGuga(
   final anchors = <String, int>{};
   final readings = <String>[];
   GugaFigureSummary? figure;
+  final editChanges = editSource == null ? const <String>[] : <String>[];
   void keep(String key) => anchors[key] = (anchors[key] ?? 0) + 1;
   void sample(GugaResult result) {
     if (frames.length < frameLimit) frames.add(result.state);
@@ -162,6 +172,7 @@ GugaInspection inspectGuga(
       GugaInspection(
         stage,
         error: error ?? firstError,
+        editChanges: editChanges,
         samples: samples,
         staticStates: staticStates,
         warnings: warnings,
@@ -289,7 +300,21 @@ GugaInspection inspectGuga(
     }
 
     visit(template._body);
+    // 后台只检查模板，不接触课表。保留所有分支的本机组件标记，
+    // 由交付检查在首次绘制或送修之前统一处理，包括未闭合的围栏。
     if (syntax != null) return finish(error: syntax);
+    if (editSource != null) {
+      stage = '原件对照';
+      final reason = _checkEdit(
+        GugaParser().parse(editSource),
+        template,
+        editChanges,
+        allowRemoval: allowRemoval,
+      );
+      if (reason != null) {
+        return GugaInspection(stage, editFailure: reason, anchors: anchors);
+      }
+    }
     stage = '首次求值';
     final run = _Runtime(template, delivery: true);
     final first = run.render(const {});

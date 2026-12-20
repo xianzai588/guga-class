@@ -65,6 +65,8 @@ class _Capture extends AgentReply {
   String original = '';
   GugaReplyAudit? audit;
   Object? repairFailure;
+  int? finalizeStartMs;
+  final delivery = Stopwatch(), revision = Stopwatch();
 
   @override
   Future<String> finalize(
@@ -73,25 +75,34 @@ class _Capture extends AgentReply {
     required int budget,
     GugaReplyAudit? audit,
     required Future<String> Function(String prompt) repair,
-  }) {
+  }) async {
     original = answer.text;
     this.audit = audit;
-    return super.finalize(
-      answer,
-      question: question,
-      budget: budget,
-      audit: audit,
-      repair: (prompt) async {
-        try {
-          return await repair(prompt);
-        } on RepairDenied {
-          rethrow;
-        } on Object catch (e) {
-          repairFailure = e;
-          rethrow;
-        }
-      },
-    );
+    finalizeStartMs = run.budget.elapsed.inMilliseconds;
+    delivery.start();
+    try {
+      return await super.finalize(
+        answer,
+        question: question,
+        budget: budget,
+        audit: audit,
+        repair: (prompt) async {
+          revision.start();
+          try {
+            return await repair(prompt);
+          } on RepairDenied {
+            rethrow;
+          } on Object catch (e) {
+            repairFailure = e;
+            rethrow;
+          } finally {
+            revision.stop();
+          }
+        },
+      );
+    } finally {
+      delivery.stop();
+    }
   }
 }
 
@@ -248,6 +259,8 @@ Future<EvalAnswer> askEvalCase(
         if (!finished) turn.finish(success: false);
         final m = turn.run.metrics;
         final budget = turn.run.budget;
+        final capture = turn.reply;
+        final diagnostics = turn.run.diagnostics;
         final usage = budget.usageCounts;
         final denominator = usage['cacheComparableInputTokens'];
         row.addAll({
@@ -262,6 +275,22 @@ Future<EvalAnswer> askEvalCase(
           'firstTextMs': m['firstTextMs'],
           'elapsedMs': m['elapsedMs'],
           'modelRequests': m['modelRequests'],
+          // 用同一轮预算的起点记录写包、首次内容和交付开始时刻。
+          // 交付总耗时包含修复等待，inspectionUs 只统计本地检查，含布局。
+          'historyUs': diagnostics?.historyUs,
+          'firstDispatchMs': diagnostics?.firstDispatchMs,
+          'firstContentMs': turn.run.adapter?.firstContentMs,
+          'finalizeStartMs': capture.finalizeStartMs,
+          'finalizeUs': capture.delivery.elapsedMicroseconds,
+          'repairUs': capture.revision.elapsedMicroseconds,
+          'repairRequests': m['repairRequests'],
+          'inspectionUs': m['inspectionUs'],
+          'layoutUs': m['layoutUs'],
+          'layoutFrames': m['layoutFrames'],
+          'firstFailureStage': capture.audit?.before
+              .where((r) => r.failed)
+              .firstOrNull
+              ?.stage,
           'parameters': {
             for (final e in m.entries)
               if (e.key.startsWith('effort_') ||

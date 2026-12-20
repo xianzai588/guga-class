@@ -214,6 +214,7 @@ class ChatDispatch {
           );
     }
 
+    final historyStart = run.diagnostics == null ? null : run.budget.elapsed;
     final prepared = TurnHistory.prepare(
       memoryAllowed: memoryAllowed,
       session: session,
@@ -228,6 +229,10 @@ class ChatDispatch {
       privacy: turn.research?.privacy,
       credentials: settings.reservedTokens,
     );
+    if (historyStart != null) {
+      run.diagnostics?.historyUs =
+          (run.budget.elapsed - historyStart).inMicroseconds;
+    }
     _check();
     final extraTools = [
       ...input.fileTools(turn.active),

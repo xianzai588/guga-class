@@ -15,10 +15,11 @@ enum ReplanReason {
   modelChanged,
 }
 
-/// 开发控制台只接收固定枚举、开关和长度。绝不保留消息、工具参数、错误原文或连接配置。
+/// 开发控制台只接收固定枚举、开关和计量。绝不保留消息、工具参数、错误原文或连接配置。
 class DecisionDiagnostics {
   String skill = 'free';
   int? selectedHistory;
+  int? historyUs, firstDispatchMs;
   bool newTopic = false;
   int _system = 0, _messages = 0, _tools = 0, _repair = 0, _calls = 0;
 
@@ -48,6 +49,8 @@ class DecisionDiagnostics {
   Map<String, Object> get snapshot => {
     'skill': skill,
     'newTopic': newTopic,
+    if (historyUs != null) 'historyUs': historyUs!,
+    if (firstDispatchMs != null) 'firstDispatchMs': firstDispatchMs!,
     if (selectedHistory != null) 'selectedHistory': selectedHistory!,
     'systemChars': _system,
     'messagesChars': _messages,

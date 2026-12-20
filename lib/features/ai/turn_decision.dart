@@ -110,6 +110,7 @@ class TurnDecision {
     required this.skill,
     required this.scene,
     required this.startsTopic,
+    required this.followsFigure,
     required this.repeatedSubject,
     required this.schedule,
     required this.memory,
@@ -136,6 +137,7 @@ class TurnDecision {
   final Set<ChangeKind> changeKinds;
   final ConversationScene scene;
   final bool startsTopic, schedule, memory;
+  final bool followsFigure;
   final bool repeatedSubject;
   final bool avoidSchedule, avoidMemory, noTools;
   final Set<String> readTools;
@@ -245,6 +247,7 @@ class TurnDecision {
     AiSkill? skill,
     bool image = false,
     required ConversationScene scene,
+    bool Function()? hasAdjacentFigure,
     Iterable<String> recentQuestions = const [],
     bool contextualInput = false,
     Set<AiSkill> disabled = const {},
@@ -302,16 +305,28 @@ class TurnDecision {
         noTools || story || contextualInput || _declined(text, _personalMemory);
     // 自然语言都可衔接话题，用户明确换题时所有技能都应隔离旧历史。
     final explicit = TurnShape.switchesTopic(text);
+    final followsFigure =
+        !story &&
+        !contextualInput &&
+        !explicit &&
+        !noTools &&
+        open &&
+        label == AiSkill.free &&
+        FigureEdit.continues(text) &&
+        AiSkill.namedQueries(text).isEmpty &&
+        hasAdjacentFigure?.call() == true;
     final inferred =
         !story &&
         !contextualInput &&
         !explicit &&
+        !followsFigure &&
         open &&
         TurnShape.startsTopic(text);
     final repeated =
         inferred && TurnShape.repeatsSubject(text, recentQuestions);
     return TurnDecision._(
       noTools: noTools,
+      followsFigure: followsFigure,
       scene: scene,
       skill: story ? AiSkill.free : label,
       explicitSkill: selected,

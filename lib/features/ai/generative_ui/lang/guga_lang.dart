@@ -19,6 +19,7 @@ part 'visual_properties.dart';
 part 'figures.dart';
 part 'curves.dart';
 part 'inspection.dart';
+part 'figure_edit.dart';
 part 'figure_summary.dart';
 part 'prefix.dart';
 

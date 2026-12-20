@@ -347,12 +347,15 @@ class GugaUiStateRegistry {
     return saved != null && saved.source == source ? saved.state : const {};
   }
 
-  Map<String, num> controlValues(String scope, String source) {
-    final saved = _controls[scope];
-    return saved != null && saved.source == source ? saved.frame.values : const {};
-  }
+  Map<String, num> controlValues(String scope, String source) =>
+      controlFrame(scope, source)?.values ?? const {};
 
   bool get hasControlFrames => _controls.isNotEmpty;
+
+  GugaFigureSummary? controlFrame(String scope, String source) {
+    final saved = _controls[scope];
+    return saved != null && saved.source == source ? saved.frame : null;
+  }
 
   ({int index, GugaFigureSummary frame})? latestFrame(
     String scope,

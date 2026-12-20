@@ -10,6 +10,8 @@ import 'package:guga_schedule/features/ai/chat_dispatch.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/context_request.dart';
 import 'package:guga_schedule/features/ai/files/document.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/guga_lang.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/reply_blocks.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/memory/memory_filter.dart';
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
@@ -42,6 +44,13 @@ const _note = '（这条没有存进长期记忆，换个对话我不会记得�
 
 String _candidate(String text) =>
     '```json\n{"memory_candidates":[{"category":"profile","scope":"workspace","text":"$text"}]}\n```';
+
+// 让回环的断连与整轮到期同时发生，不依赖机器速度或真实等待。
+class _Deadline extends AgentBudget {
+  bool reached = false;
+  @override
+  bool get expired => reached || super.expired;
+}
 
 class _Fixture {
   _Fixture(this.root, this.model);
@@ -483,6 +492,516 @@ void main() {
 
   // 商店版在 ChatDispatch 入口直接拒绝内置对话。
   group('正式聊天入口', () {
+    const original = '''{@state A=1, k=2}
+<card title="实验曲线">
+  <slider label="幅度" min={1} max={4} bind:value={A}/>
+  <button onClick={()=>k=k+1}>下一步</button>
+  <plot x={[-4,4]} y={[-6,6]} curves={[{fn:x=>A*Math.sin(k*x),color:"blue"}]}/>
+</card>
+''';
+    String diagram(String source) => '```guga\n$source```';
+    void draw({String source = original, String run = 'wave'}) {
+      f.session.record('user', '绘制实验曲线');
+      f.session.record('assistant', diagram(source)).addAll({
+        'uiLanguage': 'v2',
+        'runId': run,
+      });
+    }
+
+    void drag() {
+      final scope = GugaUiStateRegistry.scopeKey(
+        workspaceId: f.term.id,
+        sessionId: f.session.id,
+        messageId: 'wave',
+        cardId: 'guga',
+      );
+      f.figures.rememberControls('$scope/0', original, {'A': 3});
+    }
+
+    test('M3B E01 E02 E03 唯一原件局部改色、追加和调范围均可交付', () async {
+      for (final (q, next) in [
+        ('把那张图的曲线改成红色', original.replaceFirst('blue', 'red')),
+        ('加一条 y=cos x', original.replaceFirst('"}]}', '"},x=>Math.cos(x)]}')),
+        (
+          '把参数 A 的范围改到 0–5',
+          original.replaceFirst('min={1} max={4}', 'min={0} max={5}'),
+        ),
+      ]) {
+        f.session = ChatSession(f.term.id);
+        draw();
+        f.model.reply(diagram(next));
+        await f.send(question: q);
+        final rows = f.model.bodies.last['messages'] as List;
+        expect(rows[2]['content'], diagram(original), reason: q);
+        expect(f.dispatch.message!['content'], diagram(next));
+        expect(
+          f.turn.run.state.activities.join('\n'),
+          contains(next.contains('min={0}') ? 'slider.min' : 'plot.curves'),
+        );
+        final result = GugaParser().parse(next).evaluate();
+        final slider = result.allNodes.firstWhere((n) => n.type == 'slider');
+        expect(slider.boundState, 'A');
+        expect(result.drivesOutput(slider), isTrue);
+        expect(slider.events['onChange']!(3).state['A'], 3);
+        expect(
+          result.allNodes
+              .firstWhere((n) => n.type == 'button')
+              .events['onClick']!()
+              .state['k'],
+          3,
+        );
+        expect(f.turn.run.budget.repairRequests, 0);
+      }
+    });
+
+    const parabola = '''{@state k=2}
+<slider min={1} max={5} bind:value={k}/>
+<plot x={[-4,4]} y={[0,80]} curves={[x=>k*x*x]}/>
+''';
+    for (final command in [
+      '把线条加粗一点',
+      'k 的上限调到 10',
+      '横轴范围缩到 -2 到 2',
+      '不要网格线了',
+    ]) {
+      test('M3B R1 紧邻单图首包取原件并对照 · $command', () async {
+        draw(source: parabola);
+        // 故意原样返回，确认首包带原件，交付时确实做了结构对照。
+        f.model.reply(diagram(parabola));
+        await f.send(question: command);
+        final rows = f.model.bodies.single['messages'] as List;
+        expect(rows.map((m) => m['content']), contains(diagram(parabola)));
+        expect(f.dispatch.message!['content'], contains('图解内容未发生变化'));
+        expect(f.turn.run.budget.repairRequests, 0);
+      });
+    }
+
+    test('M3B R1 连续两次省略指代只带上一次交付的源码', () async {
+      final wider = parabola.replaceFirst('max={5}', 'max={10}');
+      final narrower = wider.replaceFirst('[-4,4]', '[-2,2]');
+      f.model.reply(diagram(parabola));
+      await f.send(question: '画一个带滑块 k 的 y=k·x² 图');
+      for (final (q, before, after) in [
+        ('k 的上限调到 10', parabola, wider),
+        ('横轴范围缩到 -2 到 2', wider, narrower),
+      ]) {
+        f.model.reply(diagram(after));
+        await f.send(question: q);
+        final history = (f.model.bodies.last['messages'] as List)
+            .where((row) => row['role'] == 'assistant')
+            .map((row) => row['content'] as String);
+        expect(history.where((text) => text.contains('bind:value')), [
+          diagram(before),
+        ]);
+        expect(f.dispatch.message!['content'], diagram(after));
+      }
+      expect(f.model.bodies, hasLength(3));
+    });
+
+    Future<void> ordinary(String question) async {
+      f.model.reply(diagram(parabola));
+      await f.send(question: question);
+      final rows = f.model.bodies.last['messages'] as List;
+      expect(
+        jsonEncode(rows.skip(1).toList()),
+        isNot(contains('bind:value')),
+        reason: question,
+      );
+      expect(rows.first['content'], isNot(contains('编辑原图时')), reason: question);
+      expect(f.turn.reply.edit, isNull, reason: question);
+      expect(
+        f.dispatch.message!['content'],
+        diagram(parabola),
+        reason: question,
+      );
+    }
+
+    test('M3B R1 纯提问、否定动作和其他目标不取原件', () async {
+      for (final q in [
+        'A 代表什么',
+        '放大会怎样？',
+        '可以放大吗',
+        'Should I increase it?',
+        'How do I change the scale?',
+        '我刚才把 k 调到 4',
+        'I just set it to 3',
+        '这个加速度是怎么得出的',
+        '不要再修改了',
+        '不要去掉滑块了',
+        '不要动了',
+        'Do not remove it',
+        '昨天的线条加粗一点',
+        '把图2的线条加粗一点',
+        '添加一条提醒',
+        '帮我把课程调到周五',
+        '加速度',
+        '先讲讲加速度',
+      ]) {
+        f.session = ChatSession(f.term.id);
+        draw(source: parabola);
+        await ordinary(q);
+      }
+    });
+
+    test('M3B R1 明确换题不承接单图', () async {
+      draw(source: parabola);
+      await ordinary('换个话题，把线条加粗一点');
+    });
+
+    test('M3B R1 紧邻双图不自动选择', () async {
+      draw(source: parabola);
+      f.session.messages.last['content'] =
+          '${diagram(parabola)}\n${diagram(original)}';
+      await ordinary('把线条加粗一点');
+    });
+
+    test('M3B R1 中间隔了一轮文字不自动回找', () async {
+      draw(source: parabola);
+      f.session.record('user', '为什么？');
+      f.session.record('assistant', '我们先看变化趋势。');
+      await ordinary('把线条加粗一点');
+    });
+
+    test('M3B R1 中英文省略指代共用修改动作，允许不点名控件', () async {
+      for (final q in [
+        '请修改一下',
+        '设置为 3',
+        '把它换成绿色',
+        '上限设为 12',
+        '再减一半',
+        '放大一点',
+        '缩小一半',
+        'Make it thicker',
+        'Please set the upper bound to 5',
+        'Increase the size',
+        'Add a second line',
+        'Change the style',
+      ]) {
+        f.session = ChatSession(f.term.id);
+        draw(source: parabola);
+        f.model.reply('请确认具体数值。');
+        await f.send(question: q);
+        expect(f.turn.reply.edit?.source, parabola, reason: q);
+      }
+    });
+
+    const fixed = '<plot x={[-4,4]} y={[0,80]} curves={[x=>3*x*x]}/>\n';
+    test('M3B R1 明确删除或替换时允许状态和控件减少并记录诊断', () async {
+      for (final q in [
+        '去掉滑块，直接把 k 固定成 3',
+        '删除图1的滑块',
+        '移除滑块',
+        '不要滑块了',
+        '把滑块换成固定值',
+        '请换成固定值',
+        '替换成常量',
+        'Remove the slider',
+        'Delete the slider',
+        'Drop the slider',
+        'Replace the slider with a constant',
+        'Redraw it without the slider',
+      ]) {
+        f.session = ChatSession(f.term.id);
+        draw(source: parabola);
+        f.model.reply(diagram(fixed));
+        await f.send(question: q);
+        expect(f.turn.reply.edit?.source, parabola, reason: q);
+        expect(f.dispatch.message!['content'], diagram(fixed), reason: q);
+        final log = f.turn.run.state.activities.join('\n');
+        expect(log, contains('缺少原图的状态声明'), reason: q);
+        expect(log, contains('原图的控件、绑定或事件写入目标有缺失'), reason: q);
+        expect(f.turn.run.budget.repairRequests, 0);
+      }
+    });
+
+    test('M3B R1 否定或引用的删除动作不放宽原件对照', () async {
+      for (final q in [
+        '把线条加粗一点，其他不要动',
+        '修改图1，不要删除滑块',
+        '修改图1，保留“移除”字样',
+        'Edit figure 1 without removing any controls',
+        'Change the style, do not remove the slider',
+        '横轴范围缩到 -2 到 2',
+      ]) {
+        f.session = ChatSession(f.term.id);
+        draw(source: parabola);
+        f.model.reply(diagram(fixed));
+        await f.send(question: q);
+        expect(
+          f.dispatch.message!['content'],
+          contains('缺少原图的状态声明'),
+          reason: q,
+        );
+        expect(f.turn.run.budget.repairRequests, 0);
+      }
+    });
+
+    test('M3B R1 删除请求仍拦无变化、新增本机读取和业务协议', () async {
+      for (final (answer, reason) in [
+        (diagram(parabola), '图解内容未发生变化'),
+        (diagram('$fixed<week_grid/>\n'), '修改稿引入了本机数据组件'),
+        ('${diagram(fixed)}\n```json\n{"courses":[]}\n```', '修改稿夹带了业务协议'),
+      ]) {
+        f.session = ChatSession(f.term.id);
+        draw(source: parabola);
+        f.model.reply(answer);
+        await f.send(question: '去掉滑块，直接把 k 固定成 3');
+        final text = f.dispatch.message!['content'] as String;
+        expect(replyBlocks(text).single.language, 'guga-failure');
+        expect(text, contains(reason));
+        expect(f.dispatch.answer!.changes, isEmpty);
+        expect(f.turn.run.budget.repairRequests, 0);
+      }
+    });
+
+    test('M3B R1 明确删除的修复稿与授权回查共用原件对照', () async {
+      draw(source: parabola);
+      f.model.reply(diagram('<unknown/>\n'));
+      f.model.reply(diagram(fixed));
+      await f.send(question: '去掉滑块，直接把 k 固定成 3');
+      expect(f.turn.run.budget.repairRequests, 1);
+      expect(f.dispatch.message!['content'], diagram(fixed));
+
+      f.session = ChatSession(f.term.id);
+      draw(source: parabola);
+      f.session.compact(2, '历史摘要');
+      const key = '实验曲线';
+      f.model.tool('request_context', {'basis': key, 'source': 'figure'});
+      f.model.reply(diagram(fixed));
+      await f.send(
+        question: '删除「$key」的滑块',
+        approve: ContextSource.figure,
+        basis: key,
+      );
+      expect(f.turn.reply.edit?.source, parabola);
+      expect(f.dispatch.message!['content'], diagram(fixed));
+      expect(f.turn.run.state.activities.join('\n'), contains('缺少原图的状态声明'));
+    });
+
+    test('M3B E08 E10 E19 当前读数供模型写入初值，原件和存档可独立重放', () async {
+      for (final moved in [true, false]) {
+        f.session = ChatSession(f.term.id);
+        draw();
+        final before = jsonEncode(f.session.messages);
+        if (moved) drag();
+        final next = original
+            .replaceFirst('A=1', moved ? 'A=3' : 'A=1')
+            .replaceFirst('blue', 'red');
+        f.model.reply(diagram(next));
+        await f.send(question: '在现在这个状态基础上，把那张图的线改成红色');
+        final rows = f.model.bodies.last['messages'] as List;
+        expect(rows.first['content'], contains('初值'));
+        expect(rows.first['content'], contains('未取得操作读数'));
+        final sent = rows[2]['content'] as String;
+        expect(sent, contains(diagram(original)));
+        expect(sent.contains('"A":3'), moved);
+        expect(sent.contains('提问时的图解状态'), moved);
+        expect(f.dispatch.message!['content'], diagram(next));
+        final copy = await f.disk(f.session);
+        expect(jsonEncode(f.session.messages.take(2).toList()), before);
+        expect(copy.messages[1]['content'], diagram(original));
+        expect(copy.messages.last['content'], diagram(next));
+        num value(Data m) =>
+            GugaParser()
+                    .parse(replyBlocks(m['content']).single.source)
+                    .evaluate()
+                    .state['A']
+                as num;
+        expect(value(copy.messages[1]), 1);
+        expect(value(copy.messages.last), moved ? 3 : 1);
+        expect(jsonEncode(copy.toJson()), isNot(contains('提问时的图解状态')));
+      }
+    });
+
+    test('M3B E04 E05 控件数量、状态、绑定和隐藏分支事件均须保留', () async {
+      const slider = '<slider bind:value={A}/>';
+      const src =
+          '{@state A=1,k=2,free=3}\n$slider$slider'
+          '{#if false}<button onClick={()=>(A=0,k=0)}>重置</button>{/if}\n';
+      for (final candidate in [
+        src.replaceFirst(slider, ''),
+        src.replaceFirst(',free=3', ''),
+        src.replaceFirst('bind:value={A}', 'bind:value={k}'),
+        src.replaceFirst('bind:value={A}', 'value={A} onChange={v=>A=v}'),
+        src.replaceFirst('(A=0,k=0)', 'k=0'),
+      ]) {
+        f.session = ChatSession(f.term.id);
+        draw(source: src);
+        f.model.reply(diagram(candidate));
+        await f.send(question: '修改图1');
+        final text = f.dispatch.message!['content'] as String;
+        expect(
+          replyBlocks(text).single.language,
+          'guga-failure',
+          reason: candidate,
+        );
+        expect(text, contains('原图保留'));
+        expect(f.turn.run.budget.repairRequests, 0);
+      }
+    });
+
+    test('M3B R3 普通图的本机组件标记不导致误拦或送修', () async {
+      draw();
+      final body = [
+        diagram('<timeline/>\n'),
+        diagram('<week_grid/>\n'),
+        diagram(original),
+      ].join('\n\n');
+      f.model.reply(body);
+      await f.send(question: '展示本周课表和日程');
+      expect(f.turn.reply.edit, isNull);
+      expect(f.dispatch.message!['content'], body);
+      expect(f.turn.run.budget.repairRequests, 0);
+      expect(f.model.bytes, hasLength(1));
+    });
+
+    for (final type in ['timeline', 'week_grid']) {
+      test('M3B R2 E07 完整修改稿只新增 $type 时按本机数据原因拦截', () async {
+        draw();
+        final candidate = original.replaceFirst('</card>', '<$type/></card>');
+        // 普通图能解析、求值和抽样，原图控件与绑定原封不动。
+        final inspected = inspectGuga(candidate, editSource: original);
+        expect(inspected.usesLocalData, isTrue, reason: type);
+        expect(inspected.failed, isFalse, reason: type);
+        f.model.reply(diagram(candidate));
+        await f.send(question: '修改图1');
+        final text = f.dispatch.message!['content'] as String;
+        expect(replyBlocks(text).single.language, 'guga-failure', reason: type);
+        expect(text, contains('修改稿引入了本机数据组件'), reason: type);
+        expect(text, isNot(contains('<$type')));
+        expect(f.turn.run.budget.repairRequests, 0);
+      });
+    }
+
+    test('M3B E07 隐藏本机读取或附带业务块均在本机拒绝', () async {
+      final red = original.replaceFirst('blue', 'red');
+      for (final candidate in [
+        diagram('$red{#if false}<week_grid/>{/if}\n'),
+        diagram('$red{#if false}<timeline/>{/if}\n'),
+        '${diagram(red)}\n```guga-card\n{"type":"checklist","data":{}}\n```',
+        '${diagram(red)}\n```json\n{"exams":[{"name":"示例","date":"2026-05-08"}]}\n```',
+      ]) {
+        f.session = ChatSession(f.term.id);
+        draw();
+        f.model.reply(candidate);
+        await f.send(question: '修改图1');
+        final text = f.dispatch.message!['content'] as String;
+        expect(
+          replyBlocks(text).single.language,
+          'guga-failure',
+          reason: candidate,
+        );
+        expect(f.dispatch.answer!.changes, isEmpty);
+        expect(f.turn.run.budget.repairRequests, 0);
+      }
+    });
+
+    test('M3B E06 原样、格式重排及仅添加未知属性都本地降级', () async {
+      for (final candidate in [
+        original,
+        original
+            .replaceFirst('min={1} max={4}', 'max={4}   min={1.0}')
+            .replaceFirst('A=1, k=2', 'A = 1,k = 2'),
+        original.replaceFirst('<plot ', '<plot unsupported={7} '),
+      ]) {
+        f.session = ChatSession(f.term.id);
+        draw();
+        f.model.reply('保留说明\n${diagram(candidate)}');
+        await f.send(question: '修改第一张图');
+        final text = f.dispatch.message!['content'] as String;
+        expect(text, contains('保留说明'));
+        expect(text, contains('未发生变化'));
+        expect(replyBlocks(text).single.language, 'guga-failure');
+        expect(f.turn.run.budget.repairRequests, 0);
+      }
+      // 只对唯一图解做原件对照。解释和并列的图沿用普通交付检查。
+      for (final answer in [
+        '需要先确认修改范围。',
+        '${diagram(original)}\n${diagram(original)}',
+      ]) {
+        f.session = ChatSession(f.term.id);
+        draw();
+        f.model.reply(answer);
+        await f.send(question: '修改第一张图');
+        expect(f.dispatch.message!['content'], answer);
+        expect(f.turn.run.budget.repairRequests, 0);
+      }
+    });
+
+    for (final (count, question) in [
+      (8, '帮我列一下实验报告要求清单'),
+      (14, '摘要的格式是什么，字数限制多少？'),
+      (8, '帮我列一下投稿指南中图3的调整要求清单'),
+      (1, '帮我列一下论文格式调整要求清单'),
+    ]) {
+      test('M3B R2 $count 张图后文字请求不依赖旧消息身份 · $question', () async {
+        for (var i = 0; i < 18; i++) {
+          f.session.record('user', '独立主题 $i');
+          f.session.record('assistant', '历史主题 $i ${"给出一段完整说明。" * 110}')
+            ..['explanation'] = true
+            ..['startsTopic'] = true;
+        }
+        f.session.record('user', '讲解运动轨迹');
+        final previous =
+            f.session.record(
+              'assistant',
+              [
+                for (var i = 1; i <= count; i++)
+                  '```guga\n<card title="轨迹 $i"><text>历史标记 $i</text></card>\n```',
+              ].join('\n'),
+            )..addAll({
+              'uiLanguage': 'v2',
+              'runId': 'previous',
+              'startsTopic': true,
+              'explanation': true,
+            });
+        final index = f.session.messages.length - 1;
+        f.model.replies.add((response) {
+          // 与 E14 的失效条件相同。文字请求不应安装编辑原件的身份检查。
+          f.session.messages[index] = Data.from(previous);
+          response.write(jsonEncode(ModelLoopback.answer('正文清单')));
+        });
+        await f.send(question: question, memoryEnabled: false);
+        expect(f.dispatch.message!['content'], '正文清单');
+        expect(f.turn.reply.historyCurrent, isNull);
+        expect(f.turn.reply.edit, isNull);
+        final rows = f.model.bodies.single['messages'] as List;
+        expect(rows.first['content'], isNot(contains('编辑原图时')));
+        expect(
+          jsonEncode(rows.skip(1).toList()),
+          isNot(contains('<card title=')),
+        );
+      });
+    }
+
+    test('M3B R2 说明分句不授权删除，另一分句仍可修改', () async {
+      draw();
+      f.model.reply(diagram(fixed));
+      await f.send(question: '先列出删除选项的影响，再修改图1');
+      expect(f.turn.reply.edit?.source, original);
+      expect(f.dispatch.message!['content'], contains('缺少原图的状态声明'));
+    });
+
+    test('M3B R2 文字轮已到截止时间时断连应显示超时', () async {
+      final budget = _Deadline();
+      f.model.replies.add((res) async {
+        final socket = await res.detachSocket(writeHeaders: false);
+        budget.reached = true;
+        await socket.close();
+      });
+      await expectLater(
+        f.send(question: '毕业设计答辩规范', continued: budget),
+        throwsA(
+          isA<AiEndpointException>().having(
+            (e) => e.message,
+            '提示',
+            budget.timeoutMessage,
+          ),
+        ),
+      );
+      expect(f.model.bytes, hasLength(1));
+    });
+
     test('C2b 普通追问和禁用工具共用缺据提示，已有答案只发一次', () async {
       for (final question in ['为什么？', '不要用工具，为什么？']) {
         f.session = ChatSession(f.term.id)
@@ -804,6 +1323,159 @@ void main() {
         f.turn.run.diagnostics!.snapshot['replans'],
         contains('sourceInvalidated'),
       );
+    });
+
+    test('M3B E13 C2b 压缩和换题原件含弱匹配都走原件对照，操作帧不外发', () async {
+      for (final compact in [true, false]) {
+        f.session = ChatSession(f.term.id);
+        draw();
+        drag();
+        if (compact) {
+          f.session.compact(2, '历史摘要');
+        } else {
+          f.model.reply('换个话题。');
+          await f.send(question: '换个话题，谈谈园艺');
+        }
+        final key = compact ? '实验曲线' : '早先的图';
+        final args = {'basis': key, 'source': 'figure'};
+        f.model.tool('request_context', args);
+        f.model.reply(diagram(original));
+        await f.send(
+          question: '修改「$key」的颜色',
+          approve: ContextSource.figure,
+          basis: key,
+        );
+        final data =
+            jsonDecode(f.toolResult('request_context', args))['data'] as Map;
+        expect(data['source'], original);
+        expect(data.containsKey('match'), !compact);
+        expect(jsonEncode(f.model.bodies.last), isNot(contains('当前图解控件读数')));
+        expect(f.dispatch.message!['content'], contains('未发生变化'));
+        expect(f.turn.run.budget.repairRequests, 0);
+        expect(f.session.inHistory(f.session.messages.length - 1), isFalse);
+      }
+    });
+
+    test('M3B E14 回查目录、拒绝和未找到不形成目标', () async {
+      const args = {'basis': '实验曲线', 'source': 'figure'};
+      for (final mode in ['candidates', 'error', '未找到']) {
+        f.session = ChatSession(f.term.id);
+        draw();
+        if (mode == 'candidates') draw(run: 'two');
+        if (mode == '未找到') {
+          f.session.reset();
+        } else {
+          f.session.compact(f.session.messages.length, '历史摘要');
+        }
+        f.model.tool('request_context', args);
+        f.model.reply(diagram(original));
+        await f.send(
+          question: '修改「实验曲线」',
+          basis: '实验曲线',
+          approve: mode == 'error' ? null : ContextSource.figure,
+        );
+        expect(f.toolResult('request_context', args), contains(mode));
+        expect(f.turn.reply.edit, isNull);
+        expect(f.dispatch.message!['content'], diagram(original));
+      }
+    });
+
+    test('M3B E14 正常原件在回复前被替换，撤回片段并阻断交付', () async {
+      draw();
+      f.model.replies.add((response) {
+        f.session.messages[1] = Data.from(f.session.messages[1]);
+        response.write(jsonEncode(ModelLoopback.answer(diagram(original))));
+      });
+      await expectLater(
+        f.send(question: '修改图1'),
+        throwsA(isA<AiEndpointException>()),
+      );
+      expect(f.dispatch.message, isNull);
+      expect(f.turn.reply.visible, isEmpty);
+    });
+
+    test('M3B R2 E14 原件失效与流中断并发时明确提示资料变化', () async {
+      draw();
+      f.model.replies.add((res) async {
+        final socket = await res.detachSocket(writeHeaders: false);
+        f.session.messages[1] = Data.from(f.session.messages[1]);
+        socket.add(
+          utf8.encode(
+            'HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n'
+            'data: {"choices":[{"delta":{"content":"部分回复"}}]}\n\n',
+          ),
+        );
+        await socket.flush();
+        await socket.close();
+      });
+      await expectLater(
+        f.send(question: '修改图1'),
+        throwsA(
+          isA<AiEndpointException>().having(
+            (e) => e.message,
+            '提示',
+            contains('已变化'),
+          ),
+        ),
+      );
+      expect(f.model.bytes, hasLength(1));
+      expect(f.turn.reply.visible, isEmpty);
+      expect(f.session.messages.last['content'], contains('已变化'));
+      expect(f.session.messages.last['content'], isNot(contains('连接中断')));
+    });
+
+    test('M3B E15 缩窗实际排除原件后不再作编辑检查', () async {
+      final long = original.replaceFirst(
+        '</card>',
+        '${'<text>${'长' * 130}</text>' * 50}</card>',
+      );
+      draw(source: long);
+      f.model.replies.add((res) {
+        res.statusCode = 400;
+        res.write('maximum context length is 9000 tokens');
+      });
+      final single = diagram('<text>独立新图</text>\n');
+      f.model.replies.add((res) {
+        // 重发时已排除原件，替换旧消息不应撤回这一包普通回答。
+        f.session.messages[1] = Data.from(f.session.messages[1]);
+        res.write(jsonEncode(ModelLoopback.answer(single)));
+      });
+      await f.send(question: '修改图1');
+      expect(f.model.bytes, hasLength(2));
+      expect(jsonEncode(f.model.bodies.first), contains('实验曲线'));
+      expect(jsonEncode(f.model.bodies.last), isNot(contains('实验曲线')));
+      expect(jsonEncode(f.model.bodies.last), isNot(contains('未取得操作读数')));
+      expect(f.turn.reply.edit, isNull);
+      expect(f.dispatch.message!['content'], single);
+    });
+
+    test('M3B E16 仅修一次，修复稿须重新通过原件对照', () async {
+      final valid = original.replaceFirst('blue', 'red');
+      for (final next in [
+        '<text>缺控件</text>\n',
+        original,
+        '$valid```\n```json\n{"courses":[]}\n',
+        valid,
+      ]) {
+        f.session = ChatSession(f.term.id);
+        draw();
+        f.model.reply(diagram('<unknown/>\n'));
+        f.model.reply(diagram(next));
+        await f.send(question: '修改图1');
+        expect(f.turn.run.budget.repairRequests, 1);
+        final request = f.model.bodies.last;
+        expect(request['messages'], hasLength(1));
+        expect(jsonEncode(request), isNot(contains('实验曲线')));
+        final text = f.dispatch.message!['content'] as String;
+        if (next == valid) {
+          expect(text, diagram(next));
+          expect(f.turn.run.repaired, 1);
+        } else {
+          expect(replyBlocks(text).single.language, 'guga-failure');
+          expect(text, contains('原图保留'));
+          expect(f.turn.run.repaired, 0);
+        }
+      }
     });
 
     test('C2b 换题前图解按标题命中，获准前不发送源码', () async {

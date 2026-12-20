@@ -1,3 +1,5 @@
+import 'dart:io' show IOException;
+
 import '../../ai_endpoint.dart';
 import '../../ai_import.dart' show AiChange;
 import '../../ai_settings.dart';
@@ -27,6 +29,7 @@ import 'skills.dart';
 import 'turn_decision.dart';
 import 'turn_history.dart';
 import 'turn_input.dart';
+import 'turn_shape.dart';
 import 'web_search.dart';
 
 /// 一次正式回答。只消费本轮授权、历史副本和工具结果，页面只负责交互和展示。
@@ -196,10 +199,17 @@ class TurnAnswer {
     turn.research?.privacy.protectValues(_recalled.map((m) => m.text));
   }
 
-  Future<Completion> _complete(MemoryPolicy? Function() currentPolicy) {
+  Future<Completion> _complete(MemoryPolicy? Function() currentPolicy) async {
     final reply = turn.reply;
+    var candidate = history.edit;
+    final recallEdit = approveContext != null && FigureEdit.requested(question);
     final checks = <bool Function()>[];
     bool historyCurrent() => checks.every((valid) => valid());
+    if (candidate case final target?) {
+      // 发送前由 runAgent 对入窗原件核验。缩窗重发不再引用它时解除依赖。
+      checks.add(() => !target.sent || target.current());
+      reply.historyCurrent = historyCurrent;
+    }
     bool sourcesCurrent() =>
         historyCurrent() &&
         (memorySnapshot == null ||
@@ -222,6 +232,18 @@ class TurnAnswer {
         privacy: turn.research?.privacy,
         onSource: checks.add,
       );
+      if (request.source == ContextSource.figure && recallEdit) {
+        final source = result['source'];
+        final prior = candidate;
+        candidate =
+            source is String && (prior?.sent != true || prior!.source == source)
+            ? FigureEditTarget(
+                source,
+                historyCurrent,
+                weak: result.containsKey('match'),
+              )
+            : null;
+      }
       // 单次授权只在本轮存活。runAgent 返回后还有异步检查点、图解校验和入库。
       reply.historyCurrent = () {
         final live = currentPolicy();
@@ -237,13 +259,14 @@ class TurnAnswer {
     }
 
     if (edited) turn.run.diagnostics?.replan(ReplanReason.userCorrection);
-    return turn.run.budget.wait(
+    final answer = await turn.run.budget.wait(
       runAgent(
         turn.client,
         endpoint,
         term,
         history.messages,
         figurePrivacy: history.figurePrivacy,
+        figureEdit: candidate != null || recallEdit ? () => candidate : null,
         budget: settings.effectiveWindow,
         extraTools: extraTools,
         priorMessages: contextualInput || decision.story ? null : recall,
@@ -286,6 +309,8 @@ class TurnAnswer {
         update: reply.update,
       ),
     );
+    if (candidate?.sent == true) reply.edit = candidate;
+    return answer;
   }
 
   void _checkEvidence(Completion answer, String previous) {
@@ -458,14 +483,23 @@ class TurnAnswer {
     _check();
     await _recall(notice);
     _check();
-    final answer = await _complete(currentPolicy);
+    final Completion answer;
+    try {
+      answer = await _complete(currentPolicy);
+    } on IOException {
+      // 关闭连接也可能是本轮超时的结果。若依赖的来源已经失效，
+      // 走与正常收包相同的撤回和提示；只有有效请求才上报传输错误。
+      turn.run.budget.check();
+      _check();
+      rethrow;
+    }
     _check();
     usage = answer.contextUsage;
     final previous = turn.reply.assemble(answer);
     final external = _attempted || _remote;
     if (previous.isNotEmpty) {
       validatedChanges(
-        answer.text,
+        turn.reply.edit != null ? stripEditBusiness(answer.text) : answer.text,
         term,
         decision.changeKinds,
         policy.capabilities,
@@ -556,6 +590,7 @@ class TurnAnswer {
     _check();
     if (_auto &&
         hadMemory &&
+        !audit.before.any((r) => r.editFailure != null) &&
         !_insufficient &&
         proposed.isEmpty &&
         turn.run.state.toolNames.isEmpty) {

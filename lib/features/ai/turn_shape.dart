@@ -193,16 +193,53 @@ abstract final class TurnShape {
   ).hasMatch(text);
 }
 
+enum _FigureAction { none, modify, remove }
+
 /// 编辑意图不是取回许可。还必须在本轮允许的历史中唯一定位一个图块。
 abstract final class FigureEdit {
+  static const _remove =
+      r'去掉|移除|删除|删掉|删去|替换|换成|删|\b(?:remove|delete|drop|replace)\b';
+  static final _removal = RegExp(_remove, caseSensitive: false);
   static final _action = RegExp(
-    r'修改|更改|改成|改为|改一下|替换|换成|重画|复用|沿用|重用|照搬|加上|添加|增加|加一|再加|扩展|继续画|'
-    r'\b(?:edit|modify|change|replace|redraw|reuse|extend|add|build on)\b',
+    '$_remove|'
+    r'修改|更改|调整|重画|复用|沿用|重用|照搬|添加|增加|减少|扩展|继续画|'
+    r'放大|缩小|加粗|加大|加宽|加深|减小|减半|再[加减]|设置[成到为]|'
+    r'[改换调设加减缩](?:成|为|到|至|上|下|高|低|大|小|宽|窄|一|半|点|些|\s*\d)|'
+    r'^(?:请|麻烦|帮我|再|只)*[改换调设加减](?!速度|速率|法|计|置|备|查|研|算)|'
+    r'\b(?:edit|modify|change|make|set|redraw|reuse|extend|add|increase|decrease|reduce|enlarge|shrink|build on)\b',
     caseSensitive: false,
   );
   static final _uncertain = RegExp(
-    r'不|别|禁止|忽略|如何|怎么|为什么|什么|能否|是否|假如|如果|修改记录|`|'
-    r"\b(?:no|not|never|don['’]t|without|how|why|if|whether|explain|describe|what|when|did|history)\b",
+    r'[？?]|如何|怎么|为什么|什么|能否|是否|假如|如果|修改记录|怎样|[吗么呢]$|'
+    r'\b(?:how|why|if|whether|explain|describe|what|when|did|history)\b',
+    caseSensitive: false,
+  );
+  // 列举、解释等指令中的动作词可以是说明对象。只排除这个分句，
+  // 后面独立提出的修改仍可定位；说明里的“删除”也不能放宽对照。
+  static final _enumerate = RegExp(
+    r'^(?:请|麻烦|帮我|给我|先|再|只|用文字|直接)*(?:列出|列一下|列举|列明|罗列|整理|汇总|总结|概括|归纳)|'
+    r'^(?:please\s+)?(?:list|summari[sz]e|enumerate|outline)\b',
+    caseSensitive: false,
+  );
+  static final _negative = RegExp(
+    '不(?:要|准|许|必|用|需要|能|想|再|得|(?=\\s*(?:改|${_action.pattern})))|'
+    r'(?<![分特区类识鉴个])别|禁止|忽略|勿|'
+    r"\b(?:no|not|never|don['’]t|without)\b",
+    caseSensitive: false,
+  );
+  static final _code = RegExp(r'`[^`]*`');
+  static final _clauses = RegExp(r'[，,。；;！!？?\n]');
+  static final _remainder = RegExp(
+    r'其他|其它|其余|剩下|别的|\b(?:rest|others?|anything else|everything else)\b',
+    caseSensitive: false,
+  );
+  static final _omit = RegExp(
+    r'不要\s*(.+?)了\s*$|\bwithout\s+(.+)',
+    caseSensitive: false,
+  );
+  static final _deniedAction = RegExp(
+    r'^(?:再|继续|去|帮我|随便|随意)*(?:动|改|画|做|用|操作)|'
+    r'\b(?:changing|editing|modifying|removing|deleting|replacing|adding|altering)\b',
     caseSensitive: false,
   );
   static const _ordinals = [
@@ -233,19 +270,90 @@ abstract final class FigureEdit {
   static final quote = RegExp(r'^\s*>\s*([^\n]+)', multiLine: true);
   static final _literal = RegExp(r'[「《“"]([^」》”"\n]+)[」》”"]');
 
+  static _FigureAction _intent(String command) {
+    if (command.contains('`') || _uncertain.hasMatch(command)) {
+      return _FigureAction.none;
+    }
+    var action = _FigureAction.none;
+    for (final part in command.split(_clauses)) {
+      final clause = part.trim();
+      if (TurnShape._prefix.hasMatch(clause) || _enumerate.hasMatch(clause)) {
+        continue;
+      }
+      final refusal = _negative.firstMatch(clause);
+      if (refusal != null) {
+        // “不要…了”或 without 后接的是要省去的内容时，本身就是肯定的删除指令。
+        final omission = _omit.matchAsPrefix(clause, refusal.start);
+        if (omission != null) {
+          final object = (omission[1] ?? omission[2]!).trim();
+          if (!_action.hasMatch(object) && !_deniedAction.hasMatch(object)) {
+            action = _FigureAction.remove;
+            continue;
+          }
+        }
+        final denied = clause.substring(refusal.end).trimLeft();
+        // 保留其余部分的限制不撤销另一项肯定动作。单独的否定仍不授权取图。
+        if (!_remainder.hasMatch(clause) &&
+            !_removal.hasMatch(denied) &&
+            (_action.hasMatch(denied) ||
+                RegExp(r'^(?:再)?改').hasMatch(denied))) {
+          return _FigureAction.none;
+        }
+      }
+      // 只看肯定分句。单独的“不要删除”不取图，也不放宽同轮其他修改的对照。
+      final positive = clause.substring(0, refusal?.start);
+      if (_removal.hasMatch(positive)) {
+        action = _FigureAction.remove;
+      } else if (action == _FigureAction.none && _action.hasMatch(positive)) {
+        action = _FigureAction.modify;
+      }
+    }
+    return action;
+  }
+
+  static bool allowsRemoval(String input) =>
+      _intent(_command(input)) == _FigureAction.remove;
+
+  static String _command(String input) => input
+      .replaceAll(quote, '')
+      .replaceAll(_literal, '')
+      .replaceAll(_code, '')
+      .trim();
+
+  static final _otherTarget = RegExp(
+    r'上次|之前|先前|另[一外]|前[一两几]?[幅张个次轮]|提醒|待办|记忆|闹钟|'
+    r'\b(?:earlier|previous|another|reminders?|alarms?|tasks?)\b',
+    caseSensitive: false,
+  );
+  static final _report = RegExp(
+    r'^(?:我(?:们)?(?:已|刚|之前|现在|把|将)|(?:i|we)\s+(?!(?:want|need|would like)\b))',
+    caseSensitive: false,
+  );
+
+  static bool _reference(String input) =>
+      input.contains('图') ||
+      _literal.hasMatch(input) ||
+      quote.hasMatch(input) ||
+      number.hasMatch(input) ||
+      adjacent.hasMatch(input);
+
+  // 有其他目标限定时只走显式定位，不回退到紧邻单图。
+  static bool continues(String input) =>
+      !_reference(input) &&
+      !_otherTarget.hasMatch(input) &&
+      !_report.hasMatch(input) &&
+      !TurnShape._prefix.hasMatch(input) &&
+      _intent(_command(input)) != _FigureAction.none;
+
+  static final _leadingEdit = RegExp(
+    r'^(?:请)?(?:复用|沿用|重用|重画|修改|扩展|reuse\b|edit\b)',
+    caseSensitive: false,
+  );
+
   static bool requested(String input) {
-    final command = input.replaceAll(quote, '').replaceAll(_literal, '').trim();
-    return _action.hasMatch(command) &&
-        !_uncertain.hasMatch(command) &&
-        (input.contains('图') ||
-            _literal.hasMatch(input) ||
-            quote.hasMatch(input) ||
-            number.hasMatch(input) ||
-            adjacent.hasMatch(input) ||
-            RegExp(
-              r'^(?:请)?(?:复用|沿用|重用|重画|修改|扩展|reuse\b|edit\b)',
-              caseSensitive: false,
-            ).hasMatch(command));
+    final command = _command(input);
+    return (_reference(input) || _leadingEdit.hasMatch(command)) &&
+        _intent(command) != _FigureAction.none;
   }
 
   static int ordinal(RegExpMatch match) {

@@ -8,6 +8,8 @@ import 'files/document.dart';
 import 'files/file_tools.dart';
 import 'generative_ui/lesson.dart';
 import 'generative_ui/decision_marker.dart';
+import 'generative_ui/figure_context.dart' show HistoryFigure;
+import 'history_lookup.dart' show hasHistoryDate;
 import 'memory/memory_protocol.dart';
 import 'research.dart' show publicKeywords;
 import 'session.dart';
@@ -335,6 +337,16 @@ class TurnInput {
         : ConversationScene.resolve(target, compress ? '' : question, end: end);
     final decision = TurnDecision.resolve(
       text: question,
+      // 这里只为题名推断核实紧邻问答。选窗、来源和原件仍由 TurnHistory 复核。
+      hasAdjacentFigure: () =>
+          end - 2 >= (scene.from ?? 0) &&
+          !hasHistoryDate(question) &&
+          target.inHistory(end - 2) &&
+          target.inHistory(end - 1) &&
+          HistoryFigure.inMessage(
+                rows[end - 1],
+              ).singleOrNull?.checkedSummary() !=
+              null,
       recentQuestions: _recentQuestions(target, end, scene.from),
       disabled: disabled,
       skill: selectedSkill,

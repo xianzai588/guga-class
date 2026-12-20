@@ -130,7 +130,11 @@
 
 [ChatSession.outbound](../lib/features/ai/session.dart) 供历史组装、窗口估算和压缩共用。[figureContext](../lib/features/ai/generative_ui/figure_context.dart) 在原位写入不超过 300 个 UTF-16 码元的摘要。`Answer` 在控件事件成功绘制后向[状态注册表](../lib/features/ai/generative_ui/state.dart)登记，按工作区、会话、消息、块下标和原文匹配。同一条回复取最近一次成功交互。更新后的读数并入同一段，未操作的新图只给初值。追问无需特定措辞，明确换题、清空、场景、私密来源和工具轮限制回溯。
 
-用户明确要求修改或复用时，[FigureEdit](../lib/features/ai/turn_shape.dart) 与 `TurnHistory` 用当前话题内的图号、唯一标题、单图回复的正文引用或最近单图指代定位。只允许一张原图占据该图的历史位置。定位冲突或含糊时保留摘要。原始问答按来源成对过滤，候选内容经过[凭据、敏感字段和保护值检查](../lib/features/ai/security/repair_privacy.dart)。`HistoryWindow` 按预算选取历史后，`runAgent` 在写出前核对序列化请求中的历史是已批准消息的有序子集。图解修订仍使用独立的单消息请求。
+用户要求修改或复用时，[FigureEdit](../lib/features/ai/turn_shape.dart) 与 [TurnHistory](../lib/features/ai/turn_history.dart) 先按提问日期、话题内图号、标题和单图回复的正文引用取交集。没有这些限定时才用最近单图指代。省略指代的修改指令仅在紧邻的上一轮恰有一张合格图解、没有换题或其他目标限定时承接。[TurnInput](../lib/features/ai/turn_input.dart) 在推断新题前核对上一轮，[TurnDecision](../lib/features/ai/turn_decision.dart) 将这类指令保留在原话题。列举或解释要求的分句中出现动作词或图号，不据此取原件或放宽删除限制。纯提问、操作陈述、否定修改、紧邻多图或中间隔轮均不能单靠省略指代取图。原始问答按来源成对过滤，候选内容经过[凭据、敏感字段和保护值检查](../lib/features/ai/security/repair_privacy.dart)。
+
+普通历史只在目标图的原位放回源码。若该图有成功交互帧，按消息、块下标和源码精确匹配，附上通过检查的有界可见读数。要求沿用当前状态时由模型写入新图初值，缺少读数时说明情况。旧消息、临时读数及存档格式均保持原状。[授权回查](ai-context-derived.md) 只提供获准的原件。两条路径共用本轮内存中的 `FigureEditTarget`。`HistoryWindow` 选窗后，`runAgent` 核对序列化请求中的历史是已批准消息的有序子集，仅在实际发送原件时启用对照。正文由模型说明修改或另画。
+
+有目标且恰好交付一张 guga 图时，[原件对照](../lib/features/ai/generative_ui/lang/figure_edit.dart) 比较严格解析的结构，忽略源码位置、属性顺序和无效属性。规范化后无变化、引入本机数据组件或夹带业务协议时，最终消息就地替换成失败卡。缺少原有状态声明、同类控件减少、绑定或事件写入目标丢失时默认同样处理。若用户本轮原话明确要求删除或替换，这些减少只记诊断。引文、被否定的删除动作和模型回复不能放宽对照。其余字段差异仅记诊断。零张或多张按普通流程处理。流式展示沿用原流程。语法、求值和布局失败仍受原有隐私和预算约束，最多[修复](../lib/features/ai/generative_ui/lang/repair.dart)一次，修复稿按本轮同一条件重新对照原件。结构失败不送修。
 
 ## 历史回放和记忆
 

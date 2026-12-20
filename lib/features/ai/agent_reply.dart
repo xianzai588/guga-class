@@ -6,7 +6,9 @@ import 'completion.dart';
 import 'components/availability_binding.dart';
 import 'reply_protocol.dart';
 import 'turn_decision.dart';
+import 'turn_shape.dart' show FigureEdit;
 import 'generative_ui/decision_marker.dart';
+import 'generative_ui/figure_context.dart' show FigureEditTarget;
 import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/lang/repair.dart';
 import 'memory/memory_protocol.dart';
@@ -23,6 +25,7 @@ class AgentReply {
   bool Function(String)? withhold;
   // 失败、停止和后台副本也从 visible 取正文。失效后整段撤回，包括工具前缀。
   bool Function()? historyCurrent;
+  FigureEditTarget? edit;
   GugaFrameCheck? renderCheck;
   final _renderErrors = <String, String>{};
   void recordRenderError(String source, String message) {
@@ -176,7 +179,10 @@ class AgentReply {
     final stripped = withoutMemoryPayload(modelText);
     _memoryProtocol |= stripped.trim() != modelText.trim();
     final protocol = _protocol ?? ReplyProtocol(question);
-    final body = protocol.present(stripped, streaming: false);
+    final clean = edit != null && !protocol.plain
+        ? stripEditBusiness(stripped)
+        : stripped;
+    final body = protocol.present(clean, streaming: false);
     _checkCurrent();
     run.present(body);
     final checked = await checkGugaReply(
@@ -185,6 +191,9 @@ class AgentReply {
       active: active,
       contextLimit: budget,
       audit: audit,
+      editSource: edit?.source,
+      allowRemoval: edit != null && FigureEdit.allowsRemoval(question),
+      editBusiness: _memoryProtocol || clean != stripped,
       renderCheck: (source, state) =>
           _renderErrors[source] ?? renderCheck?.call(source, state),
       plain: protocol.plain,

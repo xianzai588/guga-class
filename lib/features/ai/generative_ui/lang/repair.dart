@@ -13,12 +13,50 @@ import 'reply_blocks.dart';
 typedef GugaFrameCheck =
     String? Function(String source, Map<String, Object?> state);
 
+const _mixedEdit = GugaInspection('原件对照', editFailure: '修改稿夹带了业务协议');
+
+/// 仅检查独立协议块。普通代码、图内文本和公式不作为操作。
+bool _figureBusinessBlock(ReplyBlock block) {
+  final language = block.language.replaceAll('_', '-');
+  if (language == 'guga-card' || language == 'guga-ui') return true;
+  if (language != 'json' && language.isNotEmpty) return false;
+  try {
+    final data = jsonDecode(block.source);
+    return data is Map &&
+        const [
+          'courses',
+          'exams',
+          'memory',
+          'memory_candidates',
+          'tool',
+          'tool_calls',
+        ].any(data.containsKey);
+  } on FormatException {
+    return false;
+  }
+}
+
+/// 在提案校验前移除单图修改稿夹带的操作。仍由正常提案校验检查剩余内容。
+String stripEditBusiness(String text) {
+  final blocks = replyBlocks(text).toList();
+  if (blocks.where((b) => b.language == 'guga').length != 1) return text;
+  final out = StringBuffer();
+  var start = 0;
+  for (final b in blocks.where(_figureBusinessBlock)) {
+    out.write(text.substring(start, b.start));
+    start = b.end;
+  }
+  return start == 0 ? text : (out..write(text.substring(start))).toString();
+}
+
 /// 图序号始终以原回复为准，包括未闭合和最终被失败卡替代的图。
 class GugaReplyAudit {
   // 按实际交付块匹配。失败卡、被拒的候选及改过正文的消息不能复用。
   final delivered = <String, GugaFigureSummary?>{};
   List<GugaInspection> before = const [];
   final accepted = <int, GugaInspection>{};
+  // 不覆盖首稿报告，也不把被拒的修复稿计入 accepted。
+  String? rejectedEdit;
   List<GugaInspection> get after => [
     for (final (i, r) in before.indexed) accepted[i] ?? r,
   ];
@@ -27,16 +65,36 @@ class GugaReplyAudit {
   int degraded = 0, failed = 0;
 }
 
+// 首稿和一次修复共用同一份原件与删除意图，不从模型生成的正文推断权限。
+typedef _EditCheck = ({String source, bool allowRemoval});
+
 /// 每批限制求值次数和送回的状态快照数。首帧独立，不占交互额度。
-Future<List<GugaInspection>> _inspect(List<String> sources) => Isolate.run(() {
-  var remaining = 192, frames = 24;
-  return sources.map((source) {
-    final report = inspectGuga(source, limit: remaining, frameLimit: frames);
-    remaining -= report.samples;
-    frames -= report.frames.length;
-    return report;
-  }).toList();
-});
+Future<List<GugaInspection>> _inspect(List<String> sources, _EditCheck? edit) =>
+    Isolate.run(() {
+      var remaining = 192, frames = 24;
+      // 原件只与单图修改稿对照。普通图批次沿用 L1 的共享抽样预算。
+      if (edit != null) {
+        return [
+          inspectGuga(
+            sources.single,
+            limit: remaining,
+            frameLimit: frames,
+            editSource: edit.source,
+            allowRemoval: edit.allowRemoval,
+          ),
+        ];
+      }
+      return sources.map((source) {
+        final report = inspectGuga(
+          source,
+          limit: remaining,
+          frameLimit: frames,
+        );
+        remaining -= report.samples;
+        frames -= report.frames.length;
+        return report;
+      }).toList();
+    });
 
 int repairOutputLimit(String prompt, int context) {
   final input = estimateTokens(
@@ -68,11 +126,15 @@ Future<List<GugaInspection>> _validate(
   GugaFrameCheck? render,
   bool Function() active, {
   List<int>? revised,
+  _EditCheck? edit,
 }) async {
   if (blocks.isEmpty) return [];
   List<GugaInspection> reports;
   try {
-    reports = await _inspect([for (final b in blocks) b.source]);
+    // 未闭合围栏先按 M1 判断能否送修，完整候选再作原件对照。
+    reports = await _inspect([
+      for (final b in blocks) b.source,
+    ], blocks.singleOrNull?.incomplete == true ? null : edit);
   } on Object {
     reports = [
       for (final _ in blocks)
@@ -83,7 +145,10 @@ Future<List<GugaInspection>> _validate(
   for (final (i, block) in blocks.indexed) {
     if (!active()) break;
     var r = reports[i];
-    if (revised != null && r.usesLocalData) {
+    // 带本机读取的图不能作为编辑原件，所以修改稿里出现本机组件即为新增。
+    if (edit != null && r.usesLocalData) {
+      r = const GugaInspection('原件对照', editFailure: '修改稿引入了本机数据组件');
+    } else if (revised != null && r.usesLocalData) {
       r = r.withRenderError('修订不能调用本机数据组件', phase: '校验');
     } else if (block.incomplete) {
       r = r.withRenderError('围栏未闭合', phase: '围栏');
@@ -120,6 +185,11 @@ Future<List<GugaInspection>> _validate(
     run.activity(
       '$name · ${containsSensitiveMemory(r.summary) ? "校验失败，已隐藏敏感详情" : r.summary}',
     );
+    if (r.editChanges.isNotEmpty) {
+      run.activity(
+        '$name · 与原图不同的字段或结构有 ${r.editChanges.take(8).join("、")}${r.editChanges.length > 8 ? "等" : ""}',
+      );
+    }
     for (final w in r.warnings.take(8)) {
       run.activity('$name · 警告：${containsSensitiveMemory(w) ? "已隐藏敏感详情" : w}');
     }
@@ -221,13 +291,14 @@ Future<Map<int, String>> _revise(
   GugaFrameCheck? render,
   Future<String> Function(String) request,
   Stopwatch local,
+  _EditCheck? edit,
 ) async {
   final replacements = <int, String>{};
   final targets = <int, String>{};
   final errors = audit.before;
   final failures = [
     for (final (i, r) in errors.indexed)
-      if (r.failed) i,
+      if (r.failed && r.editFailure == null) i,
   ];
   if (failures.isEmpty) return replacements;
   final ordered = [
@@ -285,6 +356,11 @@ Future<Map<int, String>> _revise(
     local.start();
   }
   if (!active()) return replacements;
+  if (edit != null && stripEditBusiness(response) != response) {
+    audit.rejectedEdit = _mixedEdit.editFailure;
+    run.activity('图解 1 修复后 · ${_mixedEdit.summary}');
+    return replacements;
+  }
   final candidates = _candidates(response, targets.length);
   if (candidates.isNotEmpty && candidates.length < targets.length) {
     run.activity('只收到 ${candidates.length} 个候选，其余图解保留原文或显示失败卡');
@@ -295,11 +371,15 @@ Future<Map<int, String>> _revise(
     render,
     active,
     revised: targets.keys.toList(),
+    edit: edit,
   );
   if (!active()) return replacements;
   for (final (j, i) in targets.keys.indexed) {
     final b = candidates.elementAtOrNull(j);
     final original = blocks[i];
+    if (b != null && verified[j].editFailure != null) {
+      audit.rejectedEdit = verified[j].editFailure;
+    }
     final source = b == null
         ? ''
         : original.raw
@@ -321,6 +401,9 @@ Future<Map<int, String>> _revise(
 /// L2 只处理明确缺失的指向。正文和普通代码不进入修订，不从文本猜测题型。
 Future<String> checkGugaReply(
   String body, {
+  String? editSource,
+  bool allowRemoval = false,
+  bool editBusiness = false,
   required AgentRun run,
   GugaReplyAudit? audit,
   GugaFrameCheck? renderCheck,
@@ -333,7 +416,22 @@ Future<String> checkGugaReply(
   final record = audit ?? GugaReplyAudit();
   final all = replyBlocks(body).toList();
   final blocks = all.where((b) => b.language == 'guga').toList();
-  record.before = await _validate(blocks, run, renderCheck, active);
+  final edit = blocks.length == 1 && editSource != null
+      ? (source: editSource, allowRemoval: allowRemoval)
+      : null;
+  final mixed = edit != null && (editBusiness || all.any(_figureBusinessBlock));
+  if (mixed) {
+    record.before = const [_mixedEdit];
+    run.activity('图解 1 · ${record.before.single.summary}');
+  } else {
+    record.before = await _validate(
+      blocks,
+      run,
+      renderCheck,
+      active,
+      edit: edit,
+    );
+  }
   if (!active()) return body;
   final replacements = await _revise(
     blocks,
@@ -344,6 +442,7 @@ Future<String> checkGugaReply(
     renderCheck,
     request,
     local,
+    edit,
   );
   if (!active()) return body;
   // 候选即使可以显示，也不能靠删掉明确承诺的操作计为成功。
@@ -388,6 +487,7 @@ Future<String> checkGugaReply(
     final original = body.substring(b.start, b.end);
     start = b.end;
     if (b.language != 'guga') {
+      if (mixed && _figureBusinessBlock(b)) continue;
       out.write(original);
       continue;
     }
@@ -400,7 +500,9 @@ Future<String> checkGugaReply(
       continue;
     }
     failed.add(i);
-    if (b.incomplete || r.renderError != null || r.empty) {
+    if ((r.editFailure ?? record.rejectedEdit) case final reason?) {
+      out.write(failedFigure(alternative: '本次修改未通过检查，$reason。原图保留在之前的消息中。'));
+    } else if (b.incomplete || r.renderError != null || r.empty) {
       out.write(
         failedFigure(
           alternative: r.readings.isEmpty

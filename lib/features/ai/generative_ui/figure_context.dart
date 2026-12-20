@@ -13,6 +13,49 @@ import 'lookup_anchor.dart';
 import 'svg_diagram.dart';
 import 'tree_layout.dart';
 
+/// 本轮批准的唯一原件。历史消息可能被选窗整体裁掉，只有写出后才可对照。
+class FigureEditTarget {
+  FigureEditTarget(
+    this.source,
+    this.current, {
+    this.historyContent,
+    this.weak = false,
+  });
+
+  final String source;
+  final bool Function() current;
+  final String? historyContent;
+  final bool weak;
+  bool sent = false;
+
+  bool included(List<Map> prompt, int trailing) {
+    final end = prompt.length - trailing;
+    if (historyContent != null) {
+      return prompt
+          .getRange(1, end)
+          .any(
+            (row) =>
+                row['role'] == 'assistant' && row['content'] == historyContent,
+          );
+    }
+    // 仅核对本轮真实工具结果。历史文字、用户粘贴的 JSON 和助手自述都不作证。
+    for (final row in prompt.skip(end)) {
+      if (row['role'] != 'tool' || row['content'] is! String) continue;
+      try {
+        if (jsonDecode(row['content']) case {
+          'source': 'figure',
+          'data': {'language': 'guga', 'source': final String text},
+        }) {
+          if (text == source) return true;
+        }
+      } on FormatException {
+        continue;
+      }
+    }
+    return false;
+  }
+}
+
 /// 一个图块只占一个历史位置。缓存跟随原消息生命期，不落盘，不缓存操作和授权。
 class HistoryFigure {
   HistoryFigure._(this.block, this.index, this.initial);
@@ -132,7 +175,7 @@ class HistoryFigure {
 }
 
 /// 记录对话含义，不把渲染用的 JSONL、表达式和内部协议教给下一轮模型。
-/// 对话记录仍存原图，临时调整不写入磁盘。V2 源码与其摘要互斥。
+/// 对话记录仍存原图，临时调整不写入磁盘。编辑原件仅附上该图通过审查的操作帧。
 String figureContext(
   String text, {
   List<HistoryFigure>? figures,
@@ -153,14 +196,22 @@ String figureContext(
       final b = f.block;
       out.write(text.substring(start, b.start));
       start = b.end;
+      final current = live?.figure == f ? live?.frame : null;
       var projection = f.checkedSummary(
-        current: live?.figure == f ? live?.frame : null,
+        current: f == source ? null : current,
         permits: permits,
       );
       if (projection != null && f == source) {
         final raw = text.substring(b.start, b.end);
         final safe = permits?.call(raw) ?? RepairPrivacy.permitsFigure(raw);
-        projection = safe ? raw : null;
+        final snapshot = safe && current != null
+            ? f.checkedSummary(current: current, permits: permits)
+            : null;
+        projection = !safe
+            ? null
+            : snapshot == null
+            ? raw
+            : '$raw\n$snapshot';
       }
       out.write(projection ?? '〔图解〕');
     }

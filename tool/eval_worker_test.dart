@@ -407,6 +407,17 @@ const _turnKeys = [
   'answer',
   'original',
   ...evalUsageFields,
+  'historyUs',
+  'firstDispatchMs',
+  'firstContentMs',
+  'finalizeStartMs',
+  'finalizeUs',
+  'repairUs',
+  'repairRequests',
+  'inspectionUs',
+  'layoutUs',
+  'layoutFrames',
+  'firstFailureStage',
 ];
 
 // summary 保留按题的原有口径。展开所有尝试，包括未完成题已经发送的轮次。

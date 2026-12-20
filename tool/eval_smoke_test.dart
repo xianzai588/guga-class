@@ -167,6 +167,18 @@ void main() {
           expect(row['inputTokens'], '123');
           expect(row['reportedInputTokens'], '123');
           expect(row['modelRequests'], '1');
+          expect(row['repairRequests'], '0');
+          expect(row['repairUs'], '0');
+          expect(row['firstFailureStage'], isEmpty);
+          expect(int.parse(row['historyUs']!), isNonNegative);
+          expect(int.parse(row['finalizeUs']!), greaterThan(0));
+          expect(
+            int.parse(row['firstContentMs']!),
+            inInclusiveRange(
+              int.parse(row['firstDispatchMs']!),
+              int.parse(row['finalizeStartMs']!),
+            ),
+          );
           expect(
             int.parse(row['firstTextMs']!),
             inInclusiveRange(0, int.parse(row['elapsedMs']!)),

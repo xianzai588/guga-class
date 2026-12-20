@@ -21,6 +21,15 @@ const _grid = '''
 const _moved = '{"图1":{"A":3,"k":4}}';
 String _block(String source) => '```guga\n$source```';
 
+class _EmptyFrames extends GugaUiStateRegistry {
+  @override
+  Never controlFrame(String scope, String source) => fail('非编辑轮不应精确取帧');
+
+  @override
+  Never latestFrame(String scope, List<String> sources) =>
+      fail('没有操作记录时不应为多图构建帧索引');
+}
+
 /// 从真实输入决策到 HttpClientRequest.add，只替换网络另一端。
 class _FigureChat {
   final term = LocalTerm('w', 'id', '公开样本', 'term', DateTime.utc(2026, 1, 5));
@@ -64,6 +73,7 @@ class _FigureChat {
     int budget = 32000,
     SearchPrivacy? privacy,
     void Function(List<Data>)? beforeSend,
+    GugaUiStateRegistry? frames,
   }) async {
     final input = TurnInput.prepare(
       session: session,
@@ -82,7 +92,7 @@ class _FigureChat {
         question: question,
         content: input.content,
         contextualInput: false,
-        figures: registry,
+        figures: frames ?? registry,
         cards: () => null,
         allowAvailability: false,
         privacy: privacy,
@@ -96,6 +106,7 @@ class _FigureChat {
         term,
         history.messages,
         figurePrivacy: history.figurePrivacy,
+        figureEdit: () => history.edit,
         decision: input.decision,
         userText: question,
         budget: budget,
@@ -659,6 +670,103 @@ void _figureHistoryTests() {
       }
     });
 
+    test('M3B R3 多图无操作时文字追问只发摘要，不查帧', () async {
+      chat.pair('many', List.filled(12, _block(_wave)).join('\n'));
+      final request = await chat.send('帮我列一下格式要求清单', frames: _EmptyFrames());
+      final messages = request['messages'] as List;
+      final history =
+          messages.singleWhere((m) => m['role'] == 'assistant')['content']
+              as String;
+      expect('波形实验'.allMatches(history), hasLength(12));
+      expect(history, isNot(contains('<plot')));
+    });
+
+    test('M3B E09 指定较早图块时只发送目标的操作帧', () async {
+      chat.pair('one', '${_block(_wave)}\n${_block(_grid)}');
+      chat.move('one', 0, _wave, {'A': 3, 'k': 4});
+      chat.move('one', 1, _grid, {'p': 3});
+      chat.pair('two', _block(_grid));
+      chat.move('two', 0, _grid, {'p': 2});
+      const q = '在现在这个状态基础上修改图1';
+      final body = await chat.history(q);
+      expect(body, contains(_block(_wave)));
+      expect(body, contains(_moved));
+      expect(body, isNot(contains('"p":')));
+      expect('提问时的图解状态'.allMatches(body), hasLength(1));
+      final filtered = await chat.history(
+        q,
+        privacy: SearchPrivacy()..protectValues(['峰谷差 6']),
+      );
+      expect(filtered, isNot(contains(_moved)));
+      expect(filtered, isNot(contains('峰谷差 6')));
+      chat.move('one', 0, _grid, {'p': 2});
+      expect(await chat.history(q), isNot(contains('提问时的图解状态')));
+    });
+
+    test('M3B E11 时间与标题先缩小候选，不能退回最近一张', () async {
+      chat.pair('one', _block(_wave));
+      final today = schoolToday();
+      final earlier = DateTime.utc(today.year, today.month, today.day - 1);
+      chat.session.messages.first['sentAt'] = earlier.millisecondsSinceEpoch;
+      chat.pair('two', _block(_grid));
+      for (final q in [
+        '修改昨天那张图',
+        '调整 ${calendarDate(earlier)} 那张图',
+        '把「波形实验」那张图改为蓝色',
+        'Edit that figure from yesterday',
+      ]) {
+        final body = await chat.history(q);
+        expect(body, contains(_block(_wave)), reason: q);
+        expect(body, isNot(contains(_block(_grid))));
+      }
+      final absent = DateTime.utc(today.year, today.month, today.day - 14);
+      for (final q in [
+        '修改昨天的图2',
+        '修改昨天那张图「格子移动」',
+        '调整 ${calendarDate(absent)} 那张图',
+        '修改昨天和今天那张图',
+      ]) {
+        expect(await chat.history(q), isNot(contains('bind:value')), reason: q);
+      }
+      chat.session.messages[2]['sentAt'] = earlier.millisecondsSinceEpoch;
+      expect(await chat.history('修改昨天那张图'), isNot(contains('bind:value')));
+      expect(await chat.history('修改昨天的波形实验那张图'), contains(_block(_wave)));
+    });
+
+    test('M3B E12 否定只限制相应动作，保留要求不取消编辑', () async {
+      chat.pair('one', _block(_wave));
+      for (final q in [
+        '修改图1，其他部分不要动',
+        '其余部分不要修改，只调整图1',
+        '将图1改成不同的样式，其他部分不要改',
+        '保留其他部分，只调整图1',
+        '把那张图的线改成红色其余不要动',
+        'Edit figure 1 without changing the rest',
+        'Edit figure 1, do not change anything else',
+      ]) {
+        expect(await chat.history(q), contains(_block(_wave)), reason: q);
+      }
+      for (final q in [
+        '不要修改图1',
+        '不修改图1',
+        '别把那张图改成别的样式',
+        '如何修改图1？',
+        '如果修改图1会怎样？',
+        '引用“修改图1”这句话',
+        '修改图1？不，别改了',
+        'Do not edit figure 1',
+        'How do I edit figure 1?',
+        '其他不要动，也别修改图1',
+        '解释 `修改图1`',
+      ]) {
+        expect(
+          await chat.history(q),
+          isNot(contains(_block(_wave))),
+          reason: q,
+        );
+      }
+    });
+
     test('S6 明确换题阻断，含糊追问只承接读数', () async {
       chat.pair('one', _block(_wave));
       chat.move('one', 0, _wave, {'A': 3, 'k': 4});
@@ -793,7 +901,10 @@ void _figureHistoryTests() {
       expect(wide['messages'][2]['content'], _block(long));
       expect(jsonEncode(small['messages']), isNot(contains('<caption>长')));
       expect(small['messages'].last['content'], '修改第一张图');
-      expect(wide['messages'][0]['content'], plain['messages'][0]['content']);
+      final system = plain['messages'][0]['content'] as String;
+      expect(wide['messages'][0]['content'], startsWith('$system\n编辑原图时'));
+      expect(system, isNot(contains('编辑原图时')));
+      expect(small['messages'][0]['content'], isNot(contains('编辑原图时')));
       expect(jsonEncode(plain['messages']), isNot(contains('<caption>长')));
     });
 

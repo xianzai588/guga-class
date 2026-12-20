@@ -46,6 +46,8 @@ three,接着解释,介绍矩阵|换个例子|介绍函数|继续,maybe,3|5,no
 - `metrics.md` 头部记录档位，末尾给出每次尝试的逐轮表。出图与修复统计仍按已完成题的最后一轮计算。`summary.csv` 保留旧字段顺序，末列 `turns` 为该次尝试的 JSON 数组。`elapsedSeconds` 含前置问题和离屏截图。
 - `turns.csv` 每次尝试、每个已处理轮次一行。`id,attempt,session,turn` 定位记录。`status` 区分完成与请求失败。整题中止前未发送的轮次没有记录。缺少观测的字段留空。
 - `inputTokens` 保留原预算账本口径，已结算的请求用拆分输入，其余沿用本机预留。`modelRequests` 是预算计数，含兼容重试和修订。`firstTextMs` 是首次可见正文，`elapsedMs` 含模型调用、交付检查与记忆提交，不含导出文件、截图和副本撤销检查。`parameters` 记录实际档位、思考字段和降级次数。
+- `firstDispatchMs`、`firstContentMs`、`finalizeStartMs` 从本轮预算启动起算，分别记录首次写出主请求、首次收到非空正文、开始最终交付的时刻。首包前包含输入准备和建连。`historyUs` 单独计量 `TurnHistory.prepare`。首包到首段正文的间隔可能包括工具或重试。`firstTextMs` 和 `elapsedMs` 沿用输入准备之后的 `AgentRun.start` 起点，不能与上述三个时刻直接相减。
+- `finalizeUs` 记录最终交付耗时，其中 `repairUs` 包括修复回调内的发送检查和等待，`repairRequests` 记录实际修复请求数。`inspectionUs` 记录已完成的本地检查，包含 `layoutFrames` 帧的 `layoutUs`。这些耗时以微秒计，重叠部分不能累加。`firstFailureStage` 只记录首稿首个失败阶段。
 - `requestUsage` 按发出顺序记录本轮各请求的数值。逐轮表按列累加 `estimatedInputTokens`（发送时的本机输入估算）、`reportedInputTokens`（实报总输入）、`reportedOutputTokens`、`cacheReadTokens`、`cacheWriteTokens`。每列只累加有效上报，全部缺失留空，显式零保留。OpenAI 的缓存读已含在输入内。Anthropic 的总输入加上单列的缓存读写。旧汇总缺失项不回填。
 - `reportedRequests / usageRequests` 表示本次观测中至少有一项有效用量（含只报总量）的请求数与发出数。预留后被授权拦下的请求不计入发出数。恢复点中的旧请求不补造观测。开关为 `GUGA_OBSERVE_USAGE`，默认开启，关闭时保留旧表的预算和拆分输入读数。
 - `cacheComparableRequests` 是同时具有读取量和同口径输入的请求数。按同一次尝试的所有轮次分别累加 `cacheComparableReadTokens` 和 `cacheComparableInputTokens` 再相除。逐轮比值 `cacheHitRate` 以 1 表示 100%，分母无效留空。`cacheAnomalies` 统计读取超过输入或口径混杂的请求，前者保留原值，后者不纳入比值。发现异常需回看请求明细。
