@@ -66,6 +66,7 @@ import 'web_search.dart';
 import 'search_view.dart';
 import 'skill_manager.dart';
 import 'skills.dart';
+import 'user_skills.dart';
 import 'tools.dart';
 import 'turn_input.dart';
 import 'turn_decision.dart';
@@ -189,6 +190,7 @@ class AssistantPage extends StatefulWidget {
     this.store, {
     super.key,
     this.storage,
+    this.userSkillStore,
     this.memoryStore,
     this.cardStateStore,
     this.studyPlanStore,
@@ -205,6 +207,7 @@ class AssistantPage extends StatefulWidget {
     this.bottomInset = 0,
   });
   final ChatStorage? storage;
+  final UserSkillStore? userSkillStore;
   final MemoryStore? memoryStore;
   final CardStateStore? cardStateStore;
   final StudyPlanStore? studyPlanStore;
@@ -247,6 +250,10 @@ class _AssistantState extends State<AssistantPage>
         ..addListener(() => push.value = _drawer!.value);
 
   late final storage = widget.storage ?? ChatStorage();
+  // 注入独立会话存储的宿主也要显式指定技能来源，避免读入应用默认目录的私人技能。
+  UserSkillStore? get _skillStore =>
+      widget.userSkillStore ??
+      (widget.storage == null ? const UserSkillStore() : null);
   MemoryStore? _memory;
   MemoryStore? get memory => aiBuiltinEnabled
       ? (_memory ??= widget.memoryStore ?? MemoryStore())
@@ -1840,7 +1847,7 @@ class _AssistantState extends State<AssistantPage>
         _items.isNotEmpty) {
       return;
     }
-    final text = source['content'] as String;
+    final text = originalInput(source);
     if (source['hasImages'] == true && images.isEmpty) {
       notice('原图已不在本机，请重新添加图片');
     } else if (images.length < refs.length) {
@@ -1884,7 +1891,7 @@ class _AssistantState extends State<AssistantPage>
         session != before) {
       return;
     }
-    final original = source['content'] as String;
+    final original = originalInput(source);
     final String? text;
     if (ask) {
       text = await editMessageDialog(
@@ -2035,6 +2042,7 @@ class _AssistantState extends State<AssistantPage>
         term,
         e,
         profiles.taskLimits,
+        skills: _skillStore,
       );
       bool current() =>
           mounted &&
@@ -2055,7 +2063,7 @@ class _AssistantState extends State<AssistantPage>
       final steps = recovery.steps.isEmpty ? '无' : recovery.steps.join('、');
       if (!await confirm(
             '继续未完成的任务？',
-            '${recovery.question}\n\n已用 $used 次模型请求。已完成的工具调用有 $steps。将按当前授权重新取数，沿用剩余预算，可能再次计费。',
+            '${checkpoint["originalInput"] ?? recovery.question}\n\n已用 $used 次模型请求。已完成的工具调用有 $steps。将按当前授权重新取数，沿用剩余预算，可能再次计费。',
           ) ||
           !current()) {
         return;
@@ -2089,7 +2097,11 @@ class _AssistantState extends State<AssistantPage>
       await request(
         edit: MessageEdit.fromMessage(
           replace ? target.forkBefore(index, inPlace: true) : target,
-          {'content': recovery.question},
+          {
+            'content': recovery.question,
+            'originalInput': checkpoint['originalInput'],
+            'userSkills': checkpoint['userSkills'],
+          },
         ),
         continued: recovery.budget,
       );
@@ -2148,7 +2160,8 @@ class _AssistantState extends State<AssistantPage>
         notice('请先在 AI 设置中开启联网搜索');
         return false;
       }
-      if (aiBuiltinEnabled &&
+      final direct =
+          aiBuiltinEnabled &&
           current != null &&
           !fromCard &&
           !compress &&
@@ -2161,9 +2174,32 @@ class _AssistantState extends State<AssistantPage>
                     edit?.target ?? session,
                     question,
                     profiles.webMode,
-                  ))) {
-        webQuery = question.trim();
+                  ));
+      // 斜杠也可能是路径或 /search。只有实际匹配或按原 ID 重放才按点名处理。
+      final command = customCommand(question);
+      var skills = const <UserSkill>[];
+      if (aiBuiltinEnabled &&
+          current != null &&
+          !compress &&
+          !fromCard &&
+          (!direct || command != null)) {
+        try {
+          final store = _skillStore;
+          if (store != null) skills = await store.list();
+        } catch (_) {
+          if (!currentDraft()) return false;
+          notice('自定义技能读取失败，已保留原文件');
+          if (command != null || retryExplanation != null) return false;
+        }
+        if (!currentDraft() || busy || current != endpoint) return false;
       }
+      final custom =
+          edit?.skillRefs != null || skillNamed(skills, command) != null;
+      if (search && custom) {
+        notice('点名技能请直接发送，不能使用单次搜索');
+        return false;
+      }
+      if (direct && !custom) webQuery = question.trim();
       if (search && webQuery == null) return false;
       // 追问沿用上一轮的原图，避免模型只看到占位却要用户重发。
       var carried = const <ChatAttachment>[];
@@ -2181,6 +2217,7 @@ class _AssistantState extends State<AssistantPage>
         }
       }
       final prepared = TurnInput.prepare(
+        userSkills: skills,
         session: session,
         input: original,
         files: attachments,
@@ -3769,7 +3806,7 @@ class _AssistantState extends State<AssistantPage>
         if (user)
           UserMessage(
             key: ObjectKey(m),
-            text: text,
+            text: originalInput(m),
             sentAt: m['sentAt'] is int ? m['sentAt'] as int : null,
             images: messageImages(m),
             loadImage: _image,

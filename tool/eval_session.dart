@@ -18,6 +18,7 @@ import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
+import 'package:guga_schedule/features/ai/user_skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'eval_csv.dart';
@@ -164,6 +165,11 @@ Future<EvalAnswer> askEvalCase(
   if (task.memory) {
     consents.record(endpoint.url, ProviderConsentDecision.allowAlways);
   }
+  // GUGA_EVAL_USER_SKILLS 指向含 user_skills.json 的目录，用于评测自定义技能。
+  final skillRoot = Platform.environment['GUGA_EVAL_USER_SKILLS'];
+  final skills = skillRoot == null
+      ? const <UserSkill>[]
+      : await UserSkillStore(root: Directory(skillRoot)).list();
   late ChatSession session;
   late GugaUiStateRegistry figures;
   late EvalAnswer answer;
@@ -207,6 +213,7 @@ Future<EvalAnswer> askEvalCase(
           files: const [],
           disabled: const {},
           notice: (_) {},
+          userSkills: skills,
         );
         if (input == null) throw const FormatException('无法准备本轮问题');
         final dispatch = ChatDispatch(

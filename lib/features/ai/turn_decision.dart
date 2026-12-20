@@ -135,6 +135,18 @@ class TurnDecision {
       ? AiSkill.study.maxSteps
       : AiSkill.free.maxSteps;
   final Set<ChangeKind> changeKinds;
+
+  /// 导入技能不能代替用户提出写入请求。只取附件自然语言分支，不能由技能标签授权。
+  Set<ChangeKind> proposalKinds(String question, {required bool imported}) {
+    if (!imported) return changeKinds;
+    final scope = _attachmentScope(question, null);
+    if (scope != OperationScope.additions &&
+        scope != OperationScope.adjustments) {
+      return const {};
+    }
+    return changeKinds.intersection(scope!.changes);
+  }
+
   final ConversationScene scene;
   final bool startsTopic, schedule, memory;
   final bool followsFigure;

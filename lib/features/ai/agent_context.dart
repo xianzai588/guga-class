@@ -17,6 +17,7 @@ class AgentContext {
   int _prior;
   int _consumed = 0;
   bool _selected = false;
+  bool _hasGuidance = false;
   var _level = HandbookLevel.full;
   bool hybrid = false;
   String get handbook => _level.handbook(hybrid: hybrid);
@@ -30,6 +31,8 @@ class AgentContext {
   late List<Data> prompt;
   bool get initial => _consumed == 0;
   int get trailing => prompt.length - 1 - _prior;
+  int get questionIndex => _hasGuidance ? 1 + _prior : prompt.length - 1;
+  static const skillTooLong = '技能正文过长，请缩短技能或调大上下文窗口';
 
   // 首次发送直接复用已经序列化的请求。只在需要后续请求时解开一次，
   // 隔离调用者可变的消息和多模态内容，简单问答不复制历史。
@@ -48,6 +51,7 @@ class AgentContext {
     List<Data> history, {
     String? layer,
     String? control,
+    String? guidance,
     bool forceControl = false,
   }) {
     if (layer != null) _layer = layer;
@@ -59,6 +63,8 @@ class AgentContext {
         prompt = (jsonDecode(payload)['messages'] as List).cast<Data>();
         _firstPayload = null;
       }
+      // 主请求沿用已发出的消息。只有协议降级或报告补写等撤掉指引时才移除。
+      if (guidance == null) clearGuidance();
       if (layer != null) prompt[0] = _header();
       // 兼容重试仍指向同一批步骤，不能重复附加结果或控制消息。
       if (append) {
@@ -73,7 +79,16 @@ class AgentContext {
                     prompt.last['content'] != control))) {
       prompt.add({'role': 'user', 'content': control});
     }
+    if (guidance != null && !_hasGuidance) {
+      prompt.insert(2 + _prior, {'role': 'user', 'content': guidance});
+      _hasGuidance = true;
+    }
     _consumed = history.length;
+  }
+
+  void clearGuidance() {
+    if (_hasGuidance) prompt.removeAt(2 + _prior);
+    _hasGuidance = false;
   }
 
   static int limit(int capacity) => capacity - (capacity ~/ 8).clamp(128, 4096);
@@ -105,6 +120,7 @@ class AgentContext {
     required List<Data> schemas,
     required bool first,
     required bool focused,
+    bool named = false,
     required void Function(String) stage,
     required void Function(String) activity,
     required bool Function() active,
@@ -164,6 +180,7 @@ class AgentContext {
         input = size(schemas, room);
       }
     }
+    if (input > room && named) throw const AiEndpointException(skillTooLong);
     if (input > room) throw const AiEndpointException('上下文过长，请缩短本轮输入或调整上下文设置');
     return input;
   }

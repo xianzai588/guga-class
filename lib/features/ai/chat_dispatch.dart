@@ -238,6 +238,7 @@ class ChatDispatch {
       ...input.fileTools(turn.active),
       if (!decision.story &&
           !decision.noTools &&
+          !input.selected.any((skill) => skill.external) &&
           approveMcp != null &&
           !policy.incognito &&
           !input.contextual &&
@@ -257,6 +258,8 @@ class ChatDispatch {
     _check();
     final completion = answer = TurnAnswer(
       extraTools: extraTools,
+      selected: input.selected,
+      automatic: input.automatic,
       hasAttachments: input.hasAttachments,
       approveContext: input.contextual || decision.noTools
           ? null

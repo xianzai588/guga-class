@@ -30,6 +30,7 @@ import 'turn_decision.dart';
 import 'turn_history.dart';
 import 'turn_input.dart';
 import 'turn_shape.dart';
+import 'user_skills.dart';
 import 'web_search.dart';
 
 /// 一次正式回答。只消费本轮授权、历史副本和工具结果，页面只负责交互和展示。
@@ -55,6 +56,8 @@ class TurnAnswer {
     this.archive,
     this.memorySnapshot,
     this.extraTools = const [],
+    this.selected = const [],
+    this.automatic = const [],
     this.hasAttachments = false,
   });
 
@@ -79,6 +82,7 @@ class TurnAnswer {
   bool get _evidenceCurrent =>
       evidence.section.isEmpty || archive?.historyRevision == _historyRevision;
   final List<AgentTool> extraTools;
+  final List<UserSkill> selected, automatic;
   final bool hasAttachments;
   bool get _remote =>
       turn.run.state.toolNames.any((name) => name.startsWith('mcp_'));
@@ -87,6 +91,7 @@ class TurnAnswer {
   final cache = <String, MemoryItem>{};
   int? usage;
   bool get canReview =>
+      !turn.run.usedUserSkill &&
       !_attempted &&
       !_insufficient &&
       !contextualInput &&
@@ -98,6 +103,8 @@ class TurnAnswer {
   bool _coreOnly = false;
   List<MemoryChange> saved = const [];
   bool get _auto =>
+      selected.isEmpty &&
+      !turn.run.usedUserSkill &&
       memorySnapshot?.readOnlyProtected == false &&
       !retry &&
       !edited &&
@@ -269,6 +276,14 @@ class TurnAnswer {
         figureEdit: candidate != null || recallEdit ? () => candidate : null,
         budget: settings.effectiveWindow,
         extraTools: extraTools,
+        selected: selected,
+        automatic: automatic,
+        onLoaded: (skills) {
+          _session.messages.last
+            ..['userSkills'] = [for (final skill in skills) skill.reference]
+            ..['userSkillsAuto'] = true
+            ..['excludeFromReview'] = true;
+        },
         priorMessages: contextualInput || decision.story ? null : recall,
         hasAttachments: contextualInput,
         approveContext: approveContext,
@@ -497,11 +512,15 @@ class TurnAnswer {
     usage = answer.contextUsage;
     final previous = turn.reply.assemble(answer);
     final external = _attempted || _remote;
+    final kinds = decision.proposalKinds(
+      question,
+      imported: turn.run.usedImportedSkill,
+    );
     if (previous.isNotEmpty) {
       validatedChanges(
         turn.reply.edit != null ? stripEditBusiness(answer.text) : answer.text,
         term,
-        decision.changeKinds,
+        kinds,
         policy.capabilities,
         external: external,
       );
@@ -570,7 +589,7 @@ class TurnAnswer {
     changes = validatedChanges(
       content,
       term,
-      decision.changeKinds,
+      kinds,
       policy.capabilities,
       external: external,
     );

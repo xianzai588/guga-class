@@ -49,7 +49,7 @@ class AgentReply {
   bool get hasFigureAnchor => run.state.figures > 0;
   Set<RepairSource> get repairSources => {
     if (_protocol?.decision?.story == true) RepairSource.story,
-    if (_ambiguous) RepairSource.localTool,
+    if (_ambiguous || run.usedUserSkill) RepairSource.localTool,
     if (_memoryProtocol) RepairSource.memoryProtocol,
     for (final name in run.state.toolNames)
       if (name.startsWith('mcp_'))
@@ -58,7 +58,7 @@ class AgentReply {
         'lookup_trace',
         'calculate',
         'describe_numbers',
-        'load_skills', // 仅内置手册，无本机数据；修图请求仍只含语法、诊断和图源。
+        'load_skills', // 内置参考不拦截，自定义技能按本机来源单独检查。
       }.contains(name))
         RepairSource.localTool,
   };

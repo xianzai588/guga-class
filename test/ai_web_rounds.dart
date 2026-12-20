@@ -1,6 +1,23 @@
 part of 'ai_lesson_test.dart';
 
 void _webRoundTests() {
+  testWidgets('R3 未匹配的 /search 仍从聊天输入框直接检索', (tester) async {
+    final response = _Response(403)..chunk('denied');
+    unawaited(response.events.close());
+    final flow = _ChatFlow(
+      tester,
+      [response],
+      chat: _Chat(),
+      paths: ['responses'],
+    );
+    await flow.start();
+    const q = '/search 月食日期';
+    await flow.send(q);
+    expect(flow.client.requests, hasLength(1));
+    expect(jsonEncode(flow.client.requests.single.body['input']), contains(q));
+    await flow.flush();
+  });
+
   const chatPath = 'chat/completions';
   const sequence = [chatPath, 'responses', chatPath, 'responses', chatPath];
   const question = '这两个展览的展期有什么区别？';

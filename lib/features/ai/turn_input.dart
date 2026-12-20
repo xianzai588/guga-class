@@ -15,7 +15,11 @@ import 'research.dart' show publicKeywords;
 import 'session.dart';
 import 'skills.dart';
 import 'turn_decision.dart';
+import 'user_skills.dart';
 import 'web_search.dart';
+
+/// content 始终留给历史、题名、证据和授权。仅展示与重发取带命令的原输入。
+String originalInput(Data row) => row['originalInput'] ?? row['content'];
 
 typedef ChatAttachment = ({
   String name,
@@ -86,7 +90,9 @@ class MessageEdit {
     this.target,
     this.text,
     this.searchOnly,
-    this.attached, [
+    this.attached,
+    this._originalCommand,
+    this._skillRefs, [
     this.images = const [],
   ]);
 
@@ -97,29 +103,48 @@ class MessageEdit {
     bool storedSearch = false,
   }) {
     final attached = source['fromCard'] == true || mergedAttachments(source);
+    final original = originalInput(source);
     return MessageEdit._(
       target,
-      text ?? source['content'] as String,
+      text ?? original,
       !attached && (source['singleSearch'] == true || storedSearch),
       attached,
+      customCommand(original)?.toLowerCase(),
+      namedSkillRefs(source),
     );
   }
 
   final ChatSession target;
   final String text;
   final bool searchOnly, attached;
+  final String? _originalCommand;
+  final Object? _skillRefs;
+  Object? get skillRefs =>
+      _originalCommand != null &&
+          customCommand(text)?.toLowerCase() == _originalCommand
+      ? _skillRefs
+      : null;
 
   /// 从本机读回的原图，随编辑或重发一起发出。读不到的不在其中。
   final List<ChatAttachment> images;
 
-  MessageEdit withText(String value) =>
-      MessageEdit._(target, value, searchOnly, attached, images);
+  MessageEdit withText(String value) => MessageEdit._(
+    target,
+    value,
+    searchOnly,
+    attached,
+    _originalCommand,
+    _skillRefs,
+    images,
+  );
 
   MessageEdit withImages(List<ChatAttachment> value) => MessageEdit._(
     target,
     text,
     searchOnly,
     attached,
+    _originalCommand,
+    _skillRefs,
     List.unmodifiable(value),
   );
 }
@@ -149,10 +174,15 @@ class TurnInput {
     required this.hasAttachments,
     required this.mergedText,
     required this.carried,
+    required this.selected,
+    required this.automatic,
+    required this.original,
   });
   final ChatSession session;
   final TurnDecision decision;
   final String question, text;
+  final String? original;
+  final List<UserSkill> selected, automatic;
   final List<ChatAttachment> attachments;
   final bool compress, fromCard, edited, hasAttachments;
 
@@ -244,6 +274,7 @@ class TurnInput {
     String? webQuery,
     MessageEdit? edit,
     List<ChatAttachment> carried = const [],
+    List<UserSkill> userSkills = const [],
   }) {
     final target = edit?.target ?? session;
     final attachedEdit = edit?.attached == true;
@@ -283,8 +314,48 @@ class TurnInput {
     }
     final draft = retry == null
         ? webQuery ?? edit?.text ?? input.trim()
-        : rows[end]['content'] as String;
-    final question = fromCard || attachedEdit ? '' : draft;
+        : originalInput(rows[end]);
+    var clean = draft;
+    final selected = <UserSkill>[];
+    final skillsEnabled =
+        aiBuiltinEnabled &&
+        profiles.endpoint != null &&
+        !fromCard &&
+        !compress &&
+        webQuery == null;
+    final refs = retry == null ? edit?.skillRefs : namedSkillRefs(rows[end]);
+    if (skillsEnabled && refs != null) {
+      try {
+        selected.addAll(resolveSkillRefs(refs, userSkills));
+      } on FormatException catch (e) {
+        notice(e.message);
+        return null;
+      }
+    }
+    // 旧附件的合并文字不能自行发起新命令，仅允许修改原有点名。
+    final name = skillsEnabled && (!attachedEdit || edit?._skillRefs != null)
+        ? customCommand(draft)
+        : null;
+    if (selected.isEmpty) {
+      final match = skillNamed(userSkills, name);
+      if (match != null) {
+        if (!match.enabled) {
+          notice('技能已停用');
+          return null;
+        }
+        selected.add(match);
+      }
+    }
+    if (name != null && selected.isNotEmpty) {
+      clean = draft.trimLeft().substring(name.length + 1).trim();
+      if (clean.isEmpty ||
+          skillNamed(userSkills, customCommand(clean)) != null ||
+          AiSkill.command(clean) != null) {
+        notice(clean.isEmpty ? '请在技能名称后补充问题' : '一次只能点名一个技能');
+        return null;
+      }
+    }
+    final question = fromCard || attachedEdit ? '' : clean;
     for (final skill in [
       selectedSkill,
       AiSkill.command(question),
@@ -324,7 +395,7 @@ class TurnInput {
     }
     // 图片在气泡里显示缩略图，正文只留用户的话和文档名。
     final text = [
-      draft,
+      clean,
       for (final file in attachments)
         if (file.image == null)
           '[${file.name}]${file.content is String ? file.content : ""}',
@@ -369,6 +440,13 @@ class TurnInput {
           attachedEdit || attachments.isNotEmpty || carry.isNotEmpty,
       mergedText: attachedEdit || attachments.any((f) => f.image == null),
       carried: carry,
+      original: clean == draft
+          ? null
+          : draft.trim() + text.substring(clean.length),
+      selected: selected,
+      automatic: skillsEnabled && selected.isEmpty
+          ? userSkills.where((s) => s.enabled && s.auto).toList()
+          : const [],
     );
   }
 
@@ -440,6 +518,11 @@ class TurnInput {
     final marker = decision.scene.marker(rows.length);
     final message = session.record('user', text)
       ..['sentAt'] = spokenAt.millisecondsSinceEpoch;
+    if (original != null) message['originalInput'] = original;
+    if (selected.isNotEmpty) {
+      message['userSkills'] = [for (final skill in selected) skill.reference];
+      message['excludeFromReview'] = true;
+    }
     if (fromCard) message['fromCard'] = true;
     if (marker != null) message['scene'] = marker;
     if (hasAttachments) {

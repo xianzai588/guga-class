@@ -7,6 +7,7 @@ import '../workspaces/workspace.dart';
 import 'agent_budget.dart';
 import 'chat_turn.dart';
 import 'session.dart';
+import 'user_skills.dart';
 
 /// 只恢复目标和剩余额度。操作参数、批准、临时凭据、工具输出和未核验正文均不可恢复。
 class TaskRecovery {
@@ -56,6 +57,12 @@ class TaskRecovery {
     if (!_armed || !turn.active()) return;
     final copy = _copy();
     final run = turn.run;
+    final row = turn.target.messages.lastOrNull;
+    final hasSkills =
+        row != null &&
+        row['role'] == 'user' &&
+        row['content'] == question &&
+        namedSkillRefs(row) is List;
     copy.pendingTask = {
       'version': 1,
       'run': run.runId,
@@ -65,6 +72,10 @@ class TaskRecovery {
       'url': endpoint.url,
       'model': endpoint.model,
       'text': question,
+      if (hasSkills) ...{
+        'userSkills': row['userSkills'],
+        'originalInput': row['originalInput'],
+      },
       'at': DateTime.now().millisecondsSinceEpoch,
       'budget': run.budget.snapshot,
       'steps': run.state.tools,
@@ -88,8 +99,9 @@ class TaskRecovery {
     ChatSession session,
     LocalTerm term,
     AiEndpoint endpoint,
-    TaskLimits limits,
-  ) async {
+    TaskLimits limits, {
+    UserSkillStore? skills = const UserSkillStore(),
+  }) async {
     final v = session.pendingTask;
     if (!limits.recovery ||
         v == null ||
@@ -113,6 +125,14 @@ class TaskRecovery {
     }
     if (v['schedule'] != await _digest(term)) {
       throw const AiEndpointException('课表或考试已变化，请按最新安排重新提问');
+    }
+    final refs = namedSkillRefs(v);
+    if (refs != null) {
+      try {
+        resolveSkillRefs(refs, await skills?.list() ?? const []);
+      } on FormatException catch (e) {
+        throw AiEndpointException(e.message);
+      }
     }
     if (!identical(session.pendingTask, v) || !session.canResumeTask) {
       throw const AiEndpointException('任务来源已失效，请重新提问');

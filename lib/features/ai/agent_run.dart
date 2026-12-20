@@ -176,6 +176,8 @@ class AgentRun {
   AgentRun(this.threadId, {AgentBudget? budget})
     : budget = budget ?? AgentBudget();
   final AgentBudget budget;
+  bool usedUserSkill = false;
+  bool usedImportedSkill = false;
   ModelAdapter? adapter;
   ModelAdapter modelFor(AiEndpoint endpoint) {
     if (adapter?.id != ModelAdapter.identity(endpoint)) {

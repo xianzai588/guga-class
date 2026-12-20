@@ -8,7 +8,7 @@ class McpException implements Exception {
 }
 
 const _invalid = McpException('服务返回的工具定义超出支持范围');
-final _hidden = RegExp(
+final hiddenControls = RegExp(
   r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]',
 );
 final _field = RegExp(r'^[\w.-]{1,64}$');
@@ -158,7 +158,7 @@ bool _validate(
       }
     case 'string':
       if (value is! String ||
-          _hidden.hasMatch(value) ||
+          hiddenControls.hasMatch(value) ||
           value.runes.length < (schema['minLength'] ?? 0) ||
           value.runes.length > (schema['maxLength'] ?? 8192)) {
         return false;
@@ -205,7 +205,7 @@ class McpTool {
         input is! Data ||
         input['type'] != 'object' ||
         output != null && output is! Data ||
-        _hidden.hasMatch(jsonEncode(value)) ||
+        hiddenControls.hasMatch(jsonEncode(value)) ||
         utf8.encode(jsonEncode(value)).length > 8192) {
       throw _invalid;
     }

@@ -13,6 +13,7 @@ import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/task_recovery.dart';
+import 'package:guga_schedule/features/ai/user_skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'ai_loopback.dart';
@@ -103,6 +104,7 @@ class _Flow {
       home: AssistantPage(
         store,
         storage: disk,
+        userSkillStore: UserSkillStore(root: root),
         memoryStore: memory,
         active: active,
       ),
@@ -312,6 +314,32 @@ class _Flow {
 
 void main() {
   if (!aiBuiltinEnabled) return;
+  testWidgets('U02 聊天输入框点名，气泡保留原输入，再次点名读取当前版本', (t) async {
+    final f = _Flow(t);
+    await f.start();
+    final skills = UserSkillStore(root: f.root);
+    final item = (await t.runAsync(
+      () => skills.create(
+        name: '归纳',
+        description: '概括',
+        body: 'CANARY_SKILL_FIRST',
+        source: UserSkillSource.user,
+      ),
+    ))!;
+    const q = '/归纳 请说明原因';
+    await f.send(q);
+    expect(jsonEncode(f.model.bodies.single), contains(item.body));
+    await f.finish(0, '答复');
+    expect(find.text(q), findsOneWidget);
+    final disk = (await f.read()).singleWhere((s) => s.id != f.history.id);
+    expect(disk.title, '请说明原因');
+    expect(jsonEncode(disk.toJson()), isNot(contains(item.body)));
+    await t.runAsync(() => skills.update(item.id, body: 'CANARY_SKILL_SECOND'));
+    await f.send(q);
+    expect(jsonEncode(f.model.bodies.last), contains('CANARY_SKILL_SECOND'));
+    expect(jsonEncode(f.model.bodies.last), isNot(contains(item.body)));
+    await f.finish(1, '新答复');
+  });
   testWidgets('首轮切走立即落盘并可搜索，后台完成只写回原对话', (t) async {
     final f = _Flow(t);
     await f.start();

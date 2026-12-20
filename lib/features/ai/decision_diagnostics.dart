@@ -23,7 +23,7 @@ class DecisionDiagnostics {
   int? handbookBytes, systemBytes;
   bool skillOffered = false;
   List<String> skillLoadedIds = const [];
-  int skillLoadedBytes = 0;
+  int skillLoadedBytes = 0, skillOmitted = 0;
   String? skillFallbackReason;
   bool newTopic = false;
   int _system = 0, _messages = 0, _tools = 0, _repair = 0, _calls = 0;
@@ -62,6 +62,7 @@ class DecisionDiagnostics {
     'schemasChars': _tools,
     'repairChars': _repair,
     'calls': _calls,
+    if (skillOmitted > 0) 'skillOmitted': skillOmitted,
     if (_transientRetries > 0) 'transientRetries': _transientRetries,
     if (_replans.isNotEmpty) 'replans': Map<String, int>.unmodifiable(_replans),
   };
