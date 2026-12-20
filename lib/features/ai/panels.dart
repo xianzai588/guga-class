@@ -231,6 +231,7 @@ extension _Panels on _AssistantState {
       CupertinoPageRoute<void>(
         builder: (_) => SkillManagerPage(
           disabled: disabledSkills,
+          userSkillStore: _skillStore,
           onChanged: saveDisabledSkills,
           // 试用技能：回到对话，把示例问题填进输入框，等用户自己发送。
           onTry: (text) {

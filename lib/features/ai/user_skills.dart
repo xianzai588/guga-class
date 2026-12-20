@@ -153,7 +153,7 @@ void _validate(List<UserSkill> skills) {
   if (skills.where((s) => s.auto).length > 8) {
     throw const FormatException('允许自动选用的技能最多 8 个');
   }
-  final names = {for (final s in AiSkill.values) s.title.toLowerCase()};
+  final names = <String>{};
   final ids = <String>{};
   for (final s in skills) {
     if (!RegExp(r'^u_[0-9a-f]{8}$').hasMatch(s.id) ||
@@ -162,26 +162,64 @@ void _validate(List<UserSkill> skills) {
         s.updatedAt < 0) {
       throw const FormatException('技能记录无效');
     }
-    if (s.name.isEmpty ||
-        s.name.runes.length > 32 ||
-        RegExp(r'[\s/]').hasMatch(s.name)) {
-      throw const FormatException('技能名称限 1–32 字，不能含空白或 /');
-    }
-    _visible(s.name);
-    if (!names.add(s.name.toLowerCase())) {
-      throw const FormatException('技能名称已存在');
-    }
-    if (s.description.trim().isEmpty || s.description.runes.length > 200) {
-      throw const FormatException('技能说明限 1–200 字');
-    }
-    _visible(s.description);
-    _body(s.body);
+    final errors = UserSkillStore.fieldErrors(
+      name: s.name,
+      description: s.description,
+      body: s.body,
+      otherNames: names,
+    );
+    final error = errors.name ?? errors.description ?? errors.body;
+    if (error != null) throw FormatException(error);
+    names.add(s.name);
   }
 }
 
 /// 所有实例共用一条队列，读取、校验、替换在同一个排队任务里完成。
 class UserSkillStore {
   const UserSkillStore({this.root});
+  static const nameLimit = 32, descriptionLimit = 200;
+
+  /// 编辑预览与落盘使用同一组校验。写入时仍按队列内读取的最新名称复核。
+  static ({String? name, String? description, String? body}) fieldErrors({
+    required String name,
+    required String description,
+    required String body,
+    required Iterable<String> otherNames,
+  }) {
+    String? check(void Function() validate) {
+      try {
+        validate();
+        return null;
+      } on FormatException catch (e) {
+        return e.message;
+      }
+    }
+
+    return (
+      name: check(() {
+        if (name.isEmpty ||
+            name.runes.length > nameLimit ||
+            RegExp(r'[\s/]').hasMatch(name)) {
+          throw const FormatException('技能名称限 1–32 字，不能含空白或 /');
+        }
+        _visible(name);
+        final key = name.toLowerCase();
+        if (AiSkill.values.any((s) => s.title.toLowerCase() == key) ||
+            otherNames.any((n) => n.toLowerCase() == key)) {
+          throw const FormatException('技能名称已存在');
+        }
+      }),
+      description: check(() {
+        if (description.trim().isEmpty ||
+            description.runes.length > descriptionLimit) {
+          throw const FormatException('技能说明限 1–200 字');
+        }
+        _visible(description);
+      }),
+      body: check(() => _body(body)),
+    );
+  }
+
   final Directory? root;
   static Future<void>? _tail;
 

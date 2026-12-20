@@ -3444,7 +3444,22 @@ class _AssistantState extends State<AssistantPage>
     );
   }
 
-  Widget process(Data m) {
+  Widget process(int index, Data m) {
+    // A1 把使用时的名称快照存放在对应的提问上。打开历史时无需再读技能库。
+    final question = aiBuiltinEnabled && index > 0
+        ? session.messages[index - 1]
+        : null;
+    String? userSkills;
+    if (question case {'role': 'user', 'userSkills': final List refs}) {
+      final names = [
+        for (final ref in refs)
+          if (ref case {'name': final String name} when name.isNotEmpty) name,
+      ];
+      if (names.isNotEmpty) {
+        final label = namedSkillRefs(question) == null ? '自动选用' : '已用技能';
+        userSkills = '$label：${names.join("、")}';
+      }
+    }
     if (m['toolSteps'] case final List steps when steps.isNotEmpty) {
       return ReplyProcess(
         steps: steps,
@@ -3454,13 +3469,13 @@ class _AssistantState extends State<AssistantPage>
             : m['failed'] == true
             ? (m['stopped'] == true ? '已停止' : '未完成')
             : null,
-        details: (_) => _activityRecord(m, inSheet: true),
+        details: (_) => _activityRecord(m, userSkills, inSheet: true),
       );
     }
-    return _activityRecord(m);
+    return _activityRecord(m, userSkills);
   }
 
-  Widget _activityRecord(Data m, {bool inSheet = false}) {
+  Widget _activityRecord(Data m, String? userSkills, {bool inSheet = false}) {
     final ios = IosColors.of(context);
     final List tools = m['tools'] ?? const [];
     final List activities = m['activities'] ?? tools;
@@ -3480,6 +3495,7 @@ class _AssistantState extends State<AssistantPage>
     if (activities.isEmpty &&
         thought == null &&
         !showSkill &&
+        userSkills == null &&
         memories.isEmpty &&
         ms == null) {
       return const SizedBox.shrink();
@@ -3550,7 +3566,9 @@ class _AssistantState extends State<AssistantPage>
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                if (skill != null) Text('技能 · ${skill.title}', style: style),
+                if (skill != null && (userSkills == null || showSkill))
+                  Text('技能 · ${skill.title}', style: style),
+                if (userSkills != null) Text(userSkills, style: style),
                 if (inSheet && ms is int)
                   Text(
                     '总耗时 · ${(ms / 1000).toStringAsFixed(1)} 秒',
@@ -3814,7 +3832,7 @@ class _AssistantState extends State<AssistantPage>
             onResend: saving || external ? null : () => resendMessage(i),
           )
         else ...[
-          process(m),
+          process(i, m),
           if (aiBuiltinEnabled)
             if (LearningExample.stored(m['lesson']) case final lesson?)
               _storedLessonCard(lesson, i),

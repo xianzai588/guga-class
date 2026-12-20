@@ -1,9 +1,18 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
-import '../../ios.dart';
+import '../../ai_endpoint.dart' show aiBuiltinEnabled;
+import '../../ui.dart';
 import 'skill_detail_page.dart';
 import 'skills.dart';
+import 'user_skills.dart';
+
+part 'user_skill_pages.dart';
 
 /// 技能管理页（入口在 AI 页右上角「···」菜单，仅完整版编入）。
 /// 对话时系统按内容自动匹配已启用的技能，无需每次手动挑选；用户可在此查看权限并按需开关。
@@ -12,10 +21,12 @@ class SkillManagerPage extends StatefulWidget {
     super.key,
     required this.disabled,
     required this.onChanged,
+    this.userSkillStore,
     this.onTry,
   });
 
   final Set<AiSkill> disabled;
+  final UserSkillStore? userSkillStore;
   final ValueChanged<Set<AiSkill>> onChanged;
 
   /// 详情页「在对话中试用」和示例问题：回到对话并填好文字，不自动发送。
@@ -35,10 +46,21 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
   final _search = TextEditingController();
   String _query = '';
   _SkillFilter _filter = _SkillFilter.all;
+  _UserSkills? _users;
+
+  @override
+  void initState() {
+    super.initState();
+    final store = widget.userSkillStore;
+    if (aiBuiltinEnabled && store != null) {
+      _users = _UserSkills(store)..load();
+    }
+  }
 
   @override
   void dispose() {
     _disabled.dispose();
+    _users?.dispose();
     _search.dispose();
     super.dispose();
   }
@@ -57,14 +79,25 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
     return q.isEmpty || s.searchText.contains(q);
   }
 
-  int _count(_SkillFilter f) => AiSkill.values.where((s) {
+  Iterable<UserSkill> _custom(_SkillFilter f) {
+    final items = _users?.items ?? const <UserSkill>[];
     return switch (f) {
-      _SkillFilter.all => true,
-      _SkillFilter.readOnly => s.readOnly,
-      _SkillFilter.confirm => !s.readOnly,
-      _SkillFilter.off => !_isOn(s),
+      _SkillFilter.all => items,
+      _SkillFilter.off => items.where((s) => !s.enabled),
+      _ => const [],
     };
-  }).length;
+  }
+
+  int _count(_SkillFilter f) =>
+      _custom(f).length +
+      AiSkill.values.where((s) {
+        return switch (f) {
+          _SkillFilter.all => true,
+          _SkillFilter.readOnly => s.readOnly,
+          _SkillFilter.confirm => !s.readOnly,
+          _SkillFilter.off => !_isOn(s),
+        };
+      }).length;
 
   void _toggle(AiSkill skill, bool enabled) {
     if (!skill.toggleable) return;
@@ -126,9 +159,9 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
           ),
         ),
       ),
-      body: ValueListenableBuilder<Set<AiSkill>>(
-        valueListenable: _disabled,
-        builder: (context, _, _) => _list(context, ios),
+      body: ListenableBuilder(
+        listenable: Listenable.merge([_disabled, _users]),
+        builder: (context, _) => _list(context, ios),
       ),
     );
   }
@@ -136,6 +169,17 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
   Widget _list(BuildContext context, IosColors ios) {
     final scheme = Theme.of(context).colorScheme;
     final visible = AiSkill.values.where(_matches).toSet();
+    final q = _query.trim().toLowerCase();
+    final custom = _custom(_filter)
+        .where(
+          (s) =>
+              q.isEmpty ||
+              s.name.toLowerCase().contains(q) ||
+              s.description.toLowerCase().contains(q) ||
+              s.body.toLowerCase().contains(q),
+        )
+        .toList();
+    final add = q.isEmpty && _filter == _SkillFilter.all;
     final showFree = visible.contains(AiSkill.free);
     final enabledCount = AiSkill.values.where(_isOn).length;
 
@@ -197,6 +241,8 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
             ),
           ),
         ),
+        if (_users != null && (add || custom.isNotEmpty || _users!.failed))
+          _UserGroup(_users!, custom, add, widget.onTry),
         if (showFree) ...[const IosHeader('默认'), _freeCard(context, ios)],
         for (final group in skillGroups)
           if (AiSkill.values
@@ -215,7 +261,8 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
                   ),
               ],
             ),
-        if (visible.isEmpty) _empty(context, ios),
+        if (visible.isEmpty && custom.isEmpty && _users?.failed != true)
+          _empty(context, ios),
         Padding(
           padding: const EdgeInsets.fromLTRB(36, 14, 36, 0),
           child: Text(
