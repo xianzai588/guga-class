@@ -13,6 +13,7 @@ import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/memory/memory_service.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
+import 'package:guga_schedule/features/ai/prompt_skills.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
@@ -22,6 +23,7 @@ import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'eval_csv.dart';
 
 typedef EvalAnswer = ({String original, String body, GugaReplyAudit? audit});
+const evalSkillsVariant = hybridSkillsEnabled ? 'B' : 'A';
 
 // 评测进程只复用该接口的能力观测，不访问应用的系统安全存储。
 class EvalProfiles extends AiProfiles {
@@ -265,6 +267,18 @@ Future<EvalAnswer> askEvalCase(
         final denominator = usage['cacheComparableInputTokens'];
         row.addAll({
           'inputTokens': budget.snapshot['input'],
+          'skillsVariant': evalSkillsVariant,
+          'handbookBytes': diagnostics?.handbookBytes,
+          'systemBytes': diagnostics?.systemBytes,
+          'skillOffered': diagnostics?.skillOffered,
+          'skillLoadedIds': diagnostics?.skillLoadedIds,
+          'skillLoadBatches': diagnostics == null
+              ? null
+              : diagnostics.skillLoadedIds.isEmpty
+              ? 0
+              : 1,
+          'skillLoadedBytes': diagnostics?.skillLoadedBytes,
+          'skillFallbackReason': diagnostics?.skillFallbackReason,
           if (budget.observeUsage) ...{
             ...usage,
             'requestUsage': budget.requestUsage,

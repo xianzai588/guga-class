@@ -18,6 +18,14 @@ class AgentContext {
   int _consumed = 0;
   bool _selected = false;
   var _level = HandbookLevel.full;
+  bool hybrid = false;
+  String get handbook => _level.handbook(hybrid: hybrid);
+
+  void restoreFullReference() {
+    hybrid = false;
+    _level = HandbookLevel.full;
+  }
+
   late String _layer;
   late List<Data> prompt;
   bool get initial => _consumed == 0;
@@ -29,15 +37,21 @@ class AgentContext {
   void freeze(String payload) => _firstPayload = payload;
 
   Data _header() {
-    final content = _level.compose(_layer);
+    final content = _level.compose(_layer, hybrid: hybrid);
     return {
       'role': 'system',
       'content': _selected ? '$content\n${HistoryWindow.notice}' : content,
     };
   }
 
-  void assemble(List<Data> history, {String? layer, String? control}) {
+  void assemble(
+    List<Data> history, {
+    String? layer,
+    String? control,
+    bool forceControl = false,
+  }) {
     if (layer != null) _layer = layer;
+    final append = !initial && history.length > _consumed;
     if (initial) {
       prompt = [_header(), ...history];
     } else {
@@ -47,10 +61,17 @@ class AgentContext {
       }
       if (layer != null) prompt[0] = _header();
       // 兼容重试仍指向同一批步骤，不能重复附加结果或控制消息。
-      if (history.length > _consumed) {
+      if (append) {
         prompt.addAll(history.skip(_consumed));
-        if (control != null) prompt.add({'role': 'user', 'content': control});
       }
+    }
+    // 最后一个请求可能是首包或同一步骤重试，此时没有新工具记录。
+    if (control != null &&
+        (append ||
+            forceControl &&
+                (prompt.last['role'] != 'user' ||
+                    prompt.last['content'] != control))) {
+      prompt.add({'role': 'user', 'content': control});
     }
     _consumed = history.length;
   }

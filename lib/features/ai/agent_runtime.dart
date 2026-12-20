@@ -31,6 +31,7 @@ class AgentTool {
 
   /// 每类工具的信任边界由宿主指定，远程描述不能自称本地工具。
   ToolSource get source => switch (name) {
+    'load_skills' => ToolSource.reference,
     'calculate' ||
     'lookup_trace' ||
     'describe_numbers' => ToolSource.calculation,
@@ -65,7 +66,7 @@ class AgentTool {
   int get maximum => switch (name) {
     'web_search' => AgentBudget.maxSearches,
     'fetch_url' => AgentBudget.maxPages,
-    'request_context' => 1,
+    'request_context' || 'load_skills' => 1,
     _ when source == ToolSource.remote => 3,
     _ => 12,
   };
@@ -110,6 +111,7 @@ enum ToolSource {
   publicWeb,
   remote,
   attachment,
+  reference,
 }
 
 /// 仅持有本轮能力检查过的工具。名称冲突直接失败，避免后注册的服务遮蔽本机实现。
@@ -217,6 +219,7 @@ class AgentRuntime {
     final mutations = <String>{};
     var processed = 0, round = 0, failedRounds = 0;
     var fallback = false, hasObservation = false;
+    var referenceRound = false;
     // 参数对象的键顺序不影响操作身份，数组顺序则必须保留。
     Object? canonical(Object? value) {
       if (value is List) return value.map(canonical).toList();
@@ -337,7 +340,7 @@ class AgentRuntime {
       _checkActive();
       final steps = input.intermediateSteps;
       if (steps.length > processed) {
-        if (hasObservation) {
+        if (hasObservation || referenceRound) {
           failedRounds = 0;
         } else if (++failedRounds >= 2) {
           throw const AiEndpointException('工具请求连续失败，请调整问题或检查权限');
@@ -359,6 +362,7 @@ class AgentRuntime {
         processed = steps.length;
       }
       hasObservation = false;
+      referenceRound = false;
       final answer = await model(history, [
         for (final tool in _registry.values) tool.schema,
       ], round++);
@@ -384,9 +388,52 @@ class AgentRuntime {
         if (id is! String || id.isEmpty || !ids.add(id)) {
           throw const AiEndpointException('工具调用编号不合法');
         }
-        actions.add(action(id, f['name'], f['arguments']));
+        final name = f['name'] as String;
+        if (_registry[name]?.source == ToolSource.reference) {
+          // 仅合并宿主已注册的静态参考。保存原 tool_calls 和每个响应 ID。
+          // 参考请求即使失败也能用常驻说明继续回答，不计入连续失败轮。
+          final others = calls
+              .where((c) => c['function']['name'] != name)
+              .length;
+          if (referenceRound ||
+              offered?.call(name) == false ||
+              limits.remainingTools <= others) {
+            if (!referenceRound && limits.remainingTools <= others) {
+              run?.diagnostics?.skillFallbackReason = 'budget';
+            }
+            actions.add(
+              lc.AgentAction(
+                id: id,
+                tool: refused,
+                toolInput: {
+                  if (referenceRound)
+                    'merged': true
+                  else
+                    'error': '本轮参考已关闭，请用已有说明回答。',
+                },
+              ),
+            );
+          } else {
+            actions.add(
+              action(id, name, {
+                'id': id,
+                'calls': [
+                  for (final c in calls)
+                    if (c['function']['name'] == name)
+                      c['function']['arguments'],
+                ],
+              }),
+            );
+          }
+          referenceRound = true;
+        } else {
+          actions.add(action(id, name, f['arguments']));
+        }
       }
       if (query != null) {
+        // 参考只接受原生调用。误发文本协议时也可用 L1 继续。
+        referenceRound =
+            _registry[query['tool']]?.source == ToolSource.reference;
         actions.add(
           action('text_$round', query['tool'], {...query}..remove('tool')),
         );

@@ -22,6 +22,90 @@ class _FailingClient extends Fake implements HttpClient {
 }
 
 void main() {
+  test('M4-23 评测 B 记录实际批量装载，禁止混档和无效档位', () async {
+    final dir = Directory('build/lang-smoke')..createSync(recursive: true);
+    final root = dir.createTempSync('skills-');
+    final out = '${root.path}/out';
+    final file = File('${root.path}/in.csv')
+      ..writeAsStringSync('id,question\nx,说明一下\n');
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final packets = <Map>[];
+    server.listen((req) async {
+      packets.add(jsonDecode(await utf8.decoder.bind(req).join()) as Map);
+      req.response.headers.contentType = ContentType.json;
+      req.response.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': packets.length == 1
+                  ? {
+                      'tool_calls': [
+                        {
+                          'type': 'function',
+                          'id': 'one',
+                          'function': {
+                            'name': 'load_skills',
+                            'arguments':
+                                '{"ids":["visual-examples","visual-detail"]}',
+                          },
+                        },
+                      ],
+                    }
+                  : {'content': '已回答'},
+            },
+          ],
+        }),
+      );
+      await req.response.close();
+    });
+    Future<ProcessResult> run(String variant, {bool resume = false}) =>
+        Process.run(
+          'dart',
+          ['tool/eval_run.dart', if (resume) '--resume', file.path, 'v2', out],
+          environment: {
+            'GUGA_EVAL_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
+            'GUGA_EVAL_API_KEY': 'local',
+            'GUGA_EVAL_MODEL': 'mock',
+            'GUGA_EVAL_SKILLS': variant,
+          },
+          runInShell: Platform.isWindows,
+          stdoutEncoding: utf8,
+          stderrEncoding: utf8,
+        );
+    final b = await run('B');
+    expect(b.exitCode, 0, reason: '${b.stdout}\n${b.stderr}');
+    expect(packets, hasLength(2));
+    final turns = evalCsvRows(
+      File('$out/turns.csv').readAsStringSync(),
+    ).toList();
+    final row = Map.fromIterables(turns.first, turns.last);
+    expect(row['skillsVariant'], 'B');
+    expect(int.parse(row['handbookBytes']!), inInclusiveRange(1, 7600));
+    expect(
+      int.parse(row['systemBytes']!),
+      utf8.encode(packets.first['messages'].first['content']).length,
+    );
+    expect(row['skillOffered'], 'true');
+    expect(jsonDecode(row['skillLoadedIds']!), [
+      'visual-detail',
+      'visual-examples',
+    ]);
+    expect(row['skillLoadBatches'], '1');
+    expect(row['skillLoadedBytes'], '6880');
+    expect(row['skillFallbackReason'], '');
+    expect((await run('B', resume: true)).exitCode, 0);
+    expect(packets, hasLength(2));
+    for (final resume in [true, false]) {
+      expect((await run('A', resume: resume)).exitCode, 64);
+    }
+    // 模拟只恢复 summary 的目录，仍必须用逐轮档位阻止混写。
+    File('$out/metrics.md').renameSync('${root.path}/saved-metrics.md');
+    File('$out/.skillsVariant').renameSync('${root.path}/saved-variant');
+    expect((await run('A', resume: true)).exitCode, 64);
+    expect((await run('C')).exitCode, 64);
+    expect(packets, hasLength(2));
+  }, timeout: const Timeout(Duration(minutes: 2)));
   test('M4 S4 旧 CSV 同会话、多个换会话边界及无效配置', () {
     EvalCase read(String csv) =>
         evalCases(evalCsvRows(csv).toList(), {}).values.single;
@@ -154,6 +238,9 @@ void main() {
         expect(turns.last['cacheHitRate'], '');
         expect(turns.last['cacheComparableRequests'], '0');
         for (final row in turns) {
+          expect(row['skillsVariant'], 'A');
+          expect(row['skillOffered'], 'false');
+          expect(row['handbookBytes'], '12708');
           expect(row['usageRequests'], '1');
           expect(row['reportedRequests'], '1');
           expect(row['reportedOutputTokens'], '8');

@@ -20,6 +20,11 @@ class DecisionDiagnostics {
   String skill = 'free';
   int? selectedHistory;
   int? historyUs, firstDispatchMs;
+  int? handbookBytes, systemBytes;
+  bool skillOffered = false;
+  List<String> skillLoadedIds = const [];
+  int skillLoadedBytes = 0;
+  String? skillFallbackReason;
   bool newTopic = false;
   int _system = 0, _messages = 0, _tools = 0, _repair = 0, _calls = 0;
 

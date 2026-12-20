@@ -58,6 +58,7 @@ class AgentReply {
         'lookup_trace',
         'calculate',
         'describe_numbers',
+        'load_skills', // 仅内置手册，无本机数据；修图请求仍只含语法、诊断和图源。
       }.contains(name))
         RepairSource.localTool,
   };

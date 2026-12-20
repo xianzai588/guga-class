@@ -31,6 +31,7 @@ Future<int> _worker(
       'expanded',
       if (!assets) '--no-test-assets',
       '--dart-define=GUGA_EDITION=full',
+      '--dart-define=GUGA_HYBRID_SKILLS=${environment["GUGA_EVAL_SKILLS"] == "B"}',
       if (Platform.environment['CJK_FONT'] case final font?)
         '--dart-define=CJK_FONT=$font',
       if (Platform.environment['SYMBOL_FONT'] case final font?)
@@ -253,6 +254,51 @@ Future<int> _parallel({
       : 0;
 }
 
+// 缺少档位字段的旧版是完整手册 A。即使重跑也不能覆盖另一档的样本。
+bool _sameVariant(Directory out, String variant) {
+  final metrics = File('${out.path}/metrics.md');
+  if (metrics.existsSync()) {
+    final old = RegExp(
+      r'^skillsVariant=(\w+)',
+      multiLine: true,
+    ).firstMatch(metrics.readAsStringSync())?.group(1);
+    if ((old ?? 'A') != variant) return false;
+  }
+  // 上次运行可能在汇总前退出，或只保留了 summary.csv。
+  final summary = File('${out.path}/summary.csv');
+  if (!summary.existsSync()) return true;
+  final rows = evalCsvRows(summary.readAsStringSync()).iterator;
+  if (!rows.moveNext()) return true;
+  final column = rows.current.indexOf('turns');
+  while (rows.moveNext()) {
+    final value = column < 0 ? '' : rows.current.elementAtOrNull(column) ?? '';
+    if (value.isEmpty) {
+      if (variant != 'A') return false;
+      continue;
+    }
+    final turns = jsonDecode(value);
+    if (turns is! List) return false;
+    for (final row in turns) {
+      if (row is! Map || (row['skillsVariant'] ?? 'A') != variant) return false;
+    }
+  }
+  return true;
+}
+
+// 并发分片可能在写出总目录的 metrics 和 summary 前中断。
+bool _claimVariant(Directory out, String variant) {
+  if (!_sameVariant(out, variant)) return false;
+  out.createSync(recursive: true);
+  final marker = File('${out.path}/.skillsVariant');
+  try {
+    marker.createSync(exclusive: true);
+  } on PathExistsException {
+    return marker.readAsStringSync().trim() == variant;
+  }
+  marker.writeAsStringSync(variant, flush: true);
+  return true;
+}
+
 Future<void> main(List<String> args) async {
   final env = Platform.environment;
   var effort = 'low';
@@ -348,6 +394,12 @@ Future<void> main(List<String> args) async {
   }
   final out = Directory(args.elementAtOrNull(2) ?? 'build/eval-v2').absolute;
   final priorMetrics = File('${out.path}/metrics.md');
+  final variant = env['GUGA_EVAL_SKILLS'] ?? 'A';
+  if (!replay && !const {'A', 'B'}.contains(variant)) {
+    stderr.writeln('GUGA_EVAL_SKILLS 仅接受 A 或 B');
+    exitCode = 64;
+    return;
+  }
   if (resume && !replay && priorMetrics.existsSync()) {
     final old = RegExp(
       r'^effort=(\w+)',
@@ -360,6 +412,7 @@ Future<void> main(List<String> args) async {
     }
   }
   final common = <String, String>{
+    'GUGA_EVAL_SKILLS': variant,
     'GUGA_EVAL_EFFORT': effort,
     if (replay)
       for (final name in requiredSettings) name: '',
@@ -374,6 +427,11 @@ Future<void> main(List<String> args) async {
     'GUGA_EVAL_METRICS_ONLY': 'false',
   };
   try {
+    if (!replay && !_claimVariant(out, variant)) {
+      stderr.writeln('输出目录与 GUGA_EVAL_SKILLS 档位不一致，请分目录评测');
+      exitCode = 64;
+      return;
+    }
     exitCode = concurrency == 1
         ? await _worker(common)
         : await _parallel(

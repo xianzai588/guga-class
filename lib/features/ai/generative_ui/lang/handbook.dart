@@ -20,7 +20,10 @@ const _principles = r'''# 咕嘎图解手册
 7. 类别和分组用 tone 浅底同色细框，标题、按钮、滑块不着色。数据用实色，对照 gray，当前值 blue，最优或正确 green，错误 red。每图至多四色，每卡至多一个点缀图标。SVG 文字优先 currentColor，保证明暗对比度。
 8. 手机宽约 340，SVG viewBox 宽 320–360。标签留边，连线避字，长说明放图外。''';
 
-final gugaSyntax =
+final _icons = '图标名可用 ${gugaIconPaths.keys.join(" ")}。';
+
+final gugaSyntax = _syntax(_icons);
+String _syntax(String icons) =>
     r'''## 语法
 每图独立用 Markdown 围栏，首行 ```guga，末行 ```。只写组件语言，多根上下排列，围栏间变量独立。
 <box gap={8}>内容</box> 或 <divider/>，区分大小写。
@@ -44,10 +47,9 @@ radius 用数或 none sm md lg xl full。align 交叉轴、justify 主轴，支�
 row 用 spacer 占位，flex={1} 分余宽，wrap 换行。grid 用 columns 设列数。
 字号 sm md lg xl 2xl，颜色 default secondary success danger warning surface-secondary surface-tertiary。
 button 默认 solid，可选 outline 或 ghost，block 平分余宽。math 的 value 是 TeX 字符串。
-图标名可用 '''
-    '${gugaIconPaths.keys.join(" ")}'
-    r'''。
-list 设 marker 为 number 或 dot。connector 用 solid 连线、divider 分行、arrow 串流程，同 group 连续项加括号。list-item 的 icon 为图标方块。
+'''
+    '$icons\n'
+    r'''list 设 marker 为 number 或 dot。connector 用 solid 连线、divider 分行、arrow 串流程，同 group 连续项加括号。list-item 的 icon 为图标方块。
 sequence 为 2–4 人时序图，messages 项为 [发送下标,接收下标,消息,颜色?,说明?]，从 0 起。
 progress 显示 value/max，max 默认 100，showMax={false} 隐分母。before 双条或 target 给目标值，增量用浅色。callout 用 info、success、warning、danger。
 横条与环图 series 用 {label,value,color?}，value 非负。环图 percent 显示占比。横条默认量程取最大值，ranked 按增量降序。分组柱图设 labels（1–16 项）和 1–4 系列各自等长的非负 values 替代 value，点按查值。
@@ -97,11 +99,7 @@ String _compact(Set<String> fields) {
   return names.isEmpty ? '—' : names.join(' ');
 }
 
-final _reference = [
-  _principles,
-  '',
-  gugaSyntax,
-  '',
+final _table = [
   '## 已注册组件',
   'row 的直接子组件通用 flex。下表属性组须展开写',
   for (final group in gugaAttributeGroups.entries)
@@ -112,6 +110,8 @@ final _reference = [
   for (final entry in handbookProperties.entries)
     '${entry.key} | ${_compact(entry.value)} | ${gugaComponentUses[entry.key]!}',
 ].join('\n');
+
+final _reference = '$_principles\n\n$gugaSyntax\n\n$_table';
 
 const _examples = r'''## 结构示例
 
@@ -169,18 +169,65 @@ final gugaHandbookCore =
     '组件：${handbookProperties.keys.join(" ")}。每图独立，SVG 画布宽约 340，给文字留边距。';
 String get gugaHandbookWithoutExamples => _reference;
 
+/// 两份参考与完整手册共用同一张属性表和范例。修图仍使用完整 gugaSyntax。
+final gugaVisualDetail = '$_icons\n\n$_table';
+const gugaVisualExamples = _examples;
+
+const gugaQuickFigures = '''<plot curves={[x=>x*x]}/>
+<plane points={{A:[0,0],B:[2,1]}} segments={[["A","B"]]}/>
+{@state i=0}<tiles values={[[2,4,1]]} focus={i}/><stepper min={0} max={2} bind:value={i}/>
+<network nodes={["甲","乙"]} edges={[[0,1]]} directed/>
+<sequence actors={["甲","乙"]} messages={[[0,1,"请求"]]}/>''';
+
+const _quickProperties = '''## 常用属性
+card title subtitle tone；box row col grid 用 gap padding，row 可 wrap，grid 用 columns。
+text value size weight color；math value block；metric label value digits unit
+button label variant onClick；slider stepper 用 min max step label，segmented select 用 options，checkbox 用 label。均可 bind:value（button 除外）。
+list marker connector；list-item title label tag icon tone group current
+progress label value max unit before target；callout value tone inline；table columns rows
+bar_chart labels series max ranked；donut_chart series percent；line_chart 的 points 项为 {label,value}
+svg viewBox；rect x y width height；circle cx cy r；line x1 x2 y1 y2；path d
+timeline 和 week_grid 受本轮本机权限限制。''';
+
+const _directory = '''## 可选参考
+常规问题直接答。若需补充且已开放 load_skills，一次用 ids 列全。仅作语法参考，不授予权限。
+visual-detail 完整组件属性、SVG 与图标名
+visual-examples 递推、步进联动、同量程比较、打卡重置、路线图''';
+
+final _shortSyntax = _syntax('常用图标名：book brain chart clock check arrow-right。');
+final hybridHandbook = [
+  _principles,
+  _shortSyntax,
+  _quickProperties,
+  '## 自闭合图示例\n$gugaQuickFigures',
+  _directory,
+].join('\n\n');
+final hybridHandbookCompact = [
+  _shortSyntax,
+  '## 自闭合图示例\n$gugaQuickFigures',
+  _directory,
+].join('\n\n');
+final hybridHandbookCore = [
+  gugaHandbookCore,
+  '下标从 0 起，时序消息为 [发送下标,接收下标,消息]。数据色 blue、purple 表示来源，green 结果，orange 焦点，red 错误。',
+  gugaQuickFigures,
+  _directory,
+].join('\n');
+
 /// L1 只能从固定版本中选择。L2 只含决策原则，所有本轮资料和授权都在 L3。
 enum HandbookLevel {
   full,
   reference,
   core;
 
-  String compose(String capabilities) {
-    final prefix = switch (this) {
-      full => gugaHandbook,
-      reference => gugaHandbookWithoutExamples,
-      core => gugaHandbookCore,
-    };
+  String handbook({bool hybrid = false}) => switch (this) {
+    full => hybrid ? hybridHandbook : gugaHandbook,
+    reference => hybrid ? hybridHandbookCompact : gugaHandbookWithoutExamples,
+    core => hybrid ? hybridHandbookCore : gugaHandbookCore,
+  };
+
+  String compose(String capabilities, {bool hybrid = false}) {
+    final prefix = handbook(hybrid: hybrid);
     return '$prefix\n$gugaAnswerStrategy\n$capabilities';
   }
 }

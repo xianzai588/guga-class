@@ -137,6 +137,17 @@ class AgentBudget {
 
   int get _attempts => _tools.values.fold(0, (n, v) => n + v);
   bool get hasToolAttempts => _attempts > 0;
+  int get remainingModels => maxModels - _models;
+  int get remainingTools => maxTools - _attempts;
+  bool attempted(String name) => _tools.containsKey(name);
+  bool reserveAnswer = false;
+
+  /// 仅供可选参考预检。不预扣额度，实际请求仍须经过 allocation 和 model。
+  bool canAfford(int input, int output) =>
+      (policy.input == 0 || _input + input <= policy.input) &&
+      (policy.output == 0 || _output + output <= policy.output) &&
+      (policy.cost == 0 ||
+          _price(_input + input, _output + output) <= policy.cost * 1000000);
   void tool(String name, int maximum) {
     check();
     final n = _tools[name] ?? 0;
@@ -242,6 +253,9 @@ class AgentBudget {
 
   void search({required bool responses}) {
     check(model: responses, search: true);
+    if (responses && reserveAnswer && remainingModels <= 1) {
+      throw const AiEndpointException('剩余请求仅供最终回答');
+    }
     if (responses) model();
     _searches++;
   }

@@ -13,6 +13,7 @@ import 'agent_budget.dart';
 import 'agent_context.dart';
 import 'token_usage.dart';
 import 'agent_runtime.dart';
+import 'prompt_skills.dart';
 import 'calculation_tools.dart';
 import 'context_request.dart';
 import 'decision_diagnostics.dart';
@@ -146,6 +147,7 @@ Future<Completion> runAgent(
   List<AgentTool> extraTools = const [],
   Data Function(ContextRequest)? priorMessages,
   bool hasAttachments = false,
+  bool hybridSkills = hybridSkillsEnabled,
 }) async {
   final request = messages.where((m) => m['role'] == 'user').lastOrNull;
   final content = request?['content'];
@@ -197,6 +199,7 @@ Future<Completion> runAgent(
   final context = AgentContext(question, messages.length - 1, diagnostics);
   final quota = MemoryToolBudget();
   final limits = run?.budget ?? budgetOverride ?? AgentBudget();
+  limits.reserveAnswer = hybridSkills;
   onSkill?.call(access.skill);
   final story = access.story;
   final noTools = access.noTools;
@@ -252,6 +255,11 @@ Future<Completion> runAgent(
   var functions =
       fileTools.isNotEmpty ||
       !story && (local || withMemory || extended || web?.mustSearch == true);
+  context.hybrid = hybridSkills && functions && !noTools && !story;
+  final references = context.hybrid ? PromptSkills(diagnostics) : null;
+  if (hybridSkills && !context.hybrid) {
+    diagnostics?.skillFallbackReason = 'no_tools';
+  }
   final adapter = run?.modelFor(e) ?? ModelAdapter(e);
   var webRequested = false;
   bool writes(String name) =>
@@ -374,6 +382,7 @@ Future<Completion> runAgent(
     if (!story && !noTools)
       ...calculationsFor(question, onLookup, previousLookup),
     if (web != null) ...web.tools,
+    if (references != null) references.tool,
   ];
 
   final byName = {for (final tool in registry) tool.name: tool};
@@ -440,6 +449,7 @@ Future<Completion> runAgent(
   );
   var resized = false;
   var offered = <String>{};
+  var answerOnly = false;
   var canSupplement = plan.report && !limits.reportSupplemented;
   // 补写段单独核对，避免一个无效引用让已核验的首稿也被暂缓展示。
   bool validReferences(String text) =>
@@ -458,10 +468,18 @@ Future<Completion> runAgent(
     final exchange = ModelExchange(client, limits);
     var bodyStarted = false;
     var retry = false;
+    var transportReplan = false;
     while (true) {
       if (!active()) throw const AiEndpointException('已停止');
       final forceWeb = web?.mustSearch == true;
-      final finalRound = supplement || round + 1 >= plan.steps;
+      final lastRequest = hybridSkills && limits.remainingModels <= 1;
+      final finalRound = supplement || round + 1 >= plan.steps || lastRequest;
+      answerOnly = hybridSkills && finalRound;
+      if (references != null &&
+          !limits.attempted(PromptSkills.name) &&
+          (lastRequest || limits.remainingTools <= 0)) {
+        diagnostics?.skillFallbackReason ??= 'budget';
+      }
       if (finalRound && forceWeb) {
         throw const AiEndpointException('未取得本轮检索证据，已停止');
       }
@@ -469,6 +487,15 @@ Future<Completion> runAgent(
         if (functions && !finalRound)
           for (final schema in registered)
             if (blocked(schema['function']['name']) == null &&
+                !(hybridSkills &&
+                    web?.provider is ResponsesWebSearchProvider &&
+                    limits.remainingModels <= 2 &&
+                    schema['function']['name'] == 'web_search') &&
+                (references == null ||
+                    schema['function']['name'] != PromptSkills.name ||
+                    !forceWeb &&
+                        !limits.attempted(PromptSkills.name) &&
+                        limits.remainingTools > 0) &&
                 !(webRequested && writes(schema['function']['name'])) &&
                 !(contextTool?.read == true &&
                     schema['function']['name'] == 'web_search') &&
@@ -501,7 +528,7 @@ Future<Completion> runAgent(
         else
           agentPrompt(
             term,
-            functions,
+            functions || lastRequest,
             skill,
             memorySection,
             automaticCandidates &&
@@ -550,11 +577,18 @@ Future<Completion> runAgent(
             ? layer()
             : null,
         control: controls.isEmpty ? null : controls.join('\n'),
+        forceControl: lastRequest,
       );
       lastFunctions = functions;
       final prompt = context.prompt;
       final contextLimit = AgentContext.limit(capacity);
       var size = context.size(schemas, contextLimit);
+      if (references != null &&
+          references.pending &&
+          (size > contextLimit || !limits.canAfford(size, 1))) {
+        references.decline(prompt, size > contextLimit ? 'window' : 'budget');
+        size = context.size(schemas, contextLimit);
+      }
       if (first &&
           previousTopic != null &&
           !forceWeb &&
@@ -609,6 +643,17 @@ Future<Completion> runAgent(
           prompt[0] = header;
         }
       }
+      // 计入当前请求的完整预留，以及下一次交付的输入和必要控制消息。
+      if (offered.contains(PromptSkills.name) &&
+          !limits.canAfford(
+            size * 2 + 256,
+            (maxTokens ?? plan.output).clamp(1, capacity - size) + 1,
+          )) {
+        schemas.removeWhere((s) => s['function']['name'] == PromptSkills.name);
+        offered.remove(PromptSkills.name);
+        diagnostics?.skillFallbackReason = 'budget';
+        size = context.size(schemas, contextLimit);
+      }
       final requested = (maxTokens ?? plan.output).clamp(1, capacity - size);
       final sendMax = adapter.sendOutputLimit(
         capped: limits.policy.capped,
@@ -659,14 +704,23 @@ Future<Completion> runAgent(
         await run?.beforeDispatch();
         authorize();
         writeStreamingBytes(req, e, bytes);
+        if (diagnostics != null) {
+          diagnostics.handbookBytes ??= utf8.encode(context.handbook).length;
+          diagnostics.systemBytes ??= utf8
+              .encode(prompt.first['content'])
+              .length;
+          diagnostics.skillOffered |= offered.contains(PromptSkills.name);
+        }
+        references?.sent();
         diagnostics?.firstDispatchMs ??= limits.elapsed.inMilliseconds;
         if (edit != null) edit.sent = editing;
         limits.sent();
         run?.diagnostics?.request(
           prompt,
           schemas,
-          transientRetry: transientRetry,
+          transientRetry: transientRetry || transportReplan,
         );
+        transportReplan = false;
         adapter.sent(fields);
         stage('等待模型回复');
       }
@@ -736,6 +790,10 @@ Future<Completion> runAgent(
                 throw const AiEndpointException('接口不支持文件工具，未读取文件正文');
               }
               functions = false;
+              if (hybridSkills) {
+                context.restoreFullReference();
+                diagnostics?.skillFallbackReason = 'tool_protocol';
+              }
               diagnostics?.replan(ReplanReason.toolProtocolFallback);
               adapter.fallback('tools', '改用文本协议重试');
               return null;
@@ -746,6 +804,7 @@ Future<Completion> runAgent(
           }
           throw completionProblem(status, error);
         }
+        references?.accepted();
         stage('正在接收');
         var receivedReasoning = 0;
         Completion? partial;
@@ -818,24 +877,30 @@ Future<Completion> runAgent(
       }
 
       stage('正在连接');
-      // 重试只重发本次请求的字节。工具结果已在历史中，完整回复才交给执行器。
+      // 传输重试默认重发原包。仅 B 耗至最后一次时重建无工具请求，保留已有结果。
       final result = await exchange.send(
         e,
         write: write,
         read: read,
         canRetry: () => !supplement && !bodyStarted && active(),
         hasPendingToolCall: () => pendingToolCall,
+        replanRetry: hybridSkills
+            ? () => transportReplan = !finalRound && limits.remainingModels == 1
+            : null,
       );
       if (result != null) {
         // 单次资料在等待回复期间也可能失效，不能采纳回复或执行它提出的操作。
         if (contextTool?.read == true || edit?.sent == true) checkSources();
         return result;
       }
-      retry = true;
+      retry = !transportReplan;
     }
   }
 
   void validate(Completion answer, bool hasActions) {
+    if (answerOnly && hasActions) {
+      throw const AiEndpointException('最后一次请求只接受回答，未执行工具');
+    }
     final requested = answer.calls.values
         .map((call) => call['function']['name'] as String)
         .toSet();
@@ -1030,7 +1095,7 @@ Future<Completion> runAgent(
     },
     active: active,
     onTool: (label) {
-      plan.result(label);
+      if (references == null || label != PromptSkills.label) plan.result(label);
       onTool(label);
     },
     onStage: stage,

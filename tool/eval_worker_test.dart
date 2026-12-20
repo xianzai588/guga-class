@@ -418,6 +418,14 @@ const _turnKeys = [
   'layoutUs',
   'layoutFrames',
   'firstFailureStage',
+  'skillsVariant',
+  'handbookBytes',
+  'systemBytes',
+  'skillOffered',
+  'skillLoadedIds',
+  'skillLoadBatches',
+  'skillLoadedBytes',
+  'skillFallbackReason',
 ];
 
 // summary 保留按题的原有口径。展开所有尝试，包括未完成题已经发送的轮次。
@@ -530,7 +538,7 @@ void _metrics(
       .length;
   File('${out.path}/metrics.md').writeAsStringSync('''# 评测指标
 
-${replay ? '离线回放' : 'effort=${Platform.environment["GUGA_EVAL_EFFORT"] ?? "low"}\n\n[逐轮记录](turns.csv) 含输入 Token、首字与整轮毫秒数、模型请求数、引用和保存的记忆、撤销检查及回答。'}
+${replay ? '离线回放' : 'effort=${Platform.environment["GUGA_EVAL_EFFORT"] ?? "low"}\nskillsVariant=$evalSkillsVariant\n\n[逐轮记录](turns.csv) 含输入 Token、首字与整轮毫秒数、模型请求数、引用和保存的记忆、撤销检查及回答。'}
 
 已完成 ${rows.length}/${ids.length} 题，失败和未完成题不计入分母。
 

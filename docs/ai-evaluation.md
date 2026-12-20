@@ -17,7 +17,15 @@ flutter test --no-pub --reporter expanded tool/eval_smoke_test.dart
 - `v2` 仅保留旧命令的占位。省略它和输出目录时写入 `build/eval-v2`。每个版本、模型和参数组合使用新目录。离线重放只读取目录下除 `metrics.md` 外的 Markdown 文件，逐文件独立渲染，无模型、计费或记忆指标。原文及最终版都在同一目录时会分别处理。
 - `--effort` 可取 `none`、`low`、`medium`、`high`、`xhigh`、`max`。默认与应用初值同为 `low`。头部 `effort=` 是配置值。除 `none` 外，实际发送遵循应用型号规则与接口反馈。接口拒绝字段可触发兼容重试。每个进程只在内存里复用本接口的观测。选 `none` 时聊天和修图均省略 `reasoning_effort` 和 `thinking`，服务端是否自行推理由服务端决定。
 - 默认单进程，每轮使用应用的 180 秒任务预算。可用 `--model-timeout` 指定整轮秒数，单次传输仍受分阶段时限约束。并发按题拆分，同题的轮次始终串行。复现实验需固定并发数与输入顺序。
+- `GUGA_EVAL_SKILLS` 取 `A`（默认，完整手册）或 `B`（精简手册及可选参考）。工作进程据此编译 `GUGA_HYBRID_SKILLS`。同题对跑时固定输入、接口、模型、推理档位和并发数，分开输出。启动和续跑都校验目录档位，旧版记录按 A 处理。
 - `--resume` 跳过已完成题，未完成题从首轮空库重跑。保留汇总中的旧尝试。旧版只有题级数据时不补造逐轮指标。记录已有档位时拒绝混档续跑。题号、输入文件、模型和接口一致性仍需操作者核对。致命接口错误会停止调度，普通请求失败会记录后继续，应核对失败行和未完成题，不能只看进程退出码。
+
+```powershell
+$env:GUGA_EVAL_SKILLS = 'A'
+dart tool/eval_run.dart --effort low build/public.csv v2 build/skills-A
+$env:GUGA_EVAL_SKILLS = 'B'
+dart tool/eval_run.dart --effort low build/public.csv v2 build/skills-B
+```
 
 ## 输入格式
 
@@ -45,6 +53,7 @@ three,接着解释,介绍矩阵|换个例子|介绍函数|继续,maybe,3|5,no
 
 - `metrics.md` 头部记录档位，末尾给出每次尝试的逐轮表。出图与修复统计仍按已完成题的最后一轮计算。`summary.csv` 保留旧字段顺序，末列 `turns` 为该次尝试的 JSON 数组。`elapsedSeconds` 含前置问题和离屏截图。
 - `turns.csv` 每次尝试、每个已处理轮次一行。`id,attempt,session,turn` 定位记录。`status` 区分完成与请求失败。整题中止前未发送的轮次没有记录。缺少观测的字段留空。
+- `skillsVariant` 为 A 或 B。`handbookBytes`、`systemBytes` 分别计首个主请求实际采用的手册和完整系统消息的 UTF-8 字节数。`skillOffered` 表示本轮曾开放加载。`skillLoadedIds`、`skillLoadBatches`（0 或 1）、`skillLoadedBytes` 统计已经随请求发出的去重参考，字节只算正文，传输重试不重复计。`skillFallbackReason` 记录降级原因，正常零加载留空。对照题目和回答人工判漏加载与误加载，同时比较完成率、首次出图成功率、修图率、首字及总耗时、请求数、用量与缓存。
 - `inputTokens` 保留原预算账本口径，已结算的请求用拆分输入，其余沿用本机预留。`modelRequests` 是预算计数，含兼容重试和修订。`firstTextMs` 是首次可见正文，`elapsedMs` 含模型调用、交付检查与记忆提交，不含导出文件、截图和副本撤销检查。`parameters` 记录实际档位、思考字段和降级次数。
 - `firstDispatchMs`、`firstContentMs`、`finalizeStartMs` 从本轮预算启动起算，分别记录首次写出主请求、首次收到非空正文、开始最终交付的时刻。首包前包含输入准备和建连。`historyUs` 单独计量 `TurnHistory.prepare`。首包到首段正文的间隔可能包括工具或重试。`firstTextMs` 和 `elapsedMs` 沿用输入准备之后的 `AgentRun.start` 起点，不能与上述三个时刻直接相减。
 - `finalizeUs` 记录最终交付耗时，其中 `repairUs` 包括修复回调内的发送检查和等待，`repairRequests` 记录实际修复请求数。`inspectionUs` 记录已完成的本地检查，包含 `layoutFrames` 帧的 `layoutUs`。这些耗时以微秒计，重叠部分不能累加。`firstFailureStage` 只记录首稿首个失败阶段。

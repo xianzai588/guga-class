@@ -38,12 +38,13 @@ class ModelExchange {
 
   /// 兼容降级可重建信封，但共享这次模型调用的两次传输重试额度。
   /// 接收阶段允许服务错误、首字节前断连及工具增量中断。本地检查和写入失败直接上抛。
-  Future<T> send<T>(
+  Future<T?> send<T>(
     AiEndpoint endpoint, {
     required FutureOr<void> Function(HttpClientRequest, bool retry) write,
     required Future<T> Function(int status, Stream<List<int>> bytes) read,
     required bool Function() canRetry,
     bool Function()? hasPendingToolCall,
+    bool Function()? replanRetry,
   }) async {
     var retry = false;
     while (true) {
@@ -101,6 +102,8 @@ class ModelExchange {
         }
         budget.check(model: true);
         if (!canRetry()) throw const AiEndpointException('已停止');
+        // 剩最后一次请求时，调用方可在同一重试额度内重建只交付答案的信封。
+        if (replanRetry?.call() == true) return null;
         retry = true;
       }
     }
