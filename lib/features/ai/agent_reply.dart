@@ -59,6 +59,7 @@ class AgentReply {
         'calculate',
         'describe_numbers',
         'load_skills', // 内置参考不拦截，自定义技能按本机来源单独检查。
+        'discover_tools', // 本机查目录，实际远程调用由上面的 mcp_ 判定。
       }.contains(name))
         RepairSource.localTool,
   };

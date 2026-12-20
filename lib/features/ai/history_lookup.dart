@@ -257,16 +257,15 @@ const _scanLimit = 200, _rowLimit = 4000;
 ({List<int> order, bool unique, bool weak, List<List<String>> matched})
 rankLookup(List<String> texts, List<String>? terms, {String? key}) {
   final n = texts.length;
-  final matched = [for (var i = 0; i < n; i++) <String>[]];
   if (n == 0) {
-    return (order: const [], unique: false, weak: false, matched: matched);
+    return (order: const [], unique: false, weak: false, matched: const []);
   }
   if (terms == null) {
     return (
       order: [for (var i = 0; i < n; i++) i],
       unique: n == 1,
       weak: false,
-      matched: matched,
+      matched: [for (var i = 0; i < n; i++) <String>[]],
     );
   }
   if (key != null && key.length >= 2) {
@@ -276,11 +275,43 @@ rankLookup(List<String> texts, List<String>? terms, {String? key}) {
     ];
     if (exact.length == 1) {
       final i = exact.single;
+      final matched = [for (var i = 0; i < n; i++) <String>[]];
       matched[i].addAll(terms.where((t) => historyContains(texts[i], t)));
       if (matched[i].isEmpty) matched[i].add(key);
       return (order: exact, unique: true, weak: false, matched: matched);
     }
   }
+  final (:order, :matched, :df, :distinct) = scoreLookupTerms(texts, terms);
+  if (order.isEmpty) {
+    return (order: order, unique: false, weak: false, matched: matched);
+  }
+  final best = order.first;
+  bool solid(int i) {
+    final own = matched[i].where((t) => df[t]! < n).toList();
+    return own.length >= 2 ||
+        own.any((t) => t.length >= 3 || t.codeUnitAt(0) < 0x3000);
+  }
+
+  final second = order.length > 1 ? distinct[order[1]] : 0.0;
+  if (distinct[best] > 0 && distinct[best] >= 2 * second && solid(best)) {
+    return (order: order, unique: true, weak: false, matched: matched);
+  }
+  if (order.length == 1) {
+    return (order: order, unique: true, weak: true, matched: matched);
+  }
+  return (order: order, unique: false, weak: false, matched: matched);
+}
+
+/// 回查和本机工具目录共用词项打分，只返回有命中的下标，同分保持输入顺序。
+({
+  List<int> order,
+  List<List<String>> matched,
+  Map<String, int> df,
+  List<double> distinct,
+})
+scoreLookupTerms(List<String> texts, List<String> terms) {
+  final n = texts.length;
+  final matched = [for (var i = 0; i < n; i++) <String>[]];
   final df = <String, int>{};
   for (final t in terms) {
     for (var i = 0; i < n; i++) {
@@ -308,24 +339,7 @@ rankLookup(List<String> texts, List<String>? terms, {String? key}) {
         final d = total[b].compareTo(total[a]);
         return d != 0 ? d : a.compareTo(b);
       });
-  if (order.isEmpty) {
-    return (order: order, unique: false, weak: false, matched: matched);
-  }
-  final best = order.first;
-  bool solid(int i) {
-    final own = matched[i].where((t) => df[t]! < n).toList();
-    return own.length >= 2 ||
-        own.any((t) => t.length >= 3 || t.codeUnitAt(0) < 0x3000);
-  }
-
-  final second = order.length > 1 ? distinct[order[1]] : 0.0;
-  if (distinct[best] > 0 && distinct[best] >= 2 * second && solid(best)) {
-    return (order: order, unique: true, weak: false, matched: matched);
-  }
-  if (order.length == 1) {
-    return (order: order, unique: true, weak: true, matched: matched);
-  }
-  return (order: order, unique: false, weak: false, matched: matched);
+  return (order: order, matched: matched, df: df, distinct: distinct);
 }
 
 class _Hit {

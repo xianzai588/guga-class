@@ -139,6 +139,7 @@ class AgentBudget {
   bool get hasToolAttempts => _attempts > 0;
   int get remainingModels => maxModels - _models;
   int get remainingTools => maxTools - _attempts;
+  int attempts(String name) => _tools[name] ?? 0;
   bool attempted(String name) => _tools.containsKey(name);
   bool reserveAnswer = false;
 

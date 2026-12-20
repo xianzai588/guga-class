@@ -29,7 +29,8 @@ class ChatTurn {
     required this.isCurrent,
     required void Function(AgentRunView) publish,
     required void Function() onTimeout,
-  }) : run = AgentRun(target.id, budget: budget),
+    bool directMcp = false,
+  }) : run = AgentRun(target.id, budget: budget, directMcp: directMcp),
        _before = ChatCheckpoint(target) {
     reply = AgentReply(run: run, active: active, publish: publish);
     _deadline = Timer(budget.remaining, () {

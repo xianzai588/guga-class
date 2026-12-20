@@ -17,6 +17,7 @@ class AgentTool {
     this.execute, {
     this.textFallback = false,
     this.remoteReadOnly = false,
+    this.remoteInfo,
   });
 
   final Data schema;
@@ -26,12 +27,21 @@ class AgentTool {
 
   /// 仅用于编排。来自已授权目录的只读声明不免除逐次审批、去重和恢复保护。
   final bool remoteReadOnly;
+  final ({
+    int index,
+    String name,
+    String description,
+    bool requiresConfirmation,
+    bool Function() current,
+  })?
+  remoteInfo;
   String get name => schema['function']['name'] as String;
   Data get inputSchema => schema['function']['parameters'] as Data;
 
   /// 每类工具的信任边界由宿主指定，远程描述不能自称本地工具。
   ToolSource get source => switch (name) {
     'load_skills' => ToolSource.reference,
+    'discover_tools' => ToolSource.discovery,
     'calculate' ||
     'lookup_trace' ||
     'describe_numbers' => ToolSource.calculation,
@@ -67,6 +77,7 @@ class AgentTool {
     'web_search' => AgentBudget.maxSearches,
     'fetch_url' => AgentBudget.maxPages,
     'request_context' || 'load_skills' => 1,
+    'discover_tools' => 2,
     _ when source == ToolSource.remote => 3,
     _ => 12,
   };
@@ -112,6 +123,7 @@ enum ToolSource {
   remote,
   attachment,
   reference,
+  discovery,
 }
 
 /// 仅持有本轮能力检查过的工具。名称冲突直接失败，避免后注册的服务遮蔽本机实现。
@@ -181,6 +193,7 @@ class AgentRuntime {
     required this.model,
     required this.validate,
     this.offered,
+    this.unopened,
     this.beforeTool,
     this.stepLimit,
     this.budget,
@@ -200,6 +213,7 @@ class AgentRuntime {
   model;
   final void Function(Completion answer, bool hasActions) validate;
   final bool Function(String name)? offered;
+  final AgentTool? Function(String name)? unopened;
   final void Function()? beforeTool;
   final int Function()? stepLimit;
   final AgentBudget? budget;
@@ -219,7 +233,7 @@ class AgentRuntime {
     final mutations = <String>{};
     var processed = 0, round = 0, failedRounds = 0;
     var fallback = false, hasObservation = false;
-    var referenceRound = false;
+    var referenceRound = false, unopenedRound = false;
     // 参数对象的键顺序不影响操作身份，数组顺序则必须保留。
     Object? canonical(Object? value) {
       if (value is List) return value.map(canonical).toList();
@@ -318,6 +332,7 @@ class AgentRuntime {
 
       final tool = _registry[name];
       if (tool == null ||
+          fallback && tool.source == ToolSource.remote ||
           (fallback ? !tool.textFallback : offered?.call(name) == false)) {
         return reject('当前未授权该工具。请仅使用允许的工具或直接回答。');
       }
@@ -340,7 +355,7 @@ class AgentRuntime {
       _checkActive();
       final steps = input.intermediateSteps;
       if (steps.length > processed) {
-        if (hasObservation || referenceRound) {
+        if (hasObservation || referenceRound || unopenedRound) {
           failedRounds = 0;
         } else if (++failedRounds >= 2) {
           throw const AiEndpointException('工具请求连续失败，请调整问题或检查权限');
@@ -362,7 +377,7 @@ class AgentRuntime {
         processed = steps.length;
       }
       hasObservation = false;
-      referenceRound = false;
+      referenceRound = unopenedRound = false;
       final answer = await model(history, [
         for (final tool in _registry.values) tool.schema,
       ], round++);
@@ -381,6 +396,43 @@ class AgentRuntime {
       fallback = query != null;
       final actions = <lc.AgentAction>[];
       final ids = <String>{};
+      // 批内先给实际业务工具留出次数，其余由本机参考与目录查找按调用顺序分配。
+      var optionalSlots = limits.remainingTools;
+      for (final call in calls) {
+        final name = call['function']['name'] as String;
+        final source = _registry[name]?.source;
+        if (source != ToolSource.reference &&
+            source != ToolSource.discovery &&
+            offered?.call(name) != false) {
+          optionalSlots--;
+        }
+      }
+      var searches = 0;
+      lc.AgentAction dispatch(String id, String name, Object? raw) {
+        final target = unopened?.call(name);
+        if (target != null) unopenedRound = true;
+        final tool = _registry[target == null ? name : 'discover_tools'];
+        if (tool == null || tool.source != ToolSource.discovery) {
+          return action(id, name, raw);
+        }
+        if (++searches + limits.attempts(tool.name) > tool.maximum ||
+            optionalSlots-- <= 0 ||
+            offered?.call(tool.name) == false) {
+          return lc.AgentAction(
+            id: id,
+            tool: refused,
+            toolInput: {'error': '本轮查找已关闭或次数已达上限，请用已有结果回答。'},
+          );
+        }
+        if (target == null) return action(id, name, raw);
+        // 只调度本机查找，沿用计次、检查点和工具调用 ID，丢弃误调用的参数。
+        return lc.AgentAction(
+          id: id,
+          tool: tool.name,
+          toolInput: {'target': target},
+        );
+      }
+
       for (final (i, call) in calls.indexed) {
         final f = call['function'] as Data;
         if ((f['arguments'] as String).trim().isEmpty) f['arguments'] = '{}';
@@ -389,16 +441,14 @@ class AgentRuntime {
           throw const AiEndpointException('工具调用编号不合法');
         }
         final name = f['name'] as String;
-        if (_registry[name]?.source == ToolSource.reference) {
+        final tool = _registry[name];
+        if (tool?.source == ToolSource.reference) {
           // 仅合并宿主已注册的静态参考。保存原 tool_calls 和每个响应 ID。
           // 参考请求即使失败也能用常驻说明继续回答，不计入连续失败轮。
-          final others = calls
-              .where((c) => c['function']['name'] != name)
-              .length;
           if (referenceRound ||
               offered?.call(name) == false ||
-              limits.remainingTools <= others) {
-            if (!referenceRound && limits.remainingTools <= others) {
+              optionalSlots <= 0) {
+            if (!referenceRound && optionalSlots <= 0) {
               run?.diagnostics?.skillFallbackReason = 'budget';
             }
             actions.add(
@@ -414,6 +464,7 @@ class AgentRuntime {
               ),
             );
           } else {
+            optionalSlots--;
             actions.add(
               action(id, name, {
                 'id': id,
@@ -427,7 +478,7 @@ class AgentRuntime {
           }
           referenceRound = true;
         } else {
-          actions.add(action(id, name, f['arguments']));
+          actions.add(dispatch(id, name, f['arguments']));
         }
       }
       if (query != null) {
@@ -435,7 +486,7 @@ class AgentRuntime {
         referenceRound =
             _registry[query['tool']]?.source == ToolSource.reference;
         actions.add(
-          action('text_$round', query['tool'], {...query}..remove('tool')),
+          dispatch('text_$round', query['tool'], {...query}..remove('tool')),
         );
       }
       history.add({

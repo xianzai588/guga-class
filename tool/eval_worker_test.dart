@@ -19,6 +19,7 @@ import 'package:guga_schedule/features/ai/session.dart';
 
 import 'lang_capture.dart';
 import 'eval_csv.dart';
+import 'eval_run.dart' show evalMcpPadKB;
 import 'eval_session.dart';
 
 GugaFrameCheck _probe() {
@@ -426,6 +427,12 @@ const _turnKeys = [
   'skillLoadBatches',
   'skillLoadedBytes',
   'skillFallbackReason',
+  'mcpMode',
+  'mcpEnabled',
+  'mcpSchemaBytes',
+  'mcpDiscoverCalls',
+  'mcpDiscovered',
+  'mcpCalled',
 ];
 
 // summary 保留按题的原有口径。展开所有尝试，包括未完成题已经发送的轮次。
@@ -619,12 +626,16 @@ void main() {
     // 进程内复用同一评测端点的能力反馈，不读写应用设置或其他题目的内容。
     final profiles = replay
         ? null
-        : EvalProfiles((
-            url: env['GUGA_EVAL_BASE_URL']!,
-            key: env['GUGA_EVAL_API_KEY']!,
-            model: env['GUGA_EVAL_MODEL']!,
-            effort: env['GUGA_EVAL_EFFORT'] ?? 'low',
-          ));
+        : EvalProfiles(
+            (
+              url: env['GUGA_EVAL_BASE_URL']!,
+              key: env['GUGA_EVAL_API_KEY']!,
+              model: env['GUGA_EVAL_MODEL']!,
+              effort: env['GUGA_EVAL_EFFORT'] ?? 'low',
+            ),
+            mcpMode: env['GUGA_EVAL_MCP'],
+            mcpPadKB: evalMcpPadKB(env['GUGA_EVAL_MCP_PAD']),
+          );
     for (final entry in questions.entries) {
       final id = entry.key;
       if (resume && previous.containsKey(id) && _completed(previous[id]!)) {

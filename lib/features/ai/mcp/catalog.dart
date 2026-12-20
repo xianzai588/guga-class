@@ -9,6 +9,8 @@ import 'protocol.dart';
 import 'schema.dart';
 import 'transport.dart';
 
+const mcpEnabledLimit = 48;
+
 enum McpAccess { off, ask, trusted }
 
 class McpService {
@@ -184,8 +186,10 @@ class McpCatalog {
             next
                     .where((s) => s.modelHost == service.modelHost)
                     .fold<int>(0, (n, s) => n + s.access.length) >
-                12)) {
-      throw const McpException('最多保存 6 个服务和 256 KB 目录，每个模型接口可启用 12 个工具');
+                mcpEnabledLimit)) {
+      throw const McpException(
+        '最多保存 6 个服务和 256 KB 目录，每个模型接口可启用 $mcpEnabledLimit 个工具',
+      );
     }
     _saving = true;
     _generation++;

@@ -247,6 +247,34 @@ void main() {
     }
   });
 
+  test('B22 同一模型来源最多启用 48 项，第 49 项明确提示且不覆盖原授权', () async {
+    final wire = _Wire()
+      ..definitions = [
+        for (var i = 0; i < 49; i++) {..._ping, 'name': 'item_$i'},
+      ];
+    var service = await _connect(discovery: wire, grant: McpAccess.off);
+    for (final tool in service.tools.take(48)) {
+      service = service.withAccess(tool, McpAccess.ask);
+    }
+    final catalog = await (await McpCatalog.load()).save(service);
+    expect(await _tools(wire), hasLength(48));
+    await expectLater(
+      catalog.save(service.withAccess(service.tools.last, McpAccess.ask)),
+      throwsA(
+        isA<McpException>().having(
+          (e) => e.reason,
+          'reason',
+          contains('每个模型接口可启用 48 个工具'),
+        ),
+      ),
+    );
+    expect(await _tools(wire), hasLength(48));
+    expect(
+      (await McpCatalog.load()).services.single.access,
+      isNot(contains('item_48')),
+    );
+  });
+
   test('新协议发现后默认停用，不向其他模型服务提供目录', () async {
     final wire = _Wire()
       ..definitions.add({

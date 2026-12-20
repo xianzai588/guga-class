@@ -10,6 +10,15 @@ const requiredSettings = [
   'GUGA_EVAL_MODEL',
 ];
 
+int evalMcpPadKB(String? value) {
+  if (value == null || value == '0') return 0;
+  final kb = int.tryParse(value, radix: 10);
+  if (kb == null || kb < 20 || kb > 64) {
+    throw const FormatException('GUGA_EVAL_MCP_PAD 仅接受 0 或 20 至 64 的整数（KiB）');
+  }
+  return kb;
+}
+
 String _safeLine(String line) {
   final key = Platform.environment['GUGA_EVAL_API_KEY'];
   return key == null || key.isEmpty ? line : line.replaceAll(key, '***');
@@ -382,6 +391,13 @@ Future<void> main(List<String> args) async {
     return;
   }
   if (!replay) {
+    try {
+      evalMcpPadKB(env['GUGA_EVAL_MCP_PAD']);
+    } on FormatException catch (e) {
+      stderr.writeln(e.message);
+      exitCode = 64;
+      return;
+    }
     final url = Uri.tryParse(env[requiredSettings.first]!.trim());
     if (url == null ||
         !{'http', 'https'}.contains(url.scheme) ||

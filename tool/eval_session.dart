@@ -22,19 +22,22 @@ import 'package:guga_schedule/features/ai/user_skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'eval_csv.dart';
+import 'eval_mcp.dart';
 
 typedef EvalAnswer = ({String original, String body, GugaReplyAudit? audit});
 const evalSkillsVariant = hybridSkillsEnabled ? 'B' : 'A';
 
 // 评测进程只复用该接口的能力观测，不访问应用的系统安全存储。
 class EvalProfiles extends AiProfiles {
-  EvalProfiles(this.endpoint)
+  EvalProfiles(this.endpoint, {this.mcpMode, this.mcpPadKB = 0})
     : super([
-        {'key': endpoint.key, 'web_mode': 'off'},
+        {'key': endpoint.key, 'web_mode': mcpMode == null ? 'off' : 'auto'},
       ]);
 
   @override
   final AiEndpoint endpoint;
+  final String? mcpMode;
+  final int mcpPadKB;
   Map<String, Object> _observations = {};
 
   @override
@@ -110,7 +113,7 @@ class _Capture extends AgentReply {
 }
 
 class _Turn extends ChatTurn {
-  _Turn(ChatSession session, Duration? timeout)
+  _Turn(ChatSession session, Duration? timeout, {required super.directMcp})
     : super(
         target: session,
         budget: timeout == null
@@ -154,6 +157,10 @@ Future<EvalAnswer> askEvalCase(
   GugaFrameCheck render,
   List<Data> turns,
 ) async {
+  final mode = profiles.mcpMode;
+  if (mode != null && mode != 'direct' && mode != 'discover') {
+    throw const FormatException('GUGA_EVAL_MCP 仅支持 direct 或 discover');
+  }
   final term = LocalTerm.create('空白学期');
   final endpoint = profiles.endpoint;
   final root = await file.parent.createTemp('.eval-memory-');
@@ -184,8 +191,11 @@ Future<EvalAnswer> askEvalCase(
       final target = i == task.questions.length - 1
           ? file
           : File('${file.path}.prior-${i + 1}.md');
+      final mcp = mode == null
+          ? null
+          : EvalMcp(Uri.parse(endpoint.url), padKB: profiles.mcpPadKB);
       final turn = HttpOverrides.runWithHttpOverrides(
-        () => _Turn(session, timeout),
+        () => _Turn(session, timeout, directMcp: mode == 'direct'),
         _Http(),
       );
       final policy = MemoryPolicy(
@@ -226,10 +236,12 @@ Future<EvalAnswer> askEvalCase(
           service: service,
           figures: figures,
           cards: () => null,
+          openMcpWire: mcp == null ? null : () => mcp,
         );
         turn.reply.renderCheck = render;
         await dispatch.execute(
           allowTavily: false,
+          approveMcp: mcp == null ? null : (_) async => true,
           autoCompact: false,
           informRecipient: () async => false,
           // 默认拒绝单次授权；GUGA_EVAL_APPROVE_CONTEXT=1 时模拟用户同意，用于评测按需回查。
@@ -275,6 +287,16 @@ Future<EvalAnswer> askEvalCase(
         row.addAll({
           'inputTokens': budget.snapshot['input'],
           'skillsVariant': evalSkillsVariant,
+          if (mcp != null) ...{
+            'mcpMode': mode,
+            'mcpEnabled': diagnostics?.mcpEnabled,
+            'mcpSchemaBytes': diagnostics?.mcpSchemaBytes,
+            'mcpDiscoverCalls': budget.attempts('discover_tools'),
+            'mcpDiscovered': diagnostics?.mcpDiscovered
+                .map(EvalMcp.name)
+                .toList(),
+            'mcpCalled': mcp.called,
+          },
           'handbookBytes': diagnostics?.handbookBytes,
           'systemBytes': diagnostics?.systemBytes,
           'skillOffered': diagnostics?.skillOffered,

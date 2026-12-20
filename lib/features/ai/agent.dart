@@ -23,6 +23,7 @@ import 'web_search.dart';
 import 'generative_ui/lookup_anchor.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
 import 'generative_ui/lang/repair.dart' show stripEditBusiness;
+import 'mcp/discovery.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_protocol.dart';
 import 'memory/memory_tools.dart';
@@ -293,8 +294,6 @@ Future<Completion> runAgent(
         : const [],
   );
   final references = catalog.empty ? null : catalog;
-  final reserve = hybridSkills || references != null;
-  limits.reserveAnswer = reserve;
   if (hybridSkills && !context.hybrid) {
     diagnostics?.skillFallbackReason = 'no_tools';
   }
@@ -362,7 +361,11 @@ Future<Completion> runAgent(
   };
   final registry = <AgentTool>[
     if (hasAttachments) ...fileTools,
-    if (!story && !hasAttachments && extended && web?.mustSearch != true)
+    if (!story &&
+        !hasAttachments &&
+        extended &&
+        web?.mustSearch != true &&
+        memoryPolicy?.incognito != true)
       ...remoteTools,
     if (contextTool != null && contextTool.available) contextTool.tool,
     for (final MapEntry(key: name, value: query) in queries.entries)
@@ -429,10 +432,11 @@ Future<Completion> runAgent(
   // 远程结果经模型、计算或重写后无法逐字追踪。整轮只开启一次远程出口，
   // 之后只允许本机计算和已授权的工作区查询。目录过滤和执行前复核共用此判定。
   String? blocked(String name) {
-    if (imported && (writes(name) || name.startsWith('mcp_'))) {
+    final remote = name.startsWith('mcp_') || name == McpDiscovery.name;
+    if (imported && (writes(name) || remote)) {
       return '导入技能不能修改记忆或调用远程工具';
     }
-    if (name.startsWith('mcp_')) {
+    if (remote) {
       if (hasAttachments) return '附件授权不包含远程调用';
       if (contextTool?.read == true) return '一次性资料授权不包含远程调用';
       if (webRequested || web?.mustSearch == true) return '检索轮次不能向远程工具发送参数';
@@ -442,7 +446,9 @@ Future<Completion> runAgent(
             ? '远程结果不能作为后续远程调用的参数'
             : '远程结果不能触发远程写入';
       }
-      if (byName[name] == null) return '本轮未授权该远程工具';
+      if (byName[name] == null && !byName.containsKey(McpDiscovery.name)) {
+        return '本轮未授权该远程工具';
+      }
     }
     if (remoteRequested) {
       if (name == 'web_search' || name == 'fetch_url') {
@@ -455,6 +461,23 @@ Future<Completion> runAgent(
     }
     return null;
   }
+
+  final enabled = [
+    for (final tool in registry)
+      if (tool.source == ToolSource.remote &&
+          blocked(tool.name) == null &&
+          tool.remoteInfo?.current() != false)
+        tool,
+  ];
+  final discovery = run?.directMcp != true && McpDiscovery.needed(enabled)
+      ? McpDiscovery(enabled)
+      : null;
+  if (discovery != null) {
+    registry.add(discovery.tool);
+    byName[McpDiscovery.name] = discovery.tool;
+  }
+  final reserve = hybridSkills || references != null || discovery != null;
+  limits.reserveAnswer = reserve;
 
   // 先留出生成空间，窗口是用户预算和已知接口容量中较小的值。
   final plan = ModelPlan(
@@ -491,6 +514,18 @@ Future<Completion> runAgent(
   );
   var resized = false;
   var offered = <String>{};
+  // 以本包快照为准。同名的已注册工具优先，外部服务的原名不能覆盖本机工具。
+  AgentTool? unopened(String name) {
+    if (discovery == null) return null;
+    final tool = byName[name];
+    if (tool != null) {
+      return tool.source == ToolSource.remote && !offered.contains(name)
+          ? tool
+          : null;
+    }
+    return enabled.where((t) => t.remoteInfo?.name == name).firstOrNull;
+  }
+
   var answerOnly = false;
   var canSupplement = plan.report && !limits.reportSupplemented;
   // 补写段单独核对，避免一个无效引用让已核验的首稿也被暂缓展示。
@@ -527,10 +562,14 @@ Future<Completion> runAgent(
       if (finalRound && forceWeb) {
         throw const AiEndpointException('未取得本轮检索证据，已停止');
       }
+      final availableSchemas =
+          discovery?.schemas(registered, limits) ?? registered;
       final schemas = <Data>[
         if (functions && !finalRound)
-          for (final schema in registered)
+          for (final schema in availableSchemas)
             if (blocked(schema['function']['name']) == null &&
+                byName[schema['function']['name']]?.remoteInfo?.current() !=
+                    false &&
                 !(reserve &&
                     web?.provider is ResponsesWebSearchProvider &&
                     limits.remainingModels <= 2 &&
@@ -698,15 +737,18 @@ Future<Completion> runAgent(
         }
       }
       // 计入当前请求的完整预留，以及下一次交付的输入和必要控制消息。
-      if (offered.contains(PromptSkills.name) &&
+      if ((offered.contains(PromptSkills.name) ||
+              offered.contains(McpDiscovery.name)) &&
           !limits.canAfford(
             size * 2 + 256,
             (maxTokens ?? plan.output).clamp(1, capacity - size) + 1,
           )) {
-        schemas.removeWhere((s) => s['function']['name'] == PromptSkills.name);
-        offered.remove(PromptSkills.name);
-        if (references?.directory != null) context.clearGuidance();
-        diagnostics?.skillFallbackReason = 'budget';
+        offered.remove(McpDiscovery.name);
+        if (offered.remove(PromptSkills.name)) {
+          if (references?.directory != null) context.clearGuidance();
+          diagnostics?.skillFallbackReason = 'budget';
+        }
+        schemas.removeWhere((s) => !offered.contains(s['function']['name']));
         size = context.size(schemas, contextLimit);
       }
       final requested = (maxTokens ?? plan.output).clamp(1, capacity - size);
@@ -734,6 +776,13 @@ Future<Completion> runAgent(
       final bytes = utf8.encode(payload);
       void authorize() {
         if (!active()) throw const AiEndpointException('已停止');
+        if (discovery != null &&
+            !discovery.current &&
+            offered.any(
+              (name) => name == McpDiscovery.name || name.startsWith('mcp_'),
+            )) {
+          deny(ReplanReason.authorizationChanged, '工具授权已更改，请重新发送');
+        }
         if (withMemory && memoryCurrent?.call() == false) {
           deny(ReplanReason.authorizationChanged, '记忆授权或内容已变化，请重新发送');
         }
@@ -773,6 +822,13 @@ Future<Completion> runAgent(
               .encode(prompt.first['content'])
               .length;
           diagnostics.skillOffered |= offered.contains(PromptSkills.name);
+          diagnostics.mcpEnabled = enabled.length;
+          diagnostics.mcpSchemaBytes ??= mcpSchemaBytes(
+            schemas.where((s) {
+              final name = s['function']['name'] as String;
+              return name == McpDiscovery.name || name.startsWith('mcp_');
+            }),
+          );
         }
         references?.sent();
         diagnostics?.firstDispatchMs ??= limits.elapsed.inMilliseconds;
@@ -976,7 +1032,7 @@ Future<Completion> runAgent(
         queryFromText(answer.text)!['tool'] as String,
     };
     for (final name in names) {
-      final reason = blocked(name);
+      final reason = blocked(unopened(name)?.name ?? name);
       if (reason != null) throw AiEndpointException(reason);
     }
     if (web?.mustSearch == true && !requested.contains('web_search')) {
@@ -985,10 +1041,13 @@ Future<Completion> runAgent(
     if (!functions && requested.isNotEmpty) {
       throw const AiEndpointException('模型请求了未启用的工具');
     }
+    bool unlisted(String name) => unopened(name) != null;
     if (!local &&
         hasActions &&
-        (requested.isEmpty ||
-            requested.any((name) => !byName.containsKey(name)))) {
+        (requested.isEmpty && !names.every(unlisted) ||
+            requested.any(
+              (name) => !byName.containsKey(name) && !unlisted(name),
+            ))) {
       throw const AiEndpointException('本轮未授权的操作请求已忽略');
     }
     if (hasActions) {
@@ -999,7 +1058,9 @@ Future<Completion> runAgent(
         throw const AiEndpointException('导入技能和记忆写入不能同时调用');
       }
       final remote = calls.where(
-        (c) => byName[c['function']['name']]?.source == ToolSource.remote,
+        (c) =>
+            byName[c['function']['name']]?.source == ToolSource.remote &&
+            !unlisted(c['function']['name']),
       );
       if (remote.isNotEmpty) {
         if (remote.length != 1) {
@@ -1166,6 +1227,14 @@ Future<Completion> runAgent(
     },
     active: active,
     onTool: (label) {
+      if (discovery != null && label == discovery.tool.label) {
+        // 两次查找后仍可调用一次并交付答案，不提高原有硬上限。
+        plan.steps = access.maxSteps;
+        diagnostics?.mcpDiscovered = [
+          for (final t in discovery.found)
+            if (t.remoteInfo case final info?) info.index,
+        ];
+      }
       if (references == null || label != references.toolLabel) {
         plan.result(label);
       }
@@ -1174,6 +1243,7 @@ Future<Completion> runAgent(
     onStage: stage,
     model: model,
     offered: (name) => offered.contains(name),
+    unopened: discovery == null ? null : unopened,
     beforeTool: () {
       if (contextTool?.read == true || figureEdit?.call()?.sent == true) {
         checkSources();

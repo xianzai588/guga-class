@@ -173,8 +173,9 @@ class AgentRunState {
 /// 使用 AG-UI 的事件类型组织本机运行。既有模型适配器仍负责供应商协议，
 /// 手机不上报事件、不新增中转服务器。每轮单独创建并结束。
 class AgentRun {
-  AgentRun(this.threadId, {AgentBudget? budget})
+  AgentRun(this.threadId, {AgentBudget? budget, this.directMcp = false})
     : budget = budget ?? AgentBudget();
+  final bool directMcp;
   final AgentBudget budget;
   bool usedUserSkill = false;
   bool usedImportedSkill = false;

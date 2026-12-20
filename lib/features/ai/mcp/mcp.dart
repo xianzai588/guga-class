@@ -84,6 +84,8 @@ Future<List<AgentTool>> mcpTools({
       }
       final name = 'mcp_${service.id.substring(0, 12)}_$index';
       final label = '远程调用 ${tool.name}';
+      final requiresConfirmation =
+          access != McpAccess.trusted || !tool.canTrust;
       final schema = {
         'type': 'function',
         'function': {
@@ -95,75 +97,87 @@ Future<List<AgentTool>> mcpTools({
           'parameters': {...tool.input, 'additionalProperties': false},
         },
       };
+      final info = (
+        index: index,
+        name: tool.name,
+        description: tool.description,
+        requiresConfirmation: requiresConfirmation,
+        current: valid,
+      );
       tools.add(
-        AgentTool(schema, label, (raw) async {
-          if (!valid() || denied.contains(name)) {
-            return toolError('调用已取消或用户已拒绝');
-          }
-          McpClient? client;
-          final identity = {
-            'service': service.endpoint.host,
-            'tool': tool.name,
-            'mayHaveSideEffects': access != McpAccess.trusted || !tool.canTrust,
-          };
-          String failed(String reason) => jsonEncode({
-            ...identity,
-            'error': reason,
-            'callSent': client?.sentCall ?? false,
-            if (client?.sentCall == true) 'warning': '结果未确认，请勿重复执行',
-          });
-          try {
-            final args = jsonDecode(jsonEncode(raw)) as Data;
-            tool.headers(args);
-            final key = '$name:${_stable(args)}';
-            if (catalog.containsSecret(jsonEncode(args), reservedTokens)) {
-              return failed('工具参数包含服务凭据');
+        AgentTool(
+          schema,
+          label,
+          (raw) async {
+            if (!valid() || denied.contains(name)) {
+              return toolError('调用已取消或用户已拒绝');
             }
-            if (dispatched.contains(key)) return failed('本轮已请求过此操作，不能重复发送');
-            final automatic =
-                access == McpAccess.trusted && tool.canTrust && args.isEmpty;
-            if (!automatic) {
-              run?.requestApproval('mcp');
-              run?.stage('等待远程工具授权');
-              var granted = false;
-              try {
-                granted = await budget
-                    .wait(approve(McpRequest._(service, tool, args, budget)))
-                    .timeout(budget.remaining, onTimeout: () => false);
-              } finally {
-                run?.resolveApproval('mcp', granted && valid());
+            McpClient? client;
+            final identity = {
+              'service': service.endpoint.host,
+              'tool': tool.name,
+              'mayHaveSideEffects': requiresConfirmation,
+            };
+            String failed(String reason) => jsonEncode({
+              ...identity,
+              'error': reason,
+              'callSent': client?.sentCall ?? false,
+              if (client?.sentCall == true) 'warning': '结果未确认，请勿重复执行',
+            });
+            try {
+              final args = jsonDecode(jsonEncode(raw)) as Data;
+              tool.headers(args);
+              final key = '$name:${_stable(args)}';
+              if (catalog.containsSecret(jsonEncode(args), reservedTokens)) {
+                return failed('工具参数包含服务凭据');
               }
-              if (!granted) {
-                denied.add(name);
-                return failed('用户拒绝本轮调用，请停止使用此工具');
+              if (dispatched.contains(key)) return failed('本轮已请求过此操作，不能重复发送');
+              final automatic = !requiresConfirmation && args.isEmpty;
+              if (!automatic) {
+                run?.requestApproval('mcp');
+                run?.stage('等待远程工具授权');
+                var granted = false;
+                try {
+                  granted = await budget
+                      .wait(approve(McpRequest._(service, tool, args, budget)))
+                      .timeout(budget.remaining, onTimeout: () => false);
+                } finally {
+                  run?.resolveApproval('mcp', granted && valid());
+                }
+                if (!granted) {
+                  denied.add(name);
+                  return failed('用户拒绝本轮调用，请停止使用此工具');
+                }
               }
+              if (!valid()) return failed('授权已失效');
+              if (!dispatched.add(key)) return failed('操作已处理');
+              run?.stage('正在$label');
+              client = service.connect(
+                budget,
+                valid,
+                transport: openWire?.call(),
+              );
+              final data = await client.invoke(tool, args);
+              if (!valid()) return failed('服务配置已更改或任务已停止');
+              final encoded = jsonEncode(data);
+              if (catalog.containsSecret(encoded, reservedTokens)) {
+                return failed('结果包含服务凭据，已拦截');
+              }
+              protect?.call(encoded);
+              return jsonEncode({...identity, 'untrustedExternalData': data});
+            } on McpException catch (e) {
+              return failed(e.reason);
+            } on AiEndpointException catch (e) {
+              return failed(e.message);
+            } catch (_) {
+              return failed('远程服务连接失败或结果无效，请检查配置');
+            } finally {
+              client?.close();
             }
-            if (!valid()) return failed('授权已失效');
-            if (!dispatched.add(key)) return failed('操作已处理');
-            run?.stage('正在$label');
-            client = service.connect(
-              budget,
-              valid,
-              transport: openWire?.call(),
-            );
-            final data = await client.invoke(tool, args);
-            if (!valid()) return failed('服务配置已更改或任务已停止');
-            final encoded = jsonEncode(data);
-            if (catalog.containsSecret(encoded, reservedTokens)) {
-              return failed('结果包含服务凭据，已拦截');
-            }
-            protect?.call(encoded);
-            return jsonEncode({...identity, 'untrustedExternalData': data});
-          } on McpException catch (e) {
-            return failed(e.reason);
-          } on AiEndpointException catch (e) {
-            return failed(e.message);
-          } catch (_) {
-            return failed('远程服务连接失败或结果无效，请检查配置');
-          } finally {
-            client?.close();
-          }
-        }, remoteReadOnly: tool.readOnly),
+          },
+          remoteReadOnly: tool.readOnly,
+          remoteInfo: info,
+        ),
       );
     }
   }

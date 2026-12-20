@@ -12,6 +12,7 @@ import 'generative_ui/state.dart';
 import 'generative_ui/lang/delivery_text.dart';
 import 'lesson_topic.dart';
 import 'mcp/mcp.dart';
+import 'mcp/transport.dart';
 import 'memory/memory_service.dart';
 import 'memory/memory_store.dart';
 import 'security/memory_policy.dart';
@@ -37,8 +38,10 @@ class ChatDispatch {
     this.archive,
     required this.figures,
     required this.cards,
+    this.openMcpWire,
   });
 
+  final McpWire Function()? openMcpWire;
   final ChatTurn turn;
   final TurnInput input;
   final AiProfiles settings;
@@ -247,6 +250,7 @@ class ChatDispatch {
           turn.research?.mustSearch != true)
         ...await mcpTools(
           approve: approveMcp,
+          openWire: openMcpWire,
           active: turn.active,
           budget: run.budget,
           run: run,

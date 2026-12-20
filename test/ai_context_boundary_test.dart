@@ -30,6 +30,7 @@ import 'package:guga_schedule/features/ai/turn_shape.dart';
 import 'package:guga_schedule/features/ai/user_skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
+import '../tool/eval_mcp.dart';
 import '../tool/eval_session.dart' show EvalProfiles;
 import 'ai_loopback.dart';
 import 'fixtures/ai_c2b.dart';
@@ -130,13 +131,15 @@ class _Fixture {
     bool memoryEnabled = true,
     bool autoMemory = false,
     bool incognito = false,
+    bool mcp = false,
     ContextSource? approve,
     String basis = _basis,
     MessageEdit? edit,
   }) async {
     final target = session;
     final endpoint = (provider ?? model).endpoint;
-    final profiles = EvalProfiles(endpoint);
+    final profiles = EvalProfiles(endpoint, mcpMode: mcp ? 'discover' : null);
+    final wire = mcp ? EvalMcp(Uri.parse(endpoint.url), padKB: 32) : null;
     final carried = <ChatAttachment>[];
     if (carry) {
       for (final ref in carriedImages(
@@ -191,6 +194,7 @@ class _Fixture {
             ..install())
         : null;
     final request = dispatch = ChatDispatch(
+      openMcpWire: wire == null ? null : () => wire,
       turn: running,
       input: input,
       settings: profiles,
@@ -207,6 +211,7 @@ class _Fixture {
       ok = await request.execute(
         allowTavily: false,
         autoCompact: autoCompact,
+        approveMcp: mcp ? (_) async => true : null,
         informRecipient: () async => false,
         approveContext: (r) async {
           approvals.add(r);
@@ -2131,6 +2136,101 @@ void main() {
         expect(f.turn.run.budget.repairRequests, 0);
         expect(f.turn.reply.repairSources, isNotEmpty);
       }
+    }, skip: !aiBuiltinEnabled);
+
+    test('B13 自动技能与发现共存，加载导入技能后关闭查找和已发现项', () async {
+      final s = await f.skill(auto: true, source: UserSkillSource.external);
+      f.model.tool('discover_tools', {'query': '馆藏'});
+      f.model.tool('load_skills', {
+        'ids': [s.id],
+      });
+      f.model.reply(_reply);
+      await f.send(mcp: true);
+      final packets = f.model.bodies;
+      for (final packet in packets.take(2)) {
+        expect(jsonEncode(packet['tools']), contains('discover_tools'));
+        expect(jsonEncode(packet['tools']), contains('load_skills'));
+      }
+      expect(jsonEncode(packets[1]['tools']), contains('library_search'));
+      expect(jsonEncode(packets[2]), contains(s.body));
+      expect(
+        jsonEncode(packets[2]['tools']),
+        isNot(contains('discover_tools')),
+      );
+      expect(jsonEncode(packets[2]['tools']), isNot(contains('mcp_')));
+      f.model.reply(_reply);
+      await f.send(question: '/${s.name} 整理一下', mcp: true);
+      expect(
+        jsonEncode(f.model.bodies.last['tools']),
+        isNot(contains('discover_tools')),
+      );
+    }, skip: !aiBuiltinEnabled);
+
+    test('B14 一次性资料和记忆操作后关闭发现，临时对话和明确拒绝无入口', () async {
+      f.consents.record(
+        f.model.endpoint.url,
+        ProviderConsentDecision.allowAlways,
+      );
+      f.session.record('user', '$_basis $_visible');
+      f.session.record('assistant', '练习详情');
+      f.session.compact(2, '旧摘要');
+      for (final name in ['request_context', 'search_memories']) {
+        f.model.tool(name, name == 'request_context' ? _history : _search);
+        f.model.reply(_reply);
+        await f.send(mcp: true, approve: ContextSource.history);
+        final packets = f.model.bodies;
+        expect(
+          jsonEncode(packets[packets.length - 2]['tools']),
+          contains('discover_tools'),
+        );
+        expect(f.turn.run.state.toolNames, contains(name));
+        expect(
+          jsonEncode(packets.last['tools']),
+          isNot(contains('discover_tools')),
+        );
+      }
+      for (final incognito in [true, false]) {
+        f.model.reply(_reply);
+        await f.send(
+          question: incognito ? _question : '不要用远程工具，介绍一下运动',
+          mcp: true,
+          incognito: incognito,
+        );
+        expect(
+          jsonEncode(f.model.bodies.last['tools']),
+          isNot(contains('discover_tools')),
+        );
+      }
+    }, skip: !aiBuiltinEnabled);
+
+    test('B20 只查找计入工具流程，不自动记忆，过程只记录动作', () async {
+      f.consents.record(
+        f.model.endpoint.url,
+        ProviderConsentDecision.allowAlways,
+      );
+      const fact = '我喜欢做手工模型';
+      f.model.tool('discover_tools', {'query': '馆藏'});
+      f.model.reply('收到。\n${_candidate(fact)}');
+      await f.send(question: fact, autoMemory: true, mcp: true);
+      expect(f.session.messages.first['autoOrigin'], isNull);
+      expect(f.dispatch.answer!.saved, isEmpty);
+      expect(await f.store.load(), isEmpty);
+      final steps = jsonEncode(f.session.messages.last['toolSteps']);
+      expect(steps, contains('查找远程工具'));
+      expect(steps, isNot(contains('馆藏')));
+      expect(f.session.messages.last['externalTool'], isNull);
+    }, skip: !aiBuiltinEnabled);
+
+    test('B21 强制联网请求不出现发现或远程工具', () async {
+      f.model.reply('没有检索');
+      await expectLater(
+        f.send(question: '请联网搜索公开资料，并总结本月新闻。', mcp: true),
+        throwsA(isA<AiEndpointException>()),
+      );
+      final packet = f.model.bodies.single;
+      expect(jsonEncode(packet['tool_choice']), contains('web_search'));
+      expect(jsonEncode(packet['tools']), isNot(contains('discover_tools')));
+      expect(jsonEncode(packet['tools']), isNot(contains('mcp_')));
     }, skip: !aiBuiltinEnabled);
 
     test('U04 自动加载只记录引用，补写和下轮无正文，加载后不可写记忆', () async {

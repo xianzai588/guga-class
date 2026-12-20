@@ -22,6 +22,9 @@ class DecisionDiagnostics {
   int? historyUs, firstDispatchMs;
   int? handbookBytes, systemBytes;
   bool skillOffered = false;
+  int mcpEnabled = 0;
+  int? mcpSchemaBytes;
+  List<int> mcpDiscovered = const []; // 只记本轮目录序号，不记录服务内容。
   List<String> skillLoadedIds = const [];
   int skillLoadedBytes = 0, skillOmitted = 0;
   String? skillFallbackReason;

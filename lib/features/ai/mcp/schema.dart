@@ -194,12 +194,17 @@ class McpTool {
     this.readOnly,
   );
 
+  static const nameLimit = 128;
+  static final _nameChars = RegExp(r'^[A-Za-z0-9_.-]+$');
+  static bool validName(String name) =>
+      name.length <= nameLimit && _nameChars.hasMatch(name);
+
   static McpTool parse(Object? value) {
     if (value is! Data) throw _invalid;
     final name = value['name'], description = value['description'] ?? '';
     final input = value['inputSchema'], output = value['outputSchema'];
     if (name is! String ||
-        !RegExp(r'^[A-Za-z0-9_.-]{1,128}$').hasMatch(name) ||
+        !validName(name) ||
         description is! String ||
         description.length > 1024 ||
         input is! Data ||

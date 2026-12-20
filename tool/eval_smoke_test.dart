@@ -50,6 +50,14 @@ void main() {
                                 '{"ids":["visual-examples","visual-detail"]}',
                           },
                         },
+                        {
+                          'type': 'function',
+                          'id': 'two',
+                          'function': {
+                            'name': 'discover_tools',
+                            'arguments': '{"query":"馆藏"}',
+                          },
+                        },
                       ],
                     }
                   : {'content': '已回答'},
@@ -59,20 +67,31 @@ void main() {
       );
       await req.response.close();
     });
-    Future<ProcessResult> run(String variant, {bool resume = false}) =>
-        Process.run(
-          'dart',
-          ['tool/eval_run.dart', if (resume) '--resume', file.path, 'v2', out],
-          environment: {
-            'GUGA_EVAL_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
-            'GUGA_EVAL_API_KEY': 'local',
-            'GUGA_EVAL_MODEL': 'mock',
-            'GUGA_EVAL_SKILLS': variant,
-          },
-          runInShell: Platform.isWindows,
-          stdoutEncoding: utf8,
-          stderrEncoding: utf8,
-        );
+    Future<ProcessResult> run(
+      String variant, {
+      bool resume = false,
+      String pad = '32',
+    }) => Process.run(
+      'dart',
+      ['tool/eval_run.dart', if (resume) '--resume', file.path, 'v2', out],
+      environment: {
+        'GUGA_EVAL_BASE_URL': 'http://127.0.0.1:${server.port}/v1',
+        'GUGA_EVAL_API_KEY': 'local',
+        'GUGA_EVAL_MODEL': 'mock',
+        'GUGA_EVAL_SKILLS': variant,
+        'GUGA_EVAL_MCP': 'discover',
+        'GUGA_EVAL_MCP_PAD': pad,
+      },
+      runInShell: Platform.isWindows,
+      stdoutEncoding: utf8,
+      stderrEncoding: utf8,
+    );
+    for (final pad in ['19', '65', '24.5', 'abc']) {
+      final invalid = await run('B', pad: pad);
+      expect(invalid.exitCode, 64, reason: 'PAD=$pad');
+      expect(invalid.stderr, contains('GUGA_EVAL_MCP_PAD'));
+      expect(packets, isEmpty);
+    }
     final b = await run('B');
     expect(b.exitCode, 0, reason: '${b.stdout}\n${b.stderr}');
     expect(packets, hasLength(2));
@@ -94,6 +113,18 @@ void main() {
     expect(row['skillLoadBatches'], '1');
     expect(row['skillLoadedBytes'], '6880');
     expect(row['skillFallbackReason'], '');
+    expect(row['mcpMode'], 'discover');
+    expect(row['mcpEnabled'], '40');
+    expect(row['mcpDiscoverCalls'], '1');
+    expect(jsonDecode(row['mcpDiscovered']!), contains('library_search'));
+    expect(jsonDecode(row['mcpCalled']!), isEmpty);
+    final schema = (packets.first['tools'] as List).singleWhere(
+      (t) => t['function']['name'] == 'discover_tools',
+    );
+    expect(
+      row['mcpSchemaBytes'],
+      utf8.encode(jsonEncode(schema)).length.toString(),
+    );
     expect((await run('B', resume: true)).exitCode, 0);
     expect(packets, hasLength(2));
     for (final resume in [true, false]) {
