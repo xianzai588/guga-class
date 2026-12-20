@@ -10,6 +10,7 @@ import '../../../glass_dock.dart';
 import '../../../ios.dart';
 import '../answer_format.dart';
 import 'expression.dart';
+import 'formula.dart';
 import 'lookup.dart';
 import 'tree_layout.dart';
 import 'protocol.dart';
@@ -1236,12 +1237,15 @@ Widget buildGugaMath(
 ) {
   final dark = _dark(context);
   final p = node.props;
+  final source = p['tex'] as String;
+  final template = prepareGugaTex(source, v2: render.v2);
+  if (template == null) return Text(source);
   final values = <String, Object?>{
     for (final e in ((p['vars'] as Map?) ?? const {}).entries)
       e.key as String: render.controller.evaluate(e.value),
   };
   final tex = gugaTexSubstitute(
-    p['tex'] as String,
+    template,
     values,
     dark: dark,
     digits: render.v2 ? 4 : 2,

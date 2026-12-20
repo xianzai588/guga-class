@@ -312,9 +312,6 @@ class _RegisteredState extends State<_Registered> {
     if (spec == null) return const SizedBox.shrink();
     try {
       final props = _props();
-      if (node.type == 'math' && !_safeFormula(props['tex'])) {
-        return Text(props['tex']);
-      }
       if (node.type == 'tabs' && (props['labels'] as List).isEmpty) {
         return widget.children.firstOrNull ?? const SizedBox.shrink();
       }

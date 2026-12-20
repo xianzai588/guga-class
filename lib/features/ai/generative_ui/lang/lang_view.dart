@@ -11,6 +11,7 @@ import '../../security/capabilities.dart';
 import '../../../workspaces/workspace.dart';
 import '../actions.dart';
 import '../expression.dart' show formatGugaNumber;
+import '../formula.dart';
 import '../parser.dart' show GugaUiStreamParser;
 import '../protocol.dart';
 import '../registry.dart';

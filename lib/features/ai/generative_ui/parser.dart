@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'expression.dart';
+import 'formula.dart';
 import 'protocol.dart';
 import 'lookup.dart';
 import 'tree_layout.dart';
@@ -559,9 +560,7 @@ class GugaUiStreamParser {
         if (tex is! String || tex.isEmpty || tex.length > 400) {
           throw GugaUiProtocolException('math 节点 $id 的 tex 需为 1–400 字符');
         }
-        if (RegExp(
-          r'\\(?:def|gdef|newcommand|renewcommand|includegraphics|href|url|rule|kern|hspace|raisebox|input|include|write|read)',
-        ).hasMatch(tex)) {
+        if (prepareGugaTex(tex, v2: false) == null) {
           throw GugaUiProtocolException('math 节点 $id 含有不允许的 TeX 命令');
         }
         final vars = props['vars'];

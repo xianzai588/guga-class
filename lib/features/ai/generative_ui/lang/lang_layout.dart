@@ -39,36 +39,33 @@ class GugaIconPainter extends CustomPainter {
 Widget _icon(String name, Color color, [double size = 18]) =>
     CustomPaint(size: Size.square(size), painter: GugaIconPainter(name, color));
 
-final _inline = RegExp(r'\*\*([^*\n]+)\*\*|`([^`\n]+)`|\\\((.+?)\\\)');
-bool _safeFormula(String s) =>
-    s.length <= 2000 &&
-    '{'.allMatches(s).length <= 48 &&
-    !RegExp(
-      r'\\(?:def|gdef|newcommand|includegraphics|href|rule|kern|hspace|raisebox)',
-    ).hasMatch(s);
+// 分隔符也可能随公式多转义一层，左右应使用相同数量的反斜杠。
+final _inline = RegExp(r'\*\*([^*\n]+)\*\*|`([^`\n]+)`|(\\{1,2})\((.+?)\3\)');
 
 Widget _rich(String value, TextStyle style, {TextAlign? align}) {
   final spans = <InlineSpan>[];
   var pos = 0;
   for (final m in _inline.allMatches(value)) {
     if (m.start > pos) spans.add(TextSpan(text: value.substring(pos, m.start)));
-    if (m[3] != null && _safeFormula(m[3]!)) {
+    final source = m[4];
+    final formula = source == null ? null : prepareGugaTex(source);
+    if (formula != null) {
       spans.add(
         WidgetSpan(
           alignment: PlaceholderAlignment.middle,
           child: tex.Math.tex(
-            m[3]!,
+            formula,
             mathStyle: tex.MathStyle.text,
             settings: const tex.TexParserSettings(maxExpand: 128),
             textStyle: style,
-            onErrorFallback: (_) => Text(m[3]!),
+            onErrorFallback: (_) => Text(source!),
           ),
         ),
       );
     } else {
       spans.add(
         TextSpan(
-          text: m[1] ?? m[2] ?? m[3],
+          text: m[1] ?? m[2] ?? source,
           style: m[1] != null
               ? const TextStyle(fontWeight: FontWeight.bold)
               : const TextStyle(
