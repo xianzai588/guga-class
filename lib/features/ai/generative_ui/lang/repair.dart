@@ -65,11 +65,8 @@ class GugaReplyAudit {
   int degraded = 0, failed = 0;
 }
 
-// 首稿和一次修复共用同一份原件与删除意图，不从模型生成的正文推断权限。
-typedef _EditCheck = ({String source, bool allowRemoval});
-
 /// 每批限制求值次数和送回的状态快照数。首帧独立，不占交互额度。
-Future<List<GugaInspection>> _inspect(List<String> sources, _EditCheck? edit) =>
+Future<List<GugaInspection>> _inspect(List<String> sources, String? edit) =>
     Isolate.run(() {
       var remaining = 192, frames = 24;
       // 原件只与单图修改稿对照。普通图批次沿用 L1 的共享抽样预算。
@@ -79,8 +76,7 @@ Future<List<GugaInspection>> _inspect(List<String> sources, _EditCheck? edit) =>
             sources.single,
             limit: remaining,
             frameLimit: frames,
-            editSource: edit.source,
-            allowRemoval: edit.allowRemoval,
+            editSource: edit,
           ),
         ];
       }
@@ -126,7 +122,7 @@ Future<List<GugaInspection>> _validate(
   GugaFrameCheck? render,
   bool Function() active, {
   List<int>? revised,
-  _EditCheck? edit,
+  String? edit,
 }) async {
   if (blocks.isEmpty) return [];
   List<GugaInspection> reports;
@@ -185,11 +181,6 @@ Future<List<GugaInspection>> _validate(
     run.activity(
       '$name · ${containsSensitiveMemory(r.summary) ? "校验失败，已隐藏敏感详情" : r.summary}',
     );
-    if (r.editChanges.isNotEmpty) {
-      run.activity(
-        '$name · 与原图不同的字段或结构有 ${r.editChanges.take(8).join("、")}${r.editChanges.length > 8 ? "等" : ""}',
-      );
-    }
     for (final w in r.warnings.take(8)) {
       run.activity('$name · 警告：${containsSensitiveMemory(w) ? "已隐藏敏感详情" : w}');
     }
@@ -291,7 +282,7 @@ Future<Map<int, String>> _revise(
   GugaFrameCheck? render,
   Future<String> Function(String) request,
   Stopwatch local,
-  _EditCheck? edit,
+  String? edit,
 ) async {
   final replacements = <int, String>{};
   final targets = <int, String>{};
@@ -402,7 +393,6 @@ Future<Map<int, String>> _revise(
 Future<String> checkGugaReply(
   String body, {
   String? editSource,
-  bool allowRemoval = false,
   bool editBusiness = false,
   required AgentRun run,
   GugaReplyAudit? audit,
@@ -416,9 +406,7 @@ Future<String> checkGugaReply(
   final record = audit ?? GugaReplyAudit();
   final all = replyBlocks(body).toList();
   final blocks = all.where((b) => b.language == 'guga').toList();
-  final edit = blocks.length == 1 && editSource != null
-      ? (source: editSource, allowRemoval: allowRemoval)
-      : null;
+  final edit = blocks.length == 1 ? editSource : null;
   final mixed = edit != null && (editBusiness || all.any(_figureBusinessBlock));
   if (mixed) {
     record.before = const [_mixedEdit];
@@ -496,6 +484,13 @@ Future<String> checkGugaReply(
     if (!r.failed) {
       final delivered = replacements[i] ?? original;
       record.delivered[delivered] = r.figure;
+      // 修复候选还可能在复查时被拒，最终只记录实际交付的改动。
+      final changes = r.editChanges;
+      if (changes.isNotEmpty) {
+        run.activity(
+          '图解 ${i + 1} · 原图对照 · ${changes.take(8).join("、")}${changes.length > 8 ? "等" : ""}',
+        );
+      }
       out.write(delivered);
       continue;
     }

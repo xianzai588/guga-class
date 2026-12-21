@@ -363,7 +363,9 @@ void main() {
       );
       figures.rememberControls('$other/0', _source, {'n': 5});
       figures.clearSession(session.id);
-      expect(request('解释刚才的角度'), _initial);
+      // 会话读数已清空，仍可提供紧邻原件，不能附加本会话或其他会话的读数。
+      expect(request('解释刚才的角度'), _figure);
+      expect(session.context[1]['content'], _initial);
       expect(session.messages[1]['content'], _figure);
       expect(figures.controlValues('$other/0', _source), {'n': 5});
       figures.disposeAll();

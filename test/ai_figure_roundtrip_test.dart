@@ -78,8 +78,9 @@ void main() {
       expect(first['inspectionUs'], greaterThanOrEqualTo(first['layoutUs']));
       final rows = model.bodies.last['messages'] as List;
       final previous = rows.where((row) => row['role'] == 'assistant').single;
-      expect(previous['content'], contains('实验 12'));
-      expect(previous['content'], isNot(contains('<plot')));
+      final historyText = previous['content'] as String;
+      expect(historyText, contains(charts.last));
+      expect('<plot'.allMatches(historyText), hasLength(1));
       expect(next['answer'], '已收到。');
       delivery.add(first['finalizeUs'] as int);
       history.add(next['historyUs'] as int);
@@ -93,14 +94,14 @@ void main() {
 
   group('M3B R2 长历史评测回环', () {
     for (final (count, last, repair, target) in [
-      (8, '帮我列一下实验报告要求清单', false, null),
-      (8, '帮我列一下投稿指南中图3的调整要求清单', false, null),
-      (14, '摘要的格式是什么，字数限制多少？', true, null),
+      (8, '帮我列一下实验报告要求清单', false, 8),
+      (8, '帮我列一下投稿指南中图3的调整要求清单', false, 8),
+      (14, '摘要的格式是什么，字数限制多少？', true, 14),
       (14, '毕业设计答辩规范', false, null),
       (14, '介绍论文中图3的调整要求', false, null),
-      (1, '帮我列一下实验报告要求清单', false, null),
-      (1, '帮我列一下论文格式调整要求清单', false, null),
-      (8, '把线条加粗一点', false, null),
+      (1, '帮我列一下实验报告要求清单', false, 1),
+      (1, '帮我列一下论文格式调整要求清单', false, 1),
+      (8, '把线条加粗一点', false, 8),
       (8, '请修改图3', false, 3),
     ]) {
       test('$count 张 · $last', () async {

@@ -119,13 +119,12 @@ class _EditShape {
     final allowed = gugaComponentProperties[e.type]!;
     if (_controls.contains(e.type)) {
       final binding = allowed.contains('bind:value') ? e.binding : null;
-      for (final id in {null, ?binding}) {
-        _count((e.type, id, null, null));
-        for (final entry in e.events.entries) {
-          if (!allowed.contains(entry.key)) continue;
-          for (final target in entry.value.writes.map((w) => w.$1).toSet()) {
-            _count((e.type, id, entry.key, target));
-          }
+      _count((e.type, null, null, null));
+      if (binding != null) _count((e.type, binding, null, null));
+      for (final entry in e.events.entries) {
+        if (!allowed.contains(entry.key)) continue;
+        for (final target in entry.value.writes.map((w) => w.$1).toSet()) {
+          _count((e.type, null, entry.key, target));
         }
       }
     }
@@ -150,24 +149,37 @@ class _EditShape {
 String? _checkEdit(
   GugaTemplate original,
   GugaTemplate candidate,
-  List<String> changes, {
-  required bool allowRemoval,
-}) {
-  if (!candidate.stateNames.containsAll(original.stateNames)) {
-    const reason = '缺少原图的状态声明';
-    if (!allowRemoval) return reason;
-    changes.add(reason);
-  }
+  List<String> changes,
+) {
   final before = _EditShape(original), after = _EditShape(candidate);
-  for (final entry in before.connections.entries) {
-    if ((after.connections[entry.key] ?? 0) < entry.value) {
-      const reason = '原图的控件、绑定或事件写入目标有缺失';
-      if (!allowRemoval) return reason;
-      changes.add(reason);
-      break;
-    }
-  }
   if (_sameShape(before.tree, after.tree)) return '图解内容未发生变化';
+
+  // 结构减少只记入过程。用固定类别和数量，避免把原图中的私有文本写进记录。
+  final removed = <String, int>{};
+  for (final entry in before.connections.entries) {
+    final count = entry.value - (after.connections[entry.key] ?? 0);
+    if (count <= 0) continue;
+    final (type, binding, event, _) = entry.key;
+    final kind = switch (type) {
+      _ when event != null => '事件写入目标',
+      _ when binding != null => '绑定',
+      'slider' => '滑块',
+      'stepper' => '步进器',
+      'lookup' => '查找框',
+      'segmented' => '分段选择器',
+      'select' => '选择框',
+      'checkbox' => '复选框',
+      'button' => '按钮',
+      _ => '控件',
+    };
+    removed[kind] = (removed[kind] ?? 0) + count;
+  }
+  final states = original.stateNames.difference(candidate.stateNames);
+  if (states.isNotEmpty) removed['状态'] = states.length;
+  if (removed.isNotEmpty) {
+    final items = removed.entries.map((e) => '${e.value} 个${e.key}');
+    changes.add('移除了 ${items.join("、")}');
+  }
   for (final key in {...before.fields.keys, ...after.fields.keys}) {
     if (!_sameShape(before.fields[key], after.fields[key])) changes.add(key);
   }

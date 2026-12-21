@@ -67,8 +67,8 @@ class TurnHistory {
     final same = !decision.story && !contextualInput && term.id == session.term;
     final allow =
         same && !decision.noTools && !TurnShape.switchesTopic(question);
-    final edit =
-        allow && !decision.startsTopic && FigureEdit.requested(question);
+    final sameTopic = allow && !decision.startsTopic;
+    final locateEarlier = sameTopic && FigureEdit.requested(question);
     // 题名推断只截断普通历史。若有真实操作，沿原场景回找一帧并核对保护值，
     // 不放宽记忆召回、源码取回或其他历史的边界。
     final hasFrames = allow && figures.hasControlFrames;
@@ -101,8 +101,8 @@ class TurnHistory {
       cardId: 'guga',
     );
     ({HistoryFigure figure, GugaFigureSummary frame})? live;
-    // 无交互的普通对话只在 outbound 中投影摘要，不再倒查原件或构建帧索引。
-    final locate = edit || allow && decision.followsFigure || hasFrames;
+    // 默认只看紧邻回答。定位更早的原件或恢复最近读数时才继续回找。
+    final locate = sameTopic || hasFrames;
     for (var i = original.length - 2; locate && i > figureFrom; i -= 2) {
       final a = original[i], q = original[i - 1];
       if (a['role'] != 'assistant' ||
@@ -121,12 +121,11 @@ class TurnHistory {
         eligible.add((
           index: i,
           text: body,
-          date: edit ? historyDate(q['sentAt']) : null,
+          date: locateEarlier ? historyDate(q['sentAt']) : null,
           figures: blocks,
         ));
-        // 新图即使未操作也会截断上一张图的读数。只有明确编辑才继续定位旧图。
-        if (!edit) break;
       }
+      if (!locateEarlier && (!hasFrames || blocks.isNotEmpty)) break;
       if (a['startsTopic'] == true ||
           a['tools'] is List && (a['tools'] as List).isNotEmpty ||
           body.contains('```guga-ui') ||
@@ -136,30 +135,27 @@ class TurnHistory {
       }
     }
     final immediate = eligible.firstOrNull;
-    final only = immediate?.figures.singleOrNull;
-    final explicit = edit
+    // 原件按会话位置提供。只有唯一定位到其他图时才替换默认候选。
+    final adjacent = sameTopic && immediate?.index == original.length - 2
+        ? immediate?.figures.last
+        : null;
+    final located = locateEarlier
         ? _target(
             question,
             eligible,
             historyDate(original.last['sentAt']) ?? schoolToday(),
           )
         : null;
-    final source =
-        explicit ??
-        (decision.followsFigure &&
-                immediate?.index == original.length - 2 &&
-                only?.initial != null
-            ? only
-            : null);
+    final source = located ?? adjacent;
     final reply = source == null
         ? null
         : eligible.firstWhere((r) => r.figures.contains(source));
-    if (hasFrames && source != null && reply != null) {
+    if (hasFrames && located != null && reply != null) {
       final frame = figures.controlFrame(
-        '${scope(reply.index)}/${source.index}',
-        source.block.source,
+        '${scope(reply.index)}/${located.index}',
+        located.block.source,
       );
-      if (frame != null) live = (figure: source, frame: frame);
+      if (frame != null) live = (figure: located, frame: frame);
     } else if (hasFrames && immediate != null) {
       // 普通追问（含未定位到原件的提问）保持原来的最近操作帧投影。
       final event = figures.latestFrame(scope(immediate.index), [

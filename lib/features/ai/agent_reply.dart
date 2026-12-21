@@ -6,7 +6,6 @@ import 'completion.dart';
 import 'components/availability_binding.dart';
 import 'reply_protocol.dart';
 import 'turn_decision.dart';
-import 'turn_shape.dart' show FigureEdit;
 import 'generative_ui/decision_marker.dart';
 import 'generative_ui/figure_context.dart' show FigureEditTarget;
 import 'generative_ui/lookup_anchor.dart';
@@ -194,7 +193,6 @@ class AgentReply {
       contextLimit: budget,
       audit: audit,
       editSource: edit?.source,
-      allowRemoval: edit != null && FigureEdit.allowsRemoval(question),
       editBusiness: _memoryProtocol || clean != stripped,
       renderCheck: (source, state) =>
           _renderErrors[source] ?? renderCheck?.call(source, state),

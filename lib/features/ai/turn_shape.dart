@@ -193,9 +193,7 @@ abstract final class TurnShape {
   ).hasMatch(text);
 }
 
-enum _FigureAction { none, modify, remove }
-
-/// 编辑意图不是取回许可。还必须在本轮允许的历史中唯一定位一个图块。
+/// 编辑措辞帮助识别承接和定位较早的图，不决定修改稿可删减哪些内容。
 abstract final class FigureEdit {
   static const _remove =
       r'去掉|移除|删除|删掉|删去|替换|换成|删|\b(?:remove|delete|drop|replace)\b';
@@ -270,11 +268,11 @@ abstract final class FigureEdit {
   static final quote = RegExp(r'^\s*>\s*([^\n]+)', multiLine: true);
   static final _literal = RegExp(r'[「《“"]([^」》”"\n]+)[」》”"]');
 
-  static _FigureAction _intent(String command) {
+  static bool _intent(String command) {
     if (command.contains('`') || _uncertain.hasMatch(command)) {
-      return _FigureAction.none;
+      return false;
     }
-    var action = _FigureAction.none;
+    var action = false;
     for (final part in command.split(_clauses)) {
       final clause = part.trim();
       if (TurnShape._prefix.hasMatch(clause) || _enumerate.hasMatch(clause)) {
@@ -287,32 +285,24 @@ abstract final class FigureEdit {
         if (omission != null) {
           final object = (omission[1] ?? omission[2]!).trim();
           if (!_action.hasMatch(object) && !_deniedAction.hasMatch(object)) {
-            action = _FigureAction.remove;
+            action = true;
             continue;
           }
         }
         final denied = clause.substring(refusal.end).trimLeft();
-        // 保留其余部分的限制不撤销另一项肯定动作。单独的否定仍不授权取图。
+        // 保留其余部分的限制不撤销另一项肯定动作。
         if (!_remainder.hasMatch(clause) &&
             !_removal.hasMatch(denied) &&
             (_action.hasMatch(denied) ||
                 RegExp(r'^(?:再)?改').hasMatch(denied))) {
-          return _FigureAction.none;
+          return false;
         }
       }
-      // 只看肯定分句。单独的“不要删除”不取图，也不放宽同轮其他修改的对照。
       final positive = clause.substring(0, refusal?.start);
-      if (_removal.hasMatch(positive)) {
-        action = _FigureAction.remove;
-      } else if (action == _FigureAction.none && _action.hasMatch(positive)) {
-        action = _FigureAction.modify;
-      }
+      if (_action.hasMatch(positive)) action = true;
     }
     return action;
   }
-
-  static bool allowsRemoval(String input) =>
-      _intent(_command(input)) == _FigureAction.remove;
 
   static String _command(String input) => input
       .replaceAll(quote, '')
@@ -337,13 +327,13 @@ abstract final class FigureEdit {
       number.hasMatch(input) ||
       adjacent.hasMatch(input);
 
-  // 有其他目标限定时只走显式定位，不回退到紧邻单图。
+  // 有其他目标限定时，不据此将本轮推断为承接上题。
   static bool continues(String input) =>
       !_reference(input) &&
       !_otherTarget.hasMatch(input) &&
       !_report.hasMatch(input) &&
       !TurnShape._prefix.hasMatch(input) &&
-      _intent(_command(input)) != _FigureAction.none;
+      _intent(_command(input));
 
   static final _leadingEdit = RegExp(
     r'^(?:请)?(?:复用|沿用|重用|重画|修改|扩展|reuse\b|edit\b)',
@@ -353,7 +343,7 @@ abstract final class FigureEdit {
   static bool requested(String input) {
     final command = _command(input);
     return (_reference(input) || _leadingEdit.hasMatch(command)) &&
-        _intent(command) != _FigureAction.none;
+        _intent(command);
   }
 
   static int ordinal(RegExpMatch match) {

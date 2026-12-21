@@ -137,15 +137,17 @@ void _figureHistoryTests() {
       addTearDown(chat.registry.disposeAll);
     });
 
-    test('S1 只替换图块，摘要来自展开后的可见数据并逐字节稳定', () async {
+    test('S1 紧邻原件与可见数据摘要在重放后分别逐字节稳定', () async {
       final original =
           '前文\n${_block(_wave)}\n后文\n```dart\n<text>代码</text>\n```';
       chat.pair('one', original);
       Future<String> read() => chat.history('为什么波峰会挪动？');
-      final first = await read();
+      final first = chat.session.context.last['content'] as String;
+      final outbound = await read();
+      expect(outbound, '请演示\n$original');
       expect(first, isNot(contains('```guga')));
       expect(first, isNot(contains('Math.sin')));
-      expect(first, startsWith('请演示\n前文\n〔'));
+      expect(first, startsWith('前文\n〔'));
       expect(first, endsWith('〕\n后文\n```dart\n<text>代码</text>\n```'));
       for (final fragment in [
         '波形实验',
@@ -163,7 +165,8 @@ void _figureHistoryTests() {
       chat.session = ChatSession.read(
         jsonDecode(jsonEncode(chat.session.toJson())),
       );
-      expect(utf8.encode(await read()), utf8.encode(first));
+      expect(utf8.encode(await read()), utf8.encode(outbound));
+      expect(chat.session.context.last['content'], first);
       expect(chat.session.messages.last['content'], original);
       expect(
         chat.session.context.last['content'],
@@ -292,12 +295,17 @@ void _figureHistoryTests() {
         final messages = r['messages'] as List;
         expect(messages, hasLength(2 * i + 2));
         final previous = messages.skip(1).toList();
-        expect(jsonEncode(previous), isNot(contains('```guga')));
+        final adjacent = i > 0 && samples[i - 1].$2.startsWith('```guga');
+        expect(
+          '```guga'.allMatches(jsonEncode(previous)),
+          hasLength(adjacent ? 1 : 0),
+        );
+        if (adjacent) expect(messages[2 * i]['content'], samples[i - 1].$2);
         expect(
           '〔图解初始数据'.allMatches(jsonEncode(previous)),
-          hasLength([0, 1, 2, 2, 3, 4, 4][i]),
+          hasLength([0, 0, 1, 2, 2, 3, 4][i]),
         );
-        if (i > 0) {
+        if (i > 1) {
           final raw = chat.session.messages
               .take(2 * i)
               .map((m) => m['content'])
@@ -333,7 +341,7 @@ void _figureHistoryTests() {
           expect(body, contains('峰谷差 6'));
           expect(body, isNot(contains('峰谷差 2')));
           expect('当前图解控件读数'.allMatches(body), hasLength(1));
-          expect(body, isNot(contains('bind:value')));
+          expect(body.contains(_block(_wave)), gap == 0);
         });
       }
     }
@@ -387,20 +395,26 @@ void _figureHistoryTests() {
       const original = 'So what is the period now?';
       const intervening = '三加四等于几？';
 
-      void expectCurrent(List messages, String question, {bool topic = false}) {
+      void expectCurrent(
+        List messages,
+        String question, {
+        bool topic = false,
+        int gap = 0,
+      }) {
         expect(messages.last['content'], question);
         final rows = messages.sublist(1, messages.length - 1);
         final body = rows.map((m) => m['content']).join('\n');
         expect(body, contains('T≈2.33'), reason: question);
         expect(body, isNot(contains('T≈6.28')));
-        expect(body, isNot(contains('```guga')));
-        expect(body, isNot(contains('Math.sin')));
+        final adjacent = gap == 0 && !topic;
+        expect(body.contains(_block(source)), adjacent);
+        expect(body.contains('Math.sin'), adjacent);
         expect('提问时的图解状态'.allMatches(body), hasLength(1));
         final row = rows.singleWhere(
           (m) => m['role'] == 'assistant' && m['content'].contains('Sine wave'),
         );
         final summary = row['content'] as String;
-        expect(jsonDecode(summary.substring(summary.indexOf('{'))), {
+        expect(jsonDecode(summary.substring(summary.indexOf('{"图1"'))), {
           '图1': {'A': 2, 'k': 2.7},
         });
         if (topic) {
@@ -428,7 +442,7 @@ void _figureHistoryTests() {
             chat.move('sine', 0, source, {'A': 2, 'k': 2.7});
             if (gap == 1) chat.pair('plain', '七。', question: intervening);
             final messages = (await chat.send(q))['messages'] as List;
-            expectCurrent(messages, q);
+            expectCurrent(messages, q, gap: gap);
             if (gap == 1) expect(messages[3]['content'], intervening);
           });
         }
@@ -460,7 +474,7 @@ void _figureHistoryTests() {
             await flow.send(original);
             expect(flow.client.requests, hasLength(2 + gap));
             final body = flow.client.requests.last.body;
-            expectCurrent(body['messages'] as List, original);
+            expectCurrent(body['messages'] as List, original, gap: gap);
             await flow.reply(1 + gap, 'T≈2.33');
           });
         }
@@ -579,7 +593,7 @@ void _figureHistoryTests() {
       expect(next, contains('格号 1'));
     });
 
-    testWidgets('S4 切换非数值控件只读可见状态，内部变量不进入历史', (t) async {
+    testWidgets('S4 切换非数值控件只读可见状态，内部变量不进入读数', (t) async {
       const source = '''{@state flag=false}
 {@state hidden=15798}
 <checkbox label="展开" bind:value={flag}/>
@@ -603,7 +617,8 @@ void _figureHistoryTests() {
       final body = (await t.runAsync(() => chat.history('结果怎么变了？')))!;
       expect(body, contains('数量 8'));
       expect(body, contains('现true'));
-      expect(body, isNot(contains('15798')));
+      expect(body, contains(_block(source)));
+      expect(body.replaceFirst(_block(source), ''), isNot(contains('15798')));
       expect(body, isNot(contains('数量 2')));
     });
 
@@ -632,8 +647,9 @@ void _figureHistoryTests() {
       expect(recent, isNot(contains('bind:value')));
     });
 
-    test('S5 多义、否定、非编辑、冲突或不存在的引用不取源码', () async {
+    test('S5 多义、否定、非编辑、冲突或不存在的引用不回找较早源码', () async {
       chat.pair('one', '${_block(_wave)}\n${_block(_grid)}');
+      chat.pair('plain', '对照两幅图。');
       for (final q in [
         '图1为什么变了？',
         '别修改第一张图',
@@ -648,6 +664,7 @@ void _figureHistoryTests() {
         expect(await chat.history(q), isNot(contains('bind:value')), reason: q);
       }
       chat.pair('two', _block(_wave));
+      chat.pair('plain2', '再比较一次。');
       expect(await chat.history('复用「波形实验」'), isNot(contains('Math.sin')));
     });
 
@@ -660,6 +677,7 @@ void _figureHistoryTests() {
         expect(body, contains(_block(_wave)));
         expect(body, isNot(contains('bind:value={p}')));
       }
+      chat.pair('plain', '继续观察。');
       for (final q in [
         '> 修改图1\n只解释这句话',
         '> 不存在的那一行\n修改这张图',
@@ -670,7 +688,7 @@ void _figureHistoryTests() {
       }
     });
 
-    test('M3B R3 多图无操作时文字追问只发摘要，不查帧', () async {
+    test('M3B R3 多图无操作时仅保留最后一个原件，不查帧', () async {
       chat.pair('many', List.filled(12, _block(_wave)).join('\n'));
       final request = await chat.send('帮我列一下格式要求清单', frames: _EmptyFrames());
       final messages = request['messages'] as List;
@@ -678,7 +696,8 @@ void _figureHistoryTests() {
           messages.singleWhere((m) => m['role'] == 'assistant')['content']
               as String;
       expect('波形实验'.allMatches(history), hasLength(12));
-      expect(history, isNot(contains('<plot')));
+      expect(_block(_wave).allMatches(history), hasLength(1));
+      expect(history, endsWith(_block(_wave)));
     });
 
     test('M3B E09 指定较早图块时只发送目标的操作帧', () async {
@@ -720,6 +739,7 @@ void _figureHistoryTests() {
         expect(body, isNot(contains(_block(_grid))));
       }
       final absent = DateTime.utc(today.year, today.month, today.day - 14);
+      chat.pair('plain', '上一轮对照完毕。');
       for (final q in [
         '修改昨天的图2',
         '修改昨天那张图「格子移动」',
@@ -733,8 +753,9 @@ void _figureHistoryTests() {
       expect(await chat.history('修改昨天的波形实验那张图'), contains(_block(_wave)));
     });
 
-    test('M3B E12 否定只限制相应动作，保留要求不取消编辑', () async {
+    test('M3B E12 否定和保留要求仅影响更早图解的定位', () async {
       chat.pair('one', _block(_wave));
+      chat.pair('plain', '上一轮结果。');
       for (final q in [
         '修改图1，其他部分不要动',
         '其余部分不要修改，只调整图1',
@@ -767,7 +788,7 @@ void _figureHistoryTests() {
       }
     });
 
-    test('S6 明确换题阻断，含糊追问只承接读数', () async {
+    test('S6 明确换题阻断，含糊追问同时承接原件和读数', () async {
       chat.pair('one', _block(_wave));
       chat.move('one', 0, _wave, {'A': 3, 'k': 4});
       final inferred = await chat.history('介绍二分查找');
@@ -785,7 +806,7 @@ void _figureHistoryTests() {
       }
       final uncertain = await chat.history('咦，怎么会变窄？');
       expect(uncertain, contains(_moved));
-      expect(uncertain, isNot(contains('Math.sin')));
+      expect(uncertain, contains(_block(_wave)));
       chat.pair(
         'two',
         '这是一个新话题。',
@@ -826,6 +847,7 @@ void _figureHistoryTests() {
         chat.move('old', 0, _wave, {'A': 3, 'k': 4});
         for (final text in [
           await chat.history('修改第一张图'),
+          await chat.history('这是什么原理？'),
           jsonEncode(chat.session.context),
         ]) {
           expect(text, isNot(contains('波形实验')), reason: '$q $a');
@@ -901,11 +923,10 @@ void _figureHistoryTests() {
       expect(wide['messages'][2]['content'], _block(long));
       expect(jsonEncode(small['messages']), isNot(contains('<caption>长')));
       expect(small['messages'].last['content'], '修改第一张图');
-      final system = plain['messages'][0]['content'] as String;
-      expect(wide['messages'][0]['content'], startsWith('$system\n编辑原图时'));
-      expect(system, isNot(contains('编辑原图时')));
+      expect(wide['messages'][0]['content'], contains('编辑原图时'));
+      expect(plain['messages'][0]['content'], contains('编辑原图时'));
       expect(small['messages'][0]['content'], isNot(contains('编辑原图时')));
-      expect(jsonEncode(plain['messages']), isNot(contains('<caption>长')));
+      expect(plain['messages'][2]['content'], _block(long));
     });
 
     test('S8 旧 JSONL 回放与混合消息保留原读数语义', () async {

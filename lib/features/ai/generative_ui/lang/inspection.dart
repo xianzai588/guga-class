@@ -147,7 +147,6 @@ Iterable<Object?> _samples(GugaNode node) sync* {
 GugaInspection inspectGuga(
   String source, {
   String? editSource,
-  bool allowRemoval = false,
   int limit = 192,
   int frameLimit = 0,
 }) {
@@ -309,7 +308,6 @@ GugaInspection inspectGuga(
         GugaParser().parse(editSource),
         template,
         editChanges,
-        allowRemoval: allowRemoval,
       );
       if (reason != null) {
         return GugaInspection(stage, editFailure: reason, anchors: anchors);
