@@ -71,16 +71,27 @@ class FreeTimeCardSpec extends GugaCardSpec {
 
   List<FreeSlotEntry> get slots => matching(minMinutes, options.period);
 
+  // 保留原始空档的顺序，未达门槛的区间收为零宽，供时间轴原位过渡。
+  Iterable<FreeInterval> segments(
+    String date,
+    int minutes,
+    FreePeriod period,
+  ) sync* {
+    for (final gap in gaps[date]!) {
+      final start = gap.start.clamp(period.start, period.end);
+      final end = gap.end.clamp(period.start, period.end);
+      yield (start: start, end: end - start >= minutes ? end : start);
+    }
+  }
+
   List<FreeSlotEntry> matching(int minutes, FreePeriod period) {
     final result = <FreeSlotEntry>[];
-    for (final day in gaps.entries) {
-      for (final slot in day.value) {
-        final start = slot.start.clamp(period.start, period.end);
-        final end = slot.end.clamp(period.start, period.end);
-        if (end - start >= minutes) {
+    for (final date in gaps.keys) {
+      for (final (:start, :end) in segments(date, minutes, period)) {
+        if (end > start) {
           result.add(
             FreeSlotEntry(
-              date: day.key,
+              date: date,
               start: slotClock(start),
               end: slotClock(end),
               minutes: end - start,

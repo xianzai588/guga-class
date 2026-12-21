@@ -25,11 +25,15 @@ Widget _card(
   double width = 354,
   double scale = 1,
   Brightness brightness = Brightness.light,
+  bool disableAnimations = false,
 }) => MaterialApp(
   theme: ThemeData(brightness: brightness),
   home: Scaffold(
     body: MediaQuery(
-      data: MediaQueryData(textScaler: TextScaler.linear(scale)),
+      data: MediaQueryData(
+        textScaler: TextScaler.linear(scale),
+        disableAnimations: disableAnimations,
+      ),
       child: SingleChildScrollView(
         child: Center(
           child: SizedBox(
@@ -58,6 +62,33 @@ Widget _card(
     ),
   ),
 );
+
+// 每天 08:00 起都有 4 小时，周一和周五分别有 11 和 8 小时。
+LocalTerm _week() {
+  final term = LocalTerm.create('课表');
+  for (var d = 3; d <= 9; d++) {
+    term.saveExam(
+      LocalExam(
+        id: 'exam$d',
+        name: '考试',
+        date: '2027-05-0$d',
+        start: switch (d) {
+          3 => '19:00',
+          7 => '16:00',
+          _ => '12:00',
+        },
+        end: '22:00',
+        location: '',
+      ),
+    );
+  }
+  return term;
+}
+
+Finder _day(int d) => find.byKey(ValueKey('availability-day-2027-05-0$d'));
+final _timeline = find.byKey(const ValueKey('availability-timeline'));
+final _hours = find.byKey(const ValueKey('availability-hours'));
+final _minutes = find.byKey(const ValueKey('availability-minutes'));
 
 void main() {
   test('空档协议只接受本轮真实范围和有限组合，纯文本、未查询及权限关闭均不出卡', () {
@@ -268,6 +299,286 @@ void main() {
     expect(find.text('17:00–18:00'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('时间轴拖到剩两段、一段、零段再拖回，七行尺寸不变且只列选中日', (tester) async {
+    final state = CardStateStore.ephemeral();
+    addTearDown(state.dispose);
+    final term = _week();
+    await tester.pumpWidget(_card(term, state));
+    await tester.pumpAndSettle();
+    final size = tester.getSize(_timeline);
+    await tester.ensureVisible(_minutes);
+    final slider = tester.widget<Slider>(_minutes);
+    final track = slider.padding!
+        .resolve(TextDirection.ltr)
+        .deflateRect(tester.getRect(_minutes));
+    Offset point(double minutes) => Offset(
+      track.left +
+          track.width * (minutes - slider.min) / (slider.max - slider.min),
+      track.center.dy,
+    );
+    final drag = await tester.startGesture(point(slider.value));
+    await drag.moveTo(point(225));
+    await tester.pump();
+    Future<void> move(double minutes, int days) async {
+      await drag.moveTo(point(minutes));
+      await tester.pumpAndSettle();
+      expect(find.text('$days 天'), findsOneWidget);
+      expect(_timeline, findsOneWidget);
+      expect(tester.getSize(_timeline), size);
+      for (var d = 3; d <= 9; d++) {
+        expect(_day(d), findsOneWidget);
+        final semantics = find
+            .ancestor(of: _day(d), matching: find.byType(Semantics))
+            .first;
+        expect(
+          tester.widget<Semantics>(semantics).properties.selected,
+          days > 0 && d == 3,
+        );
+        if (days == 0) expect(tester.widget<InkWell>(_day(d)).onTap, isNull);
+      }
+      expect(find.byIcon(Icons.check_circle_rounded), findsNothing);
+      expect(
+        find.text('08:00–19:00'),
+        days == 0 ? findsNothing : findsOneWidget,
+      );
+      expect(find.text('08:00–16:00'), findsNothing);
+    }
+
+    await move(360, 2);
+    await move(570, 1);
+    await move(840, 0);
+    expect(find.text('这段时间没有符合条件的空档'), findsOneWidget);
+    expect(find.text('查看全部时段 · 15 分钟起'), findsOneWidget);
+    await move(120, 7);
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(find.text('5月3日 周一'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('筛掉选中日先向后找，再向前找，回放两段时保留时间轴和选中日', (tester) async {
+    final state = CardStateStore.ephemeral();
+    addTearDown(state.dispose);
+    final term = _week();
+    Widget build() => _card(term, state, options: {'min_minutes': 240});
+    await tester.pumpWidget(build());
+    await tester.pumpAndSettle();
+    for (final date in [5, 9]) {
+      await tester.tap(_day(date));
+      await tester.pumpAndSettle();
+      expect(find.text('08:00–12:00'), findsOneWidget);
+      await tester.tap(find.byTooltip('增加 15 分钟'));
+      await tester.pumpAndSettle();
+      expect(find.text('5月7日 周五'), findsOneWidget);
+      expect(find.text('5月3日 周一'), findsNothing);
+      if (date == 5) {
+        await tester.tap(find.byTooltip('减少 15 分钟'));
+        await tester.pumpAndSettle();
+      }
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(build());
+    await tester.pumpAndSettle();
+    expect(tester.widget<Slider>(_minutes).value, 255);
+    expect(_timeline, findsOneWidget);
+    expect(find.text('5月7日 周五'), findsOneWidget);
+    expect(find.text('5月3日 周一'), findsNothing);
+  });
+
+  group('筛掉选中日后选择最近的空档日', () {
+    // 门槛从 120 提到 135 分钟后，只剩 3、6、7 日。
+    const spec = FreeTimeCardSpec(
+      title: '空闲时段',
+      cardKey: 'nearest-day',
+      from: '2027-05-03',
+      to: '2027-05-09',
+      minMinutes: 120,
+      options: AvailabilityOptions(),
+      gaps: {
+        '2027-05-03': [(start: 480, end: 660)],
+        '2027-05-04': [(start: 480, end: 600)],
+        '2027-05-05': [],
+        '2027-05-06': [(start: 480, end: 660)],
+        '2027-05-07': [(start: 480, end: 660)],
+        '2027-05-08': [],
+        '2027-05-09': [(start: 480, end: 600)],
+      },
+    );
+
+    Future<List<String?>> filterOut(WidgetTester tester, int day) async {
+      final dates = <String?>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: FreeTimeCard(spec, onChange: (s) => dates.add(s.date)),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(_day(day));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('增加 15 分钟'));
+      await tester.pumpAndSettle();
+      expect(find.text('3 天'), findsOneWidget);
+      return dates;
+    }
+
+    testWidgets('往后有两天可选，选中并上报最近的 6 日', (tester) async {
+      final dates = await filterOut(tester, 4);
+      expect(dates, ['2027-05-04', '2027-05-06']);
+      expect(find.text('5月6日 周四'), findsOneWidget);
+    });
+
+    testWidgets('往后没有空档，往前三天可选，选中并上报最近的 7 日', (tester) async {
+      final dates = await filterOut(tester, 9);
+      expect(dates, ['2027-05-09', '2027-05-07']);
+      expect(find.text('5月7日 周五'), findsOneWidget);
+    });
+  });
+
+  testWidgets('切换时段从默认选中日向后找，回调只上报实际选中项或空值', (tester) async {
+    const spec = FreeTimeCardSpec(
+      title: '空闲时段',
+      cardKey: 'week',
+      from: '2027-05-03',
+      to: '2027-05-07',
+      minMinutes: 120,
+      options: AvailabilityOptions(period: FreePeriod.morning),
+      gaps: {
+        '2027-05-03': [(start: 720, end: 960)],
+        '2027-05-04': [(start: 480, end: 720)],
+        '2027-05-05': [(start: 480, end: 900)],
+        '2027-05-06': [(start: 480, end: 720)],
+        '2027-05-07': [],
+      },
+    );
+    final changes = <AvailabilitySelection>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SingleChildScrollView(
+            child: FreeTimeCard(spec, onChange: changes.add),
+          ),
+        ),
+      ),
+    );
+    expect(changes, isEmpty);
+    expect(find.text('5月4日 周二'), findsOneWidget);
+    await tester.tap(find.text('下午'));
+    await tester.pumpAndSettle();
+    expect(find.text('5月5日 周三'), findsOneWidget);
+    await tester.tap(find.text('晚上'));
+    await tester.pumpAndSettle();
+    expect(changes, [
+      (
+        minutes: 120,
+        period: FreePeriod.afternoon,
+        date: '2027-05-05',
+        start: '12:00',
+      ),
+      (minutes: 120, period: FreePeriod.evening, date: null, start: null),
+    ]);
+  });
+
+  testWidgets('初始上午为柱状图，切到全部、无结果、重置和回放仍为柱状图', (tester) async {
+    final state = CardStateStore.ephemeral();
+    addTearDown(state.dispose);
+    final term = _week();
+    Widget build() => _card(term, state, options: {'period': 'morning'});
+    await tester.pumpWidget(build());
+    await tester.pumpAndSettle();
+    expect(_hours, findsOneWidget);
+    await tester.tap(find.text('全部'));
+    await tester.pumpAndSettle();
+    expect(_hours, findsOneWidget);
+    await tester.tap(find.text('晚上'));
+    await tester.pumpAndSettle();
+    expect(find.text('0 天'), findsOneWidget);
+    expect(_hours, findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(build());
+    await tester.pumpAndSettle();
+    expect(_hours, findsOneWidget);
+    await tester.tap(find.text('查看全部时段 · 15 分钟起'));
+    await tester.pumpAndSettle();
+    expect(_hours, findsOneWidget);
+    expect(find.text('08:00–19:00'), findsOneWidget);
+    expect(find.text('08:00–16:00'), findsNothing);
+  });
+
+  testWidgets('初始两段的简表放宽到七段及回放时仍列全部空档', (tester) async {
+    final state = CardStateStore.ephemeral();
+    addTearDown(state.dispose);
+    final term = _week();
+    Widget build() => _card(term, state, options: {'min_minutes': 300});
+    await tester.pumpWidget(build());
+    await tester.pumpAndSettle();
+    expect(find.text('2 天'), findsOneWidget);
+    tester.widget<Slider>(_minutes).onChanged!(120);
+    await tester.pumpAndSettle();
+    expect(_timeline, findsNothing);
+    expect(find.text('08:00–12:00'), findsNWidgets(5));
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(build());
+    await tester.pumpAndSettle();
+    expect(_timeline, findsNothing);
+    expect(_hours, findsNothing);
+    expect(find.text('08:00–12:00'), findsNWidgets(5));
+  });
+
+  for (final reduce in [false, true]) {
+    testWidgets(reduce ? '减少动画时色段和柱高一帧到位' : '色段和柱高的缩短、消失和重现均过渡 150 毫秒', (
+      tester,
+    ) async {
+      final state = CardStateStore.ephemeral();
+      addTearDown(state.dispose);
+      final term = _week();
+      for (final view in ['timeline', 'hours']) {
+        await tester.pumpWidget(
+          _card(
+            term,
+            state,
+            session: view,
+            options: {'view': view},
+            disableAnimations: reduce,
+          ),
+        );
+        await tester.pumpAndSettle();
+        double length() {
+          final bar = find
+              .descendant(of: _day(3), matching: find.byType(DecoratedBox))
+              .last;
+          final size = tester.getSize(bar);
+          return view == 'timeline' ? size.width : size.height;
+        }
+
+        final full = length();
+        Future<void> transition(double target) async {
+          final before = length();
+          await tester.pump();
+          if (!reduce) {
+            await tester.pump(const Duration(milliseconds: 75));
+            expect(
+              length(),
+              inExclusiveRange(min(before, target), max(before, target)),
+            );
+            await tester.pump(const Duration(milliseconds: 75));
+          }
+          expect(length(), closeTo(target, .01));
+        }
+
+        await tester.ensureVisible(find.text('上午'));
+        await tester.tap(find.text('上午'));
+        await transition(full * 240 / 660);
+        tester.widget<Slider>(_minutes).onChanged!(300);
+        await transition(0);
+        tester.widget<Slider>(_minutes).onChanged!(120);
+        await transition(full * 240 / 660);
+      }
+    });
+  }
 
   testWidgets('仅有两段时用简表，没有匹配可放宽条件，预览按选中的起点和时长生成', (tester) async {
     final state = CardStateStore.ephemeral();

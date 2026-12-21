@@ -28,19 +28,36 @@ class FreeTimeCard extends StatefulWidget {
 }
 
 class _FreeTimeCardState extends State<FreeTimeCard> {
+  late final AvailabilityView view;
   late int minutes = widget.initial?.minutes ?? widget.spec.minMinutes;
   late FreePeriod period = widget.initial?.period ?? widget.spec.options.period;
   late String? day = widget.initial?.date, start = widget.initial?.start;
   bool previewing = false;
 
+  @override
+  void initState() {
+    super.initState();
+    // 回放时只恢复筛选和选择，图形始终由卡片原始条件决定。
+    final original = widget.spec.slots;
+    view = widget.spec.layout(original);
+    if (view != AvailabilityView.list) {
+      final current = widget.initial == null
+          ? original
+          : widget.spec.matching(minutes, period);
+      day = selection(current)?.date ?? day;
+    }
+  }
+
   void update({int? minimum, FreePeriod? filter, String? date, String? clock}) {
+    late final FreeSlotEntry? chosen;
     setState(() {
       minutes = minimum ?? minutes;
       period = filter ?? period;
       day = date ?? day;
       start = clock;
+      chosen = selection(widget.spec.matching(minutes, period));
+      if (view != AvailabilityView.list) day = chosen?.date ?? day;
     });
-    final chosen = selection(widget.spec.matching(minutes, period));
     widget.onChange?.call((
       minutes: minutes,
       period: period,
@@ -49,10 +66,19 @@ class _FreeTimeCardState extends State<FreeTimeCard> {
     ));
   }
 
-  FreeSlotEntry? selection(List<FreeSlotEntry> slots) =>
-      slots.where((s) => s.date == day && s.start == start).firstOrNull ??
-      slots.where((s) => s.date == day).firstOrNull ??
-      slots.firstOrNull;
+  FreeSlotEntry? selection(List<FreeSlotEntry> slots) {
+    final date = day;
+    if (date == null || slots.isEmpty) return slots.firstOrNull;
+    final sameDay = slots.where((s) => s.date == date);
+    if (sameDay.isNotEmpty) {
+      return sameDay.where((s) => s.start == start).firstOrNull ??
+          sameDay.first;
+    }
+    if (view == AvailabilityView.list) return slots.first;
+    // 空档按日期、起点排列。优先选后面第一天，否则选前面最后一天的首段。
+    return slots.where((s) => s.date.compareTo(date) > 0).firstOrNull ??
+        slots.firstWhere((s) => s.date == slots.last.date);
+  }
 
   Future<void> preview() async {
     if (previewing) return;
@@ -84,11 +110,10 @@ class _FreeTimeCardState extends State<FreeTimeCard> {
       total += slot.minutes;
       byDay[slot.date]!.add(slot);
     }
-    final view = spec.layout(slots);
     final selected = selection(slots);
-    final visible = view == AvailabilityView.list || selected == null
+    final visible = view == AvailabilityView.list
         ? slots
-        : byDay[selected.date]!;
+        : byDay[selected?.date] ?? const <FreeSlotEntry>[];
     final count = byDay.values.where((s) => s.isNotEmpty).length;
     final caption = TextStyle(fontSize: 12, color: ios.secondary);
     final action = widget.actions;
@@ -132,6 +157,7 @@ class _FreeTimeCardState extends State<FreeTimeCard> {
                       style: TextStyle(fontSize: 14, color: ios.secondary),
                     ),
                     if (view == AvailabilityView.hours &&
+                        slots.isNotEmpty &&
                         slots.length == count &&
                         slots.every((s) => s.minutes == slots.first.minutes))
                       Text(
@@ -146,11 +172,12 @@ class _FreeTimeCardState extends State<FreeTimeCard> {
                   ],
                 ),
               ),
-              AvailabilitySection.chart
-                  when view != AvailabilityView.list && selected != null =>
+              AvailabilitySection.chart when view != AvailabilityView.list =>
                 _AvailabilityChart(
                   days: byDay,
-                  selected: selected.date,
+                  segments: (date) => spec.segments(date, minutes, period),
+                  // 无结果时保留当前日期所在页，灰条不选中。
+                  focusDate: selected?.date ?? day,
                   view: view,
                   onSelect: (date) => update(date: date),
                 ),
@@ -163,7 +190,9 @@ class _FreeTimeCardState extends State<FreeTimeCard> {
               '这段时间没有符合条件的空档',
               style: TextStyle(color: ios.secondary, fontSize: 14),
             ),
-            if (minutes != 15 || period != FreePeriod.all)
+            if (view != AvailabilityView.list ||
+                minutes != 15 ||
+                period != FreePeriod.all)
               Align(
                 alignment: AlignmentDirectional.centerStart,
                 child: TextButton(
@@ -362,12 +391,14 @@ class _FreeTimeCardState extends State<FreeTimeCard> {
 class _AvailabilityChart extends StatelessWidget {
   const _AvailabilityChart({
     required this.days,
-    required this.selected,
+    required this.segments,
+    required this.focusDate,
     required this.view,
     required this.onSelect,
   });
   final Map<String, List<FreeSlotEntry>> days;
-  final String selected;
+  final Iterable<({int start, int end})> Function(String) segments;
+  final String? focusDate;
   final AvailabilityView view;
   final ValueChanged<String> onSelect;
   int duration(String date) => days[date]!.fold(0, (n, s) => n + s.minutes);
@@ -377,9 +408,12 @@ class _AvailabilityChart extends StatelessWidget {
     final ios = IosColors.of(context);
     final accent = gugaSeriesColor('blue', dark: ios.dark);
     final dates = days.keys.toList();
-    final page = dates.indexOf(selected) ~/ 7;
+    final page = dates.indexOf(focusDate ?? dates.first) ~/ 7;
     final week = dates.skip(page * 7).take(7).toList();
     final hours = view == AvailabilityView.hours;
+    final transition = MediaQuery.disableAnimationsOf(context)
+        ? Duration.zero
+        : const Duration(milliseconds: 150);
     final font = TextStyle(color: ios.secondary, fontSize: 12);
     final start = dates.indexOf(week.first);
     final earlier = dates
@@ -392,7 +426,7 @@ class _AvailabilityChart extends StatelessWidget {
         .firstOrNull;
     Widget button(String date) {
       final available = duration(date);
-      final active = date == selected;
+      final active = available > 0 && date == focusDate;
       final tint = active ? accent : accent.withValues(alpha: .45);
       final wd = timetableWeekdayNames[DateTime.parse(date).weekday - 1];
       final label = Text(
@@ -427,11 +461,11 @@ class _AvailabilityChart extends StatelessWidget {
                           borderRadius: BorderRadius.circular(7),
                         ),
                         child: AnimatedContainer(
-                          duration: MediaQuery.disableAnimationsOf(context)
-                              ? Duration.zero
-                              : const Duration(milliseconds: 180),
+                          duration: transition,
                           width: 22,
-                          height: math.max(2, 66 * available / 840),
+                          height: available == 0
+                              ? 0
+                              : math.max(2, 66 * available / 840),
                           decoration: BoxDecoration(
                             color: available == 0 ? ios.fill : tint,
                             borderRadius: BorderRadius.circular(7),
@@ -462,15 +496,14 @@ class _AvailabilityChart extends StatelessWidget {
                                     ),
                                   ),
                                 ),
-                                for (final s in days[date]!)
-                                  Positioned(
+                                for (final s in segments(date))
+                                  AnimatedPositioned(
+                                    duration: transition,
                                     top: 0,
                                     bottom: 0,
-                                    left:
-                                        box.maxWidth *
-                                        (s.startMinute - 480) /
-                                        840,
-                                    width: box.maxWidth * s.minutes / 840,
+                                    left: box.maxWidth * (s.start - 480) / 840,
+                                    width:
+                                        box.maxWidth * (s.end - s.start) / 840,
                                     child: DecoratedBox(
                                       decoration: BoxDecoration(
                                         color: tint,
