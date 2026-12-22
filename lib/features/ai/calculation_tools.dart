@@ -11,6 +11,32 @@ import 'session.dart' show Data;
 /// 与交互图解共用同一套受限表达式和查找轨迹。没有脚本解释器。
 final calculationTools = calculationsFor('', null);
 
+/// 模型常把连加、连乘写成一次多参调用。受限表达式只收两参，这里对半折成嵌套，
+/// 层数按对数增长，其余参数个数错误仍由校验报出。
+Object? _pairwise(Object? node, [int depth = 0]) {
+  if (node is! Map || node['args'] is! List || depth > GugaUiLimits.maxDepth) {
+    return node;
+  }
+  final args = [for (final a in node['args']) _pairwise(a, depth + 1)];
+  final op = node['op'];
+  if (op != 'add' && op != 'mul' ||
+      node.length != 2 ||
+      args.length < 3 ||
+      args.length > GugaUiLimits.maxOpArgs) {
+    return {...node.cast<String, dynamic>(), 'args': args};
+  }
+  Object? join(List<Object?> list) => list.length == 1
+      ? list.single
+      : <String, dynamic>{
+          'op': op,
+          'args': [
+            join(list.sublist(0, list.length ~/ 2)),
+            join(list.sublist(list.length ~/ 2)),
+          ],
+        };
+  return join(args);
+}
+
 List<AgentTool> calculationsFor(
   String question,
   void Function(LookupAnchor)? onLookup, [
@@ -26,7 +52,7 @@ List<AgentTool> calculationsFor(
     ),
     '计算表达式',
     (args) {
-      final expr = args['expr'];
+      final expr = _pairwise(args['expr']);
       if (args.length != 1 || expr is! Data) return toolError('请提供 expr 表达式');
       try {
         validateGugaExpr(expr, knownIdentifiers: const {});
@@ -35,8 +61,9 @@ List<AgentTool> calculationsFor(
           computedDefs: const {},
         ).evaluate(expr);
         if (isFiniteNumber(result)) return jsonEncode({'value': result});
-      } on GugaUiProtocolException {
-        return toolError('请检查运算符、参数和数值范围');
+      } on GugaUiProtocolException catch (e) {
+        final why = String.fromCharCodes(e.message.runes.take(80));
+        return toolError('$why。请检查运算符、参数和数值范围');
       }
       return toolError('表达式必须返回有限数值');
     },
