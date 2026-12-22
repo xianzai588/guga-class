@@ -8,6 +8,7 @@ import 'package:guga_schedule/features/ai/memory/memory_model.dart';
 import 'package:guga_schedule/features/ai/memory/memory_service.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/context_search.dart';
+import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart';
 import 'package:guga_schedule/features/ai/memory/chat_evidence.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/research.dart';
@@ -1386,10 +1387,31 @@ var v = <int>{4};
       await read(total - 10);
       expect(originals, isEmpty);
       int? from = 0;
+      final rows = <Data>[
+        {'role': 'system', 'content': ''},
+        {'role': 'user', 'content': '改一下'},
+      ];
+      final target = FigureEditTarget(code, () => true);
       while (from != null) {
-        from = (await read(from))['next'];
+        expect(target.included(rows, rows.length - 2), isFalse);
+        final data = await read(from);
+        rows.add({
+          'role': 'tool',
+          'content': jsonEncode({'source': 'figure', 'data': data}),
+        });
+        from = data['next'];
       }
       expect(originals, [code]);
+      // 发送前核验：各段逐字连成原件才算，缺一段或被改动都不算。
+      expect(target.included(rows, rows.length - 2), isTrue);
+      final gap = [...rows]..removeAt(2);
+      expect(target.included(gap, gap.length - 2), isFalse);
+      final altered = [...rows];
+      altered[2] = {
+        'role': 'tool',
+        'content': (rows[2]['content'] as String).replaceFirst('弧线', '直线'),
+      };
+      expect(target.included(altered, altered.length - 2), isFalse);
     });
 
     test('R1 磁盘超时保留本会话命中，不等待阻塞的下一条', () async {

@@ -39,20 +39,41 @@ class FigureEditTarget {
           );
     }
     // 仅核对本轮真实工具结果。历史文字、用户粘贴的 JSON 和助手自述都不作证。
+    // 长图解分段返回，各段须逐字吻合并从头连到尾。
+    final parts = <int, int>{};
     for (final row in prompt.skip(end)) {
       if (row['role'] != 'tool' || row['content'] is! String) continue;
       try {
-        if (jsonDecode(row['content']) case {
-          'source': 'figure',
-          'data': {'language': 'guga', 'source': final String text},
-        }) {
-          if (text == source) return true;
+        switch (jsonDecode(row['content'])) {
+          case {
+            'source': 'figure',
+            'data': {'language': 'guga', 'source': final String text},
+          }:
+            if (text == source) return true;
+          case {
+                'source': 'figure',
+                'data': {'excerpt': final String text, 'from': final int from},
+              }
+              when from >= 0 &&
+                  from <= source.length &&
+                  source.startsWith(text, from):
+            parts.update(
+              from,
+              (n) => n > text.length ? n : text.length,
+              ifAbsent: () => text.length,
+            );
         }
       } on FormatException {
         continue;
       }
     }
-    return false;
+    var reached = 0;
+    for (final from in parts.keys.toList()..sort()) {
+      if (from > reached) return false;
+      final to = from + parts[from]!;
+      if (to > reached) reached = to;
+    }
+    return parts.isNotEmpty && reached == source.length;
   }
 }
 
