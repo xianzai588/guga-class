@@ -43,13 +43,16 @@ class _StudyPlansPageState extends State<StudyPlansPage> {
     );
     if (next == null || next.trim().isEmpty || !mounted) return;
     await widget.store.savePlan(
-      plan.copyWith(title: next.trim(), revisionSummary: '重命名为「${next.trim()}」'),
+      plan.copyWith(
+        title: next.trim(),
+        revisionSummary: '重命名为「${next.trim()}」',
+      ),
     );
     if (mounted) showDockToast(context, '已更新计划标题');
   }
 
   Future<void> _deletePlan(StudyPlan plan) async {
-    final ok = await showCupertinoDialog<bool>(
+    final ok = await showIosDialog<bool>(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
         title: Text('删除「${plan.title}」？'),
@@ -121,7 +124,9 @@ class _StudyPlansPageState extends State<StudyPlansPage> {
                       child: Column(
                         children: [
                           Text(
-                            widget.store.loadFailed ? '暂时无法读取复习计划' : '还没有保存的复习计划',
+                            widget.store.loadFailed
+                                ? '暂时无法读取复习计划'
+                                : '还没有保存的复习计划',
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w500,
@@ -143,22 +148,23 @@ class _StudyPlansPageState extends State<StudyPlansPage> {
                       ),
                     )
                   else
-                    for (final plan in plans) _PlanCard(
-                      plan: plan,
-                      conflicts: detectStudyPlanConflicts(plan, widget.term),
-                      onToggleTask: (taskId) =>
-                          widget.store.toggleTask(plan.id, taskId),
-                      onRename: () => _renamePlan(plan),
-                      onArchive: () =>
-                          widget.store.setArchived(plan.id, !plan.archived),
-                      onDelete: () => _deletePlan(plan),
-                      onReplan: widget.onAskReplan == null
-                          ? null
-                          : () {
-                              Navigator.pop(context);
-                              widget.onAskReplan!(plan);
-                            },
-                    ),
+                    for (final plan in plans)
+                      _PlanCard(
+                        plan: plan,
+                        conflicts: detectStudyPlanConflicts(plan, widget.term),
+                        onToggleTask: (taskId) =>
+                            widget.store.toggleTask(plan.id, taskId),
+                        onRename: () => _renamePlan(plan),
+                        onArchive: () =>
+                            widget.store.setArchived(plan.id, !plan.archived),
+                        onDelete: () => _deletePlan(plan),
+                        onReplan: widget.onAskReplan == null
+                            ? null
+                            : () {
+                                Navigator.pop(context);
+                                widget.onAskReplan!(plan);
+                              },
+                      ),
                 ],
               ),
               Positioned(

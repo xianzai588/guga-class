@@ -4,6 +4,8 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../ios.dart' show showIosOverlay;
+
 /// 咕嘎 AI 页浮起的按钮和卡片（质感 v2，学 ChatGPT）：近乎纯白、0.5px 黑 7% 细描边、
 /// 两层极淡的影子；内容滚到底下时仍有一层毛玻璃。只给 AI 页用，底栏和其他页面不变。
 class AiGlass extends StatelessWidget {
@@ -580,7 +582,7 @@ Future<T?> showAiMenu<T>(
   String? title,
   required double top,
   double right = 12,
-}) => showGeneralDialog<T>(
+}) => showIosOverlay<T>(
   context: context,
   barrierDismissible: true,
   barrierLabel: '关闭菜单',

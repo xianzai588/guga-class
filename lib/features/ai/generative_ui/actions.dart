@@ -242,7 +242,7 @@ class GugaActionDispatcher {
           rendered = '$rendered\n参数：${jsonEncode(params)}';
         }
         if (context != null && context.mounted) {
-          final ok = await showCupertinoDialog<bool>(
+          final ok = await showIosDialog<bool>(
             context: context,
             builder: (ctx) => CupertinoAlertDialog(
               title: const Text('确认发送以下参数给 AI？'),

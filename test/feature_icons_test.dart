@@ -18,7 +18,7 @@ String _call(String source, int open) {
 }
 
 void main() {
-  test('设置行和说明行用到的图标都画过', () {
+  test('AI 页面设置行用到的图标都画过', () {
     // IconData 没有名字，按图形表源码里的名字比对。
     final drawn = RegExp(r'^  Icons\.(\w+):', multiLine: true)
         .allMatches(File('lib/feature_icons.dart').readAsStringSync())
@@ -26,11 +26,15 @@ void main() {
         .toSet();
     expect(drawn, hasLength(featureGlyphs.length));
     final missing = <String>{};
-    for (final file in Directory('lib').listSync(recursive: true)) {
+    for (final file in [
+      ...Directory('lib/features/ai').listSync(recursive: true),
+      File('lib/ai_settings.dart'),
+      File('lib/ai_import.dart'),
+    ]) {
       if (file is! File || !file.path.endsWith('.dart')) continue;
       final source = file.readAsStringSync();
       for (final m in RegExp(
-        r'\b(IosRow|IosInfoRow|IosTile|IosDisclosure|_Feature)\(',
+        r'\b(IosRow|IosInfoRow|IosTile|IosDisclosure)\(',
       ).allMatches(source)) {
         final call = _call(source, m.end - 1);
         // 具名的 icon: 取到下一个具名参数为止；按位置传的取第一个参数。
@@ -61,7 +65,9 @@ void main() {
           MaterialApp(
             key: ValueKey((brightness, style)),
             debugShowCheckedModeBanner: false,
-            theme: GugaAccent.blue.colors.theme(brightness, iconStyle: style),
+            theme: GugaAccent.blue
+                .theme(brightness)
+                .copyWith(extensions: [FeatureIconTheme(style)]),
             home: RepaintBoundary(
               child: Scaffold(
                 body: Wrap(

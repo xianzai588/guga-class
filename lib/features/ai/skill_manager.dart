@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
+import 'ai_theme.dart';
 import '../../ai_endpoint.dart' show aiBuiltinEnabled;
 import '../../ui.dart';
 import 'skill_detail_page.dart';
@@ -113,8 +114,9 @@ class _SkillManagerPageState extends State<SkillManagerPage> {
 
   void _open(AiSkill skill) => Navigator.push(
     context,
-    CupertinoPageRoute<void>(
-      builder: (_) => SkillDetailPage(
+    aiRoute<void>(
+      context,
+      (_) => SkillDetailPage(
         skill: skill,
         disabled: _disabled,
         onToggle: _toggle,

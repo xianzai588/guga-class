@@ -1,10 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:timetable/campus_theme.dart';
 
-import 'feature_icons.dart';
-import 'features/workspaces/workspace.dart';
 import 'oklch.dart';
-import 'wallpaper_tint.dart';
 
 /// 课程块调色板：前 5 色与沈理相同，后 7 色补齐色相；
 /// 顺序让依次分配的相邻课程色相拉开。
@@ -23,8 +20,8 @@ const gugaCoursePalette = <Color>[
   Color(0xFF7CB342),
 ];
 
-/// 咕嘎的界面主色预设：学期标签、今天列、底栏选中项、添加按钮、弹层选中项和设置图标。
-/// 课程块颜色不受影响。
+/// 界面主色预设：学期标签、今天列、底栏选中项、添加按钮与弹层选中项。
+/// App 设置里给 [appChoices] 三种，AI 主题里全部可选；课程块颜色不受影响。
 enum GugaAccent {
   blue(
     '晴空蓝',
@@ -91,41 +88,13 @@ enum GugaAccent {
   final String label;
   final AccentColors colors;
 
+  static const appChoices = [blue, purple, ink];
+
   static GugaAccent parse(Object? name) =>
       values.where((a) => a.name == name).firstOrNull ?? blue;
 
   ThemeData theme(Brightness brightness, {List<Color>? coursePalette}) =>
       colors.theme(brightness, coursePalette: coursePalette);
-}
-
-/// 自定义主色存进 [Workbook.accent] 的值，颜色在 [Workbook.customAccent]。
-const customAccentChoice = 'custom';
-
-/// 还没选过自定义颜色时的起点。
-const defaultCustomAccent = Color(0xFF187E95);
-
-/// 自定义主色；没选过或存坏了时给默认起点。
-Color customAccentSeed(Workbook book) =>
-    parseHexColor(book.customAccent) ?? defaultCustomAccent;
-
-/// 当前课表壁纸的主色，没有图片壁纸时为空。
-Color? wallpaperAccentSeed(Workbook book) =>
-    WallpaperTint.of(book.active, Brightness.light)?.swatches.firstOrNull;
-
-/// 手动选的主色（不看壁纸开关）。
-AccentColors chosenAccent(Workbook book) => book.accent == customAccentChoice
-    ? AccentColors.fromSeed(customAccentSeed(book))
-    : GugaAccent.parse(book.accent).colors;
-
-String chosenAccentLabel(Workbook book) => book.accent == customAccentChoice
-    ? '自定义颜色'
-    : GugaAccent.parse(book.accent).label;
-
-/// 实际生效的主色。
-AccentColors resolveAccent(Workbook? book) {
-  if (book == null) return GugaAccent.blue.colors;
-  final wall = book.wallpaperAccent ? wallpaperAccentSeed(book) : null;
-  return wall == null ? chosenAccent(book) : AccentColors.fromSeed(wall);
 }
 
 /// 一种主色在深浅两套界面里用到的颜色。
@@ -189,18 +158,14 @@ class AccentColors {
       brightness == Brightness.dark ? dark : light;
 
   /// [coursePalette] 为空用咕嘎默认课程配色（跟随壁纸时由课表外观算出）。
-  ThemeData theme(
-    Brightness brightness, {
-    List<Color>? coursePalette,
-    FeatureIconStyle iconStyle = FeatureIconStyle.duotone,
-  }) {
+  ThemeData theme(Brightness brightness, {List<Color>? coursePalette}) {
     final isDark = brightness == Brightness.dark;
     final base = AppPalette.defaults(brightness);
     final primary = isDark ? dark : light;
     final text = isDark ? darkText : lightText;
     Color tint(double a) =>
         Color.alphaBlend(primary.withValues(alpha: a), base.background);
-    final built = AppTheme.build(
+    return AppTheme.build(
       brightness: brightness,
       useSystemFont: true,
       palette: base.copyWith(
@@ -225,9 +190,7 @@ class AccentColors {
         navSelected: primary,
         coursePalette: coursePalette ?? gugaCoursePalette,
       ),
-    );
-    return built.copyWith(
-      extensions: [...built.extensions.values, FeatureIconTheme(iconStyle)],
+    ).copyWith(
       // 按 iOS 习惯：按下只铺浅色状态层，不扩散水波纹；进出页面横向推入，可从左缘滑回。
       splashFactory: NoSplash.splashFactory,
       pageTransitionsTheme: PageTransitionsTheme(

@@ -981,7 +981,7 @@ Future<T?> showGlassMenu<T>(
 }) {
   final bottom =
       MediaQuery.paddingOf(context).bottom + 12 + GugaDock.height + 12;
-  return showGeneralDialog<T>(
+  return showIosOverlay<T>(
     context: context,
     barrierDismissible: true,
     barrierLabel: '关闭菜单',

@@ -3,24 +3,25 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import 'accent.dart';
-import 'color_picker.dart';
-import 'feature_icons.dart';
-import 'features/workspaces/workspace.dart';
-import 'oklch.dart';
-import 'theme_reveal.dart';
-import 'ui.dart';
+import '../../accent.dart';
+import '../../color_picker.dart';
+import '../../feature_icons.dart';
+import '../../oklch.dart';
+import '../../theme_reveal.dart';
+import '../../ui.dart';
+import '../workspaces/workspace.dart';
+import 'ai_theme.dart';
 
 /// 深浅色三个选项，顺序就是卡片顺序。
-const themeModes = {'light': '浅色', 'dark': '深色', 'system': '跟随系统'};
+const themeModes = {'light': '浅色', 'dark': '深色', 'app': '跟随 App'};
 
-/// 设置里「主题」一行的副标题，如「跟随系统 · 晴空蓝」。
+/// AI 设置里「主题」一行的副标题，如「跟随 App · 晴空蓝」。
 String themeSummary(Workbook book) {
-  final wall = book.wallpaperAccent && wallpaperAccentSeed(book) != null;
-  return '${themeModes[book.theme]} · ${wall ? '壁纸颜色' : chosenAccentLabel(book)}';
+  final wall = book.aiWallpaperAccent && wallpaperAccentSeed(book) != null;
+  return '${themeModes[book.aiTheme]} · ${wall ? '壁纸颜色' : chosenAiAccentLabel(book)}';
 }
 
-/// 设置 → 主题：深浅色、主色和设置图标的样式。改动立即生效。
+/// AI 设置 → 主题：深浅色、主色和图标样式，只作用于 AI 页面，改动立即生效。
 class ThemePage extends StatefulWidget {
   const ThemePage({super.key, required this.store, required this.guard});
   final WorkspaceStore store;
@@ -33,7 +34,7 @@ class ThemePage extends StatefulWidget {
 class _ThemePageState extends State<ThemePage> {
   static const chroma = .13;
 
-  /// 拖自定义色条时的色相和明暗；整个 App 每 120ms 换一次色，松手再存最后一下。
+  /// 拖自定义色条时的色相和明暗；AI 页面每 120ms 换一次色，松手再存最后一下。
   (double, double)? draft;
   Timer? commit;
 
@@ -73,22 +74,26 @@ class _ThemePageState extends State<ThemePage> {
   }
 
   void pickMode(BuildContext card, String mode) {
-    if (mode == book.theme) return;
+    if (mode == book.aiTheme) return;
     final now = Theme.of(context).brightness;
     final next = switch (mode) {
       'light' => Brightness.light,
       'dark' => Brightness.dark,
-      _ => MediaQuery.platformBrightnessOf(context),
+      _ => switch (book.theme) {
+        'light' => Brightness.light,
+        'dark' => Brightness.dark,
+        _ => MediaQuery.platformBrightnessOf(context),
+      },
     };
     if (now == next) {
-      change((b) => b.theme = mode);
+      change((b) => b.aiTheme = mode);
       return;
     }
     final box = card.findRenderObject()! as RenderBox;
     ThemeReveal.run(
       context,
       box.localToGlobal(box.size.center(Offset.zero)),
-      () => change((b) => b.theme = mode),
+      () => change((b) => b.aiTheme = mode),
     );
   }
 
@@ -101,7 +106,7 @@ class _ThemePageState extends State<ThemePage> {
   void save() {
     final (h, l) = custom;
     final value = hexColor(fromOklch(l, chroma, h));
-    change((b) => b.customAccent = value);
+    change((b) => b.aiCustomAccent = value);
   }
 
   @override
@@ -109,8 +114,8 @@ class _ThemePageState extends State<ThemePage> {
     listenable: widget.store,
     builder: (context, _) {
       final seed = wallpaperAccentSeed(book);
-      final wall = book.wallpaperAccent && seed != null;
-      final style = FeatureIconStyle.parse(book.iconStyle);
+      final wall = book.aiWallpaperAccent && seed != null;
+      final style = FeatureIconStyle.parse(book.aiIconStyle);
       final (hue, light) = custom;
       return IosGroupedPage(
         title: '主题',
@@ -119,6 +124,7 @@ class _ThemePageState extends State<ThemePage> {
           children: [
             IosGroup(
               header: '外观',
+              footer: '只改 AI 对话和 AI 设置，课表和其他页面不变。',
               children: [
                 _Choices(
                   height: 124,
@@ -128,10 +134,10 @@ class _ThemePageState extends State<ThemePage> {
                         builder: (card) => _Choice(
                           key: ValueKey('guga-theme-$key'),
                           label: value,
-                          selected: book.theme == key,
+                          selected: book.aiTheme == key,
                           onTap: () => pickMode(card, key),
                           child: CustomPaint(
-                            painter: _PagePreview(key, resolveAccent(book)),
+                            painter: _PagePreview(key, resolveAiAccent(book)),
                           ),
                         ),
                       ),
@@ -160,8 +166,10 @@ class _ThemePageState extends State<ThemePage> {
                                   label: a.label,
                                   colors: a.colors,
                                   enabled: !wall,
-                                  selected: !wall && book.accent == a.name,
-                                  onTap: () => change((b) => b.accent = a.name),
+                                  selected:
+                                      !wall && chosenAiAccent(book) == a.name,
+                                  onTap: () =>
+                                      change((b) => b.aiAccent = a.name),
                                 ),
                               _AccentDot(
                                 key: const ValueKey('guga-accent-custom'),
@@ -172,11 +180,12 @@ class _ThemePageState extends State<ThemePage> {
                                 ring: true,
                                 enabled: !wall,
                                 selected:
-                                    !wall && book.accent == customAccentChoice,
+                                    !wall &&
+                                    book.aiAccent == customAccentChoice,
                                 onTap: () => change(
                                   (b) => b
-                                    ..accent = customAccentChoice
-                                    ..customAccent ??= hexColor(
+                                    ..aiAccent = customAccentChoice
+                                    ..aiCustomAccent ??= hexColor(
                                       defaultCustomAccent,
                                     ),
                                 ),
@@ -185,7 +194,7 @@ class _ThemePageState extends State<ThemePage> {
                           ),
                         ),
                         SpringReveal(
-                          open: !wall && book.accent == customAccentChoice,
+                          open: !wall && book.aiAccent == customAccentChoice,
                           child: Padding(
                             padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                             child: HueLightStrips(
@@ -219,7 +228,7 @@ class _ThemePageState extends State<ThemePage> {
                   subtitle: seed == null
                       ? '先在「课表外观」里选一张背景图片'
                       : wall
-                      ? '取自课表壁纸，关闭后恢复${chosenAccentLabel(book)}'
+                      ? '取自课表壁纸，关闭后恢复${chosenAiAccentLabel(book)}'
                       : '主色跟随课表壁纸',
                   enabled: seed != null,
                   trailing: Padding(
@@ -229,7 +238,7 @@ class _ThemePageState extends State<ThemePage> {
                       value: wall,
                       onChanged: seed == null
                           ? null
-                          : (v) => change((b) => b.wallpaperAccent = v),
+                          : (v) => change((b) => b.aiWallpaperAccent = v),
                     ),
                   ),
                 ),
@@ -237,7 +246,7 @@ class _ThemePageState extends State<ThemePage> {
             ),
             IosGroup(
               header: '功能图标',
-              footer: '图标样式用于设置和各二级页，不影响课表和 AI 对话。',
+              footer: '用在 AI 设置和它的二级页里。',
               children: [
                 _Choices(
                   height: 96,
@@ -247,7 +256,7 @@ class _ThemePageState extends State<ThemePage> {
                         key: ValueKey('guga-icons-${s.name}'),
                         label: s.label,
                         selected: s == style,
-                        onTap: () => change((b) => b.iconStyle = s.name),
+                        onTap: () => change((b) => b.aiIconStyle = s.name),
                         child: _IconSample(s),
                       ),
                   ],
@@ -366,7 +375,7 @@ class _Choice extends StatelessWidget {
   }
 }
 
-/// 深浅色卡里的小界面；跟随系统时左浅右深各一半。
+/// 深浅色卡里的小界面；跟随 App 时左浅右深各一半。
 class _PagePreview extends CustomPainter {
   const _PagePreview(this.mode, this.accent);
   final String mode;
@@ -377,7 +386,7 @@ class _PagePreview extends CustomPainter {
     if (mode != 'dark') _page(canvas, size, false);
     if (mode == 'light') return;
     canvas.save();
-    if (mode == 'system') {
+    if (mode == 'app') {
       canvas.clipRect(
         Rect.fromLTRB(size.width / 2, 0, size.width, size.height),
       );
