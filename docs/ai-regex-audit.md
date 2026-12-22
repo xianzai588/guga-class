@@ -235,8 +235,11 @@
 | report.dart:119 | _required·断句 | 分开必需与可选要求 | 确定性解析 | 否定范围错位 | 不能更改解析值 | 保留 |
 | report.dart:162 | supplement·句末 | 识别截断处是否自然收尾 | 确定性解析 | 拼接位置错误 | 不能更改解析值 | 保留 |
 | research.dart:22 | publicKeywords | 排除敏感或非公开检索词 | 权限隐私安全 | 错误外发或查询被拒 | 不能越过本机检查 | 保留 |
-| research.dart:36 | SearchPrivacy._other | 去除分隔符再比对受保护内容 | 权限隐私安全 | 拆写泄漏或误拦 | 不能越过本机检查 | 保留 |
-| research.dart:173 | 个人标记 | 补查号码和个人信息提示词 | 权限隐私安全 | 漏保护或公开词被拦 | 不能越过本机检查 | 保留 |
+| research.dart:44 | SearchPrivacy._other | 去除分隔符再比对受保护内容 | 权限隐私安全 | 拆写泄漏或误拦 | 不能越过本机检查 | 保留 |
+| research.dart:190 | SearchPrivacy._units | 按汉字、外文词和数字串计算照抄长度 | 权限隐私安全 | 整句漏拦或公开名称被拦 | 不能越过本机检查 | 保留 |
+| research.dart:221 | SearchPrivacy._spaced | 找出被空格或短横隔开的长号码 | 权限隐私安全 | 号码漏拦或公开词被拦 | 不能越过本机检查 | 保留 |
+| research.dart:222 | SearchPrivacy._years | 放行整串都是年份的学年写法 | 权限隐私安全 | 学年查询被拒 | 不能越过本机检查 | 保留 |
+| research.dart:295 | 个人标记 | 补查个人信息提示词 | 权限隐私安全 | 漏保护或公开词被拦 | 不能越过本机检查 | 保留 |
 | skills.dart:118 | command | 斜杠命令取首词 | 确定性解析 | 专用范围不能按命令生效 | 不能更改解析值 | 保留 |
 | skills.dart:139 | fromMessage | 截去序列化附件行再判技能 | 确定性解析 | 附件正文影响标签 | 不能更改解析值 | 保留 |
 | skills.dart:154 | _stats | 识别统计标签及限制分句里的统计 | 权限隐私安全 | 统计可读范围错误 | 不能越过本机检查 | 保留 |
