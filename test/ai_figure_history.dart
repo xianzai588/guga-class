@@ -337,11 +337,13 @@ void _figureHistoryTests() {
           chat.move('one', 0, _wave, {'A': 3, 'k': 4});
           if (gap == 1) chat.pair('two', '等于七。', question: '三加四等于几？');
           final body = await chat.history(question);
-          expect(body, contains(_moved), reason: 'gap=$gap');
-          expect(body, contains('峰谷差 6'));
-          expect(body, isNot(contains('峰谷差 2')));
-          expect('当前图解控件读数'.allMatches(body), hasLength(1));
+          expect(body, startsWith('请演示\n'));
+          expect(body.contains(_moved), gap == 0);
+          expect(body.contains('峰谷差 6'), gap == 0);
+          expect(body.contains('峰谷差 2'), gap == 1);
+          expect('当前图解控件读数'.allMatches(body), hasLength(gap == 0 ? 1 : 0));
           expect(body.contains(_block(_wave)), gap == 0);
+          if (gap == 1) expect(body, endsWith('三加四等于几？\n等于七。'));
         });
       }
     }
@@ -395,20 +397,26 @@ void _figureHistoryTests() {
       const original = 'So what is the period now?';
       const intervening = '三加四等于几？';
 
-      void expectCurrent(
-        List messages,
-        String question, {
-        bool topic = false,
-        int gap = 0,
-      }) {
+      void expectHistory(List messages, String question, {required int gap}) {
         expect(messages.last['content'], question);
         final rows = messages.sublist(1, messages.length - 1);
         final body = rows.map((m) => m['content']).join('\n');
+        expect(rows.first, {'role': 'user', 'content': prompt});
+        if (gap == 1) {
+          expect(rows, hasLength(4));
+          expect(rows[1]['content'], startsWith('〔图解初始数据'));
+          expect(rows[1]['content'], contains('T≈6.28'));
+          expect(rows[2]['content'], intervening);
+          expect(rows[3]['content'], '七。');
+          expect(body, isNot(contains('T≈2.33')));
+          expect(body, isNot(contains('提问时的图解状态')));
+          expect(body, isNot(contains('当前图解控件读数')));
+          expect(body, isNot(contains('Math.sin')));
+          return;
+        }
         expect(body, contains('T≈2.33'), reason: question);
         expect(body, isNot(contains('T≈6.28')));
-        final adjacent = gap == 0 && !topic;
-        expect(body.contains(_block(source)), adjacent);
-        expect(body.contains('Math.sin'), adjacent);
+        expect(body, contains(_block(source)));
         expect('提问时的图解状态'.allMatches(body), hasLength(1));
         final row = rows.singleWhere(
           (m) => m['role'] == 'assistant' && m['content'].contains('Sine wave'),
@@ -417,15 +425,6 @@ void _figureHistoryTests() {
         expect(jsonDecode(summary.substring(summary.indexOf('{"图1"'))), {
           '图1': {'A': 2, 'k': 2.7},
         });
-        if (topic) {
-          expect(rows, hasLength(1));
-          expect(summary, startsWith('〔提问时的图解状态'));
-          expect(summary, isNot(contains('旧正文')));
-          expect(summary, isNot(contains('格子移动')));
-        } else {
-          // 就算读数兜底成功，误切话题仍会丢掉最初的公式和问题。
-          expect(rows.first, {'role': 'user', 'content': prompt});
-        }
       }
 
       for (final gap in [0, 1]) {
@@ -442,8 +441,7 @@ void _figureHistoryTests() {
             chat.move('sine', 0, source, {'A': 2, 'k': 2.7});
             if (gap == 1) chat.pair('plain', '七。', question: intervening);
             final messages = (await chat.send(q))['messages'] as List;
-            expectCurrent(messages, q, gap: gap);
-            if (gap == 1) expect(messages[3]['content'], intervening);
+            expectHistory(messages, q, gap: gap);
           });
         }
         if (aiBuiltinEnabled) {
@@ -474,7 +472,7 @@ void _figureHistoryTests() {
             await flow.send(original);
             expect(flow.client.requests, hasLength(2 + gap));
             final body = flow.client.requests.last.body;
-            expectCurrent(body['messages'] as List, original, gap: gap);
+            expectHistory(body['messages'] as List, original, gap: gap);
             await flow.reply(1 + gap, 'T≈2.33');
           });
         }
@@ -517,7 +515,7 @@ void _figureHistoryTests() {
       });
 
       for (final q in ['Binary search', 'Explain binary search', '二分查找']) {
-        test('S6 推测新题只传最后操作图的摘要与读数 $q', () async {
+        test('S6 推断题名保留紧邻回答、末图原件及最后操作帧 $q', () async {
           chat.pair(
             'one',
             '旧正文\n${_block(source)}\n${_block(_grid)}\n旧正文',
@@ -526,7 +524,16 @@ void _figureHistoryTests() {
           chat.move('one', 1, _grid, {'p': 2});
           chat.move('one', 0, source, {'A': 2, 'k': 2.7});
           final messages = (await chat.send(q))['messages'] as List;
-          expectCurrent(messages, q, topic: true);
+          expect(messages, hasLength(4));
+          expect(messages[1], {'role': 'user', 'content': prompt});
+          expect(messages.last['content'], q);
+          final body = messages[2]['content'] as String;
+          expect(body, startsWith('旧正文\n〔提问时的图解状态'));
+          expect(body, contains('T≈2.33'));
+          expect(body, contains('{"图1":{"A":2,"k":2.7}}'));
+          expect(body, isNot(contains('"p":2')));
+          expect(body, isNot(contains(_block(source))));
+          expect(body, endsWith('\n${_block(_grid)}\n旧正文'));
           expect(
             chat.session.messages.last['content'],
             contains(_block(source)),
@@ -534,9 +541,12 @@ void _figureHistoryTests() {
         });
       }
 
-      test('S6 仅真实交互可兜底，明确切换与新图阻断', () async {
+      test('S6 明确切换阻断历史，新图不带前图的原件或读数', () async {
         chat.pair('one', _block(source), question: prompt);
-        expect(await chat.history('Binary search'), isEmpty);
+        expect(
+          await chat.history('Binary search'),
+          '$prompt\n${_block(source)}',
+        );
         chat.move('one', 0, source, {'A': 2, 'k': 2.7});
         for (final q in [
           '换个话题，讲讲光合作用',
@@ -546,19 +556,24 @@ void _figureHistoryTests() {
           expect(await chat.history(q), isEmpty, reason: q);
         }
         chat.pair('two', _block(_grid));
-        expect(await chat.history('二分查找'), isEmpty);
+        final body = await chat.history('二分查找');
+        expect(body, startsWith('$prompt\n〔图解初始数据'));
+        expect(body, contains('T≈6.28'));
+        expect(body, isNot(contains('当前图解控件读数')));
+        expect(body, isNot(contains('Math.sin')));
+        expect(body, endsWith(_block(_grid)));
       });
 
-      test('S7 兜底仍检查保护值、载荷篡改与私密轮次', () async {
+      test('S7 推断题名仍检查保护值、载荷篡改与私密轮次', () async {
         chat.pair('one', _block(source), question: prompt);
         chat.move('one', 0, source, {'A': 2, 'k': 2.7});
         const q = 'Binary search';
         final privacy = SearchPrivacy()..protectValues(['Sine wave']);
-        expect(await chat.history(q, privacy: privacy), isEmpty);
+        expect(await chat.history(q, privacy: privacy), '$prompt\n〔图解〕');
         await expectLater(
           chat.send(
             q,
-            beforeSend: (rows) => rows.first['content'] = _block(_grid),
+            beforeSend: (rows) => rows[1]['content'] = _block(_grid),
           ),
           throwsA(isA<AiEndpointException>()),
         );
@@ -566,12 +581,15 @@ void _figureHistoryTests() {
         expect(await chat.history(q), isEmpty);
       });
 
-      test('S7 兜底不得带回更早附件里的片段', () async {
+      test('S7 推断题名时图解不能带回更早附件里的片段', () async {
         chat.pair('private', '已读。', question: 'Sine wave');
         chat.session.messages.first['hasAttachments'] = true;
         chat.pair('one', _block(source), question: prompt);
         chat.move('one', 0, source, {'A': 2, 'k': 2.7});
-        expect(await chat.history('二分查找'), isEmpty);
+        final messages = (await chat.send('二分查找'))['messages'] as List;
+        final answers = messages.where((m) => m['role'] == 'assistant');
+        expect(answers.last['content'], '〔图解〕');
+        expect(jsonEncode(answers.toList()), isNot(contains('Sine wave')));
       });
     });
 
@@ -793,7 +811,7 @@ void _figureHistoryTests() {
       chat.move('one', 0, _wave, {'A': 3, 'k': 4});
       final inferred = await chat.history('介绍二分查找');
       expect(inferred, contains(_moved));
-      expect(inferred, isNot(contains('Math.sin')));
+      expect(inferred, contains(_block(_wave)));
       for (final q in [
         '换个话题，介绍二分查找',
         '换个话题，讲讲火山',
@@ -812,7 +830,29 @@ void _figureHistoryTests() {
         '这是一个新话题。',
         extra: {'startsTopic': true, 'explanation': true},
       );
-      expect(await chat.history('咦，怎么会变窄？'), isNot(contains(_moved)));
+      final plain = await chat.history('咦，怎么会变窄？');
+      expect(plain, contains('波形实验'));
+      expect(plain, isNot(contains(_moved)));
+      expect(plain, isNot(contains(_block(_wave))));
+    });
+
+    test('AG-2b 按图号定位可跨过旧题名标记，不能跨过明确换题', () async {
+      chat.pair('one', _block(_wave));
+      chat.move('one', 0, _wave, {'A': 3, 'k': 4});
+      chat.pair(
+        'two',
+        '天然矿物常含杂质。',
+        question: '矿物颜料',
+        extra: {'startsTopic': true, 'explanation': true},
+      );
+      const edit = '修改图1，把线改成蓝色';
+      final targeted = await chat.history(edit);
+      expect(targeted, contains(_block(_wave)));
+      expect(targeted, contains(_moved));
+      expect(targeted, endsWith('矿物颜料\n天然矿物常含杂质。'));
+      const reset = '换个话题，讲讲星轨';
+      chat.pair('three', '这是长曝光的结果。', question: reset);
+      expect(await chat.history(edit), '$reset\n这是长曝光的结果。');
     });
 
     test('S7 私密来源、剧情、状态、工具和清空边界不能恢复图', () async {

@@ -726,7 +726,6 @@ Future<Completion> runAgent(
           previousTopic != null &&
           !forceWeb &&
           decision?.startsTopic == true &&
-          history.length == 1 &&
           prompt[context.questionIndex]['content'] == question &&
           size < contextLimit) {
         final original = prompt[context.questionIndex];
@@ -735,7 +734,8 @@ Future<Completion> runAgent(
           'content': previousTopic.withQuestion(question),
         };
         final linked = context.size(schemas, contextLimit);
-        if (linked <= contextLimit) {
+        // 题名只作补充，不能因此跨过长历史选窗阈值。
+        if (linked <= contextLimit && !context.focus(linked)) {
           size = linked;
           privacy.protectValues([previousTopic.name]);
         } else {

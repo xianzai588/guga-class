@@ -3901,6 +3901,100 @@ void main() {
       ];
     }
 
+    for (final answer in [
+      '锡壶',
+      '橡木箱7',
+      '羊毛/原木/棉线',
+      'Saffron',
+      '复合纤维（细）',
+      '玻璃、树脂与锡',
+    ]) {
+      test('AG-2b 反问后的短答保留上一轮问答 · $answer', () async {
+        const first = '帮我设计一个展柜。';
+        const clarification = '你准备陈列哪些展品？';
+        f.model.reply(clarification);
+        await f.send(question: first);
+        expect(await questions(answer), [first, answer]);
+        final rows = f.model.bodies.last['messages'] as List;
+        expect(
+          rows.where((row) => row['role'] == 'assistant').single['content'],
+          clarification,
+        );
+        expect(f.model.bytes, hasLength(2));
+      });
+    }
+
+    test('AG-2b 无关题名保留历史，不带隔轮图解原件或操作读数', () async {
+      draw();
+      drag();
+      const follow = '请用文字概括一下。';
+      const title = '陶器断代';
+      await questions(follow);
+      expect(jsonEncode(f.model.bodies.last), contains('当前图解控件读数'));
+      expect(await questions(title), ['绘制实验曲线', follow, title]);
+      final packet = jsonEncode(f.model.bodies.last);
+      expect(packet, contains('收到，我按要求整理。'));
+      expect(packet, isNot(contains('Math.sin(k*x)')));
+      expect(packet, isNot(contains('当前图解控件读数')));
+      expect(packet, isNot(contains('提问时的图解状态')));
+      expect(f.turn.reply.edit, isNull);
+      expect(f.model.bytes, hasLength(2));
+    });
+
+    test('AG-2b 旧存档的推断题名不截断继续提问的历史', () async {
+      const first = '帮我设计一个展柜。';
+      const topic = '手织地毯';
+      const follow = '为什么？';
+      await questions(first);
+      await questions(topic);
+      f.session.messages.last.addAll({
+        'startsTopic': true,
+        'explanation': true,
+      });
+      await f.storage.save(f.session);
+      f.session = await f.disk(f.session);
+      expect(f.session.messages.last['startsTopic'], isTrue);
+      expect(await questions(follow), [first, topic, follow]);
+    });
+
+    test('AG-2b 明确换题后重开存档，普通消息和追问都不带换题前内容', () async {
+      const first = '帮我设计一个展柜。';
+      const reset = '换个话题，讲讲月食';
+      const next = '谢谢';
+      const follow = '为什么？';
+      await questions(first);
+      expect(await questions(reset), [reset]);
+      f.session = await f.disk(f.session);
+      expect(await questions(next), [reset, next]);
+      expect(await questions(follow), [reset, next, follow]);
+    });
+
+    test('AG-2b 明确换题隔离旧摘要，后续压缩只整理换题后的原文', () async {
+      const old = '木料含水率';
+      const reset = '换个话题，介绍声波反射';
+      f.session.summary = '旧摘要里的铜管长度';
+      for (var i = 0; i < 3; i++) {
+        f.session.record('user', '$old $i');
+        f.session.record('assistant', '沿纹理测量。');
+      }
+      f.model.reply('遇到界面时，声波会有一部分返回。');
+      await f.send(question: reset, autoCompact: true);
+      expect(f.model.bytes, hasLength(1));
+      expect(f.model.bodies.single['messages'], hasLength(2));
+      await questions('传播方向呢？');
+      await questions('举个例子');
+      f.model.reply('声波反射');
+      f.model.reply('可以。');
+      await f.send(question: '再举一个例子', autoCompact: true);
+      expect(f.model.bytes, hasLength(5));
+      expect(jsonEncode(f.model.bodies[3]), contains(reset));
+      expect(jsonEncode(f.model.bodies.last), contains('历史摘要'));
+      expect(f.session.summary, '声波反射');
+      final sent = jsonEncode(f.model.bodies);
+      expect(sent, isNot(contains(old)));
+      expect(sent, isNot(contains('铜管长度')));
+    });
+
     test('多次更正后索取最终版，请求保留各轮原话', () async {
       const edits = [
         '帮我排一份周日乐团排练表，下午两点从弦乐开始',
@@ -3915,7 +4009,7 @@ void main() {
       expect(f.dispatch.input.decision.startsTopic, isFalse);
     });
 
-    test('核心名词接续早先原话，无关新题和显式换题隔离', () async {
+    test('核心名词接续和无关新题都保留早先原话，显式换题隔离', () async {
       const first = '帮我拟定社团秋游路线，先去码头';
       const change = '改成先到植物园';
       const title = '把社团秋游路线逐段列出';
@@ -3923,7 +4017,7 @@ void main() {
       await questions(change);
       expect(await questions(title), [first, change, title]);
       const next = '讲讲海陆风';
-      expect(await questions(next), [next]);
+      expect(await questions(next), [first, change, title, next]);
       expect(f.dispatch.input.decision.startsTopic, isTrue);
       const reset = '换个话题，解释最终的海陆风模拟';
       expect(await questions(reset), [reset]);

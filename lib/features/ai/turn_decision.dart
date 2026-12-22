@@ -110,6 +110,7 @@ class TurnDecision {
     required this.skill,
     required this.scene,
     required this.startsTopic,
+    required this.switchesTopic,
     required this.followsFigure,
     required this.repeatedSubject,
     required this.schedule,
@@ -148,7 +149,10 @@ class TurnDecision {
   }
 
   final ConversationScene scene;
+
+  /// 题名推断只作讲解线索和诊断。只有明确换题指令能划分普通历史。
   final bool startsTopic, schedule, memory;
+  final bool switchesTopic;
   final bool followsFigure;
   final bool repeatedSubject;
   final bool avoidSchedule, avoidMemory, noTools;
@@ -316,7 +320,8 @@ class TurnDecision {
     final avoidMemory =
         noTools || story || contextualInput || _declined(text, _personalMemory);
     // 自然语言都可衔接话题，用户明确换题时所有技能都应隔离旧历史。
-    final explicit = TurnShape.switchesTopic(text);
+    final explicit =
+        !story && !contextualInput && TurnShape.switchesTopic(text);
     final followsFigure =
         !story &&
         !contextualInput &&
@@ -345,8 +350,8 @@ class TurnDecision {
       contextualInput: contextualInput,
       guidance: Set.unmodifiable(guidance),
       changeKinds: writable ? scope!.changes : const {},
-      startsTopic:
-          !story && !contextualInput && (explicit || inferred && !repeated),
+      startsTopic: explicit || inferred && !repeated,
+      switchesTopic: explicit,
       repeatedSubject: repeated,
       avoidSchedule: avoidSchedule,
       avoidMemory: avoidMemory,

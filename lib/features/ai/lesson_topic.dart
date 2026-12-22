@@ -62,8 +62,9 @@ final class LessonTopic {
       if (a['role'] != 'assistant' ||
           a['explanation'] != true ||
           q['role'] != 'user' ||
-          !ChatSession.inConversation(a) ||
-          !ChatSession.inConversation(q) ||
+          !session.inHistory(i) ||
+          !session.inHistory(i - 1) ||
+          q['switchesTopic'] == true ||
           a['memories'] != null ||
           a['story'] == true ||
           a['tools'] is List && (a['tools'] as List).isNotEmpty ||

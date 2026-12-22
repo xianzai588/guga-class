@@ -190,7 +190,7 @@ class ChatTurn {
     ConversationScene? scene,
   }) async {
     final current = scene ?? ConversationScene.resolve(target, '');
-    final from = current.from;
+    final from = target.conversationStart(current.from);
     final begin = max(from ?? 0, target.compactedTo);
     final latest = target.split;
     if (latest <= begin) {

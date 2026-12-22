@@ -4,9 +4,8 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'session.dart';
-import 'turn_shape.dart';
 
-/// 接收的是按会话、重置边界、话题、失败和外部来源过滤之后的模型上下文。
+/// 接收的是按会话、重置边界、明确换题、失败和外部来源过滤之后的模型上下文。
 /// 无法访问原始仓库或其他会话。选取只影响本轮请求，不移动压缩边界。
 class HistoryWindow {
   HistoryWindow(this.query, this.current);
@@ -197,6 +196,10 @@ List<int> _select(_Input input) {
     start = end;
   }
   if (turns.isEmpty) return [];
+  // 能装下时不做相关性筛选，避免单个命中词让其余历史消失。
+  if (turns.fold<int>(0, (sum, turn) => sum + turn.cost) <= input.budget) {
+    return List.generate(rows.length, (i) => i);
+  }
   final picked = <int>{};
   var left = input.budget;
   bool take(int index) {
@@ -214,19 +217,18 @@ List<int> _select(_Input input) {
   if (turns.first.end == 1) take(1);
   take(turns.length - 1);
   final reserve = left ~/ 2;
-  // 保留连续的最近几轮。短指代可从先前用户发言补足检索词，
-  // 只增加相关度，历史模型猜测不作为新的查询。
+  // 保留连续的最近几轮。
   for (var i = turns.length - 2; i > 0 && i >= turns.length - 6; i--) {
     if (turns[i].cost > left - reserve) break;
     take(i);
   }
   final terms = _terms(input.query);
   final direct = terms.length;
-  if (TurnShape.refersBack(input.query)) {
-    for (final turn in turns.reversed.take(2)) {
-      for (final word in _terms(rows[turn.first].text).take(24)) {
-        if (!terms.contains(word)) terms.add(word);
-      }
+  // 预算内排序统一参考最近两轮用户发言，不推断本轮是否追问。
+  for (final turn in turns.reversed.take(2)) {
+    if (!rows[turn.first].user) continue;
+    for (final word in _terms(rows[turn.first].text).take(24)) {
+      if (!terms.contains(word)) terms.add(word);
     }
   }
   final hits = List.generate(terms.length, (_) => <int>[]);
@@ -255,6 +257,8 @@ List<int> _select(_Input input) {
   final specific = math.min(absolute, math.max(3, rarest * 2));
   for (var i = 0; i < hits.length; i++) {
     final matches = hits[i];
+    // 近期发言自身的编号常是唯一匹配。它已在保留区，不能据此收窄候选。
+    if (i >= direct && matches.every(picked.contains)) continue;
     final idf = math.log(
       1 + (turns.length - matches.length + .5) / (matches.length + .5),
     );
@@ -301,8 +305,7 @@ List<int> _select(_Input input) {
         final byScore = turns[b].relevance.compareTo(turns[a].relevance);
         return byScore != 0 ? byScore : b.compareTo(a);
       });
-  // 当少数片段能明确定位主题时，不把每个剩余位置都填成重复背景。
-  // 没有明显线索的开放式请求仍按时间和相关性使用可用窗口。
+  // 放不下完整历史时沿用原有选窗策略，优先保留区分度高的片段和相邻问答。
   final focused =
       turns.length > 60 &&
       distinctive.isNotEmpty &&

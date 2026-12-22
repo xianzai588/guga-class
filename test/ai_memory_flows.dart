@@ -1039,7 +1039,7 @@ void _memoryFlows() {
     expect((await f.records()).single.text, statement);
   });
 
-  testWidgets('M3B S2 已授权常驻画像仍可隔轮追问 M3-A 的真实滑块读数', (t) async {
+  testWidgets('M3B S2 常驻画像跨轮保留，真实滑块读数只随紧邻回答发送', (t) async {
     final f = await _memoryFlow(t);
     const fact = '我喜欢简洁回答';
     await t.runAsync(
@@ -1060,17 +1060,18 @@ void _memoryFlows() {
     await t.drag(slider, Offset(t.getSize(slider).width, 0));
     await t.pumpAndSettle();
     await f.ask(1, 'So what is the period now?');
-    expect(
-      jsonEncode(f.client.requests[1].body['messages'].skip(1).toList()),
-      contains('波形实验'),
-    );
+    final adjacent = f.client.requests[1].body['messages'][2]['content'];
+    expect(adjacent, contains('波形实验'));
+    expect(adjacent, contains('"k":6'));
     await f.complete(1, '周期是圆周率的三分之一。');
     await f.ask(2, 'and the maximum slope?');
     final history = f.client.requests.last.body['messages']
         .skip(1)
         .map((m) => m['content'])
         .join(' ');
-    expect(history, contains('"k":6'));
+    expect(history, contains('图解初始数据，波形实验'));
+    expect(history, contains('周期是圆周率的三分之一'));
+    expect(history, isNot(contains('"k":6')));
     expect(history, isNot(contains('Math.sin')));
     expect(f.system(2), contains(fact));
     await f.complete(2, '六。');

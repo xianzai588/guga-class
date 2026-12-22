@@ -1,8 +1,5 @@
-import 'dart:math' as math;
-
 import '../workspaces/workspace.dart';
 import 'answer.dart' show fences;
-import 'generative_ui/replay.dart';
 import 'components/availability_binding.dart';
 import 'components/card_model.dart';
 import 'components/card_state.dart';
@@ -50,32 +47,18 @@ class TurnHistory {
     Set<String> credentials = const {},
   }) {
     bool visible(int i) => session.inHistory(i, memoryAllowed: memoryAllowed);
-    final continuation = TurnShape.refersBack(question);
-    final lesson =
-        decision.startsTopic ||
-            decision.repeatedSubject ||
-            decision.followsFigure ||
-            continuation && !decision.story
-        ? session.lessonStart(newTopic: decision.startsTopic)
-        : null;
-    final scene = decision.scene.from;
-    final start = lesson == null ? scene : math.max(lesson, scene ?? 0);
-    final from = math.max(start ?? session.compactedTo, session.compactedTo);
+    final start = session.conversationStart(decision.scene.from);
+    final from = start ?? session.historyFrom;
     final original = session.messages;
     final protected = privacy ?? SearchPrivacy();
     final recent = <String>[];
     final same = !decision.story && !contextualInput && term.id == session.term;
-    final allow =
-        same && !decision.noTools && !TurnShape.switchesTopic(question);
-    final sameTopic = allow && !decision.startsTopic;
-    final locateEarlier = sameTopic && FigureEdit.requested(question);
-    // 题名推断只截断普通历史。若有真实操作，沿原场景回找一帧并核对保护值，
-    // 不放宽记忆召回、源码取回或其他历史的边界。
+    final allow = same && !decision.noTools;
+    final locateEarlier = allow && FigureEdit.requested(question);
     final hasFrames = allow && figures.hasControlFrames;
-    final figureFrom = decision.startsTopic && hasFrames
-        ? math.max(scene ?? 0, session.historyFrom)
-        : from;
-    for (var i = original.length - 1; i >= figureFrom; i--) {
+    // 追问线索只扩充记忆检索词，不参与选取历史。
+    final expandRecall = decision.memory && TurnShape.refersBack(question);
+    for (var i = original.length - 1; i >= from; i--) {
       final m = original[i];
       if (m['role'] != 'user' || !ChatSession.inConversation(m)) continue;
       final body = m['content'];
@@ -84,10 +67,8 @@ class TurnHistory {
         protected.protectText(body);
         continue;
       }
-      if (decision.memory &&
-          i >= from &&
+      if (expandRecall &&
           recent.length < 4 &&
-          continuation &&
           i < original.length - 1 &&
           visible(i)) {
         recent.add(body);
@@ -101,21 +82,24 @@ class TurnHistory {
       cardId: 'guga',
     );
     ({HistoryFigure figure, GugaFigureSummary frame})? live;
-    // 默认只看紧邻回答。定位更早的原件或恢复最近读数时才继续回找。
-    final locate = sameTopic || hasFrames;
-    for (var i = original.length - 2; locate && i > figureFrom; i -= 2) {
+    bool visiblePair(int i) {
+      if (i <= from) return false;
       final a = original[i], q = original[i - 1];
-      if (a['role'] != 'assistant' ||
-          q['role'] != 'user' ||
-          !visible(i) ||
-          !visible(i - 1) ||
-          ChatSession.privateInput(q) ||
-          a['story'] == true ||
-          a['status'] != null) {
-        break;
-      }
-      final body = a['content'];
-      if (body is! String) break;
+      return a['role'] == 'assistant' &&
+          q['role'] == 'user' &&
+          visible(i) &&
+          visible(i - 1) &&
+          !ChatSession.privateInput(q) &&
+          a['story'] != true &&
+          a['status'] == null &&
+          a['content'] is String;
+    }
+
+    // 默认只看紧邻回答。只有定位更早原件时才回找，旧操作帧本身不授权回找。
+    final previous = original.length - 2;
+    for (var i = previous; allow && visiblePair(i); i -= 2) {
+      final a = original[i], q = original[i - 1];
+      final body = a['content'] as String;
       final blocks = HistoryFigure.inMessage(a);
       if (blocks.isNotEmpty) {
         eligible.add((
@@ -125,8 +109,7 @@ class TurnHistory {
           figures: blocks,
         ));
       }
-      if (!locateEarlier && (!hasFrames || blocks.isNotEmpty)) break;
-      if (a['startsTopic'] == true ||
+      if (!locateEarlier ||
           a['tools'] is List && (a['tools'] as List).isNotEmpty ||
           body.contains('```guga-ui') ||
           body.contains('```guga-card') ||
@@ -136,7 +119,7 @@ class TurnHistory {
     }
     final immediate = eligible.firstOrNull;
     // 原件按会话位置提供。只有唯一定位到其他图时才替换默认候选。
-    final adjacent = sameTopic && immediate?.index == original.length - 2
+    final adjacent = immediate?.index == previous
         ? immediate?.figures.last
         : null;
     final located = locateEarlier
@@ -156,8 +139,7 @@ class TurnHistory {
         located.block.source,
       );
       if (frame != null) live = (figure: located, frame: frame);
-    } else if (hasFrames && immediate != null) {
-      // 普通追问（含未定位到原件的提问）保持原来的最近操作帧投影。
+    } else if (hasFrames && adjacent != null && immediate != null) {
       final event = figures.latestFrame(scope(immediate.index), [
         for (final f in immediate.figures) f.block.source,
       ]);
@@ -178,20 +160,11 @@ class TurnHistory {
 
     final rows = session.outbound(
       memoryAllowed: memoryAllowed,
-      start: start != null && start >= from ? start : null,
-      live: decision.startsTopic ? null : live,
+      start: start,
+      live: live,
       source: source,
       permits: permits,
     );
-    if (decision.startsTopic && live != null) {
-      final summary = live.figure.checkedSummary(
-        current: live.frame,
-        permits: permits,
-      );
-      if (summary != null) {
-        rows.insert(0, {'role': 'assistant', 'content': summary});
-      }
-    }
     rows.last['content'] = content;
     FigureEditTarget? target;
     if (source != null && reply != null && source.initial != null) {
@@ -221,39 +194,19 @@ class TurnHistory {
         );
       }
     }
-    if (!same) {
-      return TurnHistory._(rows, recent, null, hasFigures);
-    }
-
-    // 旧 JSONL 和空档筛选继续沿用原来的追问条件。
-    // 每跨过一轮先检查原始问答是否均被保留，故请求中的对应下标不会错位。
-    final followControls = continuation && !decision.noTools;
-    int cursor = rows.length - 2;
-    for (
-      int i = original.length - 2;
-      i > from && cursor > 0;
-      i -= 2, cursor -= 2
-    ) {
-      final a = original[i], q = original[i - 1];
-      if (a['role'] != 'assistant' ||
-          q['role'] != 'user' ||
-          !visible(i) ||
-          !visible(i - 1) ||
-          ChatSession.privateInput(q) ||
-          a['story'] == true ||
-          a['status'] != null) {
-        break;
-      }
-      final body = a['content'];
-      if (body is! String) break;
-      if (HistoryFigure.inMessage(a).isNotEmpty) break;
+    // 旧 JSONL 与空档卡同样只投影紧邻一轮，先核对原始配对，避免过滤后错位。
+    if (allow &&
+        visiblePair(previous) &&
+        HistoryFigure.inMessage(original[previous]).isEmpty) {
+      final a = original[previous];
+      final body = a['content'] as String;
+      final cursor = rows.length - 2;
       if (body.contains('```guga-ui')) {
-        if (!continuation || decision.noTools) break;
         final anchors = <LookupAnchor>[];
         String scope(int block) => GugaUiStateRegistry.scopeKey(
           workspaceId: term.id,
           sessionId: session.id,
-          messageId: 'm$i',
+          messageId: 'm$previous',
           cardId: 'ui$block',
         );
         rows[cursor]['content'] = figureContext(
@@ -271,8 +224,7 @@ class TurnHistory {
             : null;
         return TurnHistory._(rows, recent, anchor, hasFigures);
       }
-      if (i == original.length - 2 &&
-          allowAvailability &&
+      if (allowAvailability &&
           decision.schedule &&
           decision.readTools.contains('find_free_time') &&
           a['runId'] is String &&
@@ -294,23 +246,6 @@ class TurnHistory {
           );
           return summary == null ? m[0]! : '空档筛选状态（仅供参考，未授权写入）$summary';
         });
-        break;
-      }
-      // 连续的纯文字追问即使没有「讲解」标记，也能衔接最近一张图。
-      final tools = a['tools'];
-      final plainFollowUp =
-          followControls &&
-          !isReadOnlyReplay(a) &&
-          (tools == null || tools is List && tools.isEmpty) &&
-          !body.contains('```') &&
-          !body.contains('~~~');
-      if ((tools is List && tools.isNotEmpty) ||
-          (!plainFollowUp && a['explanation'] != true) ||
-          a['startsTopic'] == true ||
-          !continuation ||
-          q['content'] is! String ||
-          !TurnShape.refersBack(q['content'] as String)) {
-        break;
       }
     }
     return TurnHistory._(rows, recent, null, hasFigures, target);

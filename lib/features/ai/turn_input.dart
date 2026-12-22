@@ -230,7 +230,7 @@ class TurnInput {
           session.inHistory(i + 1)) {
         yield text;
       }
-      if (a['startsTopic'] == true) break;
+      if (q['switchesTopic'] == true) break;
     }
   }
 
@@ -536,6 +536,9 @@ class TurnInput {
     }
     if (fromCard) message['fromCard'] = true;
     if (marker != null) message['scene'] = marker;
+    if (decision.switchesTopic && webQuery == null) {
+      message['switchesTopic'] = true;
+    }
     if (hasAttachments) {
       message['hasAttachments'] = true;
       message['hasFiles'] = mergedText;

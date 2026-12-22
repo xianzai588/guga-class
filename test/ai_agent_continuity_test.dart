@@ -213,6 +213,20 @@ void main() {
     prefix(0, 1);
     prefix(1, 2);
   });
+  test('AG-2b 同等长历史预算下指代与名词短答选取相同的完整问答', () async {
+    final old = _pairs(128, 80);
+    for (final question in ['那它呢？', '黄铜片']) {
+      model.reply('好');
+      await send(question: question, old: old);
+      expect(rows(model.bytes.length - 1).last['content'], question);
+      run = start();
+    }
+    expect(stages.where((s) => s == '正在选取相关历史'), hasLength(2));
+    expect(
+      rows(0).sublist(1, rows(0).length - 1),
+      rows(1).sublist(1, rows(1).length - 1),
+    );
+  });
   test('C1-03 工具结果跨过 12000 且未超窗口时不触发 focus', () async {
     model.tool('read_file', {});
     model.reply('好');

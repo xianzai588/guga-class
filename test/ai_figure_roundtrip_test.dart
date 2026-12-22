@@ -97,8 +97,8 @@ void main() {
       (8, '帮我列一下实验报告要求清单', false, 8),
       (8, '帮我列一下投稿指南中图3的调整要求清单', false, 8),
       (14, '摘要的格式是什么，字数限制多少？', true, 14),
-      (14, '毕业设计答辩规范', false, null),
-      (14, '介绍论文中图3的调整要求', false, null),
+      (14, '毕业设计答辩规范', false, 14),
+      (14, '介绍论文中图3的调整要求', false, 14),
       (1, '帮我列一下实验报告要求清单', false, 1),
       (1, '帮我列一下论文格式调整要求清单', false, 1),
       (8, '把线条加粗一点', false, 8),
@@ -172,7 +172,7 @@ void main() {
           replyBlocks(
             history,
           ).where((b) => b.language == 'guga').map((b) => b.source),
-          target == null ? isEmpty : [replyBlocks(_plot(target)).single.source],
+          [replyBlocks(_plot(target)).single.source],
         );
       });
     }

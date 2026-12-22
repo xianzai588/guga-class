@@ -320,18 +320,15 @@ class ChatSession {
   bool get hasContext =>
       summary.isNotEmpty || messages.skip(compactedTo).any(inConversation);
 
-  /// 只为本轮教学请求选择历史，不移动压缩边界或删除用户的聊天记录。
-  int? lessonStart({required bool newTopic}) {
-    if (newTopic) return messages.length - 1;
-    for (var i = messages.length - 2; i > compactedTo; i -= 2) {
-      if (messages[i]['explanation'] != true ||
-          messages[i]['failed'] == true ||
-          messages[i - 1]['role'] != 'user') {
-        break;
-      }
-      if (messages[i]['startsTopic'] == true) return i - 1;
+  /// 普通请求与压缩共用的起点。null 表示仍可用压缩摘要。
+  /// 旧回答的 startsTopic 混有推断，不能据此截断，也不重新解释存档原文。
+  int? conversationStart(int? scene) {
+    final lower = max(historyFrom, scene ?? 0);
+    for (var i = messages.length - 1; i >= lower; i--) {
+      final row = messages[i];
+      if (row['role'] == 'user' && row['switchesTopic'] == true) return i;
     }
-    return null;
+    return scene != null && scene >= historyFrom ? scene : null;
   }
 
   Data get _summary => {

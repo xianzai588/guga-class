@@ -1194,13 +1194,14 @@ void main() {
     final lesson = await turn(1, '动态规划', '重叠子问题的结果可以复用。');
     expect(lesson.last['content'], '动态规划');
     expect(lesson.first['content'], startsWith(gugaHandbook));
-    expect(jsonEncode(lesson.skip(1).toList()), isNot(contains('空闲时间')));
+    expect(lesson[1]['content'], '下周的空闲时间');
+    expect(lesson[2]['content'], '请补充空闲时间要求。');
     expect(lesson.first['content'], contains(gugaAnswerStrategy));
     expect(lesson.first['content'], isNot(contains('guga-ui')));
     expect(chat.saved!.messages[3]['explanation'], isTrue);
     final follow = await turn(2, '这一步为什么能复用？', '因为状态只由子问题决定。');
     expect(jsonEncode(follow), contains('重叠子问题'));
-    expect(jsonEncode(follow.skip(1).toList()), isNot(contains('空闲时间')));
+    expect(follow.sublist(1, 4), lesson.skip(1));
     expect(chat.saved!.messages, hasLength(6));
     expect(chat.saved!.messages.first['content'], '下周的空闲时间');
     expect(client.requests, hasLength(3));
@@ -1250,7 +1251,13 @@ void main() {
       final sent = client.requests.last.body;
       expect(sent['model'], _profile['model']);
       expect(sent['reasoning_effort'], 'low');
-      expect(sent['messages'], hasLength(2));
+      expect(sent['messages'], hasLength(2 * turns.length));
+      expect(
+        (sent['messages'] as List)
+            .where((m) => m['role'] == 'user')
+            .map((m) => m['content']),
+        turns,
+      );
       final instructions = sent['messages'][0]['content'] as String;
       first ??= instructions;
       expect(instructions, first);

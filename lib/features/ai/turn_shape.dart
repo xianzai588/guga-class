@@ -1,4 +1,4 @@
-/// 只用于历史边界与追问承接。
+/// 仅 switchesTopic 表示明确换题。题名和指代推断不划分历史。
 /// 题名不决定画什么图、是否调用工具，更不能作为写操作的授权。
 abstract final class TurnShape {
   static final _reference = RegExp(

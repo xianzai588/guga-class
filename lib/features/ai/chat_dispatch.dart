@@ -98,7 +98,8 @@ class ChatDispatch {
       readPage: readPage,
     );
     reply.refresh();
-    if (query == null && (input.compress || autoCompact)) {
+    if (query == null &&
+        (input.compress || autoCompact && !decision.switchesTopic)) {
       reply.stage('正在压缩上下文');
       compressed = await turn.compact(
         endpoint,

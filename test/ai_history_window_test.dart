@@ -104,6 +104,21 @@ void main() {
     expect(history, hasLength(9));
   });
 
+  test('AG-2b 预算放得下全部历史时单个词项命中不缩短历史', () async {
+    final rows = <Data>[
+      for (var i = 0; i < 80; i++) ...[
+        {'role': 'user', 'content': i == 23 ? '釉色' : '普通记录'},
+        {'role': 'assistant', 'content': '答复 $i'},
+      ],
+    ];
+    for (final query in ['釉色', '那它呢？']) {
+      expect(
+        await HistoryWindow(query, rows.length).select(rows, remaining: 8192),
+        rows,
+      );
+    }
+  });
+
   test('只用代词追问时仍能找回最近讨论对象的早期记录，保留相邻更正', () async {
     final rows = <Data>[
       for (var i = 0; i < 500; i++) ...[
