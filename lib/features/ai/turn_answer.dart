@@ -194,7 +194,7 @@ class TurnAnswer {
         '参考聊天记录 · ${evidence.sources.length} 个对话 · ${watch.elapsedMicroseconds} µs',
       );
       if (evidence.section.isNotEmpty) {
-        turn.research?.privacy.protectText(evidence.section);
+        turn.research?.privacy.protectText(evidence.section, quotable: true);
       }
     }
     _section = [
@@ -210,7 +210,10 @@ class TurnAnswer {
     for (final m in _recalled) {
       cache[m.id] = m;
     }
-    turn.research?.privacy.protectValues(_recalled.map((m) => m.text));
+    turn.research?.privacy.protectValues(
+      _recalled.map((m) => m.text),
+      quotable: true,
+    );
   }
 
   Future<Completion> _complete(MemoryPolicy? Function() currentPolicy) async {

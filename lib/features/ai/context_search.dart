@@ -208,7 +208,9 @@ class ContextSearch {
       return _invalid();
     }
     final selected = raw.cast<String>();
-    bool allowed() => active() && selected.every(_allowed);
+    // 已取得的资料只随授权和内容变化失效。联网后不能再查，不影响之前查到的。
+    bool permitted() => selected.every(_allowed);
+    bool allowed() => active() && permitted();
     if (!allowed()) return _invalid();
     final key = (query as String).trim().toLowerCase();
     final generation = service.store.contentGeneration;
@@ -257,14 +259,14 @@ class ContextSearch {
           terms.any((t) => historyContains(entry.searchable, t));
       bool match(_Entry entry) {
         if (matchesQuery(entry)) found.add(entry);
-        return true;
+        return active();
       }
 
       await _visit(
         scan,
         snapshot,
         selected,
-        () => valid() && allowed(),
+        () => valid() && permitted(),
         match,
         likely: (raw) => terms.any((t) => historyContains(raw, t)),
       );
@@ -297,8 +299,15 @@ class ContextSearch {
       _issued[id] = entry;
       workspace.addAll(entry.workspace);
       final candidate = entry.preview(id, key);
-      privacy.protectValues(candidate.values.whereType<String>());
-      privacy.protectText(candidate['snippet']);
+      // 编号、来源名和日期不是资料内容，登记后会误挡 history 之类的普通词。
+      final texts = [
+        for (final k in const ['title', 'name', 'snippet'])
+          if (candidate[k] case final String text) text,
+      ];
+      privacy.protectValues(texts, quotable: true);
+      for (final text in texts) {
+        privacy.protectText(text, quotable: true);
+      }
       candidates.add(candidate);
     }
     if (candidates.isNotEmpty) onAccess?.call();
@@ -352,7 +361,7 @@ class ContextSearch {
         versions.entries.every((v) => disk.versionOf(v.key) == v.value);
     if (lines.isEmpty || !valid() || !unchanged()) return '';
     _directoryCurrent = unchanged;
-    privacy.protectValues(titles);
+    privacy.protectValues(titles, quotable: true);
     onAccess?.call();
     return [
       '以下是你和用户以前的会话标题，与当前问题有关时先用 search_context 查原文再回答；无关就忽略',
@@ -896,9 +905,12 @@ class ContextSearch {
     } else if (entry.source == 'figure') {
       onFigure(text);
     }
-    final values = data.values.whereType<String>();
-    privacy.protectValues(values);
-    values.forEach(privacy.protectText);
+    for (final k in const ['question', 'answer', 'text', 'source', 'excerpt']) {
+      if (data[k] case final String text) {
+        privacy.protectValues([text], quotable: true);
+        privacy.protectText(text, quotable: true);
+      }
+    }
     return result;
   }
 }

@@ -266,7 +266,10 @@ Future<Completion> runAgent(
   final extended = !noTools && budget >= 4096;
   final privacy = web?.privacy ?? SearchPrivacy();
   if (web != null || remoteTools.isNotEmpty) {
-    if (memorySection.isNotEmpty) privacy.protectText(memorySection);
+    privacy.said(question);
+    if (memorySection.isNotEmpty) {
+      privacy.protectText(memorySection, quotable: true);
+    }
     privacy.protectTerm(term);
     if (named != null) {
       for (final skill in selected) {
@@ -603,8 +606,14 @@ Future<Completion> runAgent(
                         !limits.attempted(PromptSkills.name) &&
                         limits.remainingTools > 0) &&
                 !(webRequested && writes(schema['function']['name'])) &&
-                !(hasReadContext() &&
-                    schema['function']['name'] == 'web_search') &&
+                // 主动查到的历史和记忆已逐条登记，检索词由外发检查把关。
+                // 一次性授权的资料只用于本次回答，仍不联网。
+                !(schema['function']['name'] == 'web_search' &&
+                    (contextTool?.read == true ||
+                        // 被外发检查挡下的检索也占调用次数，用完就撤下，不让整轮报错。
+                        !forceWeb &&
+                            limits.attempts('web_search') >=
+                                byName['web_search']!.maximum)) &&
                 (!lookup.any((t) => t.name == schema['function']['name']) ||
                     canLookUp() &&
                         limits.remainingTools > 0 &&

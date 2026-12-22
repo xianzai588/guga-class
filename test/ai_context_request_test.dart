@@ -110,7 +110,8 @@ void main() {
     bool builtin = true,
     bool incognito = false,
     ChatStorage? archive,
-    Duration timeout = const Duration(milliseconds: 1500),
+    // 时限由专门的超时用例覆盖，其余用例不受机器快慢影响。
+    Duration timeout = const Duration(seconds: 30),
     Set<String> credentials = const {},
     Set<String> appCredentials = const {},
     Set<AiCapability> disabled = const {},
@@ -167,12 +168,11 @@ void main() {
       return s;
     }
 
-    Future<Data> find(String query, {Duration? timeout}) async {
+    Future<Data> find(String query) async {
       final tools = search(
         history: true,
         archive: disk,
         memory: false,
-        timeout: timeout ?? const Duration(milliseconds: 1500),
       ).tools(SearchPrivacy(), () => true);
       return jsonDecode(await tools.first.execute({'query': query}));
     }
@@ -1249,14 +1249,12 @@ var v = <int>{4};
           '${disk.root!.path}/${s.id}.json',
         ).setLastModified(DateTime(2024).add(Duration(seconds: i)));
       }
-      // 这里只核对份数上限，时限由下面的超时用例覆盖。
-      const relaxed = Duration(seconds: 30);
-      final cut = await find('琥珀', timeout: relaxed);
+      final cut = await find('琥珀');
       expect(cut['partial'], isTrue);
       expect(cut['note'], contains('不代表不存在'));
       expect(disk.lastScan!.files, 200);
       expect(cut['candidates'], isEmpty);
-      final visible = await find('朱砂', timeout: relaxed);
+      final visible = await find('朱砂');
       expect(visible['partial'], isTrue);
       expect(visible['candidates'].first['snippet'], contains('299'));
       // 同一文件时间戳会触发批量解密。只限制 stream 输出条数会突破预算。

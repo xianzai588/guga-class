@@ -33,14 +33,19 @@ const researchPrompt =
 class SearchPrivacy {
   final _values = <String>{};
   final _passages = <String>[];
+  // 历史、记忆和课程名里的词，用户本轮自己也写了就不算从资料里带出。
+  // 教师、教室、凭据等始终按上面两组严格检查。
+  final _quotableValues = <String>{};
+  final _quotablePassages = <String>[];
+  String _said = '';
   static final _other = RegExp(r'[^\p{L}\p{N}]', unicode: true);
 
   static String _plain(String value) =>
       value.toLowerCase().replaceAll(_other, '');
   void protectTerm(LocalTerm term) {
     for (final course in term.courses) {
+      protectValues([course.name], quotable: true);
       protectValues([
-        course.name,
         course.teacher,
         course.courseCode,
         for (final meeting in course.meetings) ...[
@@ -50,21 +55,24 @@ class SearchPrivacy {
       ]);
     }
     for (final exam in term.exams) {
-      protectValues([exam.name, exam.location, exam.id]);
+      protectValues([exam.name], quotable: true);
+      protectValues([exam.location, exam.id]);
     }
   }
 
-  void protectValues(Iterable<String?> fields) {
+  void said(String question) => _said = _plain(question);
+
+  void protectValues(Iterable<String?> fields, {bool quotable = false}) {
     for (final value in fields.whereType<String>()) {
       final word = _plain(value);
-      if (word.length >= 2) _values.add(word);
+      if (word.length >= 2) (quotable ? _quotableValues : _values).add(word);
     }
   }
 
   /// 冻结本轮已有的字段，后续工具返回值只用于外发检查，不反过来遮住下一次查找。
   /// 与 permits 使用同一归一化规则，并把匹配位置映回原文。
   void Function(String, void Function(int, int)) valueMatcher() {
-    final values = _values.toList();
+    final values = [..._values, ..._quotableValues];
     return (text, mark) {
       if (values.isEmpty) return;
       final plain = _plain(text);
@@ -96,9 +104,11 @@ class SearchPrivacy {
     };
   }
 
-  void protectText(String value) {
+  void protectText(String value, {bool quotable = false}) {
     final plain = _plain(value);
-    if (plain.length >= 4) _passages.add(plain);
+    if (plain.length >= 4) {
+      (quotable ? _quotablePassages : _passages).add(plain);
+    }
   }
 
   /// 键名也会发给远端。逐项检查后，再检查键值混排、仅键和仅值三种拼接，
@@ -145,15 +155,30 @@ class SearchPrivacy {
     return true;
   }
 
-  bool permits(String value) {
-    if (_values.isEmpty && _passages.isEmpty) return true;
+  bool permits(String value) =>
+      _clear(_plain(value), _values, _passages) &&
+      _clear(_plain(value), _quotableValues, _quotablePassages);
+
+  /// 联网检索专用。远程工具参数和修图仍用 [permits]，不接受本轮原话豁免。
+  bool permitsSearch(String value) {
     final plain = _plain(value);
-    if (_values.any(plain.contains)) return false;
+    return _clear(plain, _values, _passages) &&
+        _clear(plain, _quotableValues, _quotablePassages, said: _said);
+  }
+
+  static bool _clear(
+    String plain,
+    Set<String> values,
+    List<String> passages, {
+    String said = '',
+  }) {
+    if (values.any((v) => plain.contains(v) && !said.contains(v))) return false;
     // 短字段整项匹配，长正文拦截连续复制，忽略模型插入的标点、空格和大小写差异。
-    for (final source in _passages) {
+    for (final source in passages) {
       final width = source.length < 7 ? source.length : 7;
       for (var i = 0; i <= plain.length - width; i++) {
-        if (source.contains(plain.substring(i, i + width))) return false;
+        final part = plain.substring(i, i + width);
+        if (source.contains(part) && !said.contains(part)) return false;
       }
     }
     return true;
@@ -162,6 +187,9 @@ class SearchPrivacy {
   void clear() {
     _values.clear();
     _passages.clear();
+    _quotableValues.clear();
+    _quotablePassages.clear();
+    _said = '';
   }
 }
 
@@ -204,7 +232,7 @@ class AgentResearch {
       !_declined &&
       publicKeywords(query, limit: direct ? 1200 : 120) &&
       !credentials.any(query.contains) &&
-      privacy.permits(query) &&
+      privacy.permitsSearch(query) &&
       !RegExp(
         r'(?:\d[ .-]*){6}|姓名|联系电话|邮箱|宿舍|账户|账号|病历|证件|隐私|个人住址|身份证|\b(?:my|me|phone|email|password|private|account)\b',
         caseSensitive: false,
@@ -328,7 +356,11 @@ class AgentResearch {
     if (!available('web_search')) return toolError('本轮不再联网，请依据已有资料回答');
     final draft = args['query'];
     if (args.length != 1 || draft is! String || !canSend(draft.trim())) {
-      return toolError('检索词不合规，请仅使用简短公开关键词');
+      return toolError(
+        draft is String && !privacy.permitsSearch(draft)
+            ? '检索词不合规，带有本轮读到的个人资料，未发出。请改用学校、产品、事件等公开名称，去掉个人经历和原句'
+            : '检索词不合规，请仅使用简短公开关键词',
+      );
     }
     if (_queries.contains(draft.trim())) return toolError('已经搜索过，请使用现有来源');
     _attempts++;
@@ -355,7 +387,9 @@ class AgentResearch {
       for (final candidate in result.sources) {
         final source = SearchSource.read(candidate.toJson());
         if (source == null ||
-            !privacy.permits(Uri.decodeComponent(source.uri.toString()))) {
+            !privacy.permitsSearch(
+              Uri.decodeComponent(source.uri.toString()),
+            )) {
           continue;
         }
         if (result.excerpts.isNotEmpty &&
@@ -421,7 +455,9 @@ class AgentResearch {
       final source = _sources[n - 1];
       Future<bool> permitted(SearchSource target) async {
         _checkActive();
-        if (!privacy.permits(Uri.decodeComponent(target.uri.toString()))) {
+        if (!privacy.permitsSearch(
+          Uri.decodeComponent(target.uri.toString()),
+        )) {
           return false;
         }
         run.budget.check(page: true);

@@ -4,7 +4,8 @@ import 'dart:io';
 
 import 'package:cryptography/dart.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:timetable/timetable.dart' show timetableWeekdayNames;
+import 'package:timetable/timetable.dart'
+    show Course, CourseSource, timetableWeekdayNames;
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/ai_import.dart' show parseAiReply;
 import 'package:guga_schedule/features/ai/agent_budget.dart';
@@ -22,6 +23,7 @@ import 'package:guga_schedule/features/ai/memory/memory_protocol.dart';
 import 'package:guga_schedule/features/ai/memory/memory_service.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/memory/periodic_review.dart';
+import 'package:guga_schedule/features/ai/research.dart' show SearchPrivacy;
 import 'package:guga_schedule/features/ai/security/capabilities.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
@@ -56,18 +58,6 @@ const _question = '继续说说之前的练习记录';
 // 旧冻结记录保留原摘要。只还原回查工具和固定提示的变动，其他字节全量比较。
 const _previousRequest =
     r'''{"type":"function","function":{"name":"request_context","description":"仅当本轮明确需要且依据不足时申请一次只读查询。basis 逐字引用当轮原话中的关键词或时间，2 至 80 字。history 查问答，figure 查图解源码，唯一才返回原文，多项仅列目录。仅日程带日期 YYYY-MM-DD，默认今天起 7 天，最长 31 天。未获资料说明限制。","parameters":{"type":"object","properties":{"source":{"type":"string","enum":["history","figure"],"description":"history=本会话历史，figure=本会话图解"},"basis":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"}},"required":["source","basis"],"additionalProperties":false}}}''';
-// M1 只给 read_context 加了续读参数。对照旧记录前还原这两处，其他字节不变。
-String _beforeCursor(String raw) {
-  for (final added in [
-    '，有 next 时用 from 接着读，0 为开头',
-    r',"from":{"type":"integer","minimum":0}',
-  ]) {
-    expect(added.allMatches(raw), hasLength(1));
-    raw = raw.replaceFirst(added, '');
-  }
-  return raw;
-}
-
 String _withoutSessionTools(List<int> bytes) {
   final raw = utf8.decode(bytes);
   final tools = jsonDecode(raw)['tools'] as List?;
@@ -75,7 +65,7 @@ String _withoutSessionTools(List<int> bytes) {
   expect(tools.first['function']['name'], 'search_context');
   expect(tools[1]['function']['name'], 'read_context');
   final prefix = tools.take(2).map(jsonEncode).join(',');
-  expect(utf8.encode(_beforeCursor(prefix)), hasLength(884));
+  expect(utf8.encode(beforeCursor(prefix)), hasLength(884));
   return raw.replaceFirst('"tools":[$prefix,', '"tools":[');
 }
 
@@ -109,6 +99,7 @@ class _LocalSearch extends EvalProfiles implements SearchProvider {
     void Function(String?)? onSearchEffort,
   }) => this;
 
+  static final sent = <String>[];
   @override
   String get host => 'docs.example.org';
   @override
@@ -116,9 +107,12 @@ class _LocalSearch extends EvalProfiles implements SearchProvider {
     String query, {
     required void Function(String) onStage,
     required bool Function() active,
-  }) async => WebSearchResult('公开数据。', [
-    SearchSource('树木样册', Uri.parse('https://docs.example.org/forest')),
-  ]);
+  }) async {
+    sent.add(query);
+    return WebSearchResult('公开数据。', [
+      SearchSource('树木样册', Uri.parse('https://docs.example.org/forest')),
+    ]);
+  }
 }
 
 class _Fixture {
@@ -1824,6 +1818,93 @@ void main() {
       expect(jsonEncode(initial['messages']), isNot(contains('河谷林地')));
     });
 
+    test('M3 查过历史和记忆后可以联网，照抄资料的检索词不发出', () async {
+      allow();
+      await f.remember('我每周三晚上在北岸康复中心做膝盖理疗', scope: MemoryScope.global);
+      await f.storage.save(archivePair('我在榆湾学院读大二，室友柳青禾在做木工', '记下了。'));
+      _LocalSearch.sent.clear();
+      const looked = ['榆湾学院', '康复中心'];
+      f.model.batch('search_context', 2, (i) => {'query': looked[i]});
+      const queries = [
+        // 逐字带出历史和记忆，换标点和空格也一样。
+        '室友，柳青禾 在做木工 寒假',
+        '周三晚上在北岸康复中心 时间',
+        '榆湾学院 寒假安排',
+      ];
+      f.model.batch('web_search', queries.length, (i) => {'query': queries[i]});
+      f.model.reply('寒假安排见公告。[1]');
+      await f.send(question: '学校寒假什么时候放？', web: true, referenceChats: true);
+      expect(_LocalSearch.sent, ['榆湾学院 寒假安排']);
+      final errors = [
+        for (final row in f.model.bodies.last['messages'] as List)
+          if (row['role'] == 'tool' && '${row['content']}'.contains('未发出'))
+            row['content'],
+      ];
+      expect(errors, hasLength(2));
+      expect(f.dispatch.message!['webSources'], isNotEmpty);
+      // 联网后不再读历史，避免网页内容决定读什么、再带出去。
+      expect([
+        for (final t in f.model.bodies.last['tools'] as List)
+          t['function']['name'],
+      ], isNot(contains('search_context')));
+      // 这一轮用过联网和历史，以后只回查用户原话。
+      final saved = await f.disk(f.session);
+      expect(saved.canRecallPair(0), isFalse);
+    });
+
+    test('M3 检索次数被挡完后撤下联网工具，照常作答', () async {
+      allow();
+      await f.storage.save(archivePair('我在榆湾学院读大二，室友柳青禾在做木工', '记下了。'));
+      _LocalSearch.sent.clear();
+      f.model.tool('search_context', {'query': '榆湾学院'});
+      f.model.batch('web_search', 3, (i) => {'query': '室友柳青禾在做木工 $i'});
+      f.model.reply('没有查到公开信息。');
+      await f.send(question: '学校寒假什么时候放？', web: true, referenceChats: true);
+      expect(_LocalSearch.sent, isEmpty);
+      final last = [
+        for (final t in f.model.bodies.last['tools'] as List)
+          t['function']['name'],
+      ];
+      expect(last, isNot(contains('web_search')));
+      // 一次都没查成，沿用原有的如实说明，不采用模型的联网结论。
+      expect(f.dispatch.message!['content'], contains('未取得联网证据'));
+    });
+
+    test('M3 用户本轮亲口写的词可以检索，教师和教室仍不发出', () async {
+      allow();
+      await f.storage.save(archivePair('哈尔滨滨江工业大学的校历', '记下了。'));
+      _LocalSearch.sent.clear();
+      f.model.tool('search_context', {'query': '校历'});
+      f.model.tool('web_search', {'query': '哈尔滨滨江工业大学 校历'});
+      f.model.reply('见公告。[1]');
+      await f.send(
+        question: '查一下哈尔滨滨江工业大学的校历',
+        web: true,
+        referenceChats: true,
+      );
+      expect(_LocalSearch.sent, ['哈尔滨滨江工业大学 校历']);
+      const course = Course(
+        courseKey: 'c',
+        semesterId: 's',
+        source: CourseSource.manual,
+        color: '#000000',
+        name: '工程材料',
+        teacher: '柳青禾',
+        meetings: [],
+      );
+      final term = LocalTerm.create('春')..courses.add(course);
+      final privacy = SearchPrivacy()
+        ..protectTerm(term)
+        ..said('${course.name} ${course.teacher} 期末重点');
+      expect(privacy.permitsSearch('${course.name} 期末重点'), isTrue);
+      expect(privacy.permitsSearch('${course.teacher} 评价'), isFalse);
+      // 远程工具参数不接受原话豁免。
+      expect(privacy.permits('${course.name} 期末重点'), isFalse);
+      expect(privacy.permitsRemote({'q': '${course.name} 期末重点'}), isFalse);
+      privacy.said('期末重点');
+      expect(privacy.permitsSearch('${course.name} 期末重点'), isFalse);
+    });
+
     const introduction = '我在榆湾学院读大二。';
     const reply = '海棠楼的档案已整理。';
     const followUp = '请结合我的背景写一段自我介绍。';
@@ -2190,7 +2271,7 @@ void main() {
           final today =
               '今天是 ${calendarDate(day)}，周${timetableWeekdayNames[day.weekday - 1]}。';
           for (final (i, bytes) in f.model.bytes.indexed) {
-            var text = _beforeCursor(
+            var text = beforeCursor(
               utf8.decode(bytes).replaceFirst(today, '今天是 2026-12-20，周日。'),
             );
             expect(
@@ -2205,7 +2286,7 @@ void main() {
             expect(names, isNot(contains('search_memories')));
             expect(names.take(2), ['search_context', 'read_context']);
             final search = jsonEncode(tools[0]),
-                read = _beforeCursor(jsonEncode(tools[1]));
+                read = beforeCursor(jsonEncode(tools[1]));
             expect(
               utf8.encode(search),
               hasLength(
@@ -2248,32 +2329,7 @@ void main() {
     test('AG-3a 多次查找和读取共用预算，耗尽后撤下定义并预留回答', () async {
       allow();
       await f.storage.save(archivePair('石榴釉', '配色样本。'));
-      void batch(String name, int count, Data Function(int) args) {
-        f.model.replies.add((res) {
-          res.write(
-            jsonEncode({
-              'choices': [
-                {
-                  'message': {
-                    'tool_calls': [
-                      for (var i = 0; i < count; i++)
-                        {
-                          'id': '$name-$i',
-                          'type': 'function',
-                          'function': {
-                            'name': name,
-                            'arguments': jsonEncode(args(i)),
-                          },
-                        },
-                    ],
-                  },
-                },
-              ],
-            }),
-          );
-        });
-      }
-
+      final batch = f.model.batch;
       batch(
         'search_context',
         3,

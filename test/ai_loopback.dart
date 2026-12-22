@@ -80,4 +80,31 @@ class ModelLoopback {
       ),
     );
   }
+
+  /// 同一次回复里连续调用 [count] 次同名工具。
+  void batch(String name, int count, Data Function(int) args) {
+    replies.add(
+      (res) => res.write(
+        jsonEncode({
+          'choices': [
+            {
+              'message': {
+                'tool_calls': [
+                  for (var i = 0; i < count; i++)
+                    {
+                      'id': '$name-$i',
+                      'type': 'function',
+                      'function': {
+                        'name': name,
+                        'arguments': jsonEncode(args(i)),
+                      },
+                    },
+                ],
+              },
+            },
+          ],
+        }),
+      ),
+    );
+  }
 }

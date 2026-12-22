@@ -349,13 +349,13 @@ void _contextRequestTests() {
       ]);
       await flow.ask(4, '取样间隔该怎么定？');
       await flow.complete(4, '先测量截线长度。');
-      // b8d9b19 的五份完整 UTF-8 请求。只固定系统日期和本轮随机签发的句柄，
+      // b8d9b19 的五份完整 UTF-8 请求，第 3、4 包按 M3 保留联网工具后重录。只固定系统日期和本轮随机签发的句柄，
       // 保留原始序列化顺序、空白和转义，并核对句柄的出现次数。
       const hashes = [
         'ndVBVlqGz8SD/4Q4HhBkWcY1+myu2C3Rz55uQWEWdsA=',
         'PfoS/S93+82WuWK9xvA/1xpGC2CFX84Ztj9q+y1X6fw=',
-        'sd0hOJikLdiV/ob3Tl05nls/yD7Te+U6WGIHDs6glUo=',
-        'eBweCIC3QmAOg+b8wuGhqNfDMafDt5+y4+SD/9m5q3U=',
+        'zGFMO/9tml3COwuFeof92twy9C8yqDg7z0tJy0VaUvc=',
+        '0FhjMbxVSDlA4Wd+H3TEODEHn+S+vec8kMUUUi5JAVQ=',
         'lyesxucKEI4Zi/UVpj3Ba/uEiHZEsCZZFbvo7CGB9PA=',
       ];
       expect(flow.client.requests, hasLength(hashes.length));
@@ -363,15 +363,24 @@ void _contextRequestTests() {
         final raw = utf8.decode(req.wire);
         expect(raw, isNot(contains('processSteps')));
         expect(id.allMatches(raw), hasLength(const [0, 0, 1, 3, 0][i]));
+        // M3 起读过历史仍可联网，工具轮之间的系统提示和工具定义不再变化。
+        if (i < 4) {
+          final first = flow.client.requests.first.body;
+          expect(jsonEncode(req.body['tools']), jsonEncode(first['tools']));
+          expect(
+            (req.body['messages'] as List).first,
+            (first['messages'] as List).first,
+          );
+        }
         final wire = utf8.encode(
-          raw
+          beforeCursor(raw)
               .replaceFirst(RegExp(r'今天是 [0-9-]+，周.。'), '今天是 2026-12-22，周二。')
               .replaceAll(id, '0123456789abcdef'),
         );
         expect(
           base64Encode(const DartSha256().hashSync(wire).bytes),
           hashes[i],
-          reason: '第 ${i + 1} 包与 b8d9b19 不同',
+          reason: '第 ${i + 1} 包与基线不同',
         );
       }
     },

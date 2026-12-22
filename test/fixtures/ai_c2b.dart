@@ -4,3 +4,17 @@ const lookupHint =
 
 String withLookupHint(String packet) =>
     packet.replaceFirst('可用 Markdown。', '可用 Markdown。$lookupHint');
+
+/// M1 只给 read_context 加了续读参数。对照旧记录前还原这两处，其他字节不变。
+String beforeCursor(String raw) {
+  for (final added in const [
+    '，有 next 时用 from 接着读，0 为开头',
+    r',"from":{"type":"integer","minimum":0}',
+  ]) {
+    if (added.allMatches(raw).length != 1) {
+      throw StateError('续读参数应恰好出现一次');
+    }
+    raw = raw.replaceFirst(added, '');
+  }
+  return raw;
+}
