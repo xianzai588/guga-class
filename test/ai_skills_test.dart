@@ -329,11 +329,23 @@ void main() {
     expect(text, contains('"courses"'));
     expect(term.blocks, isEmpty, reason: '允许的提案仍须用户确认');
 
-    // 工具参数持续异常：回传重试一次后仍失败则中止提示用户
+    // 工具参数持续异常：重试一次仍失败就撤下工具要一次最终回答，
+    // 收尾轮还要调用工具才中止并提示用户，不再多发请求。
     requests.clear();
     mode = 'persistent_error';
-    await expectLater(send(), throwsA(isA<AiEndpointException>()));
-    expect(requests.length, 2);
+    await expectLater(
+      send(),
+      throwsA(
+        isA<AiEndpointException>().having(
+          (e) => '$e',
+          'message',
+          contains('连续失败'),
+        ),
+      ),
+    );
+    expect(requests.length, 3);
+    expect(requests[1]['tools'], isNotEmpty);
+    expect(requests.last.containsKey('tools'), isFalse);
   });
 
   Future<void> pumpSkills(

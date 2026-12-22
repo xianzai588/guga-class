@@ -235,6 +235,8 @@ class AgentRuntime {
   final void Function(bool success)? toolResult;
   final AgentRun? run;
 
+  static const _stuck = AiEndpointException('工具请求连续失败，请调整问题或检查权限');
+
   void _checkActive() {
     if (!active()) throw const AiEndpointException('已停止');
   }
@@ -389,11 +391,9 @@ class AgentRuntime {
           failedRounds = 0;
         } else if (++failedRounds >= 2) {
           // 工具一直用不上不等于答不了。先前查到的资料还在，交给模型收尾。
-          if (failedRounds == 2 && onStuck != null) {
-            onStuck!();
-          } else {
-            throw const AiEndpointException('工具请求连续失败，请调整问题或检查权限');
-          }
+          final settle = onStuck;
+          if (settle == null || failedRounds > 2) throw _stuck;
+          settle();
         }
         for (final step in steps.skip(processed)) {
           history.add(
@@ -427,7 +427,11 @@ class AgentRuntime {
       }
       if (calls.length > 6) throw const AiEndpointException('一次查询过多，请缩小范围');
       // 最后一次机会只接受答案。没有后续验证轮次时不再执行副作用。
-      if (round >= (stepLimit?.call() ?? maxSteps)) return const [];
+      if (round >= (stepLimit?.call() ?? maxSteps)) {
+        // 收尾轮仍要调用工具就到此为止，不再多发请求。
+        if (failedRounds >= 2) throw _stuck;
+        return const [];
+      }
       fallback = query != null;
       final actions = <lc.AgentAction>[];
       final ids = <String>{};
