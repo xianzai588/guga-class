@@ -207,6 +207,7 @@ class AgentRuntime {
     this.unopened,
     this.beforeTool,
     this.stepLimit,
+    this.onStuck,
     this.budget,
     this.toolResult,
     this.run,
@@ -227,6 +228,9 @@ class AgentRuntime {
   final AgentTool? Function(String name)? unopened;
   final void Function()? beforeTool;
   final int Function()? stepLimit;
+
+  /// 连续两轮工具都没有结果时调用。调用方撤下工具，下一次请求只接受答案。
+  final void Function()? onStuck;
   final AgentBudget? budget;
   final void Function(bool success)? toolResult;
   final AgentRun? run;
@@ -384,7 +388,12 @@ class AgentRuntime {
         if (hasObservation || referenceRound || unopenedRound) {
           failedRounds = 0;
         } else if (++failedRounds >= 2) {
-          throw const AiEndpointException('工具请求连续失败，请调整问题或检查权限');
+          // 工具一直用不上不等于答不了。先前查到的资料还在，交给模型收尾。
+          if (failedRounds == 2 && onStuck != null) {
+            onStuck!();
+          } else {
+            throw const AiEndpointException('工具请求连续失败，请调整问题或检查权限');
+          }
         }
         for (final step in steps.skip(processed)) {
           history.add(

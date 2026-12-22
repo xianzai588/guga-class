@@ -34,9 +34,12 @@ class SearchPrivacy {
   final _values = <String>{};
   final _passages = <String>[];
   // 历史、记忆和课程名里的词，用户本轮自己也写了就不算从资料里带出。
+  // 联网时历史和记忆只拦整句照抄，学校、产品等名称可以检索。
   // 教师、教室、凭据等始终按上面两组严格检查。
   final _quotableValues = <String>{};
   final _quotablePassages = <String>[];
+  // 会话标题和记忆名。单独一个名称可以联网检索，远程工具仍不能带。
+  final _names = <String>{};
   String _said = '';
   static final _other = RegExp(r'[^\p{L}\p{N}]', unicode: true);
 
@@ -72,7 +75,7 @@ class SearchPrivacy {
   /// 冻结本轮已有的字段，后续工具返回值只用于外发检查，不反过来遮住下一次查找。
   /// 与 permits 使用同一归一化规则，并把匹配位置映回原文。
   void Function(String, void Function(int, int)) valueMatcher() {
-    final values = [..._values, ..._quotableValues];
+    final values = [..._values, ..._quotableValues, ..._names];
     return (text, mark) {
       if (values.isEmpty) return;
       final plain = _plain(text);
@@ -102,6 +105,19 @@ class SearchPrivacy {
         }
       }
     };
+  }
+
+  void protectNames(Iterable<String> names) {
+    for (final name in names) {
+      final word = _plain(name);
+      if (word.length >= 2) _names.add(word);
+    }
+  }
+
+  /// 历史原文。短问题常常只是一个名词，按名称处理。
+  void protectHistory(String value) {
+    protectNames([value]);
+    if (_plain(value).length >= 7) protectText(value, quotable: true);
   }
 
   void protectText(String value, {bool quotable = false}) {
@@ -157,14 +173,55 @@ class SearchPrivacy {
 
   bool permits(String value) =>
       _clear(_plain(value), _values, _passages) &&
-      _clear(_plain(value), _quotableValues, _quotablePassages);
+      _clear(_plain(value), _quotableValues, _quotablePassages) &&
+      !_names.any(_plain(value).contains);
 
   /// 联网检索专用。远程工具参数和修图仍用 [permits]，不接受本轮原话豁免。
   bool permitsSearch(String value) {
     final plain = _plain(value);
     return _clear(plain, _values, _passages) &&
-        _clear(plain, _quotableValues, _quotablePassages, said: _said);
+        _clear(plain, _quotableValues, const [], said: _said) &&
+        !_copies(value);
   }
+
+  /// 与历史或记忆原文连续相同的长度达到上限才算照抄。
+  /// 汉字按 1 计，一个外文词或一串数字按 2 计，全称一般到不了这个长度。
+  static const copyLimit = 10;
+  static final _units = RegExp(r'[a-z0-9]+|[\p{L}\p{N}]', unicode: true);
+  bool _copies(String value) {
+    if (_quotablePassages.isEmpty) return false;
+    // 很短的记忆条目，整条出现也算照抄。
+    final plain = _plain(value);
+    if (_quotablePassages.any(
+      (s) => s.length < 7 && plain.contains(s) && !_said.contains(s),
+    )) {
+      return true;
+    }
+    final parts = [
+      for (final m in _units.allMatches(value.toLowerCase())) m[0]!,
+    ];
+    for (var i = 0; i < parts.length; i++) {
+      final run = StringBuffer();
+      var size = 0;
+      for (var j = i; j < parts.length && size < copyLimit; j++) {
+        run.write(parts[j]);
+        size += parts[j].length > 1 || parts[j].codeUnitAt(0) < 0x80 ? 2 : 1;
+      }
+      if (size < copyLimit) break;
+      final text = run.toString();
+      if (!_said.contains(text) &&
+          _quotablePassages.any((source) => source.contains(text))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // 电话和编号常被空格、短横隔开。整串都是年份的（2026-2027 学年）不算。
+  static final _spaced = RegExp(r'\d(?:[ .-]*\d){5,}');
+  static final _years = RegExp(r'^(?:19|20)\d\d(?:[ .-]+(?:19|20)\d\d)+$');
+  static bool numbered(String value) =>
+      _spaced.allMatches(value).any((m) => !_years.hasMatch(m[0]!));
 
   static bool _clear(
     String plain,
@@ -189,6 +246,7 @@ class SearchPrivacy {
     _passages.clear();
     _quotableValues.clear();
     _quotablePassages.clear();
+    _names.clear();
     _said = '';
   }
 }
@@ -233,8 +291,9 @@ class AgentResearch {
       publicKeywords(query, limit: direct ? 1200 : 120) &&
       !credentials.any(query.contains) &&
       privacy.permitsSearch(query) &&
+      !SearchPrivacy.numbered(query) &&
       !RegExp(
-        r'(?:\d[ .-]*){6}|姓名|联系电话|邮箱|宿舍|账户|账号|病历|证件|隐私|个人住址|身份证|\b(?:my|me|phone|email|password|private|account)\b',
+        r'姓名|联系电话|邮箱|宿舍|账户|账号|病历|证件|隐私|个人住址|身份证|\b(?:my|me|phone|email|password|private|account)\b',
         caseSensitive: false,
       ).hasMatch(query);
 
@@ -358,7 +417,7 @@ class AgentResearch {
     if (args.length != 1 || draft is! String || !canSend(draft.trim())) {
       return toolError(
         draft is String && !privacy.permitsSearch(draft)
-            ? '检索词不合规，带有本轮读到的个人资料，未发出。请改用学校、产品、事件等公开名称，去掉个人经历和原句'
+            ? '检索词不合规，照抄了本轮读到的个人资料，未发出。请只留学校、产品、事件等公开名称，去掉个人经历和原句'
             : '检索词不合规，请仅使用简短公开关键词',
       );
     }

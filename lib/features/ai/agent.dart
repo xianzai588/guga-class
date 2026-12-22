@@ -513,6 +513,7 @@ Future<Completion> runAgent(
   var lastPolicy = (false, false, false);
   var wasAutomatic = false;
   var invalidated = false;
+  var stuck = false;
   Never deny(ReplanReason reason, String message) {
     invalidated = true;
     diagnostics?.replan(reason);
@@ -577,7 +578,8 @@ Future<Completion> runAgent(
       final loaded = references?.users ?? const <UserSkill>[];
       if (loaded.any((s) => s.external)) imported = true;
       final lastRequest = reserve && limits.remainingModels <= 1;
-      final finalRound = supplement || round + 1 >= plan.steps || lastRequest;
+      final finalRound =
+          supplement || stuck || round + 1 >= plan.steps || lastRequest;
       answerOnly = reserve && finalRound;
       if (references != null &&
           !limits.attempted(PromptSkills.name) &&
@@ -1271,7 +1273,8 @@ Future<Completion> runAgent(
   final runtime = AgentRuntime(
     tools: registry,
     maxSteps: access.maxSteps,
-    stepLimit: () => plan.steps,
+    stepLimit: () => stuck ? 0 : plan.steps,
+    onStuck: () => stuck = true,
     budget: limits,
     toolResult: (success) {
       if (!success) canSupplement = false;

@@ -1821,13 +1821,13 @@ void main() {
     test('M3 查过历史和记忆后可以联网，照抄资料的检索词不发出', () async {
       allow();
       await f.remember('我每周三晚上在北岸康复中心做膝盖理疗', scope: MemoryScope.global);
-      await f.storage.save(archivePair('我在榆湾学院读大二，室友柳青禾在做木工', '记下了。'));
+      await f.storage.save(archivePair('我在榆湾学院读大二，室友柳青禾最近在做木工', '记下了。'));
       _LocalSearch.sent.clear();
       const looked = ['榆湾学院', '康复中心'];
       f.model.batch('search_context', 2, (i) => {'query': looked[i]});
       const queries = [
         // 逐字带出历史和记忆，换标点和空格也一样。
-        '室友，柳青禾 在做木工 寒假',
+        '室友，柳青禾 最近在做木工 寒假',
         '周三晚上在北岸康复中心 时间',
         '榆湾学院 寒假安排',
       ];
@@ -1854,10 +1854,10 @@ void main() {
 
     test('M3 检索次数被挡完后撤下联网工具，照常作答', () async {
       allow();
-      await f.storage.save(archivePair('我在榆湾学院读大二，室友柳青禾在做木工', '记下了。'));
+      await f.storage.save(archivePair('我在榆湾学院读大二，室友柳青禾最近在做木工', '记下了。'));
       _LocalSearch.sent.clear();
       f.model.tool('search_context', {'query': '榆湾学院'});
-      f.model.batch('web_search', 3, (i) => {'query': '室友柳青禾在做木工 $i'});
+      f.model.batch('web_search', 3, (i) => {'query': '室友柳青禾最近在做木工 $i'});
       f.model.reply('没有查到公开信息。');
       await f.send(question: '学校寒假什么时候放？', web: true, referenceChats: true);
       expect(_LocalSearch.sent, isEmpty);
@@ -1868,6 +1868,66 @@ void main() {
       expect(last, isNot(contains('web_search')));
       // 一次都没查成，沿用原有的如实说明，不采用模型的联网结论。
       expect(f.dispatch.message!['content'], contains('未取得联网证据'));
+    });
+
+    test('M3 资料里的校名和型号可以检索，整句照抄和被隔开的号码不发出', () async {
+      allow();
+      await f.storage.save(
+        archivePair('我在哈尔滨工程大学读大三，想买 Keychron K3 Pro，室友张子墨天天通宵打游戏', '记下了。'),
+      );
+      _LocalSearch.sent.clear();
+      const queries = [
+        '哈尔滨工程大学 2026-2027 学年校历',
+        'Keychron K3 Pro 价格',
+        '室友张子墨 天天通宵 打游戏 怎么办',
+      ];
+      f.model.tool('search_context', {'query': '哈尔滨'});
+      f.model.batch('web_search', queries.length, (i) => {'query': queries[i]});
+      f.model.reply('见公告。[1]');
+      await f.send(question: '帮我都查一下', web: true, referenceChats: true);
+      expect(_LocalSearch.sent, queries.take(2));
+      // 标题和短问题只是名称；记忆条目整条带出、或带给远程工具，仍然拦下。
+      final privacy = SearchPrivacy()
+        ..protectNames(['甲状腺结节'])
+        ..protectHistory('考研英语')
+        ..protectText('花生过敏', quotable: true);
+      expect(privacy.permitsSearch('甲状腺结节 考研英语 指南'), isTrue);
+      expect(privacy.permits('甲状腺结节 指南'), isFalse);
+      expect(privacy.permits('考研英语 时间'), isFalse);
+      expect(privacy.permitsSearch('花 生 过敏 零食'), isFalse);
+      expect(SearchPrivacy.numbered('2026-2027 学年'), isFalse);
+      for (final text in [
+        '138 2026 2027',
+        '2004-05-12',
+        '13 82 02 62 02 7',
+        '2026-2027-1',
+      ]) {
+        expect(SearchPrivacy.numbered(text), isTrue, reason: text);
+      }
+    });
+
+    test('M3 连续两轮工具都不合规时收起工具，仍交付回答', () async {
+      allow();
+      for (var i = 0; i < 2; i++) {
+        f.model.tool('calculate', {'expr': '1/(2*pi*R*C) $i'});
+      }
+      f.model.reply('截止频率 f = 1/(2πRC)。');
+      await f.send(question: 'RC 低通的截止频率怎么算？');
+      expect(f.model.bodies, hasLength(3));
+      expect(f.model.bodies[1]['tools'], isNotEmpty);
+      expect(f.model.bodies.last['tools'], isNull);
+      expect(jsonEncode(f.model.bodies.last), contains('现在只交付最终回答'));
+      expect(f.dispatch.message!['content'], contains('1/(2πRC)'));
+      // 收尾轮仍要调用工具才算失败，不会无限重试。
+      final before = f.model.bodies.length;
+      for (var i = 0; i < 3; i++) {
+        f.model.tool('calculate', {'expr': '再算 $i'});
+      }
+      await expectLater(
+        f.send(question: '再算一次？'),
+        throwsA(isA<AiEndpointException>()),
+      );
+      expect(f.model.bodies, hasLength(before + 3));
     });
 
     test('M3 用户本轮亲口写的词可以检索，教师和教室仍不发出', () async {

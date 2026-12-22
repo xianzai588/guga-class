@@ -300,13 +300,12 @@ class ContextSearch {
       workspace.addAll(entry.workspace);
       final candidate = entry.preview(id, key);
       // 编号、来源名和日期不是资料内容，登记后会误挡 history 之类的普通词。
-      final texts = [
-        for (final k in const ['title', 'name', 'snippet'])
+      privacy.protectNames([
+        for (final k in const ['title', 'name'])
           if (candidate[k] case final String text) text,
-      ];
-      privacy.protectValues(texts, quotable: true);
-      for (final text in texts) {
-        privacy.protectText(text, quotable: true);
+      ]);
+      if (candidate['snippet'] case final String text) {
+        _protect(privacy, entry, text);
       }
       candidates.add(candidate);
     }
@@ -361,7 +360,7 @@ class ContextSearch {
         versions.entries.every((v) => disk.versionOf(v.key) == v.value);
     if (lines.isEmpty || !valid() || !unchanged()) return '';
     _directoryCurrent = unchanged;
-    privacy.protectValues(titles, quotable: true);
+    privacy.protectNames(titles);
     onAccess?.call();
     return [
       '以下是你和用户以前的会话标题，与当前问题有关时先用 search_context 查原文再回答；无关就忽略',
@@ -906,12 +905,15 @@ class ContextSearch {
       onFigure(text);
     }
     for (final k in const ['question', 'answer', 'text', 'source', 'excerpt']) {
-      if (data[k] case final String text) {
-        privacy.protectValues([text], quotable: true);
-        privacy.protectText(text, quotable: true);
-      }
+      if (data[k] case final String text) _protect(privacy, entry, text);
     }
     return result;
+  }
+
+  void _protect(SearchPrivacy privacy, _Entry entry, String text) {
+    if (entry.source != 'memory') return privacy.protectHistory(text);
+    privacy.protectValues([text], quotable: true);
+    privacy.protectText(text, quotable: true);
   }
 }
 
