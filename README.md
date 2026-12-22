@@ -9,7 +9,7 @@
 [![Release](https://img.shields.io/github/v/release/zhouwu97/guga-class?label=%E4%B8%8B%E8%BD%BD&color=4c8bf5)](https://github.com/zhouwu97/guga-class/releases)
 ![平台](https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-Android%20%7C%20iOS-6aa84f)
 ![Flutter](https://img.shields.io/badge/Flutter-3.41-02569B?logo=flutter)
-[![License](https://img.shields.io/badge/license-MIT-lightgrey)](LICENSE)
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
 
 [下载与版本](#下载) · [核心功能](#功能) · [AI 学习助手](#咕嘎-ai学习与课表助手) · [支持的学校](#支持的学校) · [隐私](#隐私) · [常见问题](#常见问题) · [开发](#开发与构建)
 
@@ -311,14 +311,14 @@ adb shell am instrument -w -e class app.guga.schedule.SchoolCaptureTest app.guga
 
 ## 致谢与许可
 
-咕嘎课程表的代码以 [MIT](LICENSE) 许可发布。下列第三方内容沿用各自许可，许可全文随包放在 [assets/licenses](assets/licenses)，App 内「设置 → 第三方许可」可查看。
+咕嘎课程表的代码以 [MITNC-1.0](LICENSE)（MIT + NO CLAUDE）许可发布，此前已发布的版本仍按 MIT 许可。下列第三方内容沿用各自许可，许可全文随包放在 [assets/licenses](assets/licenses)，App 内「设置 → 第三方许可」可查看。
 
 | 内容 | 来源 | 许可 | 本仓库位置 |
 | --- | --- | --- | --- |
 | 学校适配，310 个入口、299 个脚本 | [ShiGuangSchedule/shiguang_warehouse](https://github.com/ShiGuangSchedule/shiguang_warehouse/tree/a7d7dde8b8e853bae00b8488eabd5a56fe89a86e)，固定提交 `a7d7dde` | MIT | `assets/adapters/sg-*.js` |
 | 南哪课表解析脚本，13 个入口 | [WheretoSleepinNJU/NJU-Class-Shedule-Flutter](https://github.com/WheretoSleepinNJU/NJU-Class-Shedule-Flutter/tree/03ae14ef2799089248b930d8797e72869f8f9639)，固定提交 `03ae14e` | Apache-2.0 | `assets/adapters/nju-*.js` |
-| 沈阳理工大学、遵义医科大学适配 | 本项目 | MIT | `assets/adapters/sylu.js`、`zmu.js` |
-| 河南工学院青果教务适配 | 本项目，课表解析改编自拾光 `TSU/tsu_01.js` | MIT | `assets/adapters/hait.js` |
+| 沈阳理工大学、遵义医科大学适配 | 本项目 | MITNC-1.0 | `assets/adapters/sylu.js`、`zmu.js` |
+| 河南工学院青果教务适配 | 本项目，课表解析改编自拾光 `TSU/tsu_01.js` | MITNC-1.0，改编部分保留拾光 MIT 声明 | `assets/adapters/hait.js` |
 | 液态玻璃折射与光谱色散 | [Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)，Copyright 2025 Kyant | Apache-2.0 | `shaders/guga_glass.frag`、`shaders/guga_switch.frag` |
 | 果冻弹簧动效与方向性菲涅尔光照 | [ruiqichenbiec/design-systems](https://github.com/ruiqichenbiec/design-systems/tree/7a424c93b9be13cf835b91ea67495fec2ec0584e)，Copyright 2026 DayDreamInAReverie | MIT | `lib/glass/dynamics.dart`、上述两个着色器 |
 | 导航栏透明光学 | 作者本人的 [zhouwu97/yunkao](https://github.com/zhouwu97/yunkao/tree/6578d132b3ee3ecc85b3f329afdc7c7797b53390)，固定提交 `6578d13`；光学算法来自上面两项，版权声明随之保留 | MIT | `shaders/guga_glass.frag` |

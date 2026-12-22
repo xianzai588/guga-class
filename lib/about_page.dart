@@ -286,7 +286,7 @@ class _AboutPageState extends State<AboutPage> {
                 icon: Icons.balance_rounded,
                 tint: const Color(0xFF30B0C7),
                 title: '开源协议',
-                value: 'MIT',
+                value: 'MITNC-1.0',
                 chevron: true,
                 onTap: () => open('$repoUrl/blob/main/LICENSE'),
               ),
@@ -339,7 +339,7 @@ class _AboutPageState extends State<AboutPage> {
           ),
           const SizedBox(height: 28),
           for (final line in [
-            '$appName V$appVersion（$appBuild）· MIT License',
+            '$appName V$appVersion（$appBuild）· MITNC-1.0 License',
             '© 2026 SYLUlive',
           ])
             Padding(
