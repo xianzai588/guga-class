@@ -3,6 +3,7 @@ import 'dart:isolate';
 
 import '../../agent_run.dart';
 import '../../memory/memory_filter.dart';
+import '../../process_step.dart';
 import '../../security/repair_privacy.dart';
 import '../../session.dart' show estimateTokens;
 import 'delivery_text.dart';
@@ -123,6 +124,7 @@ Future<List<GugaInspection>> _validate(
   bool Function() active, {
   List<int>? revised,
   String? edit,
+  bool checkingOriginal = false,
 }) async {
   if (blocks.isEmpty) return [];
   List<GugaInspection> reports;
@@ -177,6 +179,8 @@ Future<List<GugaInspection>> _validate(
       }
     }
     reports[i] = r;
+    // 原件的复检只决定能否保留，不能把它的通过记录成修改稿通过。
+    if (checkingOriginal) continue;
     final name = '图解 ${(revised?[i] ?? i) + 1}${revised != null ? " 修复后" : ""}';
     run.activity(
       '$name · ${containsSensitiveMemory(r.summary) ? "校验失败，已隐藏敏感详情" : r.summary}',
@@ -194,8 +198,43 @@ Future<List<GugaInspection>> _validate(
   return reports;
 }
 
-String _fence(String source) =>
-    '```guga\n$source${source.endsWith("\n") ? "" : "\n"}```';
+String _fence(String source, {String mark = '```'}) =>
+    '${mark}guga\n$source${source.endsWith("\n") ? "" : "\n"}$mark';
+
+// 行内原件没有围栏末尾的换行。保留这种写法，避免重开时源码多出一个字节。
+String _originalBlock(String source) {
+  if (!source.endsWith('\n')) {
+    final block = replyBlocks(source).singleOrNull;
+    if (block != null && block.raw && block.source == source) return source;
+  }
+  // 原件也可能来自更长的围栏，不能让源码中的标记提前结束图块。
+  var mark = '```';
+  while (source.contains(mark)) {
+    mark += mark;
+  }
+  return _fence(source, mark: mark);
+}
+
+// 行内图可跨空白共享状态，围栏则必须独占行。按重放时的实际边界隔开后文。
+String _separateOriginal(String text, int end, {required bool inline}) {
+  if (end == text.length) return text;
+  if (inline) {
+    if (!replyBlocks(text).any((b) => b.start < end && b.end > end)) {
+      return text;
+    }
+  } else if (text[end] == '\n') {
+    return text;
+  }
+  // 原先紧跟结束标签的普通文字移到行首后，也不能变成新的协议块。
+  final tail = text.substring(end);
+  final next = replyBlocks(tail).firstOrNull;
+  final indent = next != null && !tail.substring(0, next.start).contains('\n');
+  return text.replaceRange(
+    end,
+    end,
+    '${inline ? "\n\n---" : ""}\n${indent ? "    " : ""}',
+  );
+}
 
 String _target(ReplyBlock block, GugaInspection r) =>
     '${r.stage}错误：${r.renderError ?? r.error}\n'
@@ -458,12 +497,30 @@ Future<String> checkGugaReply(
     run.activity('图解 ${i + 1} · 修复成功');
   }
   final reports = record.after;
+  // 只改交付视图。首稿仍用于记忆拦截，原件不计入修复候选。
+  var kept = false;
+  if (edit != null && reports.single.failed) {
+    final original = (await _validate(
+      [ReplyBlock(0, edit.length, 0, edit)],
+      run,
+      renderCheck,
+      active,
+      checkingOriginal: true,
+    )).single;
+    if (!active()) return body;
+    if (!original.failed && original.figure != null) {
+      reports[0] = original;
+      replacements[0] = _originalBlock(edit);
+      kept = true;
+    }
+  }
   final refs = FigureReferences({
     for (final (i, r) in reports.indexed)
       if (!r.failed) i + 1: r,
   });
   final out = StringBuffer();
   var start = 0, index = 0, prose = false;
+  var originalEnd = 0;
   void append(String text) {
     if (text.trim().isNotEmpty) prose = true;
     out.write(plain ? text : refs.check(text));
@@ -491,13 +548,29 @@ Future<String> checkGugaReply(
           '图解 ${i + 1} · 原图对照 · ${changes.take(8).join("、")}${changes.length > 8 ? "等" : ""}',
         );
       }
+      // 行内稿前的缩进不能成为原件围栏的一部分。
+      if (kept &&
+          b.raw &&
+          delivered != edit &&
+          b.start > 0 &&
+          body[b.start - 1] != '\n') {
+        out.writeln();
+      }
       out.write(delivered);
+      if (kept) {
+        originalEnd = out.length;
+        final tail = _trailingProse(b);
+        if (tail.isNotEmpty) append('\n$tail');
+      }
       continue;
     }
     failed.add(i);
     if ((r.editFailure ?? record.rejectedEdit) case final reason?) {
       out.write(failedFigure(alternative: '本次修改未通过检查，$reason。原图保留在之前的消息中。'));
-    } else if (b.incomplete || r.renderError != null || r.empty) {
+    } else if (edit != null ||
+        b.incomplete ||
+        r.renderError != null ||
+        r.empty) {
       out.write(
         failedFigure(
           alternative: r.readings.isEmpty
@@ -520,10 +593,14 @@ Future<String> checkGugaReply(
   }
   if (refs.missing > 0) {
     run.activity('已标注 ${refs.missing} 处没有对应图解或控件的引导');
-    if (failed.isEmpty) {
+    if (failed.isEmpty && !kept) {
       out.write('\n\n${failedFigure()}');
       record.degraded++;
     }
+  }
+  if (kept) {
+    record.degraded++;
+    run.activity(ProcessStep.keptOriginal);
   }
   for (final i in failed) {
     if (prose ||
@@ -541,5 +618,14 @@ Future<String> checkGugaReply(
   run.degraded += record.degraded;
   run.failedDelivery += record.failed;
   run.inspectionMicros += local.elapsedMicroseconds;
+  if (kept) {
+    const notice = '新图没有画成功，下面保留的是原来的图。';
+    final text = _separateOriginal(
+      out.toString(),
+      originalEnd,
+      inline: replacements[0] == edit,
+    );
+    return '$notice${prose ? "文中提到的改动没有生效。" : ""}\n\n$text';
+  }
   return out.toString();
 }

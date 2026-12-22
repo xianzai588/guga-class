@@ -616,6 +616,171 @@ void main() {
       f.figures.rememberControls('$scope/0', original, {'A': 3});
     }
 
+    const notice = '新图没有画成功，下面保留的是原来的图。';
+
+    void expectKept(String source, {String? reason}) {
+      final text = f.dispatch.message!['content'] as String;
+      expect(text, startsWith(notice));
+      expect(replyBlocks(text).single.source, source);
+      if (reason != null) {
+        expect(f.turn.run.state.activities.join('\n'), contains(reason));
+      }
+    }
+
+    group('ag-keep', () {
+      final kept = '$notice\n\n${diagram(original)}';
+
+      void expectSource(String previous) {
+        final rows = f.model.bodies.last['messages'] as List;
+        final history = rows
+            .where((row) => row['role'] == 'assistant')
+            .map((row) => row['content'] as String);
+        expect(history.last, previous);
+        expect(history.where((s) => s.contains('bind:value')), [previous]);
+        expect(f.turn.reply.edit?.sent, isTrue);
+        expect(f.turn.reply.edit?.source, original);
+      }
+
+      for (final reopen in [false, true]) {
+        test('修复稿也未通过，${reopen ? "重开加密存档" : "紧接着"}再改一次成功', () async {
+          f.model.reply(diagram(original));
+          await f.send(question: '绘制实验曲线');
+          const prose = '已改成红色。';
+          f.model.reply('$prose\n${diagram("<unknown/>\n")}');
+          f.model.reply(diagram(original));
+          await f.send(question: '换成红色');
+          if (reopen) f.session = await f.disk(f.session);
+          final answer = f.session.messages.last;
+          final retained =
+              '$notice文中提到的改动没有生效。\n\n$prose\n${diagram(original)}';
+          expect(answer['content'], retained);
+          expect(answer['activities'], contains('图解 1 · 修改未成功，已保留原图'));
+          expect(answer['processSteps'].last['status'], 'failed');
+          final metrics = answer['runMetrics'];
+          expect(metrics['repairRequests'], 1);
+          expect(metrics['repairSucceeded'], 0);
+          expect(metrics['safeDegraded'], 1);
+          expect(metrics['deliveryFailed'], 0);
+
+          final red = diagram(original.replaceFirst('blue', 'red'));
+          f.model.reply(red);
+          await f.send(question: '再改一次');
+          expectSource(retained);
+          expect(f.dispatch.message!['content'], red);
+          expect(f.model.bodies, hasLength(4));
+        });
+      }
+
+      test('连续两次失败只保留最初的原件，每条说明只出现一次', () async {
+        draw();
+        for (final candidate in [original, '$original<timeline/>\n']) {
+          final previous = f.session.messages.last['content'] as String;
+          f.model.reply(diagram(candidate));
+          await f.send(question: '再改一次');
+          expectSource(previous);
+          expect(f.dispatch.message!['content'], kept);
+        }
+        expect(f.model.bodies, hasLength(2));
+      });
+
+      test('私有图和无公开标记的工具图不能发送，失败时也不能写回', () async {
+        for (final flags in <Data>[
+          {'privateFigures': true, 'publicFigureTools': true},
+          {
+            'tools': ['查询课程'],
+          },
+        ]) {
+          f.session = ChatSession(f.term.id);
+          draw();
+          f.session.messages.last.addAll(flags);
+          await f.storage.save(f.session);
+          f.session = await f.disk(f.session);
+          const bad = '```guga\n<unknown/>\n```';
+          f.model.reply(bad);
+          f.model.reply(bad);
+          await f.send(question: '再改一次');
+          expect(f.turn.reply.edit, isNull);
+          expect(f.dispatch.message!['content'], bad);
+          expect(f.session.canRecallPair(0), isFalse);
+          expect(jsonEncode(f.model.bodies), isNot(contains('Math.sin(k*x)')));
+        }
+      });
+
+      test('只有当前语言能重放的旧档图才可写回', () async {
+        for (final version in ['legacy', null]) {
+          f.session = ChatSession(f.term.id);
+          draw();
+          f.session.messages.last['uiLanguage'] = version;
+          f.model.reply(diagram(original));
+          await f.send(question: '再改一次');
+          if (version == null) {
+            expect(f.turn.reply.edit?.sent, isTrue);
+            expect(f.dispatch.message!['content'], kept);
+          } else {
+            expect(f.turn.reply.edit, isNull);
+            expect(f.dispatch.message!['content'], diagram(original));
+          }
+        }
+      });
+
+      test('公开图经读取课表的一轮写回，重开后只留占位且无法回查', () async {
+        f.model.tool('calculate', {
+          'expr': {
+            'op': 'add',
+            'args': [1, 1],
+          },
+        });
+        f.model.reply(diagram(original));
+        await f.send(question: '算出系数并绘制实验曲线');
+        expect(f.session.messages.last['publicFigureTools'], isTrue);
+        const date = '2026-12-15';
+        f.term.start = DateTime(2026, 12, 14);
+        f.model.tool('get_schedule', {'from': date, 'to': date});
+        f.model.reply(diagram(original));
+        await f.send(question: '查看课程再改一下图');
+        expect(f.turn.reply.edit?.sent, isTrue);
+        f.session = await f.disk(f.session);
+        final row = f.session.messages.last;
+        expect(row['content'], kept);
+        expect(row['privateFigures'], isTrue);
+        expect(row['publicFigureTools'], isNull);
+        expect(f.session.canRecallPair(2), isFalse);
+
+        // 隔离之前的公开图，单独核实这条写回的图不能再作为原件发送。
+        f.session.compact(2, '前文');
+        final result = await f.lookup(
+          basis: '实验曲线',
+          source: 'figure',
+          question: '再改一次',
+        );
+        expect(jsonDecode(result)['candidates'], isEmpty);
+        expect(f.turn.reply.edit, isNull);
+        final messages = f.model.bodies.last['messages'] as List;
+        final history = messages.firstWhere((r) => r['role'] == 'assistant');
+        expect(history['content'], contains('$notice\n\n〔图解〕'));
+        expect(jsonEncode(messages), isNot(contains('Math.sin(k*x)')));
+      });
+
+      test('夹带记忆提案的修改稿写回原件，普通失败仍按原规则保存记忆', () async {
+        f.consents.record(
+          f.model.endpoint.url,
+          ProviderConsentDecision.allowAlways,
+        );
+        const fact = '我偏好无糖茶';
+        final candidate = '${diagram("<unknown/>\n")}\n${_candidate(fact)}';
+        draw();
+        f.model.reply(candidate);
+        await f.send(question: fact, autoMemory: true);
+        expect(f.dispatch.message!['content'], kept);
+        expect((await f.store.loadDetailed()).items, isEmpty);
+
+        f.session = ChatSession(f.term.id);
+        f.model.reply(candidate);
+        await f.send(question: fact, autoMemory: true);
+        expect((await f.store.loadDetailed()).items.single.text, fact);
+      });
+    });
+
     test('M3B E01 E02 E03 唯一原件局部改色、追加和调范围均可交付', () async {
       for (final (q, next) in [
         ('把那张图的曲线改成红色', original.replaceFirst('blue', 'red')),
@@ -669,7 +834,7 @@ void main() {
         await f.send(question: command);
         final rows = f.model.bodies.single['messages'] as List;
         expect(rows.map((m) => m['content']), contains(diagram(parabola)));
-        expect(f.dispatch.message!['content'], contains('图解内容未发生变化'));
+        expectKept(parabola, reason: '图解内容未发生变化');
         expect(f.turn.run.budget.repairRequests, 0);
       });
     }
@@ -843,7 +1008,7 @@ void main() {
       await f.send(question: implicit);
       final rows = f.model.bodies.single['messages'] as List;
       expect(rows[2]['content'], diagram(parabola));
-      expect(f.dispatch.message!['content'], contains('图解内容未发生变化'));
+      expectKept(parabola, reason: '图解内容未发生变化');
       expect(f.turn.run.budget.repairRequests, 0);
     });
 
@@ -2460,9 +2625,7 @@ void main() {
         draw(source: parabola);
         f.model.reply(answer);
         await f.send(question: '去掉滑块，直接把 k 固定成 3');
-        final text = f.dispatch.message!['content'] as String;
-        expect(replyBlocks(text).single.language, 'guga-failure');
-        expect(text, contains(reason));
+        expectKept(parabola, reason: reason);
         expect(f.dispatch.answer!.changes, isEmpty);
         expect(f.turn.run.budget.repairRequests, 0);
       }
@@ -2576,8 +2739,7 @@ void main() {
         f.model.reply(diagram(candidate));
         await f.send(question: '修改图1');
         final text = f.dispatch.message!['content'] as String;
-        expect(replyBlocks(text).single.language, 'guga-failure', reason: type);
-        expect(text, contains('修改稿引入了本机数据组件'), reason: type);
+        expectKept(original, reason: '修改稿引入了本机数据组件');
         expect(text, isNot(contains('<$type')));
         expect(f.turn.run.budget.repairRequests, 0);
       });
@@ -2595,12 +2757,7 @@ void main() {
         draw();
         f.model.reply(candidate);
         await f.send(question: '修改图1');
-        final text = f.dispatch.message!['content'] as String;
-        expect(
-          replyBlocks(text).single.language,
-          'guga-failure',
-          reason: candidate,
-        );
+        expectKept(original);
         expect(f.dispatch.answer!.changes, isEmpty);
         expect(f.turn.run.budget.repairRequests, 0);
       }
@@ -2620,8 +2777,7 @@ void main() {
         await f.send(question: '修改第一张图');
         final text = f.dispatch.message!['content'] as String;
         expect(text, contains('保留说明'));
-        expect(text, contains('未发生变化'));
-        expect(replyBlocks(text).single.language, 'guga-failure');
+        expectKept(original, reason: '未发生变化');
         expect(f.turn.run.budget.repairRequests, 0);
       }
       // 只对唯一图解做原件对照。解释和并列的图沿用普通交付检查。
@@ -3017,7 +3173,7 @@ void main() {
       await f.send(question: 'New topic: gardens', referenceChats: true);
       expect(observed()['data']['source'], original);
       expect(jsonEncode(f.model.bodies.last), isNot(contains('当前图解控件读数')));
-      expect(f.dispatch.message!['content'], contains('未发生变化'));
+      expectKept(original, reason: '未发生变化');
       expect(f.turn.run.budget.repairRequests, 0);
       expect(f.session.inHistory(f.session.messages.length - 1), isFalse);
     });
@@ -3138,8 +3294,7 @@ void main() {
           expect(text, diagram(next));
           expect(f.turn.run.repaired, 1);
         } else {
-          expect(replyBlocks(text).single.language, 'guga-failure');
-          expect(text, contains('原图保留'));
+          expectKept(original);
           expect(f.turn.run.repaired, 0);
         }
       }

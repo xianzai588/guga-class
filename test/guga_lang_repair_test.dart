@@ -572,6 +572,58 @@ void main() {
     expect(copied, '<box>\n<unknown/>\n</box>\n');
   });
 
+  for (final brightness in Brightness.values) {
+    testWidgets('改图抽样失败后，原图滑块能拖到修改稿出错的端点（${brightness.name}）', (t) async {
+      t.view.physicalSize = const Size(320, 720);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final theme = ThemeData(brightness: brightness);
+      final probe = GugaRenderProbe(
+        view: t.view,
+        width: 320,
+        media: MediaQueryData.fromView(t.view),
+        theme: theme,
+      );
+      const original = '''
+{@state x=2}
+<slider min={0} max={4} step={1} bind:value={x}/>
+<text>读数{2*x}</text>
+''';
+      final draft = original.replaceFirst('2*x', '2/x');
+      final run = AgentRun('local')..start();
+      addTearDown(run.finish);
+      final body = await t.runAsync(
+        () => checkGugaReply(
+          '已修改原图。\n```guga\n$draft```',
+          editSource: original,
+          run: run,
+          renderCheck: probe.check,
+          active: () => true,
+          plain: false,
+          contextLimit: 64000,
+          request: (_) async => bad,
+        ),
+      );
+      await t.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          home: Scaffold(body: Answer(body!, uiLanguage: UiLanguage.v2)),
+        ),
+      );
+      expect(
+        find.textContaining('文中提到的改动没有生效。', findRichText: true),
+        findsWidgets,
+      );
+      expect(find.text('图解暂时无法显示'), findsNothing);
+      expect(find.text('读数4'), findsOneWidget);
+      await t.drag(find.byType(Slider), const Offset(-320, 0));
+      await t.pumpAndSettle();
+      expect(find.text('读数0'), findsOneWidget);
+      expect(find.text('图解暂时无法显示'), findsNothing);
+      expect(t.takeException(), isNull);
+    });
+  }
+
   test('抽样发现除零并复查修复结果，失败则保留初始图', () async {
     final r = await _finish(sample, response: corrected);
     expect(r.requests, hasLength(1));

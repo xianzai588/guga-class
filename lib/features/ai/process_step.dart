@@ -167,6 +167,8 @@ class ProcessStep {
     return const {};
   }
 
+  static const keptOriginal = '图解 1 · 修改未成功，已保留原图';
+
   static ProcessStep? figure(String activity) {
     if (!activity.startsWith('图解') &&
         !activity.contains('修复') &&
@@ -178,7 +180,9 @@ class ProcessStep {
         .replaceFirst(RegExp(r'^图解\s*\d*\s*(修复后)?\s*·?\s*'), '')
         .replaceFirst('原图对照 · ', '修改原图：')
         .replaceFirst('修复成功', '已修复');
-    final failed = RegExp('失败|未通过|未发起修复|安全降级|无可见节点').hasMatch(text);
+    final failed =
+        activity == keptOriginal ||
+        RegExp('失败|未通过|未发起修复|安全降级|无可见节点').hasMatch(text);
     return ProcessStep(
       'figure',
       '图解',

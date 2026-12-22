@@ -10,8 +10,10 @@ import 'package:guga_schedule/features/ai/generative_ui/lang/handbook.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/render_probe.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/repair.dart';
+import 'package:guga_schedule/features/ai/generative_ui/lang/reply_blocks.dart';
 import 'package:guga_schedule/features/ai/generative_ui/svg_diagram.dart';
 import 'package:guga_schedule/features/ai/generative_ui/svg_view.dart';
+import 'package:guga_schedule/features/ai/process_step.dart';
 import 'package:guga_schedule/features/ai/session.dart' show estimateTokens;
 
 const _curves = '''
@@ -188,6 +190,183 @@ void _clearMarks(GugaFigurePainter d) {
 }
 
 void main() {
+  group('ag-keep 单图交付', () {
+    const source =
+        '{@state a=1}\n  <slider label="振幅" min={1} max={4} bind:value={a}/>\n'
+        '<metric value={a}/>  \n';
+    const original = '```guga\n$source```';
+    const bad = '```guga\n<unknown/>\n```';
+    const changed = '```guga\n<text>新图</text>\n```';
+    const overflow =
+        '<box height={6}><plane points={{A:[0,0],B:[1,0]}} lengths={[["A","B"]]}/></box>\n';
+    const sample =
+        '```guga\n{@state x=1}<slider min={0} max={4} bind:value={x}/>'
+        '<metric value={2/x}/>\n```';
+    const note = '新图没有画成功，下面保留的是原来的图。';
+    const fullNote = '$note文中提到的改动没有生效。';
+
+    Future<(String, GugaReplyAudit, AgentRun)> check(
+      WidgetTester t,
+      String body, {
+      String? edit = source,
+      String repair = '',
+    }) async {
+      final run = AgentRun('local')..start();
+      addTearDown(run.finish);
+      final audit = GugaReplyAudit();
+      final probe = _probe(t);
+      final result = await t.runAsync(
+        () => checkGugaReply(
+          body,
+          editSource: edit,
+          run: run,
+          audit: audit,
+          renderCheck: probe.check,
+          active: () => true,
+          plain: false,
+          contextLimit: 32000,
+          request: (_) async {
+            run.budget.model(repair: true);
+            return repair;
+          },
+        ),
+      );
+      return (result!, audit, run);
+    }
+
+    for (final (name, draft, stage, requests) in [
+      ('语法错误', bad, '解析', 1),
+      ('重复属性', '```guga\n<text value="甲" value="乙"/>\n```', '解析', 1),
+      ('首次求值失败', '```guga\n<text>{null.x}</text>\n```', '首次求值', 1),
+      ('首帧渲染失败', '```guga\n$overflow```', '布局或绘制', 1),
+      ('交互抽样失败', sample, '运行抽样', 1),
+      ('内容无变化', original, '原件对照', 0),
+      ('夹带业务协议', '$changed\n```json\n{"courses":[]}\n```', '原件对照', 0),
+      ('引入本机数据', '```guga\n<timeline/>\n```', '原件对照', 0),
+      ('围栏未闭合', '```guga\n<text>新图</text>', '围栏', 1),
+    ]) {
+      testWidgets('$name 时逐字交付原件，只记一次降级', (t) async {
+        final (body, audit, run) = await check(t, draft);
+        expect(audit.before.single.stage, stage);
+        expect(audit.before.single.failed, isTrue);
+        expect(audit.before.single.editFailure != null, stage == '原件对照');
+        expect(run.budget.repairRequests, requests);
+        expect(body.trimRight(), '$note\n\n$original');
+        expect(replyBlocks(body).single.source, source);
+        expect(audit.delivered.keys.single, original);
+        final summary = audit.delivered[original]!;
+        expect(summary.controls, inspectGuga(source).figure!.controls);
+        expect(summary.values, {'a': 1});
+        expect(audit.accepted, isEmpty);
+        expect((audit.degraded, audit.failed), (1, 0));
+        expect((run.repaired, run.degraded, run.failedDelivery), (0, 1, 0));
+        const status = '修改未成功，已保留原图';
+        expect(run.state.activities, contains('图解 1 · $status'));
+        final step = run.state.processSteps.singleWhere(
+          (s) => s.summary == status,
+        );
+        expect(step.status, StepStatus.failed);
+      });
+    }
+
+    testWidgets('保留前后正文，按原件核对控件，缺失操作不再追加失败卡', (t) async {
+      const intro = '已修改原图。拖动“振幅”滑块。';
+      final (body, audit, _) = await check(t, '$intro\n$bad\n点击按钮。');
+      expect(body, '$fullNote\n\n$intro\n$original\n（此操作不可用）。');
+      expect(audit.degraded, 1);
+    });
+
+    testWidgets('修复候选未保留正文所指操作，最终仍按原图核对', (t) async {
+      const intro = '拖动“振幅”滑块。';
+      final (body, audit, run) = await check(
+        t,
+        '$intro\n$bad',
+        repair: changed,
+      );
+      expect(body, '$fullNote\n\n$intro\n$original');
+      expect(audit.accepted, isEmpty);
+      expect((run.repaired, run.degraded, run.failedDelivery), (0, 1, 0));
+    });
+
+    testWidgets('行内图与围栏图互换时保留原件源码和同行后文', (t) async {
+      const inline = '<card><text>原图</text></card>';
+      final (body, audit, _) = await check(t, bad, edit: inline);
+      expect(body, '$note\n\n$inline');
+      expect(audit.delivered.keys.single, inline);
+      expect(replyBlocks(body).single.source, inline);
+
+      const raw = '  <box><unknown/></box>后文';
+      final (restored, checked, _) = await check(t, raw);
+      final block = replyBlocks(restored).single;
+      expect(block.incomplete, isFalse);
+      expect(block.source, source);
+      expect(
+        checked.delivered.keys.single,
+        restored.substring(block.start, block.end),
+      );
+      expect(restored, endsWith('\n后文'));
+
+      const after = ' <card><text>同行示例</text></card>';
+      final (example, _, _) = await check(t, '<box><unknown/></box>$after');
+      expect(replyBlocks(example).single.source, source);
+      expect(example, endsWith(after));
+    });
+
+    testWidgets('行内原件的状态不能把图外文字并入已检查的图', (t) async {
+      const inline = '{@state a=1}<card><text>{a}</text></card>';
+      const tail = '<metric value={a}/>';
+      expect(replyBlocks('$bad\n$tail'), hasLength(1));
+      final (body, audit, _) = await check(t, '$bad\n$tail', edit: inline);
+      final block = replyBlocks(body).single;
+      expect(block.source, inline);
+      expect(
+        audit.delivered.keys.single,
+        body.substring(block.start, block.end),
+      );
+      expect(body, endsWith(tail));
+    });
+
+    testWidgets('围栏未闭合时恢复被吞入的后文并按原件核对', (t) async {
+      const tail = '拖动滑块观察。';
+      final (body, _, run) = await check(t, '```guga\n<text>新图</text>\n$tail');
+      expect(body, '$fullNote\n\n$original\n$tail');
+      expect(run.budget.repairRequests, 0);
+    });
+
+    testWidgets('原件首帧或交互抽样也不过时保留原有失败卡，不送修原件', (t) async {
+      for (final draft in ['```guga\n$overflow```', sample]) {
+        final (body, audit, run) = await check(
+          t,
+          draft,
+          edit: replyBlocks(draft).single.source,
+        );
+        expect(
+          body,
+          '```guga-failure\n图解暂时无法显示\n本次修改未通过检查，图解内容未发生变化。原图保留在之前的消息中。\n```',
+        );
+        expect(audit.delivered, isEmpty);
+        expect(run.budget.repairRequests, 0);
+      }
+    });
+
+    testWidgets('未发原件、无图、多图、修改成功和修复成功沿用原交付字节', (t) async {
+      for (final draft in [bad, sample]) {
+        expect((await check(t, draft, edit: null)).$1, draft);
+      }
+      for (final draft in ['只有文字。', '$bad\n$original', '正文\n$changed\n后文']) {
+        expect((await check(t, draft)).$1, draft);
+      }
+      final (body, audit, run) = await check(
+        t,
+        '正文\n$bad\n后文',
+        repair: changed,
+      );
+      expect(body, '正文\n$changed\n后文');
+      expect(audit.delivered.keys.single, changed);
+      expect((run.repaired, run.degraded, run.failedDelivery), (1, 0, 0));
+    });
+  });
+
   group('M2B R2', () {
     for (final (source, key, count, label) in [
       (_corner, 'p', 6, '拐点'),
