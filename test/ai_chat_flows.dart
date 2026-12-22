@@ -169,9 +169,14 @@ class _ChatFlow {
 
   Future<void> waitForFigure() async {
     // 正式回复结束时会在后台 isolate 校验图解，等待历史记录真正写入。
-    for (var i = 0; i < 80; i++) {
+    for (var i = 0; i < 160; i++) {
       final last = chat?.saved?.messages.lastOrNull;
-      if (last?['role'] == 'assistant' && last?['failed'] != true) return;
+      // 本轮未结束时存档里还是上一轮的回答，不能当作本轮已完成。
+      if (last?['role'] == 'assistant' &&
+          last?['failed'] != true &&
+          find.byTooltip('停止').evaluate().isEmpty) {
+        return;
+      }
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 10)),
       );
