@@ -455,7 +455,7 @@ class AgentRun {
     String name, {
     Map<String, dynamic> args = const {},
     String? label,
-    bool memoryOnly = false,
+    String? lookup,
   }) {
     if (state.ended) return;
     endReasoning();
@@ -467,7 +467,7 @@ class AgentRun {
       name,
       args,
       label: name == 'read_context' ? _contextTitles[args['id']] : label,
-      memoryOnly: memoryOnly,
+      lookup: lookup,
       sources: state.sources,
     );
     if (name == 'search_sources' && row.summary.isEmpty) {

@@ -85,6 +85,7 @@ class SelectedDocument {
   int get length => _parts.length;
   DocumentPart operator [](int i) => _parts[i];
   int get width => _maxWidth;
+  int get characters => _characters;
   Iterable<String> get sheets => _sheets;
   Map<String, Object> get metadata => {
     'unit': unit,
@@ -93,6 +94,29 @@ class SelectedDocument {
     if (width > 0) 'columns': width,
     if (_sheets.isNotEmpty) 'sheets': _sheets.toList(),
   };
+
+  /// 资料库只存解析出的文字。单元格保留原始数组，读回后统计与读取不变。
+  Map<String, dynamic> encode() => {
+    'unit': unit,
+    'parts': [
+      for (final p in _parts) [p.source, p.cells ?? p.text, ?p.sheet],
+    ],
+  };
+
+  factory SelectedDocument.restore(Map<String, dynamic> raw) {
+    final result = SelectedDocument._(raw['unit'] as String);
+    for (final row in raw['parts'] as List) {
+      final [source as int, value, ...rest] = row as List;
+      final sheet = rest.firstOrNull as String?;
+      if (value is List) {
+        result._addRow(source, value.cast<String>(), sheet: sheet);
+      } else {
+        result._add(source, value as String, sheet: sheet);
+      }
+    }
+    if (result.length == 0) throw const DocumentException('文件中没有可读取的正文');
+    return result;
+  }
 
   void _add(int source, String text, {List<String>? cells, String? sheet}) {
     _characters += text.length;

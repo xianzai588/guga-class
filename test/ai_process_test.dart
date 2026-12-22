@@ -243,10 +243,7 @@ void main() {
         '没有找到 · 部分结果',
       );
     }
-    expect(
-      ProcessStep.tool('search_context', {}, memoryOnly: true).verb,
-      '查记忆',
-    );
+    expect(ProcessStep.tool('search_context', {}, lookup: '查找记忆').verb, '查记忆');
     final run = AgentRun('error')..start();
     for (final name in ['search_context', 'read_context']) {
       run

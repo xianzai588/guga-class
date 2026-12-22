@@ -280,7 +280,7 @@ class AgentRuntime {
             label: target is AgentTool
                 ? target.remoteInfo?.name
                 : tool.processLabel?.call(args),
-            memoryOnly: tool.name == 'search_context' && tool.label == '查找记忆',
+            lookup: tool.name == 'search_context' ? tool.label : null,
           );
           final action = tool.describe?.call(args) ?? tool.label;
           onStage('正在$action');

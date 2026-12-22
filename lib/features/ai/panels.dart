@@ -758,6 +758,20 @@ extension _Panels on _AssistantState {
               title: '管理记忆',
               onTap: () => open(memoryManager),
             ),
+            if (library case final files?)
+              ListenableBuilder(
+                listenable: files,
+                builder: (_, _) => IosRow(
+                  key: const ValueKey('config-library'),
+                  icon: Icons.folder_open_rounded,
+                  tint: const Color(0xff7061cf),
+                  title: '资料库',
+                  value: files.loaded && !files.failed && files.files.isNotEmpty
+                      ? '${files.files.length} 个文件'
+                      : null,
+                  onTap: () => open(libraryManager),
+                ),
+              ),
             IosRow(
               leading: const SizedBox(
                 width: 38,
@@ -1288,6 +1302,8 @@ extension _Panels on _AssistantState {
                         if (aiBuiltinEnabled) ...[
                           nav(AiIcons.server, 'AI 接口', settings),
                           nav(AiIcons.brain, '记忆', memoryManager),
+                          if (library != null)
+                            nav(AiIcons.folder, '资料库', libraryManager),
                           nav(AiIcons.book, '复习计划', studyPlansManager),
                         ],
                         nav(AiIcons.import, '外部 AI 导入', externalImport),

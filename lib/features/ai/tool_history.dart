@@ -20,6 +20,8 @@ const legacyToolNames = {
   '查找以前的对话': 'search_context',
   '读取以前的对话': 'read_context',
   '读取以前的图解': 'read_context',
+  '查找资料': 'search_context',
+  '读取资料': 'read_context',
   '查找记忆': 'search_memories',
   '检索长期记忆': 'search_memories',
   '读取单条记忆': 'get_memory',

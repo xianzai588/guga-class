@@ -432,6 +432,12 @@ final featureGlyphs = <IconData, FeatureGlyph>{
     ],
   ),
   Icons.file_download_outlined: _downloadGlyph,
+  Icons.folder_open_rounded: const FeatureGlyph(
+    [
+      'p M6 3.500h3.200a3 3 0 0 1 2.300 1l1.100 1.300h5.400a3.500 3.500 0 0 1 3.500 3.500v7.700a3.500 3.500 0 0 1 -3.500 3.500h-12a3.500 3.500 0 0 1 -3.500 -3.500v-10a3.500 3.500 0 0 1 3.500 -3.500z',
+    ],
+    badge: ['r 2.500 11 19 9.500 3.500'],
+  ),
   Icons.extension_outlined: const FeatureGlyph(
     ['r 2.800 7 14.2 14.2 3.6'],
     badge: ['c 10 6 3', 'c 18 14 3'],

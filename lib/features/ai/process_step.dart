@@ -153,6 +153,12 @@ class ProcessStep {
         for (final row in items)
           if (row case {
             'id': final String id,
+            'title': final String title,
+            'location': final String location,
+          })
+            id: _short('$title · $location')
+          else if (row case {
+            'id': final String id,
             'date': final String date,
             'title': final String title,
           })
@@ -197,9 +203,9 @@ class ProcessStep {
     Data args, {
     String? label,
     List sources = const [],
-    bool memoryOnly = false,
+    String? lookup,
   }) {
-    final verb = _verb(name, args, memoryOnly);
+    final verb = _verb(name, args, lookup);
     final source = args['source'];
     final ref = source is int && source > 0 && source <= sources.length
         ? source
@@ -285,7 +291,10 @@ class ProcessStep {
     if (name == 'read_context') {
       return withResult(
         status: StepStatus.done,
-        summary: summary.isNotEmpty && data.containsKey('note')
+        // 接着往后读时位置会变，以实际读到的为准。
+        summary: data['location'] is String && data['title'] is String
+            ? _short('${data['title']} · ${data['location']}')
+            : summary.isNotEmpty && data.containsKey('note')
             ? '$summary · 仅用户原话'
             : summary,
       );
@@ -393,7 +402,7 @@ String _expression(Object? value) {
   return part(value, 0);
 }
 
-String _verb(String name, [Data args = const {}, bool memoryOnly = false]) =>
+String _verb(String name, [Data args = const {}, String? lookup]) =>
     switch (name) {
       'get_schedule' => '查课表',
       'get_exams' || 'open_exam' => '查考试',
@@ -405,7 +414,9 @@ String _verb(String name, [Data args = const {}, bool memoryOnly = false]) =>
       'fetch_url' || 'find_in_page' => '读网页',
       'search_context' => switch (args['sources']) {
         ['memory'] => '查记忆',
-        null when memoryOnly => '查记忆',
+        final List only when only.contains('file') => '查资料',
+        null when lookup == '查找记忆' => '查记忆',
+        null when lookup == '查找资料' => '查资料',
         _ => '查对话',
       },
       'read_context' => '读取',

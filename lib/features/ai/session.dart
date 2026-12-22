@@ -311,7 +311,9 @@ class ChatSession {
     }
     // 省略已失效的整个问答，避免重发被遗忘的原话或用回答把它带出。
     if (a['chatReferences'] != null ||
-        (a['memoryOrigin'] != null || a['memories'] != null) &&
+        (a['memoryOrigin'] != null ||
+                a['memories'] != null ||
+                a['libraryRefs'] != null) &&
             memoryAllowed?.call(a) != true) {
       return _HistoryAccess.hidden;
     }

@@ -3,6 +3,9 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'files/composer_attachments.dart';
+import 'files/document.dart' show SelectedDocument;
+import 'files/library_page.dart';
+import 'files/library_store.dart';
 import 'files/image_import.dart';
 import 'files/photo_drawer.dart';
 import 'files/photo_library.dart';
@@ -76,11 +79,12 @@ import 'turn_input.dart';
 import 'turn_decision.dart';
 import 'user_message.dart';
 
+part 'library_flow.dart';
 part 'panels.dart';
 
 enum _ComposerMenu { attachments, effort }
 
-enum _AttachmentSource { camera, photos, files }
+enum _AttachmentSource { camera, photos, files, library }
 
 /// 页面只保留当前轮和一个在其他会话继续的轮次。切换时整体交接。
 class _PageTurn {
@@ -202,6 +206,7 @@ class AssistantPage extends StatefulWidget {
     this.memoryStore,
     this.cardStateStore,
     this.studyPlanStore,
+    this.libraryStore,
     this.photoLibrary,
     this.allowTavily = false,
     this.readPage,
@@ -222,6 +227,9 @@ class AssistantPage extends StatefulWidget {
 
   /// 选图抽屉读取的相册，测试时换成内存相册。
   final PhotoLibrary? photoLibrary;
+
+  /// 资料库。注入独立会话存储的宿主也要显式给出，避免读到应用默认目录。
+  final LibraryStore? libraryStore;
 
   /// 可选供应商需由宿主显式开放。正式入口仅使用 Responses，旧配置不能启用它。
   final bool allowTavily;
@@ -270,6 +278,11 @@ class _AssistantState extends State<AssistantPage>
   MemoryService? get memoryService => aiBuiltinEnabled
       ? (_memoryService ??= MemoryService(store: memory!))
       : null;
+  LibraryStore? get library => aiBuiltinEnabled
+      ? widget.libraryStore ??
+            (widget.storage == null ? LibraryStore.shared : null)
+      : null;
+  bool _saveFiles = false;
   PeriodicMemoryReviewer? _periodicReviewer;
   PeriodicMemoryReviewer? get periodicReviewer => aiBuiltinEnabled
       ? (_periodicReviewer ??= PeriodicMemoryReviewer(store: memory!))
@@ -704,6 +717,7 @@ class _AssistantState extends State<AssistantPage>
         ? loadSettings(initial: true)
         : Future.value();
     _preferencesReady = _loadPreferences();
+    library?.load();
     // 异步迁移旧版明文会话文件（剥离历史记忆协议与引用正文并加密落盘）
     storage.migrateLegacySessions(
       stripInternalProtocol: aiBuiltinEnabled ? visibleReply : null,
@@ -1190,6 +1204,7 @@ class _AssistantState extends State<AssistantPage>
       if (!keepDraft) {
         input.clear();
         _items.clear();
+        _saveFiles = false;
         _photosOpen = false;
       }
       undo = null;
@@ -1424,6 +1439,12 @@ class _AssistantState extends State<AssistantPage>
         Icons.insert_drive_file_outlined,
         trailing: external ? '仅限文本' : '文档 8 MB · 图片 4 MB',
       ),
+      if (!external && library != null)
+        const AiMenuEntry(
+          _AttachmentSource.library,
+          '资料库',
+          Icons.folder_open_rounded,
+        ),
     ],
   );
 
@@ -1432,6 +1453,7 @@ class _AssistantState extends State<AssistantPage>
     if (!_canAddAttachment()) return;
     try {
       if (source == _AttachmentSource.files) return await attachFiles();
+      if (source == _AttachmentSource.library) return await pickFromLibrary();
       if (source == _AttachmentSource.photos && aiBuiltinEnabled) {
         return _openPhotos();
       }
@@ -2432,6 +2454,32 @@ class _AssistantState extends State<AssistantPage>
         }
       }
     }
+    // 资料库按接口单独授权，与长期记忆分开。没有可查的文件时不打扰。
+    if (library case final files?
+        when !compress &&
+            webQuery == null &&
+            !prepared.contextual &&
+            !incognito &&
+            decision.recallsFiles &&
+            normalizedOrigin != null) {
+      await files.load();
+      if (!mounted || !active()) return;
+      if (files.allows(normalizedOrigin) == null &&
+          files.candidates(termId).isNotEmpty) {
+        final allowed = await askLibraryConsent(
+          context,
+          Uri.parse(e.url).authority,
+        );
+        if (!active()) return;
+        if (allowed != null) {
+          try {
+            await files.setAllowed(normalizedOrigin, allowed);
+          } catch (_) {
+            notice('未能保存资料库授权，本轮不查找文件');
+          }
+        }
+      }
+    }
     if (!mounted || !active()) return;
 
     var ok = false;
@@ -2534,6 +2582,7 @@ class _AssistantState extends State<AssistantPage>
       policy: _buildMemoryPolicy(providerUrl: e.url, owner: owner),
       service: memoryService!,
       archive: storage,
+      library: library,
       figures: activeUiRegistry,
       cards: () => cardState,
     );
@@ -2554,7 +2603,15 @@ class _AssistantState extends State<AssistantPage>
         onSent: () {
           turn.markSent();
           _keepImages(prepared.attachments);
+          final keep = _saveFiles
+              ? [
+                  for (final f in _savable)
+                    if (prepared.attachments.contains(f)) f,
+                ]
+              : const <ChatAttachment>[];
+          unawaited(_keepFiles(keep));
           setState(() {
+            _saveFiles = false;
             _figureOffset = null;
             _pausedFollow = false;
             _preferBottom = false;
@@ -3159,6 +3216,7 @@ class _AssistantState extends State<AssistantPage>
           mainAxisSize: MainAxisSize.min,
           children: [
             if (_items.isNotEmpty) attachments(),
+            if (_savable.isNotEmpty) _saveRow(ios),
             // 文字从底栏加号旁边移到卡片左上角，保持排版宽度，避免逐帧折行。
             AnimatedBuilder(
               animation: _expansion,
@@ -4040,6 +4098,7 @@ class _AssistantState extends State<AssistantPage>
                     ),
                   ),
                 ),
+          ?_librarySources(m),
           for (final n in savedMemories[m] ?? const <SavedMemoryNotice>[])
             MemorySavedCard(
               notice: n,

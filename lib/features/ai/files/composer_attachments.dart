@@ -19,20 +19,26 @@ class ComposerItem {
     this.thumb,
     this.data,
     this.state = AttachmentState.ready,
-  });
+  }) : stored = false;
 
-  ComposerItem.ready(ChatAttachment value, {required this.key})
-    : photo = null,
-      source = null,
-      raw = null,
-      thumb = value.image,
-      data = value,
-      state = AttachmentState.ready;
+  ComposerItem.ready(
+    ChatAttachment value, {
+    required this.key,
+    this.stored = false,
+  }) : photo = null,
+       source = null,
+       raw = null,
+       thumb = value.image,
+       data = value,
+       state = AttachmentState.ready;
 
   final String key;
   final PhotoItem? photo;
   final String? source;
   final Uint8List? raw;
+
+  /// 从资料库选来的文件。
+  final bool stored;
   Uint8List? thumb;
   ChatAttachment? data;
   AttachmentState state;

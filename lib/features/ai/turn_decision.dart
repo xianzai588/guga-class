@@ -120,6 +120,7 @@ class TurnDecision {
     required this.recallsMemory,
     required this.recallsChats,
     required this.recallsSession,
+    required this.recallsFiles,
     required this.noTools,
     required this.explicitSkill,
     required this.guidance,
@@ -165,6 +166,9 @@ class TurnDecision {
   /// 内容。当前窗口里已有的对话不受影响。只要求“不保存”时仍可主动查找，
   /// 自动召回则随 [memory] 一并停用。
   final bool recallsMemory, recallsChats, recallsSession;
+
+  /// 本轮可以查找资料库里的文件。与上面三项用同一种拒绝判断，互不牵连。
+  final bool recallsFiles;
   final Set<String> readTools;
   bool allowsQuery(String name, AiCapabilityPolicy capabilities) =>
       schedule && readTools.contains(name) && capabilities.allowsTool(name);
@@ -210,7 +214,7 @@ class TurnDecision {
     caseSensitive: false,
   );
   static final _writes = RegExp(
-    r'存|记住|记录|记入|记进|写入|写进|写到|加入|加进|添加|更新|修改|删|清空|'
+    r'存|记住|记录|记入|记进|写入|写进|写到|加入|加进|添加|更新|改|删|清空|'
     r'\b(?:sav|stor|remember|writ|add|updat|delet|eras)',
     caseSensitive: false,
   );
@@ -264,6 +268,11 @@ class TurnDecision {
     r'(?:以前|之前|过去|此前|其他|其它|别的|旧)的?(?:聊天|对话|会话|记录)|'
     r'\b(?:past|previous|earlier|old|other) (?:chat|conversation|session)s?|'
     r'\b(?:chat|conversation) history|personal (?:data|info)',
+    caseSensitive: false,
+  );
+
+  static final _fileTarget = RegExp(
+    r'资料|文件|文档|课件|\b(?:files?|documents?|library|materials?)\b|personal (?:data|info)',
     caseSensitive: false,
   );
 
@@ -378,6 +387,7 @@ class TurnDecision {
         recalls &&
         !_refusesReading(text, _chatTarget) &&
         !_refusesReading(text, _chatMention, named: false);
+    final recallsFiles = recalls && !_refusesReading(text, _fileTarget);
     // 其他会话的原话由记忆设置授权，拒绝记忆时一并不读。
     // 反过来，只拒绝旧对话不影响已经保存的记忆。
     final recallsChats = recallsSession && recallsMemory;
@@ -420,6 +430,7 @@ class TurnDecision {
       recallsMemory: recallsMemory,
       recallsChats: recallsChats,
       recallsSession: recallsSession,
+      recallsFiles: recallsFiles,
       schedule: schedule,
       readTools: avoidSchedule ? const {} : Set.unmodifiable(reads),
       memory: !avoidMemory && (!askFirst || explicitMemoryIntent(text)),

@@ -8,6 +8,7 @@ import 'chat_turn.dart';
 import 'components/availability_binding.dart';
 import 'components/card_state.dart';
 import 'context_request.dart';
+import 'files/library_store.dart';
 import 'generative_ui/state.dart';
 import 'generative_ui/lang/delivery_text.dart';
 import 'lesson_topic.dart';
@@ -36,6 +37,7 @@ class ChatDispatch {
     required this.policy,
     required this.service,
     this.archive,
+    this.library,
     required this.figures,
     required this.cards,
     this.openMcpWire,
@@ -50,6 +52,7 @@ class ChatDispatch {
   final MemoryPolicy policy;
   final MemoryService service;
   final ChatStorage? archive;
+  final LibraryStore? library;
   final GugaUiStateRegistry figures;
   final CardStateStore? Function() cards;
   ChatSession get session => turn.target;
@@ -209,6 +212,13 @@ class ChatDispatch {
             m.id: m.revision,
     };
     bool memoryAllowed(Data row) {
+      // 引用过文件的回答，要求每份文件仍在、未换版本、仍允许这个接口查找。
+      if (row['libraryRefs'] case final refs?) {
+        if (library?.allowsRefs(refs, term.id, policy.providerOrigin) != true) {
+          return false;
+        }
+        if (row['memoryOrigin'] == null && row['memories'] == null) return true;
+      }
       final revisions = row['memoryRevisions'], stamp = row['memoryAt'];
       return snapshot != null &&
           !snapshot.readOnlyProtected &&
@@ -292,6 +302,7 @@ class ChatDispatch {
       policy: policy,
       service: service,
       archive: archive,
+      library: library,
       memorySnapshot: snapshot,
     );
     message = await completion.finish(

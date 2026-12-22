@@ -17,6 +17,10 @@ Future<void> pickChatFiles({
   required bool Function() active,
   required void Function(ChatAttachment) onFile,
   required void Function(String) notice,
+
+  /// 资料库只收能读出文字的文档。
+  bool documentsOnly = false,
+  void Function(String name)? onStart,
 }) async {
   if (remaining <= 0 || !active()) return;
   final localOnly = !aiBuiltinEnabled || external;
@@ -25,20 +29,25 @@ Future<void> pickChatFiles({
     type: FileType.custom,
     allowedExtensions: localOnly
         ? _legacy.toList()
-        : [..._images.keys, ...documentFormats],
+        : [if (!documentsOnly) ..._images.keys, ...documentFormats],
   );
   if (result == null) return;
   for (final file in result.files.take(remaining)) {
     if (!active()) return;
     try {
       final extension = file.extension?.toLowerCase() ?? '';
-      final mime = _images[extension];
+      final mime = documentsOnly ? null : _images[extension];
+      onStart?.call(file.name);
       if (file.path == null ||
           (localOnly
               ? !_legacy.contains(extension)
               : mime == null && !documentFormats.contains(extension))) {
         throw DocumentException(
-          localOnly ? '仅支持文本文件' : '不支持该文件，请选择图片、文本、PDF、DOCX 或 XLSX',
+          localOnly
+              ? '仅支持文本文件'
+              : documentsOnly
+              ? '不支持该文件，请选择文本、PDF、DOCX 或 XLSX'
+              : '不支持该文件，请选择图片、文本、PDF、DOCX 或 XLSX',
         );
       }
       final limit = localOnly

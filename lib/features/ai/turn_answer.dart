@@ -14,6 +14,7 @@ import 'generative_ui/decision_marker.dart';
 import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/repair.dart';
 import 'context_search.dart';
+import 'files/library_store.dart';
 import 'lesson_topic.dart';
 import 'memory/chat_evidence.dart';
 import 'memory/memory_evidence.dart';
@@ -54,6 +55,7 @@ class TurnAnswer {
     required this.policy,
     required this.service,
     this.archive,
+    this.library,
     this.memorySnapshot,
     this.extraTools = const [],
     this.selected = const [],
@@ -77,6 +79,7 @@ class TurnAnswer {
   final MemoryPolicy policy;
   final MemoryService service;
   final ChatStorage? archive;
+  final LibraryStore? library;
   ChatEvidence evidence = const ChatEvidence();
   ContextSearch? _search;
   int? _historyRevision;
@@ -241,6 +244,7 @@ class TurnAnswer {
         : ContextSearch(
             session: _session,
             archive: archive,
+            library: library,
             policy: policy,
             service: service,
             live: currentPolicy,
@@ -256,7 +260,7 @@ class TurnAnswer {
     if (search != null) {
       checks.add(
         () =>
-            !search.used && !search.hasDirectory ||
+            !search.used && !search.hasDirectory && !search.listsFiles ||
             search.current &&
                 settings.endpoint == endpoint &&
                 credentials.containsAll(settings.reservedTokens),
@@ -421,7 +425,9 @@ class TurnAnswer {
   Data _record(String content, {required bool hadMemory}) {
     final run = turn.run;
     final state = run.state;
-    final contextRead = _search?.used == true;
+    // 只读过文件的回答仍可用于追问，由文件的当前状态决定能否再发送。
+    final contextRead = _search?.usedArchive == true;
+    final libraryRefs = _search?.libraryRefs(content) ?? const [];
     // 已核实的公开检索仍由 webQuery / webSources 隔离普通历史和自动审查。
     // 不覆盖输入侧已有的排除标记，主动回查还要逐项核验实际工具来源。
     final exclude = _remote || _attempted && (!_researched || _insufficient);
@@ -470,6 +476,7 @@ class TurnAnswer {
       if (state.toolNames.isNotEmpty) 'toolNames': state.toolNames,
       if (proposed.isNotEmpty) 'pendingMemory': true,
       if (contextRead) 'contextRead': true,
+      if (libraryRefs.isNotEmpty) 'libraryRefs': libraryRefs,
       if (state.activities.isNotEmpty) 'activities': state.activities,
       'runMetrics': run.metrics,
       'skill': decision.skill.name,
