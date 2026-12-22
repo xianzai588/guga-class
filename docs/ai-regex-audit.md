@@ -268,6 +268,7 @@
 | turn_decision.dart:188 | _declined·断句 | 限定否定记忆的分句 | 权限隐私安全 | 否定跨句或失效 | 不能越过本机检查 | 保留 |
 | turn_decision.dart:199 | _restrictedQueries·断句 | 分离允许与拒绝的查询对象 | 权限隐私安全 | 组合读取范围错置 | 不能越过本机检查 | 保留 |
 | turn_decision.dart:207 | _restrictedQueries·个人资料 | 整体拒绝个人信息读取 | 权限隐私安全 | 错留或错关查询 | 不能越过本机检查 | 保留 |
+| turn_decision.dart | _fileTarget | 将拒绝关联到资料库文件 | 权限隐私安全 | 查找未遵守拒绝或被误关 | 不能越过本机检查 | 资料库新增，不计入基线总数，与 `_memoryTarget`、`_chatTarget` 共用同一套拒绝判断。`_writes` 的「修改」放宽为「改」，「不要改动…」不再当作拒绝读取 |
 | turn_decision.dart:218 | _personalMemory | 将拒绝关联到记忆与偏好 | 权限隐私安全 | 召回未遵守拒绝或被误关 | 不能越过本机检查 | M0 改为 `_memoryTarget`、`_chatTarget`，拒绝读取与拒绝保存分开 |
 | turn_decision.dart:226 | _add | 附件新增提案范围 | 权限隐私安全 | 该轮漏开或误开新增提案 | 不能越过本机检查 | 保留 |
 | turn_decision.dart:230 | _adjust | 附件调课提案范围 | 权限隐私安全 | 该轮漏开或误开调课提案 | 不能越过本机检查 | 保留 |

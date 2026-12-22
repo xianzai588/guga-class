@@ -8,6 +8,8 @@ import 'package:guga_schedule/features/ai/agent_reply.dart';
 import 'package:guga_schedule/features/ai/chat_dispatch.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
 import 'package:guga_schedule/features/ai/completion.dart';
+import 'package:guga_schedule/features/ai/files/document.dart';
+import 'package:guga_schedule/features/ai/files/library_store.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/repair.dart';
 import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/memory/memory_service.dart';
@@ -205,6 +207,38 @@ Future<bool> _canUndo(MemoryStore store, List<MemoryChange> saved) async {
   return true;
 }
 
+// GUGA_EVAL_LIBRARY 指向一个目录，其中的文件作为用户资料库，已授权当前接口。
+Future<LibraryStore?> _library(
+  Directory root,
+  List<int> key,
+  String term,
+  String url,
+) async {
+  final source = Platform.environment['GUGA_EVAL_LIBRARY'];
+  if (source == null) return null;
+  final store = LibraryStore(
+    root: Directory('${root.path}/library'),
+    keyProvider: () async => key,
+  );
+  final files = [
+    await for (final f in Directory(source).list())
+      if (f is File) f,
+  ]..sort((a, b) => a.path.compareTo(b.path));
+  for (final file in files) {
+    final name = file.uri.pathSegments.last;
+    await store.add(
+      name,
+      SelectedDocument.parse(
+        name.split('.').last.toLowerCase(),
+        await file.readAsBytes(),
+      ),
+      workspaceId: term,
+    );
+  }
+  await store.setAllowed(normalizeApiOrigin(url)!, true);
+  return store;
+}
+
 Future<EvalAnswer> askEvalCase(
   EvalProfiles profiles,
   EvalCase task,
@@ -242,6 +276,7 @@ Future<EvalAnswer> askEvalCase(
   final skills = skillRoot == null
       ? const <UserSkill>[]
       : await UserSkillStore(root: Directory(skillRoot)).list();
+  final library = await _library(root, key, term.id, endpoint.url);
   late ChatSession session;
   late GugaUiStateRegistry figures;
   late EvalAnswer answer;
@@ -302,6 +337,7 @@ Future<EvalAnswer> askEvalCase(
           policy: policy,
           service: service,
           archive: archive,
+          library: library,
           figures: figures,
           cards: () => null,
           openMcpWire: mcp == null ? null : () => mcp,
@@ -329,6 +365,7 @@ Future<EvalAnswer> askEvalCase(
           if (body != capture.original) 'original': capture.original,
           'memoryCount': (message['memories'] as List?)?.length ?? 0,
           'remembered': [for (final change in changes) change.item.text],
+          if (library != null) 'libraryRefs': message['libraryRefs'],
         });
         finished = turn.finish(success: capture.repairFailure == null);
         if (!finished) {
