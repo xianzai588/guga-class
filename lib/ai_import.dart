@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:timetable/timetable.dart';
@@ -12,6 +11,7 @@ import 'ai_settings.dart';
 import 'features/workspaces/workspace.dart';
 import 'glass_dock.dart';
 import 'ios.dart';
+import 'photo_picker.dart';
 
 /// 交给任意 AI 的提示词：带上作息、教学周、今天的日期和现有课表，
 /// AI 才能把钟点换成节次、把「下周三」换成具体日期，并把调课、停课对上已有的课。
@@ -556,9 +556,7 @@ class _AiImportState extends State<AiImportPage> {
     List<int>? image;
     var mime = 'image/jpeg';
     if (withImage) {
-      final path = (await FilePicker.platform.pickFiles(
-        type: FileType.image,
-      ))?.files.single.path;
+      final path = await pickPhoto();
       if (path == null || !mounted) return;
       image = await File(path).readAsBytes();
       mime = switch (path.split('.').last.toLowerCase()) {

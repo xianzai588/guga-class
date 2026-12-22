@@ -3,7 +3,6 @@ import 'dart:math' as math;
 import 'dart:io';
 import 'dart:ui' as ui;
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:timetable/timetable.dart';
 
@@ -13,6 +12,7 @@ import 'features/workspaces/workspace.dart';
 import 'ios.dart';
 import 'oklch.dart';
 import 'photo_editor.dart';
+import 'photo_picker.dart';
 import 'wallpaper_tint.dart';
 
 const _todayCanvas = Color(0xfff5f7fc);
@@ -402,8 +402,7 @@ class _AppearancePageState extends State<AppearancePage> {
   }
 
   Future<void> pickImage() async {
-    final pick = await FilePicker.platform.pickFiles(type: FileType.image);
-    final path = pick?.files.single.path;
+    final path = await pickPhoto();
     if (path == null || !mounted) return;
     final dir = await backgroundDir(store).create(recursive: true);
     // 原图留 2.5 倍屏幕的余量给取景放大用。

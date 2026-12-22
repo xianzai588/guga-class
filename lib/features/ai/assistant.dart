@@ -26,6 +26,7 @@ import '../../exam_sheet.dart';
 import '../../glass_dock.dart';
 import 'glass.dart';
 import '../../ios.dart';
+import '../../photo_picker.dart';
 import '../../today_page.dart' show teachingWeekOf;
 import '../workspaces/workspace.dart';
 import 'agent_budget.dart';
@@ -1437,7 +1438,7 @@ class _AssistantState extends State<AssistantPage>
   /// 系统相机或系统选图器。抽屉里的「拍照」和无相册权限时走这里。
   Future<void> _pickSystemImages(bool camera) async {
     try {
-      final picker = ImagePicker();
+      final picker = photoPicker();
       final shots = camera
           ? [
               ?await picker.pickImage(
