@@ -55,6 +55,70 @@ class _History extends ChatStorage {
   Future<void> save(ChatSession s, {bool delete = false}) async {}
 }
 
+/// 读写在真实区域执行并计数。写入队列是全局的，留在组件测试时钟里的未完成写入
+/// 会让后面的用例一直排队。
+class _Store extends UserSkillStore {
+  _Store({super.root});
+  int busy = 0;
+
+  Future<T> _run<T>(Future<T> Function() action) {
+    final done = Completer<T>();
+    busy++;
+    Zone.root.run(() async {
+      try {
+        final value = await action();
+        busy--;
+        done.complete(value);
+      } catch (e, stack) {
+        busy--;
+        done.completeError(e, stack);
+      }
+    });
+    return done.future;
+  }
+
+  @override
+  Future<List<UserSkill>> list() => _run(super.list);
+  @override
+  Future<UserSkill> create({
+    required String name,
+    required String description,
+    required String body,
+    required UserSkillSource source,
+    bool enabled = true,
+    bool auto = false,
+  }) => _run(
+    () => super.create(
+      name: name,
+      description: description,
+      body: body,
+      source: source,
+      enabled: enabled,
+      auto: auto,
+    ),
+  );
+  @override
+  Future<UserSkill> update(
+    String id, {
+    String? name,
+    String? description,
+    String? body,
+    bool? enabled,
+    bool? auto,
+  }) => _run(
+    () => super.update(
+      id,
+      name: name,
+      description: description,
+      body: body,
+      enabled: enabled,
+      auto: auto,
+    ),
+  );
+  @override
+  Future<void> delete(String id) => _run(() => super.delete(id));
+}
+
 class _Flow {
   _Flow(this.t) {
     addTearDown(t.view.reset);
@@ -64,7 +128,7 @@ class _Flow {
 
   final WidgetTester t;
   final root = Directory('build').createTempSync('skill-pages-');
-  late final store = UserSkillStore(root: root);
+  late final store = _Store(root: root);
   final workspace = WorkspaceStore(File('unused'))..book = Workbook.initial();
   final history = _History();
   final boundary = GlobalKey();
@@ -120,11 +184,17 @@ class _Flow {
   }
 
   Future<void> flush() async {
+    // 至少推进 12 帧，再等到读写真正结束。慢机器上写盘可能远超几十毫秒。
+    final clock = Stopwatch()..start();
     for (
       var i = 0;
       i < 12 ||
-          i < 50 &&
-              find.byType(CupertinoActivityIndicator).evaluate().isNotEmpty;
+          clock.elapsed < const Duration(seconds: 20) &&
+              (store.busy > 0 ||
+                  find
+                      .byType(CupertinoActivityIndicator)
+                      .evaluate()
+                      .isNotEmpty);
       i++
     ) {
       await t.pump(const Duration(milliseconds: 100));
@@ -132,6 +202,7 @@ class _Flow {
         () => Future<void>.delayed(const Duration(milliseconds: 3)),
       );
     }
+    expect(store.busy, 0);
     await t.pumpAndSettle();
   }
 
@@ -488,7 +559,8 @@ void main() {
     // 等落盘和弹窗返回，按详情路由的动画进度取帧。
     for (
       var i = 0;
-      i < 100 && animation.status != AnimationStatus.reverse;
+      (i < 100 || f.store.busy > 0) &&
+          animation.status != AnimationStatus.reverse;
       i++
     ) {
       await t.runAsync(
@@ -518,7 +590,11 @@ void main() {
     await f.open();
     await f.tap(find.text('第九项'));
     await t.tap(find.byKey(const ValueKey('skill-auto')));
-    for (var i = 0; i < 35 && find.byType(SnackBar).evaluate().isEmpty; i++) {
+    for (
+      var i = 0;
+      (i < 35 || f.store.busy > 0) && find.byType(SnackBar).evaluate().isEmpty;
+      i++
+    ) {
       await t.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 5)),
       );
