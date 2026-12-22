@@ -183,6 +183,8 @@ void main() {
     const svg = '<svg viewBox="0 0 100 100"><circle cx="10" cy="10" r="4"/>';
     await _feed(t, svg);
     await t.pumpAndSettle();
+    // 解析实际耗时超过一帧就会限流 250 ms，机器忙时也要先等过这段再喂。
+    await t.pump(const Duration(milliseconds: 250));
     await _feed(t, '$svg<rect width="10" height="10"/><line x2="40" y2="40"/>');
     final canvas = t.widget<InlineSvgCanvas>(find.byType(InlineSvgCanvas));
     expect(canvas.reveals.length, 2);
