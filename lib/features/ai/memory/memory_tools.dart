@@ -6,7 +6,6 @@ import 'memory_model.dart';
 import 'memory_service.dart';
 
 const memoryToolNames = {
-  'search_memories': '检索长期记忆',
   'get_memory': '读取单条记忆',
   'list_memory_paths': '查看记忆分类路径',
   'read_memory_path': '读取路径下的记忆',
@@ -27,27 +26,6 @@ List<Data> memoryToolsFor(MemoryPolicy policy) {
 
   return [
     if (readAllowed) ...[
-      {
-        'type': 'function',
-        'function': {
-          'name': 'search_memories',
-          'description':
-              '按关键词检索已授权记忆。跨语言时可以把用户原词和同义词、译名用空格分隔，按同一次查询召回。不要据译名推断新事实。',
-          'parameters': {
-            'type': 'object',
-            'properties': {
-              'query': {'type': 'string'},
-              'path': {'type': 'string'},
-              'scope': {
-                'type': 'string',
-                'enum': ['global', 'workspace', 'session'],
-              },
-              'limit': {'type': 'integer'},
-            },
-            'required': ['query'],
-          },
-        },
-      },
       {
         'type': 'function',
         'function': {
@@ -244,34 +222,6 @@ Future<String> executeMemoryTool({
 
   try {
     switch (name) {
-      case 'search_memories':
-        final query = args['query'] is String ? args['query'] as String : '';
-        final path = args['path'] is String ? args['path'] as String : null;
-        final scope = MemoryScope.byName(args['scope'] as String?);
-        final limit = args['limit'] is int ? args['limit'] as int : 8;
-        final items = await service.search(
-          policy: policy,
-          query: query,
-          pathPrefix: path,
-          scope: scope,
-          limit: limit.clamp(1, 8),
-          now: now,
-        );
-        onTool?.call(memoryToolNames[name]!);
-        return encode([
-          for (final m in items.take(8))
-            {
-              'id': m.id,
-              'type': m.type.name,
-              'category': m.category.name,
-              'path': m.path,
-              'scope': m.scope.name,
-              'text': m.text,
-              'pinned': m.pinned,
-              'locked': m.locked,
-            },
-        ]);
-
       case 'get_memory':
         final id = args['id'] is String ? (args['id'] as String).trim() : '';
         if (id.isEmpty) return err('缺少记忆 ID');

@@ -102,7 +102,7 @@ Data lookupHistory(
     if (!withinDates(date, range) || !withinDates(date, figureRange)) {
       continue;
     }
-    final prose = _prose(answer);
+    final prose = historyProse(answer);
     final text = '${user.toLowerCase()}\n${prose.join('\n').toLowerCase()}';
     bool current() =>
         identical(session.messages.elementAtOrNull(i), q) &&
@@ -229,7 +229,7 @@ DateTime? historyDate(Object? stamp) {
 }
 
 // 正文回查不能借围栏或裸图带出源代码、卡片或内部协议。
-List<String> _prose(String body) {
+List<String> historyProse(String body) {
   final parts = <String>[];
   void append(String value) {
     if (value.trim().isNotEmpty) parts.add(value);

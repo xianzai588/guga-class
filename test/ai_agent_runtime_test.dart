@@ -153,9 +153,6 @@ Future<List<Data>> _chat(
               scene: const ConversationScene(),
             ),
       userText: contextApproval == null ? '' : question,
-      priorMessages: (_) => {
-        'priorUserStatements': ['授权内容'],
-      },
       sessionId: 's',
       memoryService: contextApproval == null
           ? null
@@ -215,7 +212,7 @@ void main() {
       },
     });
     final context = _call('request_context', {
-      'source': 'history',
+      'source': 'courses',
       'basis': '我的背景',
     });
     final remote = _call(read, {});
@@ -640,7 +637,7 @@ void main() {
       expect(count, 1);
       expect(names(got.first), containsAll([read, 'request_context']));
       expect(names(got.last).intersection({read, 'web_search'}), isEmpty);
-      expect(got.last['messages'].last['content'], contains('授权内容'));
+      expect(got.last['messages'].last['content'], contains('courses'));
     });
     test('一次性授权后伪造 MCP 也拒绝', () async {
       var count = 0;

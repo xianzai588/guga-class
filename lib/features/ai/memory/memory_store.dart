@@ -122,6 +122,9 @@ class MemoryStore {
 
   int _generation = 0;
   int get generation => _generation;
+  // 外发回查结果只绑定内容变更，成功交付后的使用次数更新不撤销原件。
+  int _contentGeneration = 0;
+  int get contentGeneration => _contentGeneration;
   MemoryStoreStatus get lastStatus => _lastStatus;
   String? get lastError => _lastError;
   bool get readOnlyProtected => _readOnlyProtected;
@@ -465,6 +468,7 @@ class MemoryStore {
     required int reviewAfter,
     DateTime? now,
     bool purgeSnapshot = false,
+    bool usageOnly = false,
     bool Function()? canCommit,
   }) async {
     void requireCurrent() {
@@ -534,6 +538,7 @@ class MemoryStore {
       }
       pending.renameSync(f.path);
       _generation++;
+      if (!usageOnly) _contentGeneration++;
     } finally {
       if (pending.existsSync()) pending.deleteSync();
       if (snapPending.existsSync()) snapPending.deleteSync();
@@ -907,6 +912,7 @@ class MemoryStore {
         state.items,
         state.tombstones,
         reviewAfter: state.reviewAfter,
+        usageOnly: true,
         now: now,
         canCommit: canCommit,
       );

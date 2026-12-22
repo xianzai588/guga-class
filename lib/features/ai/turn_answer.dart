@@ -12,7 +12,7 @@ import 'decision_diagnostics.dart';
 import 'generative_ui/decision_marker.dart';
 import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/repair.dart';
-import 'history_lookup.dart';
+import 'context_search.dart';
 import 'lesson_topic.dart';
 import 'memory/chat_evidence.dart';
 import 'memory/memory_evidence.dart';
@@ -29,7 +29,6 @@ import 'skills.dart';
 import 'turn_decision.dart';
 import 'turn_history.dart';
 import 'turn_input.dart';
-import 'turn_shape.dart';
 import 'user_skills.dart';
 import 'web_search.dart';
 
@@ -78,6 +77,7 @@ class TurnAnswer {
   final MemoryService service;
   final ChatStorage? archive;
   ChatEvidence evidence = const ChatEvidence();
+  ContextSearch? _search;
   int? _historyRevision;
   bool get _evidenceCurrent =>
       evidence.section.isEmpty || archive?.historyRevision == _historyRevision;
@@ -114,6 +114,11 @@ class TurnAnswer {
       !declinesMemoryStorage(question) &&
       !TurnInput.containsCredential(settings, question) &&
       _allowed(MemoryOperation.autoWrite);
+  bool get _canPropose =>
+      _auto &&
+      !_insufficient &&
+      proposed.isEmpty &&
+      turn.run.state.toolNames.every(ContextSearch.isLookup);
   var _recalled = const <MemoryItem>[];
   String _section = '';
   bool _insufficient = false;
@@ -209,7 +214,6 @@ class TurnAnswer {
   Future<Completion> _complete(MemoryPolicy? Function() currentPolicy) async {
     final reply = turn.reply;
     var candidate = history.edit;
-    final recallEdit = approveContext != null && FigureEdit.requested(question);
     final checks = <bool Function()>[];
     bool historyCurrent() => checks.every((valid) => valid());
     if (candidate case final target?) {
@@ -222,49 +226,37 @@ class TurnAnswer {
         (memorySnapshot == null ||
             service.store.generation == memorySnapshot!.generation) &&
         _evidenceCurrent;
-    Data recall(ContextRequest request) {
-      final credentials = settings.reservedTokens;
+    final credentials = settings.reservedTokens;
+    final search =
+        settings.endpoint == null ||
+            contextualInput ||
+            decision.story ||
+            decision.noTools
+        ? null
+        : ContextSearch(
+            session: _session,
+            archive: archive,
+            policy: policy,
+            service: service,
+            live: currentPolicy,
+            credentials: credentials,
+            sceneStart: decision.scene.from,
+            evidence: evidence,
+            // 只在实际拿到候选或目录后绑定可见会话。仅发布工具不应中断后台回答。
+            onAccess: () => reply.historyCurrent = historyCurrent,
+            onFigure: (source) =>
+                candidate = FigureEditTarget(source, historyCurrent),
+          );
+    _search = search;
+    if (search != null) {
       checks.add(
         () =>
-            settings.endpoint == endpoint &&
-            credentials.containsAll(settings.reservedTokens),
+            !search.used && !search.hasDirectory ||
+            search.current &&
+                settings.endpoint == endpoint &&
+                credentials.containsAll(settings.reservedTokens),
       );
-      final result = lookupHistory(
-        _session,
-        request.basis,
-        figure: request.source == ContextSource.figure,
-        spokenAt: spokenAt,
-        sceneStart: decision.scene.from,
-        credentials: credentials,
-        privacy: turn.research?.privacy,
-        onSource: checks.add,
-      );
-      if (request.source == ContextSource.figure && recallEdit) {
-        final source = result['source'];
-        final prior = candidate;
-        candidate =
-            source is String && (prior?.sent != true || prior!.source == source)
-            ? FigureEditTarget(
-                source,
-                historyCurrent,
-                weak: result.containsKey('match'),
-              )
-            : null;
-      }
-      // 单次授权只在本轮存活。runAgent 返回后还有异步检查点、图解校验和入库。
-      reply.historyCurrent = () {
-        final live = currentPolicy();
-        return live != null &&
-            live.builtinEnabled &&
-            live.activeWorkspaceId == term.id &&
-            live.activeSessionId == _session.id &&
-            live.providerUrl == endpoint.url &&
-            live.incognito == policy.incognito &&
-            historyCurrent();
-      };
-      return result;
     }
-
     if (edited) turn.run.diagnostics?.replan(ReplanReason.userCorrection);
     final answer = await turn.run.budget.wait(
       runAgent(
@@ -273,7 +265,7 @@ class TurnAnswer {
         term,
         history.messages,
         figurePrivacy: history.figurePrivacy,
-        figureEdit: candidate != null || recallEdit ? () => candidate : null,
+        figureEdit: () => candidate,
         budget: settings.effectiveWindow,
         extraTools: extraTools,
         selected: selected,
@@ -281,10 +273,10 @@ class TurnAnswer {
         onLoaded: (skills) {
           _session.messages.last
             ..['userSkills'] = [for (final skill in skills) skill.reference]
-            ..['userSkillsAuto'] = true
-            ..['excludeFromReview'] = true;
+            ..['userSkillsAuto'] = true;
+          _excludeFromReview();
         },
-        priorMessages: contextualInput || decision.story ? null : recall,
+        contextSearch: search,
         hasAttachments: contextualInput,
         approveContext: approveContext,
         capabilities: policy.capabilities,
@@ -356,12 +348,14 @@ class TurnAnswer {
     ].join('\n\n');
   }
 
-  // 只回看同会话内成功完成、当时已允许自动写入的纯文本轮次。摘要、工具与附件均不作证。
+  // 只核对允许自动写入的用户原话。纯回查轮可作证，工具结果与助手回复都不作证。
   bool _eligibleEarlier(int i) {
     final rows = _session.messages;
     if (i < _session.historyFrom || i + 1 >= rows.length) return false;
     final q = rows[i], a = rows[i + 1];
     final stamp = q['sentAt'];
+    final names = a['toolNames'];
+    final lookupOnly = ContextSearch.onlyLookups(names);
     return q['role'] == 'user' &&
         a['role'] == 'assistant' &&
         q['autoOrigin'] != null &&
@@ -372,7 +366,9 @@ class TurnAnswer {
         q['content'] is String &&
         !TurnInput.containsCredential(settings, q['content']) &&
         !declinesMemoryStorage(q['content']) &&
-        !(a['tools'] is List && (a['tools'] as List).isNotEmpty) &&
+        (lookupOnly ||
+            names == null &&
+                !(a['tools'] is List && (a['tools'] as List).isNotEmpty)) &&
         [q, a].every(
           (m) =>
               ChatSession.inConversation(m) &&
@@ -409,22 +405,30 @@ class TurnAnswer {
     return current;
   }
 
+  // 自动审查继续看 excludeFromReview。主动回查还需知道输入本身是否已被排除。
+  // 同一轮可能先加载技能又调用其他工具，只记录第一次排除前的状态。
+  void _excludeFromReview() {
+    final user = _session.messages.last;
+    user['reviewExcludedByReply'] ??= user['excludeFromReview'] != true;
+    user['excludeFromReview'] = true;
+  }
+
   Data _record(String content, {required bool hadMemory}) {
     final run = turn.run;
     final state = run.state;
-    if (state.tools.contains(contextRequestLabel)) {
-      _session.messages.last['excludeFromReview'] = true;
+    final contextRead = _search?.used == true;
+    // 已核实的公开检索仍由 webQuery / webSources 隔离普通历史和自动审查。
+    // 不覆盖输入侧已有的排除标记，主动回查还要逐项核验实际工具来源。
+    final exclude = _remote || _attempted && (!_researched || _insufficient);
+    if (exclude || state.tools.contains(contextRequestLabel)) {
+      _excludeFromReview();
     }
     if (_attempted || _remote) {
       final user = _session.messages.last;
       if (_attempted) user['webQuery'] = true;
       if (_remote) user['externalTool'] = true;
-      user['excludeFromReview'] = true;
     }
-    if (_auto &&
-        !_insufficient &&
-        proposed.isEmpty &&
-        state.toolNames.isEmpty) {
+    if (_canPropose) {
       _session.messages.last['autoOrigin'] = policy.providerOrigin;
     }
     final message = <String, dynamic>{
@@ -435,7 +439,7 @@ class TurnAnswer {
       'uiLanguage': 'v2',
       'runId': run.runId,
       if (_insufficient) 'insufficientEvidence': true,
-      if (_attempted || _remote || hasAttachments) 'excludeFromReview': true,
+      if (exclude || hasAttachments) 'excludeFromReview': true,
       if (_remote) 'externalTool': true,
       if (_researched) ...{
         'agentSearch': true,
@@ -456,6 +460,10 @@ class TurnAnswer {
       if (decision.story) ...{'story': true, 'excludeFromReview': true},
       if (decision.startsTopic) 'startsTopic': true,
       'tools': state.tools,
+      // tools 只有成功步骤的展示名。保留实际派发的编号，含等待确认和未完成的调用。
+      if (state.toolNames.isNotEmpty) 'toolNames': state.toolNames,
+      if (proposed.isNotEmpty) 'pendingMemory': true,
+      if (contextRead) 'contextRead': true,
       if (state.activities.isNotEmpty) 'activities': state.activities,
       'runMetrics': run.metrics,
       'skill': decision.skill.name,
@@ -607,18 +615,16 @@ class TurnAnswer {
       }
     }
     _check();
-    if (_auto &&
+    if (_canPropose &&
         hadMemory &&
-        !audit.before.any((r) => r.editFailure != null) &&
-        !_insufficient &&
-        proposed.isEmpty &&
-        turn.run.state.toolNames.isEmpty) {
+        !audit.before.any((r) => r.editFailure != null)) {
       final index = _session.messages.length - 1;
       final sources = <MemoryProposal>[];
       bool current() {
         final live = currentPolicy();
         final row = _session.messages.elementAtOrNull(index);
         return turn.active() &&
+            turn.reply.historyCurrent?.call() != false &&
             live != null &&
             live.activeWorkspaceId == term.id &&
             live.activeSessionId == _session.id &&
@@ -646,6 +652,7 @@ class TurnAnswer {
         for (final draft in proposals.take(16)) {
           sources.add(_proposal(draft, index));
         }
+        final beforeSave = service.store.contentGeneration;
         final outcome = await service.candidates(
           snapshot: memorySnapshot!,
           policy: policy,
@@ -654,6 +661,7 @@ class TurnAnswer {
           currentIndex: index,
         );
         saved = outcome.saved;
+        if (saved.isNotEmpty) _search?.didSaveMemory(beforeSave);
         _savedCount += saved.length;
         for (final change in saved) {
           cache[change.item.id] = change.item;

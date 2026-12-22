@@ -507,7 +507,11 @@ class TurnInput {
   }
 
   /// 到这里所有异步授权已完成。此时才替换原失败轮次。
-  void recordQuestion({required String? reviewOrigin, String? historyOrigin}) {
+  void recordQuestion({
+    required String? reviewOrigin,
+    String? historyOrigin,
+    String? localOrigin,
+  }) {
     final rows = session.messages;
     if (retry != null) {
       if (rows.lastOrNull != retry || rows.length - session.historyFrom < 2) {
@@ -547,11 +551,17 @@ class TurnInput {
         webQuery != null ||
         decision.avoidMemory ||
         decision.story ||
-        reviewOrigin == null && historyOrigin == null) {
+        reviewOrigin == null && historyOrigin == null && localOrigin == null) {
       message['excludeFromReview'] = true;
     } else {
       if (reviewOrigin != null) message['reviewOrigin'] = reviewOrigin;
       if (historyOrigin != null) message['historyOrigin'] = historyOrigin;
+      // 仅本会话可查的消息不进入跨会话证据或周期审查。
+      if (historyOrigin == null &&
+          reviewOrigin == null &&
+          localOrigin != null) {
+        message['localOrigin'] = localOrigin;
+      }
     }
   }
 }

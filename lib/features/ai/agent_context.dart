@@ -18,6 +18,7 @@ class AgentContext {
   int _consumed = 0;
   bool _selected = false;
   bool _hasGuidance = false;
+  bool _hasDirectory = false;
   var _level = HandbookLevel.full;
   bool hybrid = false;
   String get handbook => _level.handbook(hybrid: hybrid);
@@ -31,7 +32,7 @@ class AgentContext {
   late List<Data> prompt;
   bool get initial => _consumed == 0;
   int get trailing => prompt.length - 1 - _prior;
-  int get questionIndex => _hasGuidance ? 1 + _prior : prompt.length - 1;
+  int get questionIndex => 1 + _prior + (_hasDirectory ? 1 : 0);
   static const skillTooLong = '技能正文过长，请缩短技能或调大上下文窗口';
 
   // 首次发送直接复用已经序列化的请求。只在需要后续请求时解开一次，
@@ -51,6 +52,7 @@ class AgentContext {
     List<Data> history, {
     String? layer,
     String? control,
+    String? directory,
     String? guidance,
     bool forceControl = false,
   }) {
@@ -58,6 +60,11 @@ class AgentContext {
     final append = !initial && history.length > _consumed;
     if (initial) {
       prompt = [_header(), ...history];
+      // 目录是用户数据。放入本轮固定区，不参与历史选窗，也不提升到系统指令层。
+      if (directory != null && directory.isNotEmpty) {
+        prompt.insert(questionIndex, {'role': 'user', 'content': directory});
+        _hasDirectory = true;
+      }
     } else {
       if (_firstPayload case final String payload) {
         prompt = (jsonDecode(payload)['messages'] as List).cast<Data>();
@@ -80,14 +87,14 @@ class AgentContext {
       prompt.add({'role': 'user', 'content': control});
     }
     if (guidance != null && !_hasGuidance) {
-      prompt.insert(2 + _prior, {'role': 'user', 'content': guidance});
+      prompt.insert(questionIndex + 1, {'role': 'user', 'content': guidance});
       _hasGuidance = true;
     }
     _consumed = history.length;
   }
 
   void clearGuidance() {
-    if (_hasGuidance) prompt.removeAt(2 + _prior);
+    if (_hasGuidance) prompt.removeAt(questionIndex + 1);
     _hasGuidance = false;
   }
 

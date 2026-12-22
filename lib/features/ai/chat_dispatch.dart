@@ -152,8 +152,10 @@ class ChatDispatch {
     }
     _check();
     input.recordQuestion(
+      localOrigin: policy.canSearchSession && !input.keepDraft ? origin : null,
       historyOrigin:
-          policy.evaluate(MemoryOperation.autoRecall).isAllowed &&
+          (policy.canReferenceChats ||
+                  policy.evaluate(MemoryOperation.autoRecall).isAllowed) &&
               !input.keepDraft
           ? origin
           : null,

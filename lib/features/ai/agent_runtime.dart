@@ -16,12 +16,14 @@ class AgentTool {
     this.label,
     this.execute, {
     this.textFallback = false,
+    this.describe,
     this.remoteReadOnly = false,
     this.remoteInfo,
   });
 
   final Data schema;
   final String label;
+  final String Function(Data)? describe;
   final FutureOr<String> Function(Data) execute;
   final bool textFallback;
 
@@ -39,7 +41,10 @@ class AgentTool {
   Data get inputSchema => schema['function']['parameters'] as Data;
 
   /// 每类工具的信任边界由宿主指定，远程描述不能自称本地工具。
-  ToolSource get source => switch (name) {
+  ToolSource get source => sourceFor(name);
+
+  // 未识别的名称也会落入 workspace，回查还须核对已知工具和数据权限。
+  static ToolSource sourceFor(String name) => switch (name) {
     'load_skills' => ToolSource.reference,
     'discover_tools' => ToolSource.discovery,
     'calculate' ||
@@ -50,6 +55,7 @@ class AgentTool {
     'find_in_page' ||
     'search_sources' => ToolSource.publicWeb,
     'read_file' || 'search_file' || 'file_stats' => ToolSource.attachment,
+    'search_context' || 'read_context' => ToolSource.memory,
     'request_context' => ToolSource.oneShot,
     _ when name.startsWith('mcp_') => ToolSource.remote,
     _ when name.contains('memor') => ToolSource.memory,
@@ -78,6 +84,8 @@ class AgentTool {
     'fetch_url' => AgentBudget.maxPages,
     'request_context' || 'load_skills' => 1,
     'discover_tools' => 2,
+    'search_context' => 3,
+    'read_context' => 4,
     _ when source == ToolSource.remote => 3,
     _ => 12,
   };
@@ -85,7 +93,6 @@ class AgentTool {
     'get_schedule' ||
     'get_exams' ||
     'check_conflicts' ||
-    'search_memories' ||
     'read_memory_path' => {'type': 'array'},
     'calculate' => {
       'type': 'object',
@@ -257,7 +264,8 @@ class AgentRuntime {
         func: (args) async {
           _checkActive();
           run?.beginTool(tool.name);
-          onStage('正在${tool.label}');
+          final action = tool.describe?.call(args) ?? tool.label;
+          onStage('正在$action');
           String? label;
           try {
             limits.tool(tool.name, tool.maximum);
@@ -283,17 +291,17 @@ class AgentRuntime {
             final data = jsonDecode(value);
             if (data is Map && data['requires_confirmation'] == true) {
               hasObservation = true;
-              run?.activity('${tool.label}等待确认');
+              run?.activity('$action等待确认');
             } else if (data is Map &&
                 (data.containsKey('error') || data['ok'] == false)) {
               run?.toolError('rejected');
-              run?.activity('${tool.label}未完成');
+              run?.activity('$action未完成');
             } else if (!tool.accepts(data)) {
               run?.toolError('invalid_output');
-              run?.activity('${tool.label}返回格式无效');
+              run?.activity('$action返回格式无效');
               return toolError('结果格式无效，不能据此声称已完成');
             } else {
-              label = tool.label;
+              label = action;
               hasObservation = true;
               onTool(label);
             }
@@ -304,7 +312,7 @@ class AgentRuntime {
             throw const AiEndpointException('工具等待超时，已停止');
           } on FormatException {
             run?.toolError('invalid_output');
-            run?.activity('${tool.label}返回格式无效');
+            run?.activity('$action返回格式无效');
             return toolError('结果格式无效');
           } catch (_) {
             run?.toolError(limits.active ? 'failed' : 'cancelled');

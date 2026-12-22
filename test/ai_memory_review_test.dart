@@ -4,6 +4,8 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent.dart';
+import 'package:guga_schedule/features/ai/context_search.dart';
+import 'package:guga_schedule/features/ai/memory/chat_evidence.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/generative_ui/examples.dart';
 
@@ -451,7 +453,7 @@ void main() {
                 'index': 0,
                 'id': 'one',
                 'function': {
-                  'name': 'search_memories',
+                  'name': 'search_context',
                   'arguments': '{"query":"番茄钟"}',
                 },
               },
@@ -467,16 +469,29 @@ void main() {
         await req.response.close();
       });
       var output = '';
+      final access = policy(provider: url);
+      final service = MemoryService(store: store);
       await runAgent(
         client,
         (url: url, key: 'test', model: 'loopback', effort: null),
-        LocalTerm.create('模拟课表'),
+        LocalTerm('local', 'A', '模拟课表', '春季', schoolToday()),
         [
           {'role': 'user', 'content': fact},
         ],
         userText: fact,
-        memoryPolicy: policy(provider: url),
-        memoryService: MemoryService(store: store),
+        memoryPolicy: access,
+        memoryService: service,
+        contextSearch: ContextSearch(
+          policy: access,
+          live: () => access,
+          service: service,
+          session: session,
+          archive: null,
+          credentials: const {},
+          evidence: const ChatEvidence(),
+          sceneStart: null,
+          onFigure: (_) => fail('未开放图解'),
+        ),
         sessionId: session.id,
         update: (value) => output = value.text,
         onTool: (_) {},
@@ -1006,7 +1021,7 @@ void main() {
             model: 'loopback',
             effort: null,
           ),
-          LocalTerm.create('模拟课表'),
+          LocalTerm('local', 'A', '模拟课表', '春季', schoolToday()),
           [
             {'role': 'user', 'content': '做一个滑块演示'},
           ],

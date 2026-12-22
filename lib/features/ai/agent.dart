@@ -16,6 +16,7 @@ import 'agent_runtime.dart';
 import 'prompt_skills.dart';
 import 'calculation_tools.dart';
 import 'context_request.dart';
+import 'context_search.dart';
 import 'decision_diagnostics.dart';
 import 'research.dart';
 import 'report.dart';
@@ -147,7 +148,7 @@ Future<Completion> runAgent(
   LessonTopic? previousTopic,
   void Function(String)? onFreeTime,
   List<AgentTool> extraTools = const [],
-  Data Function(ContextRequest)? priorMessages,
+  ContextSearch? contextSearch,
   bool hasAttachments = false,
   bool hybridSkills = hybridSkillsEnabled,
   List<UserSkill> selected = const [],
@@ -301,6 +302,33 @@ Future<Completion> runAgent(
   var webRequested = false;
   bool writes(String name) =>
       name == 'update_memory' || name == 'forget_memory';
+  bool canLookUp() =>
+      active() &&
+      !webRequested &&
+      !remoteRequested &&
+      web?.attempted != true &&
+      web?.mustSearch != true;
+  final queries = {
+    if (local)
+      for (final schema in toolsFor(
+        skill,
+        capabilities: capabilities,
+        queries: access.readTools,
+      ))
+        schema['function']['name'] as String: schema,
+  };
+  final lookup =
+      extended &&
+          !story &&
+          !hasAttachments &&
+          aiBuiltinEnabled &&
+          matchingSession &&
+          memoryPolicy?.activeWorkspaceId == term.id &&
+          canLookUp() &&
+          contextSearch != null &&
+          identical(contextSearch.policy, memoryPolicy)
+      ? contextSearch.tools(privacy, canLookUp)
+      : const <AgentTool>[];
   final contextTool =
       !extended ||
           story ||
@@ -315,11 +343,9 @@ Future<Completion> runAgent(
       : ContextRequestTool(
           decision: decision,
           hostCapabilities: capabilities,
-          priorMessages: priorMessages,
           policy: memoryPolicy,
           currentPolicy: currentPolicy,
           term: term,
-          service: memoryService,
           approve: (request) async {
             run?.requestApproval('context');
             stage('等待本次资料授权');
@@ -327,14 +353,8 @@ Future<Completion> runAgent(
             run?.resolveApproval('context', allowed && active());
             return allowed;
           },
-          active: () =>
-              active() &&
-              !webRequested &&
-              !remoteRequested &&
-              web?.attempted != true &&
-              web?.mustSearch != true,
+          active: canLookUp,
           question: question,
-          quota: quota,
           protect: privacy.protectText,
           query: (name, args) {
             final result = executeQuery(
@@ -350,15 +370,8 @@ Future<Completion> runAgent(
             return result;
           },
         );
-  final queries = {
-    if (local)
-      for (final schema in toolsFor(
-        skill,
-        capabilities: capabilities,
-        queries: access.readTools,
-      ))
-        schema['function']['name'] as String: schema,
-  };
+  bool hasReadContext() =>
+      contextTool?.read == true || contextSearch?.used == true;
   final registry = <AgentTool>[
     if (hasAttachments) ...fileTools,
     if (!story &&
@@ -368,6 +381,7 @@ Future<Completion> runAgent(
         memoryPolicy?.incognito != true)
       ...remoteTools,
     if (contextTool != null && contextTool.available) contextTool.tool,
+    ...lookup,
     for (final MapEntry(key: name, value: query) in queries.entries)
       AgentTool(query, toolNames[name]!, (args) {
         final result = executeQuery(
@@ -438,7 +452,7 @@ Future<Completion> runAgent(
     }
     if (remote) {
       if (hasAttachments) return '附件授权不包含远程调用';
-      if (contextTool?.read == true) return '一次性资料授权不包含远程调用';
+      if (hasReadContext()) return '一次性资料授权不包含远程调用';
       if (webRequested || web?.mustSearch == true) return '检索轮次不能向远程工具发送参数';
       if (memoryRequested) return '记忆操作与远程调用不能共享授权';
       if (remoteRequested) {
@@ -476,7 +490,11 @@ Future<Completion> runAgent(
     registry.add(discovery.tool);
     byName[McpDiscovery.name] = discovery.tool;
   }
-  final reserve = hybridSkills || references != null || discovery != null;
+  final reserve =
+      lookup.isNotEmpty ||
+      hybridSkills ||
+      references != null ||
+      discovery != null;
   limits.reserveAnswer = reserve;
 
   // 先留出生成空间，窗口是用户预算和已知接口容量中较小的值。
@@ -490,6 +508,7 @@ Future<Completion> runAgent(
   var capacity = budget;
   var lastFunctions = functions;
   var lastPolicy = (false, false, false);
+  var wasAutomatic = false;
   var invalidated = false;
   Never deny(ReplanReason reason, String message) {
     invalidated = true;
@@ -498,6 +517,9 @@ Future<Completion> runAgent(
   }
 
   void checkSources() {
+    if (contextSearch?.authorized == false) {
+      deny(ReplanReason.authorizationChanged, '资料授权已变化，请重新发送');
+    }
     if (sourceCurrent?.call() == false) {
       deny(ReplanReason.sourceInvalidated, '记忆或历史资料已变化，请重新发送');
     }
@@ -581,8 +603,13 @@ Future<Completion> runAgent(
                         !limits.attempted(PromptSkills.name) &&
                         limits.remainingTools > 0) &&
                 !(webRequested && writes(schema['function']['name'])) &&
-                !(contextTool?.read == true &&
+                !(hasReadContext() &&
                     schema['function']['name'] == 'web_search') &&
+                (!lookup.any((t) => t.name == schema['function']['name']) ||
+                    canLookUp() &&
+                        limits.remainingTools > 0 &&
+                        limits.attempts(schema['function']['name']) <
+                            byName[schema['function']['name']]!.maximum) &&
                 (schema['function']['name'] != ContextRequestTool.name ||
                     contextTool?.available == true) &&
                 (web?.available(schema['function']['name']) ?? true))
@@ -599,10 +626,21 @@ Future<Completion> runAgent(
         throw const AiEndpointException('本轮没有取得可核验的来源，已停止强制联网');
       }
       final first = context.initial;
-      final policy = (webRequested, remoteRequested, contextTool?.read == true);
+      final policy = (webRequested, remoteRequested, hasReadContext());
       final changed = !first && policy != lastPolicy;
       if (changed) diagnostics?.replan(ReplanReason.externalPolicyChanged);
       lastPolicy = policy;
+      // 首包固定目录，后续工具集合变化不重排已发给同一服务商的消息。
+      // 目录所依赖的授权和存档版本仍由 checkSources 在每次发送前核验。
+      final directory = first && offered.contains(ContextSearch.search)
+          ? await contextSearch!.directory(privacy, canLookUp)
+          : null;
+      // 仅回查历史时仍可提议自动记忆，宿主只采信用户原话。
+      final allowAutomatic =
+          automaticCandidates &&
+          !webRequested &&
+          !remoteRequested &&
+          (round == 0 || ContextSearch.onlyLookups(run?.state.toolNames));
       String layer() => [
         if (plan.report) ReportWriting.prompt,
         if (noTools) '本轮禁止使用工具。仅依据已有知识和用户提供的内容回答，不声称已查询资料。',
@@ -615,10 +653,7 @@ Future<Completion> runAgent(
             functions || lastRequest,
             skill,
             memorySection,
-            automaticCandidates &&
-                    !webRequested &&
-                    !remoteRequested &&
-                    round == 0
+            allowAutomatic
                 ? automaticCandidatePrompt
                 : offered.contains('update_memory') &&
                       !webRequested &&
@@ -632,6 +667,9 @@ Future<Completion> runAgent(
             queries.keys.toSet(),
             local,
             proposalKinds(),
+            lookup.isNotEmpty &&
+                (contextSearch!.otherChats ||
+                    contextSearch.sources.contains('memory')),
           ),
         if (fileTools.isNotEmpty)
           functions
@@ -646,7 +684,7 @@ Future<Completion> runAgent(
       // 尾部仅使用宿主固定的临时消息，不能拆开一批调用和结果。
       // 报告补写已有独立的首稿和禁用工具、记忆协议的指令。
       final controls = [
-        if (!supplement && round == 1 && automaticCandidates && !changed)
+        if (!supplement && wasAutomatic && !allowAutomatic && !changed)
           '已进入工具流程，后续不要输出记忆 JSON 或自动记忆候选。只有明确要求且当前开放的记忆工具可提议修改，须用户确认。',
         if (!supplement && finalRound && registry.isNotEmpty)
           '现在只交付最终回答，禁止继续调用工具或写出工具指令。依据已有结果解释，欠缺的依据要明说，无法核算的量不要给出精确值。',
@@ -661,6 +699,7 @@ Future<Completion> runAgent(
                 figureEdit?.call() != null
             ? layer()
             : null,
+        directory: directory,
         control: controls.isEmpty ? null : controls.join('\n'),
         forceControl: lastRequest,
         guidance: supplement
@@ -671,7 +710,9 @@ Future<Completion> runAgent(
                       : null),
       );
       lastFunctions = functions;
+      wasAutomatic = allowAutomatic;
       final prompt = context.prompt;
+      contextSearch?.refreshPreviews(prompt);
       if (supplement) references?.omitUserText(prompt);
       final contextLimit = AgentContext.limit(capacity);
       var size = context.size(schemas, contextLimit);
@@ -1012,7 +1053,8 @@ Future<Completion> runAgent(
       );
       if (result != null) {
         // 单次资料在等待回复期间也可能失效，不能采纳回复或执行它提出的操作。
-        if (contextTool?.read == true || edit?.sent == true) checkSources();
+        if (result.calls.isNotEmpty) contextSearch?.releasePreviews();
+        if (hasReadContext() || edit?.sent == true) checkSources();
         return result;
       }
       retry = !transportReplan;
@@ -1227,6 +1269,10 @@ Future<Completion> runAgent(
     },
     active: active,
     onTool: (label) {
+      if (lookup.isNotEmpty && limits.attempted(ContextSearch.search)) {
+        // 查找和读取可以分轮进行，仍受本轮步骤上限与最终回答预留约束。
+        plan.steps = access.maxSteps;
+      }
       if (discovery != null && label == discovery.tool.label) {
         // 两次查找后仍可调用一次并交付答案，不提高原有硬上限。
         plan.steps = access.maxSteps;
@@ -1245,7 +1291,7 @@ Future<Completion> runAgent(
     offered: (name) => offered.contains(name),
     unopened: discovery == null ? null : unopened,
     beforeTool: () {
-      if (contextTool?.read == true || figureEdit?.call()?.sent == true) {
+      if (hasReadContext() || figureEdit?.call()?.sent == true) {
         checkSources();
       }
     },

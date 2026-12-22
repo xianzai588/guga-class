@@ -1002,6 +1002,7 @@ void _memoryFlows() {
       ],
     });
     await f.complete(1, '请核对。');
+    expect(f.chat!.saved!.messages.last['pendingMemory'], isTrue);
     await f.tap('确认变更');
     await f.until(
       () =>
@@ -1012,6 +1013,7 @@ void _memoryFlows() {
     expect(await f.records(), isEmpty);
     expect(find.textContaining('已更新 1 条记忆'), findsNothing);
     expect(find.textContaining('操作无效'), findsOneWidget);
+    expect(f.chat!.saved!.messages.last['pendingMemory'], isTrue);
   });
 
   testWidgets('M3B S6 隐藏候选不可截去条件、错认转述或扮演者，英语陈述可接问题', (t) async {
@@ -1190,25 +1192,58 @@ void _memoryFlows() {
     });
   }
 
-  testWidgets('M3B S5 显式工具确认再落盘，不重复自动提案', (t) async {
+  const proposal = '我喜欢简洁回答';
+  Future<_ChatFlow> proposeMemory(WidgetTester t) async {
     final f = await _memoryFlow(t);
-    const fact = '我喜欢简洁回答';
-    await f.ask(0, '记住，$fact。');
+    await f.ask(0, '记住，$proposal。');
     await f.query(0, 'update_memory', {
       'operations': [
-        {'op': 'add', 'category': 'preference', 'text': fact},
+        {'op': 'add', 'category': 'preference', 'text': proposal},
       ],
     });
-    await f.complete(1, _candidate(fact));
+    await f.complete(1, _candidate(proposal));
+    expect(find.text('确认变更'), findsOneWidget);
+    final saved = f.chat!.saved!.messages.last;
+    expect(saved['role'], 'assistant');
+    expect(saved['pendingMemory'], isTrue);
     expect(await f.records(), isEmpty);
+    return f;
+  }
+
+  testWidgets('M3B S5 显式工具确认再落盘，不重复自动提案', (t) async {
+    final f = await proposeMemory(t);
     await f.tap('确认变更');
     await f.until(() => find.textContaining('已更新 1 条记忆').evaluate().isNotEmpty);
     final item = (await f.records()).single;
     await f.flush(6);
+    expect(f.chat!.saved!.messages.last['pendingMemory'], isNull);
     expect(item.source, MemorySource.explicit);
-    expect(item.text, fact);
+    expect(item.text, proposal);
     expect(item.revision, 1);
   });
+
+  for (final action in ['拒绝', '超时', '新对话']) {
+    testWidgets('M3B S5 记忆提议$action后存档仅在明确拒绝时清除待确认标记', (t) async {
+      final f = await proposeMemory(t);
+      final id = f.chat!.saved!.id;
+      switch (action) {
+        case '拒绝':
+          await f.tap('拒绝');
+        case '超时':
+          await t.pump(const Duration(minutes: 6));
+          await f.flush();
+        case '新对话':
+          await f.fresh();
+      }
+      expect(find.text('确认变更'), findsNothing);
+      expect(f.chat!.saved!.id, id);
+      final saved = f.chat!.saved!.messages.last;
+      expect(saved['role'], 'assistant');
+      expect(saved['pendingMemory'], action == '拒绝' ? isNull : isTrue);
+      expect(await f.records(), isEmpty);
+    });
+  }
+
   testWidgets('M3B S4 从开关和真实加密会话到请求原话、来源与删除边界', (t) async {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     final root = (await t.runAsync(

@@ -8,7 +8,7 @@ extension _Panels on _AssistantState {
           title: const Text('允许向此服务商发送长期记忆？'),
           content: Text(
             '允许后，$host 可在每轮收到稳定背景、讲解偏好及相关记忆。自动记忆${autoMemory ? "已开启" : "已关闭"}，开启时本机会核对原话后保存，可撤销。\n'
-            '${referenceChats ? "已开启参考聊天记录，必要时也会发送本课表同一接口的近期用户原话。\n" : ""}'
+            '${referenceChats ? "已开启参考聊天记录，同一接口可按需查阅本课表下的历史问答和图解原件。\n" : ""}'
             '本次允许仅限本轮及工具调用。周期整理需始终允许。可在记忆管理中重置授权。',
           ),
           actions: [

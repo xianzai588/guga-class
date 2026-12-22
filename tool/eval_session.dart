@@ -168,8 +168,17 @@ Future<EvalAnswer> askEvalCase(
   final key = List.generate(32, (_) => random.nextInt(256));
   final store = MemoryStore(root: root, keyProvider: () async => key);
   final service = MemoryService(store: store);
+  // 每道题独立存档。换会话保留同一工作区和接口，题目结束时随临时目录清除。
+  final referenceChats =
+      Platform.environment['GUGA_EVAL_REFERENCE_CHATS'] == '1';
+  final archive = referenceChats
+      ? ChatStorage(
+          root: Directory('${root.path}/chats'),
+          keyProvider: () async => key,
+        )
+      : null;
   final consents = ProviderConsentStore();
-  if (task.memory) {
+  if (task.memory || referenceChats) {
     consents.record(endpoint.url, ProviderConsentDecision.allowAlways);
   }
   // GUGA_EVAL_USER_SKILLS 指向含 user_skills.json 的目录，用于评测自定义技能。
@@ -203,7 +212,8 @@ Future<EvalAnswer> askEvalCase(
         activeWorkspaceId: term.id,
         activeSessionId: session.id,
         autoMemory: task.memory,
-        memoryEnabled: task.memory,
+        memoryEnabled: task.memory || referenceChats,
+        referenceChats: referenceChats,
         consents: consents,
         credentials: profiles.reservedTokens,
       );
@@ -234,6 +244,7 @@ Future<EvalAnswer> askEvalCase(
           term: term,
           policy: policy,
           service: service,
+          archive: archive,
           figures: figures,
           cards: () => null,
           openMcpWire: mcp == null ? null : () => mcp,
@@ -266,6 +277,7 @@ Future<EvalAnswer> askEvalCase(
         if (!finished) {
           throw const AiEndpointException('本轮请求已失效');
         }
+        if (archive != null) await archive.save(session);
         await target.writeAsString(answer.original);
         var delivered = target;
         if (body != answer.original) {

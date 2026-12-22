@@ -257,63 +257,53 @@ void _editSearchTests() {
 }
 
 void _contextRequestTests() {
-  for (final allowed in [true, false]) {
-    testWidgets('正式入口回查只发送用户批准的同会话原话 · $allowed', (tester) async {
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      final chat = _Chat(), tool = _Response(200);
-      final flow = _ChatFlow(tester, [
-        _Response(200),
-        tool,
-        _Response(200),
-      ], chat: chat);
-      await flow.start();
-      await flow.send('我把样本铁杉叫作苔湾。');
-      await flow.reply(0, '了解。');
-      await flow.send('请解释断面抽样，并结合先前提到的铁杉举例。');
-      final payload = {
-        'choices': [
-          {
-            'delta': {
-              'tool_calls': [
-                {
-                  'index': 0,
-                  'id': 'history',
-                  'function': {
-                    'name': 'request_context',
-                    'arguments': jsonEncode({
-                      'source': 'history',
-                      'basis': '铁杉',
-                    }),
-                  },
-                },
-              ],
-            },
-          },
-        ],
-      };
-      tool.chunk('data: ${jsonEncode(payload)}\n\n');
-      unawaited(tool.finish());
-      await flow.flush(8);
-      expect(flow.client.requests, hasLength(2));
-      expect(find.text('允许本次使用本会话历史？'), findsOneWidget);
-      await tester.tap(find.text(allowed ? '继续' : '取消').last);
-      await flow.flush(8);
-      final row = flow.client.requests.last.body['messages'].last;
-      expect(row['tool_call_id'], 'history');
-      final observed = jsonDecode(row['content']);
-      if (allowed) {
-        expect(observed['data']['priorUserStatements'], ['我把样本铁杉叫作苔湾。']);
-      } else {
-        expect(observed, contains('error'));
-        expect(row['content'], isNot(contains('苔湾')));
-      }
-      await flow.reply(2, '沿截线按固定间隔取样，以减小主观选择带来的偏差。');
-      expect(
-        chat.saved!.messages.last['tools'],
-        allowed ? hasLength(1) : isEmpty,
-      );
-    });
-  }
+  testWidgets('AG-3a R3 正式入口双关时仅可免弹窗搜读本会话，不附目录', (tester) async {
+    final flow = await _memoryFlow(
+      tester,
+      requests: 4,
+      options: const {
+        'memory_enabled': false,
+        'auto_memory': false,
+        'reference_chats': false,
+        'provider_consents': {},
+      },
+    );
+    const question = '我把样本铁杉叫作苔湾。';
+    await flow.ask(0, question);
+    await flow.complete(0, '了解。');
+    await flow.ask(1, '请解释断面抽样，并结合先前提到的铁杉举例。');
+    final tools = flow.client.requests.last.body['tools'] as List;
+    final functions = {
+      for (final tool in tools) tool['function']['name']: tool['function'],
+    };
+    final search = functions['search_context'];
+    expect(search['description'], contains('只能查本会话'));
+    expect(search['parameters']['properties']['sources']['items']['enum'], [
+      'history',
+      'figure',
+    ]);
+    expect(functions, contains('read_context'));
+    expect(
+      jsonEncode(functions['request_context']),
+      isNot(contains('history')),
+    );
+    Data result() => jsonDecode(
+      (flow.client.requests.last.body['messages'] as List).lastWhere(
+        (m) => m['role'] == 'tool',
+      )['content'],
+    );
+
+    await flow.query(1, 'search_context', {'query': '苔湾'});
+    final found = result()['candidates'].single;
+    expect(found['source'], 'history');
+    await flow.query(2, 'read_context', {'id': found['id']});
+    expect(result()['data'], {'question': question, 'answer': '了解。'});
+    for (final request in flow.client.requests) {
+      expect(jsonEncode(request.body['messages']), isNot(contains('最近会话目录')));
+    }
+    expect(find.text('允许本次使用本会话历史？'), findsNothing);
+    await flow.complete(3, '沿截线按固定间隔取样。');
+  });
   for (final choice in ['继续', '取消', '依据不符', '离开']) {
     testWidgets('混合讲解中按本轮原话申请只读资料 · $choice', (tester) async {
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);

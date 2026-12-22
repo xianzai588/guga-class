@@ -14,6 +14,8 @@ import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
 
 typedef Data = Map<String, dynamic>;
 
+const pendingOperationStatus = '待确认';
+
 // 旧会话的 tools 只保存成功工具的标签，不能从中恢复单次授权的资料类型。
 const contextRequestLabel = '查询本次授权的资料';
 
@@ -247,7 +249,7 @@ class ChatSession {
   bool inHistory(int index, {bool Function(Data)? memoryAllowed}) =>
       _inHistory(index, historyFrom, memoryAllowed);
 
-  /// 只给已批准的本会话回查使用。问答两侧都必须合格，不能借助手的
+  /// 回查只使用原始配对。问答两侧都必须合格，不能借助手的
   /// 转述恢复私密输入，也不能借此授权读取记忆或其他会话的证据。
   bool canRecallPair(int i) {
     if (i < accessFrom || i + 1 >= messages.length) return false;
@@ -282,6 +284,7 @@ class ChatSession {
     if (i >= messages.length || messages[i]['role'] != 'assistant') return true;
     final a = messages[i], q = i > from ? messages[i - 1] : null;
     // 单次授权只覆盖当轮。回答可能复述工具结果，后续历史、压缩和回查均排除该问答。
+    if (a['contextRead'] == true) return false;
     if (a['tools'] case final List tools
         when tools.contains(contextRequestLabel)) {
       return false;
@@ -669,6 +672,36 @@ class SessionMigrationReport {
   final int failed;
 }
 
+/// 单次历史扫描共用同一个计数器和单调时钟。同一时间戳的批次也逐文件扣减。
+class ChatScan {
+  ChatScan({required this.maxFiles, required this.timeout});
+  final int maxFiles;
+  final Duration timeout;
+  final _clock = Stopwatch()..start();
+  int _files = 0;
+  bool _partial = false;
+  int get files => _files;
+  bool get partial => _partial;
+  Duration get remaining => timeout - _clock.elapsed;
+  bool _stopped = false;
+  void stop() => _partial = _stopped = true;
+  bool get expired {
+    if (_stopped) return true;
+    if (remaining > Duration.zero) return false;
+    _partial = true;
+    return true;
+  }
+
+  bool _beginFile() {
+    if (expired || _files >= maxFiles) {
+      _partial = true;
+      return false;
+    }
+    _files++;
+    return true;
+  }
+}
+
 /// 串行化会话持久化存储：所有新增与迁移后的普通 AI 会话均采用 AES-256-GCM 加密落盘，
 /// 兼容读取旧版明文会话文件并在迁移时清理历史内部协议与记忆正文引用。
 class ChatStorage {
@@ -736,6 +769,11 @@ class ChatStorage {
   // 删除和重置同步撤销其他轮已取得的证据。写入期间和失败后不再检索旧文件。
   int _historyRevision = 0;
   int get historyRevision => _historyRevision;
+  // 当前对话的检查点频繁保存，不能因此让其他会话的原件失效。
+  int _lastWrite = 0;
+  int get lastWrite => _lastWrite;
+  final _versions = <String, int>{};
+  int versionOf(String id) => _versions[id] ?? 0;
   final _resetting = <String, int>{};
   void _onReset(String id) {
     _resetting[id] = ++_historyRevision;
@@ -775,6 +813,7 @@ class ChatStorage {
     String Function(String)? stripInternalProtocol,
   }) {
     if (delete) _historyRevision++;
+    _versions[s.id] = ++_lastWrite;
     s._onReset = _onReset;
     final reset = _resetting[s.id];
     s.updated = DateTime.now().millisecondsSinceEpoch;
@@ -926,12 +965,14 @@ class ChatStorage {
   }
 
   // 不把会话正文或课表归属另建明文索引。调用方取满合格会话后立即停止解密。
-  Stream<ChatSession> newestEncrypted() async* {
+  Stream<ChatSession> newestEncrypted({ChatScan? scan}) async* {
     await _tail;
+    if (scan?.expired == true) return;
     final dir = await directory();
     if (!await dir.exists()) return;
     final files = <({File file, DateTime modified})>[];
     await for (final f in dir.list(followLinks: false)) {
+      if (scan?.expired == true) return;
       if (f is File && f.path.endsWith('.json')) {
         files.add((file: f, modified: (await f.stat()).modified));
       }
@@ -944,6 +985,7 @@ class ChatStorage {
       final modified = files[index].modified;
       final batch = <ChatSession>[];
       while (index < files.length && files[index].modified == modified) {
+        if (scan?._beginFile() == false) break;
         final file = files[index++].file;
         try {
           final parsed = await _decodeFile(file);
@@ -964,6 +1006,7 @@ class ChatStorage {
             : a.id.compareTo(b.id),
       );
       yield* Stream.fromIterable(batch);
+      if (scan?.partial == true) return;
     }
   }
 

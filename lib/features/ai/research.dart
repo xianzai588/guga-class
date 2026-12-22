@@ -61,6 +61,41 @@ class SearchPrivacy {
     }
   }
 
+  /// 冻结本轮已有的字段，后续工具返回值只用于外发检查，不反过来遮住下一次查找。
+  /// 与 permits 使用同一归一化规则，并把匹配位置映回原文。
+  void Function(String, void Function(int, int)) valueMatcher() {
+    final values = _values.toList();
+    return (text, mark) {
+      if (values.isEmpty) return;
+      final plain = _plain(text);
+      List<int> offsets() {
+        final indices = <int>[];
+        var at = 0;
+        for (final rune in text.runes) {
+          final part = String.fromCharCode(rune);
+          indices.addAll(List.filled(_plain(part).length, at));
+          at += part.length;
+        }
+        return indices;
+      }
+
+      late final indices = offsets();
+      for (final value in values) {
+        for (final match in value.allMatches(plain)) {
+          final last = indices[match.end - 1];
+          mark(
+            indices[match.start],
+            last +
+                (text.codeUnitAt(last) >= 0xd800 &&
+                        text.codeUnitAt(last) <= 0xdbff
+                    ? 2
+                    : 1),
+          );
+        }
+      }
+    };
+  }
+
   void protectText(String value) {
     final plain = _plain(value);
     if (plain.length >= 4) _passages.add(plain);

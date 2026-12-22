@@ -16,7 +16,7 @@ typedef GugaFrameCheck =
 const _mixedEdit = GugaInspection('原件对照', editFailure: '修改稿夹带了业务协议');
 
 /// 仅检查独立协议块。普通代码、图内文本和公式不作为操作。
-bool _figureBusinessBlock(ReplyBlock block) {
+bool figureBusinessBlock(ReplyBlock block) {
   final language = block.language.replaceAll('_', '-');
   if (language == 'guga-card' || language == 'guga-ui') return true;
   if (language != 'json' && language.isNotEmpty) return false;
@@ -42,7 +42,7 @@ String stripEditBusiness(String text) {
   if (blocks.where((b) => b.language == 'guga').length != 1) return text;
   final out = StringBuffer();
   var start = 0;
-  for (final b in blocks.where(_figureBusinessBlock)) {
+  for (final b in blocks.where(figureBusinessBlock)) {
     out.write(text.substring(start, b.start));
     start = b.end;
   }
@@ -407,7 +407,7 @@ Future<String> checkGugaReply(
   final all = replyBlocks(body).toList();
   final blocks = all.where((b) => b.language == 'guga').toList();
   final edit = blocks.length == 1 ? editSource : null;
-  final mixed = edit != null && (editBusiness || all.any(_figureBusinessBlock));
+  final mixed = edit != null && (editBusiness || all.any(figureBusinessBlock));
   if (mixed) {
     record.before = const [_mixedEdit];
     run.activity('图解 1 · ${record.before.single.summary}');
@@ -475,7 +475,7 @@ Future<String> checkGugaReply(
     final original = body.substring(b.start, b.end);
     start = b.end;
     if (b.language != 'guga') {
-      if (mixed && _figureBusinessBlock(b)) continue;
+      if (mixed && figureBusinessBlock(b)) continue;
       out.write(original);
       continue;
     }

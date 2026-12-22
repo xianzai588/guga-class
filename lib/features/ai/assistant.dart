@@ -440,6 +440,7 @@ class _AssistantState extends State<AssistantPage>
   bool _previewing = false;
   final _confirmations = <Data, List<PendingMemoryConfirmation>>{};
   final _expiry = <PendingMemoryConfirmation, Timer>{};
+  final _unresolved = <Data, int>{};
   void _abortTurn({
     bool cancelBudget = true,
     bool rebuild = false,
@@ -524,6 +525,7 @@ class _AssistantState extends State<AssistantPage>
     }
     _expiry.clear();
     _confirmations.clear();
+    _unresolved.clear();
   }
 
   Future<void> _saveInterrupted(
@@ -552,21 +554,40 @@ class _AssistantState extends State<AssistantPage>
 
   void _queueConfirmation(Data message, PendingMemoryConfirmation action) {
     (_confirmations[message] ??= []).add(action);
+    _unresolved[message] = (_unresolved[message] ?? 0) + 1;
     _expiry[action] = Timer(action.expires.difference(DateTime.now()), () {
-      if (mounted) _resolveMemory(message, action, false);
+      if (mounted) _resolveMemory(message, action, null);
     });
   }
 
   Future<void> _resolveMemory(
     Data message,
     PendingMemoryConfirmation action,
-    bool accept,
+    bool? accept,
   ) async {
     if (_confirmations[message]?.remove(action) != true) return;
     _expiry.remove(action)?.cancel();
     setState(() {});
-    if (!accept) {
+
+    // 超时、离开会话或写入失败只关闭操作入口，仍然只允许回查用户的问题。
+    void resolved() {
+      final remaining = _unresolved[message];
+      if (remaining == null) return;
+      if (remaining > 1) {
+        _unresolved[message] = remaining - 1;
+        return;
+      }
+      _unresolved.remove(message);
+      if (message.remove('pendingMemory') == true &&
+          session.messages.contains(message) &&
+          !busy) {
+        unawaited(persist());
+      }
+    }
+
+    if (accept != true) {
       action.reject();
+      if (accept == false) resolved();
       return;
     }
     final epoch = _memoryEpoch;
@@ -582,7 +603,10 @@ class _AssistantState extends State<AssistantPage>
       );
       if (!mounted) return;
       notice(outcome.message);
-      if (outcome.ok) await _refreshMemoryCache();
+      if (outcome.ok) {
+        resolved();
+        await _refreshMemoryCache();
+      }
     } catch (_) {
       if (mounted) notice('记忆更新失败');
     }
@@ -1231,7 +1255,7 @@ class _AssistantState extends State<AssistantPage>
         m['error'] = '变更超出本轮权限范围，未生成课表变更。';
         return;
       }
-      m['status'] = '待确认';
+      m['status'] = pendingOperationStatus;
       if (expired) return;
       pending[m] = items;
       checked[m] = items.where((c) => !c.deleting).toSet();
@@ -2525,7 +2549,7 @@ class _AssistantState extends State<AssistantPage>
           verified: answer?.changes ?? const [],
         );
         if (answer?.proposed.isNotEmpty == true) {
-          message['status'] = '待确认';
+          message['status'] = pendingOperationStatus;
         }
       } else if (answer != null && message != null) {
         if (_runOpen == true && message['toolSteps'] == null) {
@@ -3966,7 +3990,9 @@ class _AssistantState extends State<AssistantPage>
                   const SizedBox(width: 5),
                   Expanded(
                     child: Text(
-                      status == '待确认' ? '原提案已过期，请重新生成' : status,
+                      status == pendingOperationStatus
+                          ? '原提案已过期，请重新生成'
+                          : status,
                       style: small,
                     ),
                   ),

@@ -114,7 +114,8 @@ class AiCapabilityPolicy {
 
   /// 检查某个记忆工具是否被能力策略允许。
   bool allowsMemoryTool(String toolName) => switch (toolName) {
-    'search_memories' ||
+    'search_context' ||
+    'read_context' ||
     'get_memory' ||
     'list_memory_paths' ||
     'read_memory_path' => allows(AiCapability.readMemory),

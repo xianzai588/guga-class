@@ -241,6 +241,16 @@ class MemoryPolicy {
   String? get providerOrigin => normalizeApiOrigin(providerUrl);
   String? get embeddingOrigin => normalizeApiOrigin(embeddingUrl);
 
+  // 本会话只回查已发给同一服务商的消息。跨会话仍需额外的开关和发送授权。
+  bool get canSearchSession =>
+      builtinEnabled && !incognito && providerOrigin != null;
+
+  bool get canReferenceChats =>
+      referenceChats &&
+      canSearchSession &&
+      capabilities.allows(AiCapability.readMemory) &&
+      _checkProviderConsent(ProviderConsentChannel.chatMemory).isAllowed;
+
   bool canAccessScope({
     required String scope,
     String? itemWorkspaceId,
