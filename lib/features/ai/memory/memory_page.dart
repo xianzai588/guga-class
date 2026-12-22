@@ -1524,8 +1524,8 @@ class _MemoryPageState extends State<MemoryPage>
                 child: AnimatedOpacity(
                   opacity: _pending == null ? 0 : 1,
                   duration: const Duration(milliseconds: 180),
-                  child: _MemoryUndoBar(
-                    label: _undoLabel,
+                  child: IosUndoBar(
+                    text: '已删除「$_undoLabel」',
                     countdown: _countdown,
                     onUndo: _undoDelete,
                   ),
@@ -1641,78 +1641,4 @@ class _MemoryChip extends StatelessWidget {
       padding: padding,
     );
   }
-}
-
-class _MemoryUndoBar extends StatelessWidget {
-  const _MemoryUndoBar({
-    required this.label,
-    required this.countdown,
-    required this.onUndo,
-  });
-
-  final String label;
-  final AnimationController countdown;
-  final VoidCallback onUndo;
-
-  @override
-  Widget build(BuildContext context) => ClipRRect(
-    borderRadius: BorderRadius.circular(22),
-    child: ColoredBox(
-      color: const Color(0xEB22242A),
-      child: Stack(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 8, 14),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    '已删除「$label」',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 14.5),
-                  ),
-                ),
-                TextButton(
-                  onPressed: onUndo,
-                  style: TextButton.styleFrom(
-                    foregroundColor: const Color(0xFF6EA8FF),
-                    textStyle: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  child: const Text('撤销'),
-                ),
-              ],
-            ),
-          ),
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 5,
-            height: 2,
-            child: AnimatedBuilder(
-              animation: countdown,
-              builder: (context, _) => ClipRRect(
-                borderRadius: BorderRadius.circular(1),
-                child: Stack(
-                  children: [
-                    const Positioned.fill(
-                      child: ColoredBox(color: Color(0x2EFFFFFF)),
-                    ),
-                    FractionallySizedBox(
-                      widthFactor: 1 - countdown.value,
-                      heightFactor: 1,
-                      child: const ColoredBox(color: Color(0x8CFFFFFF)),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    ),
-  );
 }
