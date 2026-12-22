@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart' show SpringSimulation;
 import 'package:flutter/services.dart';
 
+import 'feature_icons.dart';
 import 'glass/dynamics.dart';
 
 /// iOS 分组列表配色：页面底色比单元格深一档，单元格白底、细分隔线。
@@ -368,33 +369,51 @@ class IosGroup extends StatelessWidget {
   }
 }
 
-/// iOS 设置风格的彩色小图标方块。
+/// 设置行左侧的图标。[icon] 按用户选的图标样式画，跟随主色（见 [FeatureIcon]），
+/// 不用 [color]；带自定义图形 [child] 时才是 [color] 底的小方块，如技能图标。
 class IosTile extends StatelessWidget {
-  const IosTile(this.icon, this.color, {super.key, this.size = 30, this.child});
+  const IosTile(
+    this.icon,
+    this.color, {
+    super.key,
+    this.size = 30,
+    this.glyphColor,
+    this.child,
+  });
   final IconData? icon;
   final Color color;
   final double size;
 
-  /// 代替 [icon] 的白色图形，如 GitHub 标志。
+  /// 代替主色画 [icon]：红色的删除行、不可用的灰色行。
+  final Color? glyphColor;
+
+  /// 代替 [icon] 的白色图形，如技能图标。
   final Widget? child;
   @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    // 上亮下深的渐变 + 顶部一道细高光，接近 iOS 设置图标的质感。
-    decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(size * .27),
-      gradient: LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [Color.lerp(color, Colors.white, .22)!, color],
-      ),
-      border: const Border(
-        top: BorderSide(color: Color(0x59FFFFFF), width: .5),
-      ),
-    ),
-    child: child ?? Icon(icon, size: size * .64, color: Colors.white),
-  );
+  Widget build(BuildContext context) => child == null
+      ? SizedBox.square(
+          dimension: size,
+          child: Center(
+            child: FeatureIcon(icon!, size: size * 28 / 30, color: glyphColor),
+          ),
+        )
+      : Container(
+          width: size,
+          height: size,
+          // 上亮下深的渐变 + 顶部一道细高光，接近 iOS 设置图标的质感。
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(size * .27),
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color.lerp(color, Colors.white, .22)!, color],
+            ),
+            border: const Border(
+              top: BorderSide(color: Color(0x59FFFFFF), width: .5),
+            ),
+          ),
+          child: child,
+        );
 }
 
 class IosChevron extends StatelessWidget {
@@ -470,6 +489,7 @@ class IosRow extends StatelessWidget {
                     IosTile(
                       icon!,
                       tint ?? Theme.of(context).colorScheme.primary,
+                      glyphColor: enabled ? titleColor : c.chevron,
                     ),
                 const SizedBox(width: 12),
               ] else if (leading != null) ...[

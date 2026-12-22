@@ -6,7 +6,6 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import 'about_page.dart';
-import 'accent.dart';
 import 'developer_page.dart';
 import 'features/ai/generative_ui/lang/preview_page.dart';
 import 'features/workspaces/workspace.dart';
@@ -17,6 +16,7 @@ import 'startup_page.dart' show startupFullEdition;
 import 'edition.dart';
 import 'features/school_import/autofill.dart';
 import 'features/school_import/school_login_page.dart';
+import 'theme_page.dart';
 import 'updates/adapter_page.dart';
 import 'updates/badge.dart';
 
@@ -146,8 +146,6 @@ class SettingsTab extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final ios = IosColors.of(context);
-    final dark = Theme.of(context).brightness == Brightness.dark;
-    final accent = GugaAccent.parse(store.book.accent);
     return ColoredBox(
       color: ios.page,
       child: ListView(
@@ -390,7 +388,7 @@ class SettingsTab extends StatelessWidget {
                 ),
               if (startupFullEdition)
                 IosRow(
-                  icon: Icons.auto_awesome_rounded,
+                  icon: Icons.play_circle_rounded,
                   tint: const Color(0xFF5E5CE6),
                   title: '开屏动画',
                   subtitle: '下次冷启动时生效',
@@ -403,75 +401,17 @@ class SettingsTab extends StatelessWidget {
                   ),
                 ),
               IosRow(
-                icon: Icons.brightness_auto_rounded,
-                tint: const Color(0xFF8E8E93),
-                title: '跟随手机',
-                subtitle: '深浅色随系统设置切换',
-                trailing: IosSwitch(
-                  key: const ValueKey('guga-theme-system'),
-                  value: store.book.theme == 'system',
-                  // 关闭时保留当前看到的深浅色，不突然跳变。
-                  onChanged: (v) => guard(
-                    () => store.change(
-                      (b) => b.theme = v
-                          ? 'system'
-                          : dark
-                          ? 'dark'
-                          : 'light',
-                    ),
-                  ),
-                ),
-              ),
-              IosRow(
-                icon: Icons.dark_mode_rounded,
-                tint: const Color(0xFF5856D6),
-                title: '深色模式',
-                // 跟随手机时由系统决定，开关只显示当前状态、不能点。
-                enabled: store.book.theme != 'system',
-                trailing: IosSwitch(
-                  key: const ValueKey('guga-theme-dark'),
-                  value: dark,
-                  onChanged: store.book.theme == 'system'
-                      ? null
-                      : (v) => guard(
-                          () => store.change(
-                            (b) => b.theme = v ? 'dark' : 'light',
-                          ),
-                        ),
-                ),
-              ),
-              IosRow(
+                key: const ValueKey('guga-settings-theme'),
                 icon: Icons.palette_rounded,
                 tint: const Color(0xFF5E5CE6),
-                title: '界面主色',
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (final a in GugaAccent.values)
-                      Padding(
-                        padding: const EdgeInsets.only(left: 8),
-                        child: Semantics(
-                          button: true,
-                          selected: a == accent,
-                          label: a.label,
-                          child: IosPressable(
-                            key: ValueKey('guga-accent-${a.name}'),
-                            pressedScale: .84,
-                            onTap: a == accent
-                                ? null
-                                : () => guard(
-                                    () =>
-                                        store.change((b) => b.accent = a.name),
-                                  ),
-                            child: _Swatch(
-                              color: dark ? a.dark : a.light,
-                              mark: dark ? a.onDark : Colors.white,
-                              selected: a == accent,
-                            ),
-                          ),
-                        ),
-                      ),
-                  ],
+                title: '主题',
+                subtitle: themeSummary(store.book),
+                chevron: true,
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => ThemePage(store: store, guard: guard),
+                  ),
                 ),
               ),
               IosRow(
@@ -615,48 +555,19 @@ class SettingsTab extends StatelessWidget {
   }
 }
 
-class _Swatch extends StatelessWidget {
-  const _Swatch({
-    required this.color,
-    required this.mark,
-    required this.selected,
-  });
-  final Color color, mark;
-  final bool selected;
-
-  @override
-  Widget build(BuildContext context) => AnimatedContainer(
-    duration: const Duration(milliseconds: 180),
-    curve: Curves.easeOut,
-    width: 34,
-    height: 34,
-    padding: const EdgeInsets.all(3),
-    decoration: BoxDecoration(
-      shape: BoxShape.circle,
-      border: Border.all(
-        color: selected ? color : Colors.transparent,
-        width: 2,
-      ),
-    ),
-    child: DecoratedBox(
-      decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-      child: selected ? Icon(Icons.check_rounded, size: 16, color: mark) : null,
-    ),
-  );
-}
-
-/// 学期卡左侧的「第 N 周」数字块。和下面各行的图标一样用固定色，不随界面主色变。
+/// 学期卡左侧的「第 N 周」数字块。和下面各行的图标一样跟随界面主色。
 class _WeekBadge extends StatelessWidget {
   const _WeekBadge(this.week);
   final int week;
 
   @override
   Widget build(BuildContext context) {
-    const primary = Color(0xFF3478F6);
-    const small = TextStyle(
+    final scheme = Theme.of(context).colorScheme;
+    final primary = scheme.primary;
+    final small = TextStyle(
       fontSize: 10.5,
       height: 1.15,
-      color: Color(0xD9FFFFFF),
+      color: scheme.onPrimary.withValues(alpha: .85),
     );
     return Container(
       width: 56,
@@ -675,17 +586,17 @@ class _WeekBadge extends StatelessWidget {
       child: Column(
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          const Text('第', style: small),
+          Text('第', style: small),
           Text(
             '$week',
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 23,
               height: 1.05,
               fontWeight: FontWeight.w800,
-              color: Colors.white,
+              color: scheme.onPrimary,
             ),
           ),
-          const Text('周', style: small),
+          Text('周', style: small),
         ],
       ),
     );

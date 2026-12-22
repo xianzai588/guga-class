@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:timetable/timetable.dart' show CourseColorSlots;
 import 'accent.dart';
+import 'feature_icons.dart';
 import 'appearance_page.dart' show wallpaperCoursePalette;
 import 'features/workspaces/workspace.dart';
 import 'ios.dart' show IosScrollBehavior;
@@ -144,7 +145,8 @@ class _GugaAppState extends State<GugaApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final accent = GugaAccent.parse(store?.book.accent);
+    final accent = resolveAccent(store?.book);
+    final iconStyle = FeatureIconStyle.parse(store?.book.iconStyle);
     return MaterialApp(
       navigatorKey: navigator,
       title: '咕嘎课程表',
@@ -159,8 +161,9 @@ class _GugaAppState extends State<GugaApp> with WidgetsBindingObserver {
           store?.book.active,
           Brightness.light,
         ),
+        iconStyle: iconStyle,
       ),
-      darkTheme: accent.theme(Brightness.dark),
+      darkTheme: accent.theme(Brightness.dark, iconStyle: iconStyle),
       // 深浅色由 ThemeReveal 的揭开动画负责过渡；ThemeData 自己再插值 200ms
       // 会让整棵树逐帧重建，揭开的圆里还会看到半新半旧的颜色。
       themeAnimationDuration: Duration.zero,

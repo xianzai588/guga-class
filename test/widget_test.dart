@@ -8,6 +8,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/about_page.dart';
+import 'package:guga_schedule/feature_icons.dart';
+import 'package:guga_schedule/color_picker.dart';
+import 'package:guga_schedule/theme_page.dart';
 import 'package:guga_schedule/accent.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/ai_import.dart';
@@ -852,13 +855,13 @@ void main() {
     expect(find.byType(SettingsTab), findsOneWidget);
     expect(find.byType(BackButton), findsNothing);
     expect(find.text('扫码同步'), findsNothing);
-    expect(find.byKey(const ValueKey('guga-accent-purple')), findsOneWidget);
+    expect(find.byKey(const ValueKey('guga-settings-theme')), findsOneWidget);
     await tester.runAsync(() => store.change((b) => b.accent = 'purple'));
     await tester.pumpAndSettle();
     expect(store.book.accent, 'purple');
     expect(
       Theme.of(tester.element(find.byType(SettingsTab))).colorScheme.primary,
-      GugaAccent.purple.light,
+      GugaAccent.purple.colors.light,
     );
     final saved = await tester.runAsync(store.file.readAsString);
     expect(Workbook.read(jsonDecode(saved!)).accent, 'purple');
@@ -2392,39 +2395,168 @@ void main() {
     }
   });
 
-  testWidgets('跟随手机时深色开关不可点；手动深色后背景锁定，设置可持久', (tester) async {
-    tester.view.physicalSize = const Size(440, 2400);
+  testWidgets('主题页：深浅色、主色、自定义色、图标样式立即生效并持久', (tester) async {
+    tester.view.physicalSize = const Size(393, 1400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(GugaApp(store: store));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('guga-dock-settings')));
     await tester.pumpAndSettle();
-    IosSwitch toggle(String key) =>
-        tester.widget<IosSwitch>(find.byKey(ValueKey(key)));
-    Future<void> flip(String key, bool v) async {
+    final entry = find.byKey(const ValueKey('guga-settings-theme'));
+    await tester.scrollUntilVisible(
+      entry,
+      300,
+      scrollable: find
+          .descendant(
+            of: find.byType(SettingsTab),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('跟随系统 · 晴空蓝'), findsOneWidget);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    expect(find.byType(ThemePage), findsOneWidget);
+    Future<void> pick(String key) async {
       await tester.runAsync(() async {
-        toggle(key).onChanged!(v);
+        await tester.tap(find.byKey(ValueKey(key)));
         await Future.delayed(const Duration(milliseconds: 200));
       });
       await tester.pumpAndSettle();
     }
 
-    expect(store.book.theme, 'system');
-    expect(toggle('guga-theme-dark').onChanged, isNull);
-    await flip('guga-theme-system', false);
-    // 测试环境系统为浅色，关掉跟随后保持浅色。
-    expect(store.book.theme, 'light');
-    expect(toggle('guga-theme-dark').onChanged, isNotNull);
-    await flip('guga-theme-dark', true);
+    ThemeData theme() => Theme.of(tester.element(find.byType(ThemePage)));
+    await pick('guga-theme-dark');
     expect(store.book.theme, 'dark');
+    expect(theme().brightness, Brightness.dark);
+    await pick('guga-accent-teal');
+    expect(theme().colorScheme.primary, GugaAccent.teal.colors.dark);
+    // 第一次点「自定义」给一个起点色，并长出色条。
+    await pick('guga-accent-custom');
+    expect(store.book.accent, 'custom');
+    expect(store.book.customAccent, hexColor(defaultCustomAccent));
+    expect(find.byKey(const ValueKey('guga-custom-hue')), findsOneWidget);
+    await pick('guga-icons-glass');
     expect(
-      Theme.of(tester.element(find.byType(SettingsTab))).brightness,
-      Brightness.dark,
+      theme().extension<FeatureIconTheme>()!.style,
+      FeatureIconStyle.glass,
     );
+    // 没有壁纸：开关不可用。
+    expect(
+      tester
+          .widget<IosSwitch>(
+            find.byKey(const ValueKey('guga-accent-wallpaper')),
+          )
+          .onChanged,
+      isNull,
+    );
+    expect(tester.takeException(), isNull);
     final reopened = WorkspaceStore(store.file);
     await tester.runAsync(reopened.load);
     expect(reopened.book.theme, 'dark');
+    expect(reopened.book.accent, 'custom');
+    expect(reopened.book.customAccent, hexColor(defaultCustomAccent));
+    expect(reopened.book.iconStyle, 'glass');
+  });
+
+  testWidgets('拖自定义色条时连续保存不冲突，最后停在松手的颜色', (tester) async {
+    await tester.runAsync(
+      () => store.change((b) => b.accent = customAccentChoice),
+    );
+    final errors = <Object>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ThemePage(
+          store: store,
+          guard: (action) async {
+            try {
+              await action();
+            } catch (e) {
+              errors.add(e);
+            }
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final strips = tester.widget<HueLightStrips>(find.byType(HueLightStrips));
+    await tester.runAsync(() async {
+      for (var i = 0; i < 8; i++) {
+        strips.onChanged(i * 40.0, .5);
+        strips.onEnd();
+      }
+      await Future.delayed(const Duration(milliseconds: 500));
+    });
+    await tester.pumpAndSettle();
+    expect(errors, isEmpty);
+    expect(store.book.customAccent, hexColor(fromOklch(.5, .13, 280)));
+  });
+
+  testWidgets('主色跟随壁纸：开着时预设不可点，壁纸没了退回原来选的颜色', (tester) async {
+    tester.view.physicalSize = const Size(320, 1400);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    const wall = Color(0xFF3E8E57);
+    await tester.runAsync(
+      () => store.change((b) {
+        b
+          ..accent = 'purple'
+          ..wallpaperAccent = true;
+        b.active.appearance
+          ..['background'] = '图片'
+          ..['image'] = 'wall.png'
+          ..['palette'] = [wall.toARGB32()]
+          ..['average'] = wall.toARGB32();
+      }),
+    );
+    expect(resolveAccent(store.book).light, AccentColors.fromSeed(wall).light);
+    expect(themeSummary(store.book), '跟随系统 · 壁纸颜色');
+    await tester.pumpWidget(
+      MaterialApp(
+        // 大字号加窄屏，不能溢出。
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.5)),
+          child: child!,
+        ),
+        home: ThemePage(store: store, guard: (action) => action()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    await tester.tap(
+      find.byKey(const ValueKey('guga-accent-blue')),
+      warnIfMissed: false,
+    );
+    await tester.pumpAndSettle();
+    expect(store.book.accent, 'purple');
+    await tester.runAsync(
+      () => store.change((b) => b.active.appearance.remove('image')),
+    );
+    await tester.pumpAndSettle();
+    expect(resolveAccent(store.book).light, GugaAccent.purple.colors.light);
+    expect(find.text('先在「课表外观」里选一张背景图片'), findsOneWidget);
+  });
+
+  test('任意自定义色推出的主色在深浅两套里都读得清', () {
+    for (var hue = 0; hue < 360; hue += 20) {
+      for (final l in const [.22, .5, .8, .96]) {
+        final c = AccentColors.fromSeed(fromOklch(l, .13, hue.toDouble()));
+        expect(contrastRatio(c.light, Colors.white), greaterThanOrEqualTo(4.5));
+        expect(
+          contrastRatio(c.lightText, const Color(0xFFF2F2F7)),
+          greaterThanOrEqualTo(5.5),
+        );
+        expect(
+          contrastRatio(c.dark, const Color(0xFF262A30)),
+          greaterThanOrEqualTo(6),
+        );
+        expect(contrastRatio(c.onDark, c.dark), greaterThanOrEqualTo(4.5));
+      }
+    }
   });
 
   testWidgets('课表与存档：存档成文件、左滑分享、恢复为新课表、左滑删除与撤销、授权文件夹', (tester) async {

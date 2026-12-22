@@ -260,14 +260,13 @@ class _AboutPageState extends State<AboutPage> {
                 value: appAuthor,
               ),
               IosRow(
-                tile: IosTile(
-                  null,
-                  dark ? const Color(0xFF48484A) : const Color(0xFF24292F),
+                tile: SizedBox(
+                  width: 30,
                   child: Center(
                     child: Image.asset(
                       'assets/branding/github-mark.png',
-                      width: 18,
-                      color: Colors.white,
+                      width: 24,
+                      color: Theme.of(context).colorScheme.primary,
                     ),
                   ),
                 ),

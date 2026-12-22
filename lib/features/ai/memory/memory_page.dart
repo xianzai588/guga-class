@@ -1554,7 +1554,6 @@ class _MemoryEmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final message = hasFilter
         ? '试试其他关键词或调整筛选条件。'
         : memoryEnabled
@@ -1578,15 +1577,7 @@ class _MemoryEmptyState extends StatelessWidget {
             ),
           ),
           IosRow(
-            tile: IosTile(
-              null,
-              scheme.primary,
-              child: Icon(
-                hasFilter ? Icons.refresh_rounded : Icons.add_rounded,
-                color: scheme.onPrimary,
-                size: 20,
-              ),
-            ),
+            icon: hasFilter ? Icons.refresh_rounded : Icons.add_rounded,
             title: hasFilter ? '显示全部' : '添加记忆',
             onTap: hasFilter ? onShowAll : onAdd,
           ),

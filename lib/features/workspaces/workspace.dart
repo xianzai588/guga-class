@@ -696,8 +696,17 @@ class Workbook {
   String activeId;
   final List<LocalTerm> tables;
 
-  /// 界面主色（GugaAccent.name），全局生效，不随课表存档导出。
+  /// 界面主色（GugaAccent.name，自定义时为 custom），全局生效，不随课表存档导出。
   String accent = 'blue';
+
+  /// 自定义主色 `#RRGGBB`；改选预设后仍留着，再点「自定义」时接着用。
+  String? customAccent;
+
+  /// 主色跟随当前课表的壁纸；没有壁纸时仍用 [accent]。
+  bool wallpaperAccent = false;
+
+  /// 设置和二级页的图标样式（FeatureIconStyle.name）。
+  String iconStyle = 'duotone';
 
   /// 深浅色：system 跟随手机，light / dark 为手动指定。全局生效。
   String theme = 'system';
@@ -722,6 +731,9 @@ class Workbook {
     'schema': 1,
     'active': activeId,
     'accent': accent,
+    if (customAccent != null) 'customAccent': customAccent,
+    if (wallpaperAccent) 'wallpaperAccent': true,
+    if (iconStyle != 'duotone') 'iconStyle': iconStyle,
     'theme': theme,
     'startupAnimation': startupAnimation,
     if (developer) 'developer': true,
@@ -743,6 +755,13 @@ class Workbook {
           ..accent = data['accent'] is String
               ? data['accent'] as String
               : 'blue'
+          ..customAccent = data['customAccent'] is String
+              ? data['customAccent'] as String
+              : null
+          ..wallpaperAccent = data['wallpaperAccent'] == true
+          ..iconStyle = data['iconStyle'] is String
+              ? data['iconStyle'] as String
+              : 'duotone'
           ..theme = const ['light', 'dark'].contains(data['theme'])
               ? data['theme'] as String
               : 'system'
