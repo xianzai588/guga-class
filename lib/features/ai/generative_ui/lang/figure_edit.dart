@@ -76,6 +76,9 @@ class _EditShape {
   }
 
   late final List<Object> tree;
+  // 控件总数，以及能被控件改动的状态。换一种控件或给状态改名都不会减少。
+  int controls = 0;
+  final operable = <String>{};
   final connections = <_Connection, int>{};
   final fields = <String, List<Object?>>{};
 
@@ -119,11 +122,16 @@ class _EditShape {
     final allowed = gugaComponentProperties[e.type]!;
     if (_controls.contains(e.type)) {
       final binding = allowed.contains('bind:value') ? e.binding : null;
+      controls++;
       _count((e.type, null, null, null));
-      if (binding != null) _count((e.type, binding, null, null));
+      if (binding != null) {
+        operable.add(binding);
+        _count((e.type, binding, null, null));
+      }
       for (final entry in e.events.entries) {
         if (!allowed.contains(entry.key)) continue;
         for (final target in entry.value.writes.map((w) => w.$1).toSet()) {
+          operable.add(target);
           _count((e.type, null, entry.key, target));
         }
       }
@@ -146,15 +154,60 @@ class _EditShape {
   }
 }
 
+/// 可操作的内容变少，而原图其余部分仍有相当一部分原样保留，才算同一张图的
+/// 修改稿。另画新图不拿来与旧图比较控件。只看结构，不看用户或模型的措辞。
+List<String> _lostControls(_EditShape before, _EditShape after) {
+  if (after.controls >= before.controls &&
+      after.operable.length >= before.operable.length) {
+    return const [];
+  }
+  var kept = 0, total = 0;
+  for (final MapEntry(:key, :value) in before.fields.entries) {
+    if (key == '@state' || _controls.contains(key.split('.').first)) continue;
+    final now = [...?after.fields[key]];
+    for (final shape in value) {
+      total++;
+      final i = now.indexWhere((s) => _sameShape(s, shape));
+      if (i < 0) continue;
+      now.removeAt(i);
+      kept++;
+    }
+  }
+  if (kept * 3 < total) return const [];
+  final counts = <String, int>{};
+  for (final MapEntry(key: (type, binding, event, _), value: count)
+      in before.connections.entries) {
+    if (binding != null || event != null) continue;
+    final less = count - (after.connections[(type, null, null, null)] ?? 0);
+    if (less > 0) counts[_controlName(type)] = less;
+  }
+  return counts.isEmpty
+      ? const ['可操作的参数']
+      : [for (final e in counts.entries) '${e.value} 个${e.key}'];
+}
+
+String _controlName(String type) => switch (type) {
+  'slider' => '滑块',
+  'stepper' => '步进器',
+  'lookup' => '查找框',
+  'segmented' => '分段选择器',
+  'select' => '选择框',
+  'checkbox' => '复选框',
+  'button' => '按钮',
+  _ => '控件',
+};
+
 String? _checkEdit(
   GugaTemplate original,
   GugaTemplate candidate,
   List<String> changes,
+  List<String> losses,
 ) {
   final before = _EditShape(original), after = _EditShape(candidate);
   if (_sameShape(before.tree, after.tree)) return '图解内容未发生变化';
 
-  // 结构减少只记入过程。用固定类别和数量，避免把原图中的私有文本写进记录。
+  losses.addAll(_lostControls(before, after));
+  // 结构减少记入过程。用固定类别和数量，避免把原图中的私有文本写进记录。
   final removed = <String, int>{};
   for (final entry in before.connections.entries) {
     final count = entry.value - (after.connections[entry.key] ?? 0);
@@ -163,14 +216,7 @@ String? _checkEdit(
     final kind = switch (type) {
       _ when event != null => '事件写入目标',
       _ when binding != null => '绑定',
-      'slider' => '滑块',
-      'stepper' => '步进器',
-      'lookup' => '查找框',
-      'segmented' => '分段选择器',
-      'select' => '选择框',
-      'checkbox' => '复选框',
-      'button' => '按钮',
-      _ => '控件',
+      _ => _controlName(type),
     };
     removed[kind] = (removed[kind] ?? 0) + count;
   }

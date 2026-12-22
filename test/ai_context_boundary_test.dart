@@ -748,6 +748,7 @@ void main() {
         expect(f.session.canRecallPair(2), isFalse);
 
         // 隔离之前的公开图，单独核实这条写回的图不能再作为原件发送。
+        f.session.messages.first['historyOrigin'] = 'https://other.invalid';
         f.session.compact(2, '前文');
         final result = await f.lookup(
           basis: '实验曲线',
@@ -961,6 +962,7 @@ void main() {
     const fixed = '<plot x={[-4,4]} y={[0,80]} curves={[x=>3*x*x]}/>\n';
     const implicit = '我看这个系数滑块有点多余。';
     const numeric = 'k = 3';
+    const unsure = '\n\n提醒：这张图比原图少了 1 个滑块，我没能确认这是不是你想要的。原图还在之前的消息里。';
     for (final question in [
       '请把这张图上的系数滑块删掉。',
       '这条抛物线能不能省掉滑块？',
@@ -970,16 +972,18 @@ void main() {
       'Could we do without this coefficient slider?',
       '把这个调节条换成固定的 3。',
     ]) {
-      test('AG-2 单图移除控件直接交付并记录 · $question', () async {
+      test('AG-2 单图移除控件核对后照常交付并记录 · $question', () async {
         draw(source: parabola);
         f.model.reply(diagram(fixed));
+        f.model.reply('保留修改稿');
         await f.send(question: question);
-        expect(f.model.bytes, hasLength(1));
-        final rows = f.model.bodies.single['messages'] as List;
+        expect(f.model.bytes, hasLength(2));
+        final rows = f.model.bodies.first['messages'] as List;
         expect(rows[2]['content'], diagram(parabola));
         expect(f.turn.reply.edit?.source, parabola);
         expect(f.dispatch.message!['content'], diagram(fixed));
-        expect(f.turn.run.budget.repairRequests, 0);
+        expect(f.turn.run.budget.repairRequests, 1);
+        expect(f.turn.run.repaired, 0);
         final log = f.turn.run.state.activities.join('\n');
         expect(log, contains('移除了 1 个滑块'));
         expect(log, contains('1 个状态'));
@@ -995,7 +999,8 @@ void main() {
       await f.send(question: implicit);
       expect(f.turn.run.budget.repairRequests, 1);
       expect(f.turn.run.repaired, 1);
-      expect(f.dispatch.message!['content'], diagram(fixed));
+      // 修图已用掉唯一一次补充请求，不能再核对，要明说。
+      expect(f.dispatch.message!['content'], '${diagram(fixed)}$unsure');
       expect(f.session.messages[1]['content'], diagram(parabola));
     });
 
@@ -5189,35 +5194,39 @@ void main() {
       await f.check([memory], start: 1);
     });
     for (final compact in [false, true]) {
-      test(compact ? 'C2b 压缩前原文和重置前原文均不可回查' : 'C2b 重置前原文不经工具恢复', () async {
-        const old = 'CANARY-OLD-xyfi';
-        const summary = 'CANARY-SUM-bkru';
-        final session = f.session;
-        session.record('user', '$_basis $old');
-        session.record('assistant', '旧回复');
-        if (compact) {
-          session.compact(2, summary);
-        } else {
-          session.summary = summary;
-          session.reset();
-        }
-        session.record('user', '新话题 $_visible');
-        session.record('assistant', '新回复');
-        final result = await f.lookup();
-        expect(jsonEncode(f.model.bodies.first), contains(_visible));
-        expect(jsonEncode(f.model.bodies.first), isNot(contains(old)));
-        if (compact) {
-          expect(jsonEncode(f.model.bodies.first), contains(summary));
-          expect(jsonDecode(result)['candidates'], isEmpty);
-          final copy = await f.disk(session);
-          expect(jsonEncode(copy.messages.last), isNot(contains(old)));
-          expect(jsonEncode(copy.context), isNot(contains(old)));
-        } else {
-          expect(jsonDecode(result)['candidates'], isEmpty);
-          await f.check([old, summary], retained: true);
-        }
-        expect(jsonEncode((await f.disk(session)).messages), contains(old));
-      });
+      test(
+        compact ? 'C2b 压缩前原文默认不发送，主动回查可读' : 'C2b 重置前原文默认与主动回查均不可见',
+        () async {
+          const old = 'CANARY-OLD-xyfi';
+          const summary = 'CANARY-SUM-bkru';
+          final session = f.session;
+          session.record('user', '$_basis $old');
+          session.record('assistant', '旧回复');
+          if (compact) {
+            session.compact(2, summary);
+          } else {
+            session.summary = summary;
+            session.reset();
+          }
+          session.record('user', '新话题 $_visible');
+          session.record('assistant', '新回复');
+          final result = await f.lookup();
+          expect(jsonEncode(f.model.bodies.first), contains(_visible));
+          expect(jsonEncode(f.model.bodies.first), isNot(contains(old)));
+          if (compact) {
+            expect(jsonEncode(f.model.bodies.first), contains(summary));
+            expect(result, contains(old));
+            expect(result, contains('旧回复'));
+            final copy = await f.disk(session);
+            expect(jsonEncode(copy.messages.last), isNot(contains(old)));
+            expect(jsonEncode(copy.context), isNot(contains(old)));
+          } else {
+            expect(jsonDecode(result)['candidates'], isEmpty);
+            await f.check([old, summary], retained: true);
+          }
+          expect(jsonEncode((await f.disk(session)).messages), contains(old));
+        },
+      );
     }
 
     test('跨会话隔离原文、会话记忆、检查点和授权回查', () async {

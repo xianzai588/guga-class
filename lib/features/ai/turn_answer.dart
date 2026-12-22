@@ -1,3 +1,4 @@
+import 'dart:convert' show jsonEncode;
 import 'dart:io' show IOException;
 
 import '../../ai_endpoint.dart';
@@ -583,6 +584,12 @@ class TurnAnswer {
             recalled: _recalled,
             credentials: settings.reservedTokens,
             protected: turn.research?.privacy,
+            resent: [
+              if (turn.reply.edit case final edit? when edit.current()) ...[
+                edit.source,
+                jsonEncode(question),
+              ],
+            ],
             history: _session.messages
                 .take(_session.messages.length - 1)
                 .map((row) => row['content'])

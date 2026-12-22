@@ -46,6 +46,7 @@ class GugaInspection {
     this.renderError,
     this.editFailure,
     this.editChanges = const [],
+    this.editLosses = const [],
     this.samples = 0,
     this.staticStates = const {},
     this.warnings = const [],
@@ -65,6 +66,9 @@ class GugaInspection {
   final String? renderError;
   final String? editFailure;
   final List<String> editChanges;
+
+  /// 修改稿比原图少了哪些可操作的内容。是否符合要求由模型对照用户原话判断。
+  final List<String> editLosses;
   final int samples;
   final Set<String> staticStates;
   final List<String> warnings;
@@ -91,6 +95,7 @@ class GugaInspection {
     phase,
     renderError: message,
     editChanges: editChanges,
+    editLosses: editLosses,
     samples: samples,
     staticStates: staticStates,
     warnings: warnings,
@@ -162,6 +167,7 @@ GugaInspection inspectGuga(
   final readings = <String>[];
   GugaFigureSummary? figure;
   final editChanges = editSource == null ? const <String>[] : <String>[];
+  final editLosses = editSource == null ? const <String>[] : <String>[];
   void keep(String key) => anchors[key] = (anchors[key] ?? 0) + 1;
   void sample(GugaResult result) {
     if (frames.length < frameLimit) frames.add(result.state);
@@ -172,6 +178,7 @@ GugaInspection inspectGuga(
         stage,
         error: error ?? firstError,
         editChanges: editChanges,
+        editLosses: editLosses,
         samples: samples,
         staticStates: staticStates,
         warnings: warnings,
@@ -308,6 +315,7 @@ GugaInspection inspectGuga(
         GugaParser().parse(editSource),
         template,
         editChanges,
+        editLosses,
       );
       if (reason != null) {
         return GugaInspection(stage, editFailure: reason, anchors: anchors);

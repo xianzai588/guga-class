@@ -125,7 +125,7 @@
 |联网、来源复核、远程 MCP|来源可能带入第三方数据或指令，检索与工具调用的授权不扩展到修图。|
 |其他本机工具、查找来源含混、记忆协议|可能混入课表、审批或记忆操作数据，留在本机。|
 
-`AgentBudget.model` 在同一轮计入 `modelRequests`，兼容重试另记 `compatibilityRetries`，语义修订另记 `repairRequests` 并限制为一次。计数、耗时和费用随预算快照恢复。正式修订请求关闭兼容重发。工具、压缩与周期审查沿用原预算。`AgentRun.metrics` 和过程面板分列 `repairSucceeded`、`safeDegraded`、`deliveryFailed`。`inspectionUs` 排除修订等待，包含 `layoutUs`，`layoutFrames` 记录实际帧数。
+`AgentBudget.model` 在同一轮计入 `modelRequests`，兼容重试另记 `compatibilityRetries`，语义修订和控件减少的核对共用 `repairRequests`，每轮合计一次。计数、耗时和费用随预算快照恢复。正式修订请求关闭兼容重发。工具、压缩与周期审查沿用原预算。`AgentRun.metrics` 和过程面板分列 `repairSucceeded`、`safeDegraded`、`deliveryFailed`。`inspectionUs` 排除修订等待，包含 `layoutUs`，`layoutFrames` 记录实际帧数。
 
 [评测程序](../tool/eval_worker_test.dart) 按原图位保留分母。失败卡不计为可见图。每题最后一轮的 `repairAttempted`、`repairSucceeded` 按轮计，至少一张正式采纳且复渲染成功才计成功轮。`attemptedFigures`、`repairedFigures` 分别按实际送修和修复成功的图数计。`safeDegraded`、`deliveryFailed` 按结果项计，同轮可有多项。旧记录无法还原的送修图数单列缺失轮数，不补造分母。历史汇总无法补验交互与语义。没有可用正文、图或初值时，单独失败卡仍计失败。
 
@@ -151,7 +151,9 @@
 
 普通历史只在目标图的原位放回源码。若该图有成功交互帧，按消息、块下标和源码精确匹配，附上通过检查的有界可见读数。要求沿用当前状态时由模型写入新图初值，缺少读数时说明情况。旧消息、临时读数及存档格式均保持原状。[授权回查](ai-context-derived.md) 只提供获准的原件。两条路径共用本轮内存中的 `FigureEditTarget`。`HistoryWindow` 选窗后，`runAgent` 核对序列化请求中的历史是已批准消息的有序子集，仅在实际发送原件时启用对照。正文由模型说明修改或另画。
 
-有目标且恰好交付一张 guga 图时，[原件对照](../lib/features/ai/generative_ui/lang/figure_edit.dart) 比较严格解析的结构，忽略源码位置、属性顺序和无效属性。规范化后无变化、引入本机数据组件或夹带业务协议时，最终消息就地替换成失败卡。缺少原有状态声明、同类控件减少、绑定或事件写入目标丢失时默认同样处理。若用户本轮原话明确要求删除或替换，这些减少只记诊断。引文、被否定的删除动作和模型回复不能放宽对照。其余字段差异仅记诊断。零张或多张按普通流程处理。流式展示沿用原流程。语法、求值和布局失败仍受原有隐私和预算约束，最多[修复](../lib/features/ai/generative_ui/lang/repair.dart)一次，修复稿按本轮同一条件重新对照原件。结构失败不送修。
+有目标且恰好交付一张 guga 图时，[原件对照](../lib/features/ai/generative_ui/lang/figure_edit.dart) 比较严格解析的结构，忽略源码位置、属性顺序和无效属性。规范化后无变化、引入本机数据组件或夹带业务协议时，最终消息放回原图并说明没有画成功，下一轮仍可继续修改。
+
+可操作的控件或状态比原图少、而原图其余内容保留三分之一以上时，宿主不判断用户措辞，改由模型核对一次：请求中带上用户原话、原图和修改稿，模型要么确认保留修改稿，要么交回补齐后的图。补齐稿仍须通过校验且不再缺控件。修订预算已用完、隐私检查不通过、请求失败或答复不明确时，仍交付修改稿，并在图下写明少了哪些控件、没能确认是否符合要求。保留内容不足三分之一的按新图处理。其余字段差异仅记诊断。零张或多张按普通流程处理。流式展示沿用原流程。语法、求值和布局失败仍受原有隐私和预算约束，最多[修复](../lib/features/ai/generative_ui/lang/repair.dart)一次，修复稿按本轮同一条件重新对照原件。结构失败不送修。
 
 ## 历史回放和记忆
 

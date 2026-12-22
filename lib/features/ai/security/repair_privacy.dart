@@ -66,6 +66,7 @@ class RepairPrivacy {
     this.credentials = const {},
     this.protected,
     this.history = const [],
+    this.resent = const [],
   });
 
   final AiEndpoint endpoint;
@@ -77,6 +78,10 @@ class RepairPrivacy {
   final Set<String> credentials;
   final SearchPrivacy? protected;
   final Iterable<String> history;
+
+  /// 本轮正式请求已经发给同一接收方的内容，即这次的问题和图解原件。
+  /// 核对修改稿时允许原样再发，凭据和敏感内容的检查照常。
+  final Iterable<String> resent;
 
   static bool _safeText(String text, Iterable<String> credentials) =>
       !credentials.any((s) => s.isNotEmpty && text.contains(s)) &&
@@ -130,6 +135,9 @@ class RepairPrivacy {
 
     // 固定手册与历史中出现相同语法词不会增加外发数据。完整载荷已经按上方逐字核对。
     var untrusted = content.replaceFirst(gugaSyntax, '');
+    for (final text in resent.where((s) => s.isNotEmpty)) {
+      untrusted = untrusted.replaceAll(text, ' ');
+    }
     if (recalled.isNotEmpty) {
       if (!policy.evaluate(MemoryOperation.autoRecall).isAllowed) return false;
       for (final item in recalled) {

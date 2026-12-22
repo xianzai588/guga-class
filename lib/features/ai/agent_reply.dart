@@ -197,6 +197,12 @@ class AgentReply {
       renderCheck: (source, state) =>
           _renderErrors[source] ?? renderCheck?.call(source, state),
       plain: protocol.plain,
+      question: question,
+      review: (prompt) {
+        run.stage('正在核对图解');
+        publish(run.view);
+        return repair(prompt);
+      },
       request: (prompt) {
         run.stage('正在修复图解');
         publish(run.view);
