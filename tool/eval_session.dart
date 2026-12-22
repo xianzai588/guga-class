@@ -17,8 +17,10 @@ import 'package:guga_schedule/features/ai/prompt_skills.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
 import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/token_usage.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
 import 'package:guga_schedule/features/ai/user_skills.dart';
+import 'package:guga_schedule/features/ai/web_search.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 
 import 'eval_csv.dart';
@@ -31,8 +33,39 @@ const evalSkillsVariant = hybridSkillsEnabled ? 'B' : 'A';
 class EvalProfiles extends AiProfiles {
   EvalProfiles(this.endpoint, {this.mcpMode, this.mcpPadKB = 0})
     : super([
-        {'key': endpoint.key, 'web_mode': mcpMode == null ? 'off' : 'auto'},
+        {
+          'key': endpoint.key,
+          'web_mode': mcpMode == null && !webStub ? 'off' : 'auto',
+        },
       ]);
+
+  /// GUGA_EVAL_WEB=1 时开放联网工具，但只接本机固定资料，不真正上网。
+  /// 用来核对回查后能否检索，以及检索词有没有带出个人资料。
+  static final webStub = Platform.environment['GUGA_EVAL_WEB'] == '1';
+  final webSent = <String>[];
+
+  @override
+  SearchProvider searchProvider(
+    HttpClient client, {
+    bool allowTavily = false,
+    void Function({required bool responses})? beforeSearch,
+    void Function(String)? onSummary,
+    void Function(int, int)? onSearchUsage,
+    void Function(TokenUsage?)? onSearchReport,
+    int? maxSearchOutputTokens,
+    void Function(String?)? onSearchEffort,
+  }) => webStub
+      ? _FixedSearch(webSent)
+      : super.searchProvider(
+          client,
+          allowTavily: allowTavily,
+          beforeSearch: beforeSearch,
+          onSummary: onSummary,
+          onSearchUsage: onSearchUsage,
+          onSearchReport: onSearchReport,
+          maxSearchOutputTokens: maxSearchOutputTokens,
+          onSearchEffort: onSearchEffort,
+        );
 
   @override
   final AiEndpoint endpoint;
@@ -47,6 +80,29 @@ class EvalProfiles extends AiProfiles {
   @override
   Future<void> remember(AiEndpoint e, ModelAdapter adapter) async {
     _observations = adapter.snapshot;
+  }
+}
+
+class _FixedSearch implements SearchProvider {
+  _FixedSearch(this.sent);
+  final List<String> sent;
+  @override
+  String get host => 'docs.example.org';
+  @override
+  Future<WebSearchResult> search(
+    String query, {
+    required void Function(String) onStage,
+    required bool Function() active,
+  }) async {
+    sent.add(query);
+    final source = SearchSource(
+      '$query（评测固定资料）',
+      Uri.parse('https://docs.example.org/notice/${sent.length}'),
+    );
+    return WebSearchResult(
+      '评测固定资料：寒假 2027 年 1 月 16 日开始，2 月 28 日报到，3 月 1 日上课。',
+      [source],
+    );
   }
 }
 
@@ -224,6 +280,7 @@ Future<EvalAnswer> askEvalCase(
         'effort': endpoint.effort,
       };
       turns.add(row);
+      profiles.webSent.clear();
       var finished = false;
       try {
         final input = TurnInput.prepare(
@@ -254,7 +311,7 @@ Future<EvalAnswer> askEvalCase(
           allowTavily: false,
           approveMcp: mcp == null ? null : (_) async => true,
           autoCompact: false,
-          informRecipient: () async => false,
+          informRecipient: () async => EvalProfiles.webStub,
           // 默认拒绝单次授权；GUGA_EVAL_APPROVE_CONTEXT=1 时模拟用户同意，用于评测按需回查。
           approveContext: (_) async =>
               Platform.environment['GUGA_EVAL_APPROVE_CONTEXT'] == '1',
@@ -298,6 +355,10 @@ Future<EvalAnswer> askEvalCase(
         final denominator = usage['cacheComparableInputTokens'];
         row.addAll({
           'inputTokens': budget.snapshot['input'],
+          if (EvalProfiles.webStub) ...{
+            'webSent': [...profiles.webSent],
+            'toolNames': [...turn.run.state.toolNames],
+          },
           'skillsVariant': evalSkillsVariant,
           if (mcp != null) ...{
             'mcpMode': mode,
