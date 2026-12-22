@@ -9,6 +9,7 @@ import 'package:guga_schedule/features/ai/memory/chat_evidence.dart';
 import 'package:guga_schedule/features/ai/generative_ui/parser.dart';
 import 'package:guga_schedule/features/ai/generative_ui/examples.dart';
 
+import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
 import 'package:guga_schedule/features/ai/memory/memory_filter.dart';
@@ -33,6 +34,9 @@ const reply =
     '{"memory_candidates":[{"category":"preference","scope":"workspace","text":"我喜欢用番茄钟学习","confidence":0.9},{"category":"goal","text":"我想去国外读研"}]}';
 
 class _Loopback extends HttpOverrides {}
+
+TurnDecision decide(String text) =>
+    TurnDecision.resolve(text: text, scene: const ConversationScene());
 
 void main() {
   late MemoryStore store;
@@ -489,7 +493,7 @@ void main() {
           archive: null,
           credentials: const {},
           evidence: const ChatEvidence(),
-          sceneStart: null,
+          decision: decide(''),
           onFigure: (_) => fail('未开放图解'),
         ),
         sessionId: session.id,

@@ -30,6 +30,9 @@ class _ObservedStorage extends ChatStorage {
   }
 }
 
+TurnDecision decide(String text) =>
+    TurnDecision.resolve(text: text, scene: const ConversationScene());
+
 void main() {
   const url = 'https://example.org/v1';
   const basis = '分散练习';
@@ -135,7 +138,7 @@ void main() {
       archive: archive,
       credentials: appCredentials,
       evidence: const ChatEvidence(),
-      sceneStart: null,
+      decision: decide(''),
       onFigure: onFigure ?? (_) => fail('意外读取图解'),
     );
   }
@@ -256,9 +259,15 @@ void main() {
         session: s,
       ).tools(SearchPrivacy(), () => true);
       final result = jsonDecode(await tools.first.execute({'query': '珐琅样片'}));
-      final hit = result['candidates'].single;
-      expect(hit['snippet'], '珐琅样片\n赭石');
+      final hits = result['candidates'] as List;
+      expect(hits.map((h) => h['snippet']), {'珐琅样片\n赭石', '珐琅样片\n已压缩'});
+      final hit = hits.firstWhere((h) => h['snippet'].contains('赭石'));
       s.compact(s.messages.length - 1, '更新摘要');
+      expect(jsonDecode(await tools.last.execute({'id': hit['id']}))['data'], {
+        'question': '珐琅样片',
+        'answer': '赭石',
+      });
+      s.reset();
       expect(
         jsonDecode(await tools.last.execute({'id': hit['id']})),
         contains('error'),
@@ -585,7 +594,7 @@ var v = <int>{4};
           expect(sent, isNot(contains(hidden)));
         }
         if (local) {
-          s.compact(2, '摘要');
+          s.reset();
         } else {
           await disk.save(s, delete: true);
         }
@@ -1177,14 +1186,17 @@ var v = <int>{4};
       }
     });
 
-    test('R6 归属不符、来源或时间无效、压缩和剧情摘要整对排除', () async {
+    test('R6 归属不符、来源或时间无效、重置和剧情摘要整对排除', () async {
       final outside = ChatSession('there')..provider = origin;
       pair(outside, '沙枣花', '窗棂纸');
       await expectHidden(outside);
       for (final s in [
         old('沙枣花', '窗棂纸')..provider = 'https://elsewhere.example',
         old('沙枣花', '窗棂纸')..storySummary = true,
-        old('沙枣花', '窗棂纸')..compact(2, '摘要'),
+        old('沙枣花', '窗棂纸')
+          ..compact(2, '摘要')
+          ..reset()
+          ..provider = origin,
       ]) {
         await expectHidden(s);
       }

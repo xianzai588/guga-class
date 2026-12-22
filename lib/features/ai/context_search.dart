@@ -33,7 +33,7 @@ class ContextSearch {
     required this.onFigure,
     this.onAccess,
     this.scanTimeout = const Duration(milliseconds: 1500),
-    required this.sceneStart,
+    required this.decision,
   });
 
   final MemoryPolicy policy;
@@ -45,7 +45,8 @@ class ContextSearch {
   final ChatEvidence evidence;
   final void Function(String) onFigure;
   final void Function()? onAccess;
-  final int? sceneStart;
+  // 本轮原话里的拒绝在派发前确定，发布、执行和后续复核都以它为上限。
+  final TurnDecision decision;
   static const search = 'search_context', read = 'read_context';
   static bool isLookup(Object? name) => name == search || name == read;
   static bool onlyLookups(Object? names) =>
@@ -89,8 +90,10 @@ class ContextSearch {
       _issued.values.every((e) => e.current());
 
   List<String> _sources(MemoryPolicy p) => [
-    if (p.canSearchSession) ...['history', 'figure'],
-    if (p.evaluate(MemoryOperation.activeSearch).isAllowed) 'memory',
+    if (p.canSearchSession && decision.recallsSession) ...['history', 'figure'],
+    if (decision.recallsMemory &&
+        p.evaluate(MemoryOperation.activeSearch).isAllowed)
+      'memory',
   ];
   bool _allowed(String source) {
     final p = live();
@@ -106,7 +109,9 @@ class ContextSearch {
   late final sources = _sources(policy).where(_allowed).toList();
   // 只在发布时确定最大范围，执行、读回与后续请求仍要复核跨会话授权。
   late final bool otherChats =
-      policy.canReferenceChats && live()?.canReferenceChats == true;
+      decision.recallsChats &&
+      policy.canReferenceChats &&
+      live()?.canReferenceChats == true;
   bool get _canReadOtherChats =>
       otherChats && _allowed('history') && live()?.canReferenceChats == true;
 
@@ -636,8 +641,10 @@ class ContextSearch {
       final scene = ConversationScene.resolve(s, '', end: end, forRecall: true);
       if (scene.story || s.storySummary) return end;
       return max(
-        s.historyFrom,
-        max(scene.from ?? 0, local ? sceneStart ?? 0 : 0),
+        // 压缩只缩短默认窗口，不收回访问权。重置和无法核实的旧档案由
+        // accessFrom 挡住。
+        s.accessFrom,
+        max(scene.from ?? 0, local ? decision.scene.from ?? 0 : 0),
       );
     }
 

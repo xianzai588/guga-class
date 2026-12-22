@@ -117,6 +117,9 @@ class TurnDecision {
     required this.memory,
     required this.avoidSchedule,
     required this.avoidMemory,
+    required this.recallsMemory,
+    required this.recallsChats,
+    required this.recallsSession,
     required this.noTools,
     required this.explicitSkill,
     required this.guidance,
@@ -156,6 +159,12 @@ class TurnDecision {
   final bool followsFigure;
   final bool repeatedSubject;
   final bool avoidSchedule, avoidMemory, noTools;
+
+  /// 本轮可以读取哪些旧资料。自动召回、最近会话目录、主动查找与读取原文
+  /// 共用这三项，不各自解释用户的拒绝。依次为长期记忆、其他会话、本会话更早的
+  /// 内容。当前窗口里已有的对话不受影响。只要求“不保存”时仍可主动查找，
+  /// 自动召回则随 [memory] 一并停用。
+  final bool recallsMemory, recallsChats, recallsSession;
   final Set<String> readTools;
   bool allowsQuery(String name, AiCapabilityPolicy capabilities) =>
       schedule && readTools.contains(name) && capabilities.allowsTool(name);
@@ -185,16 +194,43 @@ class TurnDecision {
     r'不(?:要|必|用|许|需(?:要)?)|(?<![分特区类识鉴个])别|禁止|无需|勿|without|do not|don.t|never',
     caseSensitive: false,
   );
-  static bool _declined(String text, RegExp target) {
-    for (final m in _noPersonal.allMatches(text)) {
-      final clause = text
-          .substring(m.end, (m.end + 48).clamp(0, text.length))
-          .split(RegExp('[，,。；;！!？?\\n]'))
-          .first;
-      if (target.hasMatch(clause)) return true;
-    }
-    return false;
-  }
+  static Iterable<String> _refusals(String text) => _noPersonal
+      .allMatches(text)
+      .map(
+        (m) => text
+            .substring(m.end, (m.end + 48).clamp(0, text.length))
+            .split(RegExp('[，,。；;！!？?\\n]'))
+            .first,
+      );
+
+  // “别忘了”是要求使用，“别的”不是否定，“不要存”只限制写入，都不是拒绝读取。
+  // 同一分句同时提到读取时，仍按拒绝处理。
+  static final _keeps = RegExp(
+    r'^\s*(?:忘|忽略|遗漏|漏掉|的|forget|ignore|overlook)',
+    caseSensitive: false,
+  );
+  static final _writes = RegExp(
+    r'存|记住|记录|记入|记进|写入|写进|写到|加入|加进|添加|更新|修改|删|清空|'
+    r'\b(?:sav|stor|remember|writ|add|updat|delet|eras)',
+    caseSensitive: false,
+  );
+  static final _reads = RegExp(
+    r'读|看|查|翻|找|用|参考|结合|引用|依据|根据|考虑|'
+    r'\b(?:read|us|look|search|check|access|recall|refer|consult|consider)',
+    caseSensitive: false,
+  );
+
+  static bool _refusesReading(
+    String text,
+    RegExp target, {
+    bool named = true,
+  }) => _refusals(text).any((clause) {
+    final hit = target.firstMatch(clause);
+    if (hit == null || _keeps.hasMatch(clause)) return false;
+    // 名词自身可能含有“记录”等字，只从它前后的文字判断动作。
+    final action = clause.replaceRange(hit.start, hit.end, ' ');
+    return _reads.hasMatch(action) || named && !_writes.hasMatch(action);
+  });
 
   /// 有明确拒绝时，只保留其余分句明确要求的查询。组合查询还须满足其数据依赖。
   static Set<String>? _restrictedQueries(String text) {
@@ -219,9 +255,22 @@ class TurnDecision {
     return wanted..removeAll(denied);
   }
 
-  static final _personalMemory = RegExp(
-    r'^.{0,22}(?:记忆|偏好|个人资料|个人信息|memories|memory|preferences)',
+  static final _memoryTarget = RegExp(
+    r'记忆|偏好|个人资料|个人信息|memories|memory|preferences|personal (?:data|info)',
     caseSensitive: false,
+  );
+  static final _chatTarget = RegExp(
+    r'(?:聊天|对话|会话|历史)(?:记录|历史)|历史(?:聊天|对话|会话)|个人资料|个人信息|'
+    r'(?:以前|之前|过去|此前|其他|其它|别的|旧)的?(?:聊天|对话|会话|记录)|'
+    r'\b(?:past|previous|earlier|old|other) (?:chat|conversation|session)s?|'
+    r'\b(?:chat|conversation) history|personal (?:data|info)',
+    caseSensitive: false,
+  );
+
+  // “之前说过的”也常见于“不要重复之前说过的”，分句里有读取动作才算拒绝。
+  static final _chatMention = RegExp(
+    r'历史(?:消息|内容|资料)?(?=$|\s|了|吧|里)|'
+    r'(?:以前|之前|过去|此前|上次|上回)(?:我们|我|你)?(?:聊|谈|说|问|讨论)',
   );
 
   // 以操作的目标为界，避免把课程、考试等名词作定语的文档问题视作授权。
@@ -317,8 +366,21 @@ class TurnDecision {
             !open ||
             scope == OperationScope.additions ||
             scope == OperationScope.adjustments);
+    final recalls = !noTools && !story && !contextualInput;
+    final recallsMemory = recalls && !_refusesReading(text, _memoryTarget);
+    // 只要求不保存时仍可读取，但本轮同样不写入，也不留作以后的证据。
     final avoidMemory =
-        noTools || story || contextualInput || _declined(text, _personalMemory);
+        !recallsMemory ||
+        _refusals(
+          text,
+        ).any((c) => _memoryTarget.hasMatch(c) && !_keeps.hasMatch(c));
+    final recallsSession =
+        recalls &&
+        !_refusesReading(text, _chatTarget) &&
+        !_refusesReading(text, _chatMention, named: false);
+    // 其他会话的原话由记忆设置授权，拒绝记忆时一并不读。
+    // 反过来，只拒绝旧对话不影响已经保存的记忆。
+    final recallsChats = recallsSession && recallsMemory;
     // 自然语言都可衔接话题，用户明确换题时所有技能都应隔离旧历史。
     final explicit =
         !story && !contextualInput && TurnShape.switchesTopic(text);
@@ -355,6 +417,9 @@ class TurnDecision {
       repeatedSubject: repeated,
       avoidSchedule: avoidSchedule,
       avoidMemory: avoidMemory,
+      recallsMemory: recallsMemory,
+      recallsChats: recallsChats,
+      recallsSession: recallsSession,
       schedule: schedule,
       readTools: avoidSchedule ? const {} : Set.unmodifiable(reads),
       memory: !avoidMemory && (!askFirst || explicitMemoryIntent(text)),

@@ -170,6 +170,7 @@ class TurnAnswer {
     final disk = archive;
     if (disk != null &&
         policy.referenceChats &&
+        decision.recallsChats &&
         !loaded.readOnlyProtected &&
         ChatEvidence.needed(question) &&
         !TurnInput.containsCredential(settings, question)) {
@@ -240,7 +241,7 @@ class TurnAnswer {
             service: service,
             live: currentPolicy,
             credentials: credentials,
-            sceneStart: decision.scene.from,
+            decision: decision,
             evidence: evidence,
             // 只在实际拿到候选或目录后绑定可见会话。仅发布工具不应中断后台回答。
             onAccess: () => reply.historyCurrent = historyCurrent,

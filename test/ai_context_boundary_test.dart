@@ -29,6 +29,7 @@ import 'package:guga_schedule/features/ai/task_recovery.dart';
 import 'package:guga_schedule/features/ai/turn_input.dart';
 import 'package:guga_schedule/features/ai/token_usage.dart';
 import 'package:guga_schedule/features/ai/web_search.dart';
+import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/ai/turn_shape.dart';
 import 'package:guga_schedule/features/ai/user_skills.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
@@ -2386,7 +2387,7 @@ void main() {
       );
     });
 
-    test('AG-3a 跨工作区、接口、删除、压缩、重置、输入凭据和墓碑均不可见', () async {
+    test('AG-3a 跨工作区、接口、删除、重置、输入凭据和墓碑均不可见', () async {
       allow();
       const q = '青竹工坊';
       final forgotten = await f.remember('我在青竹工坊做风筝');
@@ -2397,7 +2398,6 @@ void main() {
       for (final s in [
         archivePair(q, '旁边的工作区', term: 'foreign'),
         archivePair(q, '其他接口')..provider = 'https://other.invalid',
-        archivePair(q, '压缩记录')..compact(2, '摘要'),
         archivePair(q, '清空记录')..reset(),
         archivePair('病历摘要', '病历记录'),
         archivePair('$q ${f.model.endpoint.key}', '保密材料'),
@@ -2415,6 +2415,121 @@ void main() {
         'sources': ['history', 'figure', 'memory'],
         'candidates': [],
       });
+    });
+    test('M0 其他会话压缩前的原文可回查，旧档无法核实的边界仍不可见', () async {
+      allow();
+      const q = '青竹工坊';
+      final compacted = archivePair(q, '压缩前定下的桐油配方')..compact(2, '摘要');
+      // 旧版只有一个 boundary，无法证明它来自压缩。
+      final legacy = archivePair(q, '旧档内容')..compact(2, '摘要');
+      await f.storage.save(compacted);
+      final data = legacy.toJson()
+        ..remove('accessFrom')
+        ..remove('compactedTo');
+      final migrated = ChatSession.read(data);
+      expect(migrated.accessFrom, 2);
+      await f.storage.save(migrated);
+      final late = archivePair(q, '重置前内容')
+        ..compact(2, '摘要')
+        ..reset();
+      await f.storage.save(late);
+      retrieve(q, 'history');
+      f.model.reply('桐油');
+      await f.send(question: '蓝色', referenceChats: true);
+      final sent = jsonEncode(f.model.bodies);
+      expect(sent, contains('压缩前定下的桐油配方'));
+      for (final hidden in ['旧档内容', '重置前内容']) {
+        expect(sent, isNot(contains(hidden)));
+      }
+    });
+
+    test('M0 本轮拒绝的来源不进目录、自动召回和主动查找', () async {
+      allow();
+      await f.remember('我对花生过敏', scope: MemoryScope.global);
+      await f.storage.save(archivePair('青竹工坊的骨架', '用三根篾条'));
+      const all = {'history', 'figure', 'memory'};
+      const chats = {'history', 'figure'};
+      for (final (q, open, others) in [
+        ('推荐零食', all, true),
+        ('不要读取我的记忆，推荐零食', chats, false),
+        ('推荐零食，别用我的偏好', chats, false),
+        ("推荐零食, don't use my memories", chats, false),
+        ('不要翻以前的聊天记录，推荐零食', const {'memory'}, false),
+        ('别看之前聊过的，推荐零食', const {'memory'}, false),
+        ('推荐零食 without chat history', const {'memory'}, false),
+        ('不要使用我的个人信息，推荐零食', const <String>{}, false),
+      ]) {
+        f.session = ChatSession(f.term.id);
+        f.model.reply('好');
+        await f.send(question: q, referenceChats: true);
+        final body = f.model.bodies.last;
+        final wire = jsonEncode(body);
+        expect(wire.contains('最近会话目录'), others, reason: q);
+        expect(wire.contains('青竹工坊'), others, reason: q);
+        expect(wire.contains('我对花生过敏'), open.contains('memory'), reason: q);
+        final tool = (body['tools'] as List?)
+            ?.where((t) => t['function']['name'] == 'search_context')
+            .firstOrNull;
+        final sources = tool == null
+            ? const []
+            : tool['function']['parameters']['properties']['sources']['items']['enum']
+                  as List;
+        expect(sources.toSet(), open, reason: q);
+      }
+    });
+
+    test('M0 模型越过已发布范围请求被拒来源时不返回资料', () async {
+      allow();
+      await f.remember('我对花生过敏', scope: MemoryScope.global);
+      for (final sources in [
+        ['memory'],
+        ['history', 'memory'],
+      ]) {
+        f.session = ChatSession(f.term.id);
+        f.model.tool('search_context', {'query': '花生', 'sources': sources});
+        f.model.reply('好');
+        await f.send(question: '不要读取我的记忆，这次只讲养护', referenceChats: true);
+        expect(observed(), contains('error'));
+        expect(jsonEncode(f.model.bodies), isNot(contains('我对花生过敏')));
+      }
+    });
+
+    test('M0 要求记得、不保存和换个说法不被当成拒绝读取', () {
+      for (final q in [
+        '别忘了我的偏好',
+        '不要忽略我的记忆',
+        '这次的内容不要存进记忆',
+        '不要把这段话写进记忆',
+        '不要重复之前说过的内容',
+        '看看别的聊天记录里怎么说',
+        "Don't forget my preferences",
+        "Don't save this to memory",
+      ]) {
+        final d = TurnDecision.resolve(
+          text: q,
+          scene: const ConversationScene(),
+        );
+        expect(d.recallsMemory, isTrue, reason: q);
+        expect(d.recallsChats, isTrue, reason: q);
+      }
+      // 不保存仍然不写入，不受上面影响。
+      for (final q in ['这次的内容不要存进记忆', "Don't save this to memory"]) {
+        final d = TurnDecision.resolve(
+          text: q,
+          scene: const ConversationScene(),
+        );
+        expect(d.memory, isFalse, reason: q);
+      }
+      for (final q in ['不要保存或读取我的记忆', '不用记忆', '别参考我的偏好']) {
+        expect(
+          TurnDecision.resolve(
+            text: q,
+            scene: const ConversationScene(),
+          ).recallsMemory,
+          isFalse,
+          reason: q,
+        );
+      }
     });
     test('AG-3a 记忆独立检索，编号只对本轮有效', () async {
       allow();
@@ -2482,6 +2597,10 @@ void main() {
       for (var i = 0; i < 10; i++) {
         final old = archivePair('春季测量 $i', '记录完成')..title = '样本 $i ${'云' * 30}';
         await f.storage.save(old);
+        // 同一毫秒保存的会话没有先后，等时钟前进再存下一份。
+        while (DateTime.now().millisecondsSinceEpoch <= old.updated) {
+          await Future<void>.delayed(const Duration(milliseconds: 1));
+        }
       }
       final mail = archivePair('光谱 violet@sample.example', r'\(\frac{30}{3}\)');
       await f.storage.save(mail);
@@ -2490,7 +2609,7 @@ void main() {
         archivePair('未授权二', '内容')..provider = 'https://wrong.invalid',
         archivePair('未授权三', '内容')..messages.first['excludeFromReview'] = true,
         archivePair('未授权四', '内容')..messages.first['hasImages'] = true,
-        archivePair('未授权五', '内容')..compact(2, '摘要'),
+        archivePair('未授权五', '内容')..reset(),
         archivePair('未授权六 Bearer abcdefghijklmno', '内容'),
       ]) {
         await f.storage.save(s);
@@ -2586,33 +2705,80 @@ void main() {
         f.session = ChatSession(f.term.id);
         draw(source: parabola);
         f.model.reply(diagram(fixed));
+        f.model.reply('保留修改稿');
         await f.send(question: q);
         expect(f.turn.reply.edit?.source, parabola, reason: q);
         expect(f.dispatch.message!['content'], diagram(fixed), reason: q);
         final log = f.turn.run.state.activities.join('\n');
         expect(log, contains('1 个状态'), reason: q);
         expect(log, contains('移除了 1 个滑块'), reason: q);
-        expect(f.turn.run.budget.repairRequests, 0);
+        expect(f.turn.run.budget.repairRequests, 1);
       }
     });
 
-    test('AG-2 否定、引用或仅要求样式变化也不由本机否决结构变化', () async {
-      for (final q in [
-        '把线条加粗一点，其他不要动',
-        '修改图1，不要删除滑块',
-        '修改图1，保留“移除”字样',
-        'Edit figure 1 without removing any controls',
-        'Change the style, do not remove the slider',
-        '横轴范围缩到 -2 到 2',
+    group('M0 控件减少时核对用户原话', () {
+      final restored = parabola.replaceFirst('y={[0,80]}', 'y={[0,40]}');
+      for (final (name, answer, content, note) in [
+        ('确认要删则照常交付', '保留修改稿。', fixed, false),
+        ('不该删则补回控件', null, null, false),
+        ('答非所问时照常显示并说明', '我也不确定', fixed, true),
+        ('仍少控件的候选不采用', fixed, fixed, true),
       ]) {
-        f.session = ChatSession(f.term.id);
+        test(name, () async {
+          const q = '纵轴改成 0 到 40，其他不要动';
+          draw(source: parabola);
+          f.model.reply('改好了。\n${diagram(fixed)}');
+          f.model.reply(
+            answer == null
+                ? diagram(restored)
+                : answer == fixed
+                ? diagram(fixed)
+                : answer,
+          );
+          await f.send(question: q);
+          final text = f.dispatch.message!['content'] as String;
+          expect(replyBlocks(text).single.source, content ?? restored);
+          expect(text.contains('比原图少了 1 个滑块，我没能确认'), note);
+          final review = jsonEncode(f.model.bodies.last['messages']);
+          expect(f.model.bodies, hasLength(2));
+          expect(f.model.bodies.last['tools'], isNull);
+          expect(review, contains('纵轴改成 0 到 40'));
+          expect(review, contains('slider'));
+          expect(f.turn.run.budget.repairRequests, 1);
+          final metrics = f.session.messages.last['runMetrics'];
+          expect(metrics['safeDegraded'], note ? 1 : 0);
+        });
+      }
+
+      test('另画新图、换种控件和不减少控件的修改都不多发请求', () async {
+        const slider = '<slider label="k" min={1} max={6} bind:value={k}/>';
+        expect(parabola, contains(RegExp('<slider[^>]*/>')));
+        for (final candidate in [
+          '<card title="细胞"><text>细胞膜包裹细胞质</text></card>\n',
+          parabola.replaceFirst(RegExp('<slider[^>]*/>'), slider),
+          parabola.replaceFirst(
+            RegExp('<slider[^>]*/>'),
+            '<stepper label="k" min={1} max={6} bind:value={k}/>',
+          ),
+        ]) {
+          f.session = ChatSession(f.term.id);
+          draw(source: parabola);
+          f.model.reply(diagram(candidate));
+          await f.send(question: '再来一张');
+          expect(f.dispatch.message!['content'], diagram(candidate));
+          expect(f.turn.run.budget.repairRequests, 0, reason: candidate);
+        }
+      });
+
+      test('核对请求失败时不拒绝整条回答', () async {
         draw(source: parabola);
         f.model.reply(diagram(fixed));
-        await f.send(question: q);
-        expect(f.dispatch.message!['content'], diagram(fixed), reason: q);
-        expect(f.turn.run.state.activities.join('\n'), contains('移除了 1 个滑块'));
-        expect(f.turn.run.budget.repairRequests, 0);
-      }
+        f.model.replies.add((res) => res.statusCode = 500);
+        await f.send(question: '线条加粗一点');
+        final text = f.dispatch.message!['content'] as String;
+        expect(replyBlocks(text).single.source, fixed);
+        expect(text, contains('没能确认这是不是你想要的'));
+      });
     });
 
     test('M3B R1 删除请求仍拦无变化、新增本机读取和业务协议', () async {
@@ -2637,7 +2803,7 @@ void main() {
       f.model.reply(diagram(fixed));
       await f.send(question: '去掉滑块，直接把 k 固定成 3');
       expect(f.turn.run.budget.repairRequests, 1);
-      expect(f.dispatch.message!['content'], diagram(fixed));
+      expect(f.dispatch.message!['content'], '${diagram(fixed)}$unsure');
 
       f.session = ChatSession(f.term.id);
       draw(source: parabola);
@@ -2646,7 +2812,7 @@ void main() {
       f.model.reply(diagram(fixed));
       await f.send(question: 'New topic: samples', referenceChats: true);
       expect(f.turn.reply.edit?.source, parabola);
-      expect(f.dispatch.message!['content'], diagram(fixed));
+      expect(f.dispatch.message!['content'], '${diagram(fixed)}$unsure');
       expect(f.turn.run.state.activities.join('\n'), contains('移除了 1 个滑块'));
     });
 
@@ -2690,26 +2856,28 @@ void main() {
       const src =
           '{@state A=1,k=2,free=3}\n$slider$slider'
           '{#if false}<button onClick={()=>(A=0,k=0)}>重置</button>{/if}\n';
-      for (final (candidate, removed) in [
-        (src.replaceFirst(slider, ''), '1 个滑块'),
-        (src.replaceFirst(',free=3', ''), '1 个状态'),
-        (src.replaceFirst('bind:value={A}', 'bind:value={k}'), '1 个绑定'),
+      for (final (candidate, removed, asks) in [
+        (src.replaceFirst(slider, ''), '1 个滑块', true),
+        (src.replaceFirst(',free=3', ''), '1 个状态', false),
+        (src.replaceFirst('bind:value={A}', 'bind:value={k}'), '1 个绑定', false),
         (
           src.replaceFirst('bind:value={A}', 'value={A} onChange={v=>A=v}'),
           '1 个绑定',
+          false,
         ),
-        (src.replaceFirst('(A=0,k=0)', 'k=0'), '1 个事件写入目标'),
+        (src.replaceFirst('(A=0,k=0)', 'k=0'), '1 个事件写入目标', false),
       ]) {
         f.session = ChatSession(f.term.id);
         draw(source: src);
         f.model.reply(diagram(candidate));
+        if (asks) f.model.reply('保留修改稿');
         await f.send(question: '修改图1');
         final text = f.dispatch.message!['content'] as String;
         expect(text, diagram(candidate), reason: candidate);
         final log = f.turn.run.state.activities.join('\n');
         expect(log, contains(removed), reason: candidate);
         expect(log, isNot(contains('free=3')));
-        expect(f.turn.run.budget.repairRequests, 0);
+        expect(f.turn.run.budget.repairRequests, asks ? 1 : 0);
       }
     });
 
