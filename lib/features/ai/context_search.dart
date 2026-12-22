@@ -60,6 +60,8 @@ class ContextSearch {
   final _previews = <String, Set<String>>{};
   final _previewWorkspace = <String>{};
   final _readWorkspace = <String>{};
+  // 长图解已从头连续读到的位置。
+  final _figureRead = <String, int>{};
   bool Function()? _directoryCurrent;
   // 读取必须先取得本轮发出的编号。只展示目录、空搜索及猜测编号都没有带回资料。
   bool get used => _issued.isNotEmpty;
@@ -158,12 +160,13 @@ class ContextSearch {
       AgentTool(
         toolSchema(
           read,
-          '用本轮候选编号读取原文或图解原件，长文按 query 定位。',
+          '用本轮候选编号读取原文或图解原件，长文按 query 定位，有 next 时用 from 接着读，0 为开头。',
           {
             'id': {'type': 'string'},
             'query': {'type': 'string', 'minLength': 1, 'maxLength': 80},
+            'from': {'type': 'integer', 'minimum': 0},
           },
-          optional: const {'query'},
+          optional: const {'query', 'from'},
         ),
         '读取以前的对话',
         (args) => _read(args, privacy, active),
@@ -257,7 +260,14 @@ class ContextSearch {
         return true;
       }
 
-      await _visit(scan, snapshot, selected, () => valid() && allowed(), match);
+      await _visit(
+        scan,
+        snapshot,
+        selected,
+        () => valid() && allowed(),
+        match,
+        likely: (raw) => terms.any((t) => historyContains(raw, t)),
+      );
       // 扫描其他会话时可能撤权。排序前重新核对，不能靠已撤权的回答命中。
       final hits = [
         for (final original in found)
@@ -296,7 +306,10 @@ class ContextSearch {
       'scope': _scope,
       'sources': sources,
       'candidates': candidates,
-      if (scan.partial) 'partial': true,
+      if (scan.partial) ...{
+        'partial': true,
+        'note': '只查完了较近的一部分会话，没有列出不代表不存在。可换更具体的词再查一次',
+      },
     });
     if (workspace.isNotEmpty) _previews[result] = workspace;
     return result;
@@ -356,6 +369,7 @@ class ContextSearch {
     bool Function() valid,
     bool Function(_Entry) visit, {
     bool directory = false,
+    bool Function(String raw)? likely,
   }) async {
     final disk = _canReadOtherChats ? archive : null;
     final revision = disk?.historyRevision;
@@ -378,6 +392,7 @@ class ContextSearch {
         removed,
         unchanged,
         scan,
+        likely,
       )) {
         if (scan.expired || !visit(entry)) return false;
         if (directory) break;
@@ -624,6 +639,7 @@ class ContextSearch {
     Set<String> removed,
     bool Function() unchanged,
     ChatScan scan,
+    bool Function(String raw)? likely,
   ) sync* {
     final redaction = _projection!;
     final local = identical(s, session);
@@ -700,6 +716,14 @@ class ContextSearch {
                   q['reviewOrigin'] ??
                   (local ? q['localOrigin'] : null)) !=
               origin ||
+          // 检索投影只会删去或遮盖原文。原文都没有查询词时不必逐条做隐私检查。
+          // 首问要用来核对标题，仍走完整流程。
+          likely != null &&
+              i != 0 &&
+              !likely(
+                '${calendarDate(historyDate(stamp)!)}\n$user\n${a['content']}'
+                    .toLowerCase(),
+              ) ||
           containsForbiddenMemory(user) ||
           isLiveMemory(user) ||
           !safe(user) ||
@@ -819,9 +843,17 @@ class ContextSearch {
     if (!active() ||
         !current ||
         entry == null ||
-        args.keys.any((k) => k != 'id' && k != 'query') ||
+        args.keys.any((k) => !const {'id', 'query', 'from'}.contains(k)) ||
         args.containsKey('query') && !_valid(args['query'])) {
       return _invalid();
+    }
+    final text = entry.source == 'figure'
+        ? entry.data['source'] as String
+        : entry.text;
+    final from = args['from'];
+    if (args.containsKey('from') &&
+        (from is! int || from < 0 || from >= text.length)) {
+      return toolError('from 超出范围，这份内容共 ${text.length} 字');
     }
     // 已经读出的正文或原件不能靠重写候选撤回，后续请求继续绑定其权限。
     _readWorkspace.addAll(entry.workspace);
@@ -838,17 +870,31 @@ class ContextSearch {
     var result = encode(data);
     const cap = 6 * 1024;
     if (utf8.encode(result).length > cap) {
-      final text = entry.source == 'figure'
-          ? data['source'] as String
-          : entry.text;
       var n = cap;
       do {
-        data = {'excerpt': _excerpt(text, query, n), 'truncated': true};
+        final (start, end) = from is int
+            ? _slice(text, from, n)
+            : _window(text, query, n);
+        data = {
+          'excerpt': text.substring(start, end),
+          'truncated': true,
+          'from': start,
+          if (end < text.length) 'next': end,
+          'length': text.length,
+        };
         result = encode(data);
         n = n * 3 ~/ 4;
       } while (utf8.encode(result).length > cap);
+      if (entry.source == 'figure') {
+        // 分段读到结尾才算拿到完整原件，中间跳过的不算。
+        final id = args['id'] as String;
+        final start = data['from'] as int, end = data['next'] ?? text.length;
+        final read = _figureRead[id] ?? 0;
+        if (start <= read && end > read) _figureRead[id] = end;
+        if (_figureRead[id] == text.length) onFigure(text);
+      }
     } else if (entry.source == 'figure') {
-      onFigure(data['source']);
+      onFigure(text);
     }
     final values = data.values.whereType<String>();
     privacy.protectValues(values);
@@ -924,7 +970,22 @@ class _Entry {
 }
 
 String _excerpt(String text, String key, int count) {
-  if (text.length <= count) return text;
+  final (start, end) = _window(text, key, count);
+  return text.substring(start, end);
+}
+
+/// 从 [start] 起取 [count] 个编码单元，两端都不切开代理对。
+(int, int) _slice(String text, int start, int count) {
+  bool splits(int i) =>
+      i > 0 && i < text.length && (text.codeUnitAt(i) & 0xfc00) == 0xdc00;
+  if (splits(start)) start--;
+  var end = min(text.length, start + count);
+  if (splits(end)) end++;
+  return (start, end);
+}
+
+(int, int) _window(String text, String key, int count) {
+  if (text.length <= count) return (0, text.length);
   final lower = text.toLowerCase();
   var at = key.isEmpty ? 0 : lower.indexOf(key);
   if (at < 0) {
@@ -935,7 +996,5 @@ String _excerpt(String text, String key, int count) {
       if (at >= 0) break;
     }
   }
-  var start = (at - count ~/ 3).clamp(0, text.length - count);
-  if (start > 0 && (text.codeUnitAt(start) & 0xfc00) == 0xdc00) start--;
-  return String.fromCharCodes(text.substring(start).runes.take(count));
+  return _slice(text, (at - count ~/ 3).clamp(0, text.length - count), count);
 }

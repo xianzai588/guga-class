@@ -861,6 +861,65 @@ class ChatStorage {
   final _resetting = <String, int>{};
   void _onReset(String id) {
     _resetting[id] = ++_historyRevision;
+    _forget('$id.json');
+  }
+
+  // 一轮可能连查几次历史，每次都重新解密最近 200 份会占满扫描时限。
+  // 解开的会话只供检索读取，留在内存里不落盘，随写入、删除、重置失效。
+  static const _openedLimit = 8 * 1024 * 1024;
+  final _opened =
+      <
+        String,
+        ({DateTime modified, int size, int writes, ChatSession session})
+      >{};
+  int _openedSize = 0;
+  // 文件时间在部分系统上只精确到秒，另记本实例的写入次数。
+  final _writes = <String, int>{};
+
+  void _forget(String name) {
+    final old = _opened.remove(name);
+    if (old != null) _openedSize -= old.size;
+  }
+
+  void _wrote(String id) {
+    final name = '$id.json';
+    _writes[name] = (_writes[name] ?? 0) + 1;
+    _forget(name);
+  }
+
+  Future<ChatSession?> _openForSearch(File f, FileStat stat) async {
+    final name = f.uri.pathSegments.last;
+    final writes = _writes[name] ?? 0;
+    final size = stat.size, modified = stat.modified;
+    if (_opened[name] case final hit?) {
+      if (hit.modified == modified &&
+          hit.size == size &&
+          hit.writes == writes) {
+        return hit.session;
+      }
+      _forget(name);
+    }
+    final parsed = await _decodeFile(f);
+    if (parsed == null ||
+        parsed.wasLegacyPlaintext ||
+        parsed.session._droppedTaskOnRead ||
+        _resetting.containsKey(parsed.session.id) ||
+        name != '${parsed.session.id}.json') {
+      return null;
+    }
+    // 从新到旧扫描，放不下时保留较新的，不为更旧的腾位置。
+    if (writes == (_writes[name] ?? 0) &&
+        !_opened.containsKey(name) &&
+        _openedSize + size <= _openedLimit) {
+      _opened[name] = (
+        modified: modified,
+        size: size,
+        writes: writes,
+        session: parsed.session,
+      );
+      _openedSize += size;
+    }
+    return parsed.session;
   }
 
   Future<({ChatSession session, bool wasLegacyPlaintext})?> _decodeFile(
@@ -906,6 +965,7 @@ class ChatStorage {
     }
     // 加密和写盘会排队。队列只持有此刻的快照，后续未提交的轮次不能混进来。
     final id = s.id;
+    _forget('$id.json');
     final payload = delete ? null : utf8.encode(jsonEncode(s.toJson()));
     final task = _tail.then((_) async {
       final dir = await directory();
@@ -919,6 +979,7 @@ class ChatStorage {
         await pending.writeAsString(encoded, flush: true);
         await pending.rename(f.path);
       }
+      _wrote(id);
       if (reset != null && _resetting[id] == reset) _resetting.remove(id);
     });
     _tail = task.catchError((_) {});
@@ -966,6 +1027,7 @@ class ChatStorage {
             final pending = File('${f.path}.tmp');
             await pending.writeAsString(encoded, flush: true);
             await pending.rename(f.path);
+            _wrote(s.id);
             migrated++;
           }
         } catch (_) {
@@ -1054,32 +1116,26 @@ class ChatStorage {
     if (scan?.expired == true) return;
     final dir = await directory();
     if (!await dir.exists()) return;
-    final files = <({File file, DateTime modified})>[];
+    final files = <({File file, FileStat stat})>[];
     await for (final f in dir.list(followLinks: false)) {
       if (scan?.expired == true) return;
       if (f is File && f.path.endsWith('.json')) {
-        files.add((file: f, modified: (await f.stat()).modified));
+        files.add((file: f, stat: await f.stat()));
       }
     }
-    files.sort((a, b) => b.modified.compareTo(a.modified));
+    files.sort((a, b) => b.stat.modified.compareTo(a.stat.modified));
     // 文件系统可能把同一秒的多次写入记成相同时间。只解开当前这一组，
     // 以密文里的会话更新时间复排，避免目录枚举顺序决定最近 12 条的边界。
     var index = 0;
     while (index < files.length) {
-      final modified = files[index].modified;
+      final modified = files[index].stat.modified;
       final batch = <ChatSession>[];
-      while (index < files.length && files[index].modified == modified) {
+      while (index < files.length && files[index].stat.modified == modified) {
         if (scan?._beginFile() == false) break;
-        final file = files[index++].file;
+        final (:file, :stat) = files[index++];
         try {
-          final parsed = await _decodeFile(file);
-          if (parsed != null &&
-              !parsed.wasLegacyPlaintext &&
-              !parsed.session._droppedTaskOnRead &&
-              !_resetting.containsKey(parsed.session.id) &&
-              file.uri.pathSegments.last == '${parsed.session.id}.json') {
-            batch.add(parsed.session);
-          }
+          final session = await _openForSearch(file, stat);
+          if (session != null) batch.add(session);
         } catch (_) {
           // 无法认证的文件没有检索资格。
         }

@@ -56,6 +56,18 @@ const _question = '继续说说之前的练习记录';
 // 旧冻结记录保留原摘要。只还原回查工具和固定提示的变动，其他字节全量比较。
 const _previousRequest =
     r'''{"type":"function","function":{"name":"request_context","description":"仅当本轮明确需要且依据不足时申请一次只读查询。basis 逐字引用当轮原话中的关键词或时间，2 至 80 字。history 查问答，figure 查图解源码，唯一才返回原文，多项仅列目录。仅日程带日期 YYYY-MM-DD，默认今天起 7 天，最长 31 天。未获资料说明限制。","parameters":{"type":"object","properties":{"source":{"type":"string","enum":["history","figure"],"description":"history=本会话历史，figure=本会话图解"},"basis":{"type":"string"},"from":{"type":"string"},"to":{"type":"string"}},"required":["source","basis"],"additionalProperties":false}}}''';
+// M1 只给 read_context 加了续读参数。对照旧记录前还原这两处，其他字节不变。
+String _beforeCursor(String raw) {
+  for (final added in [
+    '，有 next 时用 from 接着读，0 为开头',
+    r',"from":{"type":"integer","minimum":0}',
+  ]) {
+    expect(added.allMatches(raw), hasLength(1));
+    raw = raw.replaceFirst(added, '');
+  }
+  return raw;
+}
+
 String _withoutSessionTools(List<int> bytes) {
   final raw = utf8.decode(bytes);
   final tools = jsonDecode(raw)['tools'] as List?;
@@ -63,7 +75,7 @@ String _withoutSessionTools(List<int> bytes) {
   expect(tools.first['function']['name'], 'search_context');
   expect(tools[1]['function']['name'], 'read_context');
   final prefix = tools.take(2).map(jsonEncode).join(',');
-  expect(utf8.encode(prefix), hasLength(884));
+  expect(utf8.encode(_beforeCursor(prefix)), hasLength(884));
   return raw.replaceFirst('"tools":[$prefix,', '"tools":[');
 }
 
@@ -556,7 +568,7 @@ void main() {
             utf8.encode(packet['messages'].first['content']).length;
         expect(systemBytes(packet) - systemBytes(oldPacket), 240);
         expect(utf8.encode(_previousRequest), hasLength(703));
-        expect(bytes.length, 21592 + 885);
+        expect(bytes.length, 21592 + 885 + 85);
         stdout.writeln(
           'M4 A system ${systemBytes(packet)} 完整首包 ${bytes.length}',
         );
@@ -2178,9 +2190,9 @@ void main() {
           final today =
               '今天是 ${calendarDate(day)}，周${timetableWeekdayNames[day.weekday - 1]}。';
           for (final (i, bytes) in f.model.bytes.indexed) {
-            var text = utf8
-                .decode(bytes)
-                .replaceFirst(today, '今天是 2026-12-20，周日。');
+            var text = _beforeCursor(
+              utf8.decode(bytes).replaceFirst(today, '今天是 2026-12-20，周日。'),
+            );
             expect(
               base64Encode(
                 const DartSha256().hashSync(utf8.encode(text)).bytes,
@@ -2192,7 +2204,8 @@ void main() {
             expect(names, isNot(contains('request_context')));
             expect(names, isNot(contains('search_memories')));
             expect(names.take(2), ['search_context', 'read_context']);
-            final search = jsonEncode(tools[0]), read = jsonEncode(tools[1]);
+            final search = jsonEncode(tools[0]),
+                read = _beforeCursor(jsonEncode(tools[1]));
             expect(
               utf8.encode(search),
               hasLength(

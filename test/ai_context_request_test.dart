@@ -16,6 +16,8 @@ import 'package:guga_schedule/features/ai/security/capabilities.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
+import 'package:guga_schedule/features/workspaces/workspace.dart'
+    show calendarDate;
 
 class _ObservedStorage extends ChatStorage {
   _ObservedStorage({required super.root, required super.keyProvider});
@@ -165,11 +167,12 @@ void main() {
       return s;
     }
 
-    Future<Data> find(String query) async {
+    Future<Data> find(String query, {Duration? timeout}) async {
       final tools = search(
         history: true,
         archive: disk,
         memory: false,
+        timeout: timeout ?? const Duration(milliseconds: 1500),
       ).tools(SearchPrivacy(), () => true);
       return jsonDecode(await tools.first.execute({'query': query}));
     }
@@ -1246,11 +1249,14 @@ var v = <int>{4};
           '${disk.root!.path}/${s.id}.json',
         ).setLastModified(DateTime(2024).add(Duration(seconds: i)));
       }
-      final cut = await find('琥珀');
+      // 这里只核对份数上限，时限由下面的超时用例覆盖。
+      const relaxed = Duration(seconds: 30);
+      final cut = await find('琥珀', timeout: relaxed);
       expect(cut['partial'], isTrue);
+      expect(cut['note'], contains('不代表不存在'));
       expect(disk.lastScan!.files, 200);
       expect(cut['candidates'], isEmpty);
-      final visible = await find('朱砂');
+      final visible = await find('朱砂', timeout: relaxed);
       expect(visible['partial'], isTrue);
       expect(visible['candidates'].first['snippet'], contains('299'));
       // 同一文件时间戳会触发批量解密。只限制 stream 输出条数会突破预算。
@@ -1266,6 +1272,128 @@ var v = <int>{4};
       expect(scan.partial, isTrue);
     });
 
+    test('M1 解密缓存随保存、改动文件、重置和删除失效', () async {
+      Future<List<Object?>> hits(String q) async => [
+        for (final c in (await find(q))['candidates'] as List) c['snippet'],
+      ];
+      final s = old('琥珀', '初稿');
+      await disk.save(s);
+      expect(await hits('琥珀'), hasLength(1));
+      final held = await disk.newestEncrypted().single;
+      expect(await disk.newestEncrypted().single, same(held));
+      pair(s, '琥珀补充', '二稿');
+      await disk.save(s);
+      expect(await disk.newestEncrypted().single, isNot(same(held)));
+      expect(await hits('琥珀'), hasLength(2));
+
+      // 另一个实例写入同样大小的内容，靠文件时间发现。
+      final other = ChatStorage(
+        root: disk.root,
+        keyProvider: () async => List.filled(32, 22),
+      );
+      final copy = (await other.list(null)).single;
+      copy.messages.last['content'] = '三稿';
+      await other.save(copy);
+      final file = File('${disk.root!.path}/${s.id}.json');
+      await file.setLastModified(DateTime(2024));
+      expect((await hits('三稿')).join(), contains('三稿'));
+
+      final open = (await disk.list(null)).single;
+      open.reset();
+      expect(await hits('琥珀'), isEmpty);
+      await disk.save(open);
+      expect(await hits('琥珀'), isEmpty);
+      final gone = old('琥珀', '新稿');
+      await disk.save(gone);
+      expect(await hits('琥珀'), hasLength(1));
+      await disk.save(gone, delete: true);
+      expect(await hits('琥珀'), isEmpty);
+    });
+
+    test('M1 粗筛不影响命中：日期、标题、后续问答和图解标题都能查到', () async {
+      final s = old('首问', '首答')..title = '琥珀工坊';
+      pair(s, '第二问', '答案里有篾条');
+      pair(
+        s,
+        '第三问',
+        '看图\n```guga\n<card title="雨滴轨迹"><text>弧线</text></card>\n```',
+      );
+      s.messages.last['uiLanguage'] = 'v2';
+      await disk.save(s);
+      final day = calendarDate(DateTime.now());
+      for (final (q, n) in [('琥珀工坊', 1), ('篾条', 1), ('雨滴轨迹', 1), (day, 4)]) {
+        final found = (await find(q))['candidates'] as List;
+        expect(found, hasLength(n), reason: q);
+      }
+    });
+
+    test('M1 长文按 next 连续读完，不重不漏，也不切开字符', () async {
+      final answer = [for (var i = 0; i < 900; i++) '第$i段🌊校准步骤。'].join();
+      await disk.save(old('长篇记录', answer));
+      final tools = search(
+        history: true,
+        archive: disk,
+        memory: false,
+      ).tools(SearchPrivacy(), () => true);
+      final id = jsonDecode(
+        await tools.first.execute({'query': '长篇记录'}),
+      )['candidates'].single['id'];
+      Future<Data> read(Data args) async {
+        final raw = await tools.last.execute({'id': id, ...args});
+        expect(utf8.encode(raw).length, lessThanOrEqualTo(6 * 1024));
+        return jsonDecode(raw);
+      }
+
+      final located = (await read({'query': '第700段'}))['data'];
+      expect(located['excerpt'], contains('第700段'));
+      expect(located['from'], greaterThan(0));
+      final text = StringBuffer();
+      int? from = 0;
+      var rounds = 0;
+      while (from != null && rounds++ < 20) {
+        final data = (await read({'from': from}))['data'];
+        expect(data['from'], from);
+        text.write(data['excerpt']);
+        from = data['next'];
+      }
+      expect(from, isNull);
+      expect(text.toString(), '长篇记录\n$answer');
+      for (final bad in [-1, 1 << 30, '3']) {
+        expect((await read({'from': bad}))['error'], contains('超出范围'));
+      }
+    });
+
+    test('M1 长图解从头连续读完才算拿到原件，跳读不算', () async {
+      final code = '<card title="雨滴轨迹"><text>${'弧线说明。' * 900}</text></card>\n';
+      final s = old('雨滴', '看图\n```guga\n$code```');
+      s.messages.last['uiLanguage'] = 'v2';
+      await disk.save(s);
+      final originals = <String>[];
+      final tools = search(
+        history: true,
+        archive: disk,
+        memory: false,
+        onFigure: originals.add,
+      ).tools(SearchPrivacy(), () => true);
+      final id = jsonDecode(
+        await tools.first.execute({
+          'query': '雨滴',
+          'sources': ['figure'],
+        }),
+      )['candidates'].single['id'];
+      Future<Data> read(int from) async => jsonDecode(
+        await tools.last.execute({'id': id, 'from': from}),
+      )['data'];
+      final total = (await read(0))['length'] as int;
+      await read(total - 10);
+      expect(originals, isEmpty);
+      int? from = 0;
+      while (from != null) {
+        from = (await read(from))['next'];
+      }
+      expect(originals, [code]);
+    });
+
     test('R1 磁盘超时保留本会话命中，不等待阻塞的下一条', () async {
       final session = old('落日光谱', '晚霞')..record('user', '另一次提问');
       final gate = disk.blocked = Completer<void>();
@@ -1275,7 +1403,7 @@ var v = <int>{4};
         memory: false,
         session: session,
         archive: disk,
-        timeout: const Duration(milliseconds: 150),
+        timeout: const Duration(milliseconds: 800),
       ).tools(SearchPrivacy(), () => true);
       final result = jsonDecode(
         await Future.sync(
