@@ -179,6 +179,7 @@ class ChatDispatch {
         result['reasoning'] = visibleReply(run.state.reasoning);
       }
       result['tools'] = run.state.tools;
+      result.addAll(run.state.processRecord());
       if (run.state.activities.isNotEmpty) {
         result['activities'] = run.state.activities;
       }
@@ -338,6 +339,7 @@ class ChatDispatch {
     if (!input.decision.localFigures) failed['localFigures'] = false;
     failed['runMetrics'] = turn.run.metrics;
     failed['tools'] = turn.run.state.tools;
+    failed.addAll(turn.run.state.processRecord(interrupted: true));
     if (turn.run.state.toolSteps.isNotEmpty) {
       failed['toolSteps'] = turn.run.state.toolSteps;
     }

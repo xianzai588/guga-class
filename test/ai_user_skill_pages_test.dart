@@ -239,9 +239,12 @@ void main() {
       f.history.sessions.add(session);
       await f.mount();
       await f.records();
-      await f.tap(find.textContaining('已完成'));
+      await f.tap(find.byTooltip('查看过程'));
+      await f.tap(find.textContaining('详细信息 ›'));
       expect(find.textContaining('已用技能'), findsNothing);
       expect(find.textContaining('自动选用'), findsNothing);
+      await t.binding.handlePopRoute();
+      await t.pumpAndSettle();
       await f.tap(find.byTooltip('更多'));
       expect(find.text('技能'), findsNothing);
       expect(find.text('我的技能'), findsNothing);
@@ -635,6 +638,7 @@ void main() {
     expect(find.text('技能 · 自由对话'), findsNothing);
     expect(find.textContaining('新名称'), findsNothing);
     await f.tap(find.byTooltip('查看过程'));
+    await f.tap(find.textContaining('详细信息 ›'));
     expect(find.text('自动选用：复习卡片'), findsOneWidget);
     expect(find.text('技能 · 自由对话'), findsNothing);
     expect(find.textContaining('已用技能：复习卡片'), findsNothing);
@@ -654,6 +658,7 @@ void main() {
     expect(find.text('技能 · 查询日程'), findsOneWidget);
     expect(find.text('已用技能：课堂提纲'), findsOneWidget);
     await f.tap(find.byTooltip('查看过程'));
+    await f.tap(find.textContaining('详细信息 ›'));
     expect(find.text('技能 · 自由对话'), findsOneWidget);
     expect(find.textContaining('自动选用：'), findsNothing);
   });
@@ -665,6 +670,7 @@ void main() {
     await f.mount();
     await f.records();
     await f.tap(find.byTooltip('查看过程'));
+    await f.tap(find.textContaining('详细信息 ›'));
     expect(find.text('自动选用：复习卡片'), findsOneWidget);
     expect(find.text('技能 · 自由对话'), findsNothing);
     expect(find.text('已用技能：复习卡片'), findsNothing);
@@ -806,6 +812,7 @@ void main() {
         await f.tap(find.text('已完成'));
         await f.capture('named', mode);
         await f.tap(find.byTooltip('查看过程'));
+        await f.tap(find.textContaining('详细信息 ›'));
         await f.capture('automatic', mode);
       });
     }

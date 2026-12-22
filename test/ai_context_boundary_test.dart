@@ -1255,6 +1255,43 @@ void main() {
       expect(source.messages.last['toolNames'], ['calculate']);
     });
 
+    test('ag-ui1 加密存盘后 search_context 只命中问答正文，搜读均不带 processSteps', () async {
+      allow();
+      const question = '补一件之后这批标本共多少件？';
+      const answer = '青晶标本共 53792 件。';
+      const summary = '53791 + 1';
+      f.model.tool('calculate', {
+        'expr': {
+          'op': 'add',
+          'args': [53791, 1],
+        },
+      });
+      f.model.reply(answer);
+      await f.send(question: question, referenceChats: true);
+      final saved = await f.disk(f.session);
+      expect(saved.messages.last['processSteps'].single['summary'], summary);
+
+      // 同一份存档先搜只存在于步骤摘要的操作数，再用回答正文取回原问答。
+      f.session = ChatSession(f.term.id);
+      f.model.tool('search_context', {
+        'query': '53791',
+        'sources': ['history'],
+      });
+      retrieve('青晶标本', 'history');
+      f.model.reply('收到。');
+      await f.send(question: '再看看。', referenceChats: true);
+      final miss = observed(2), hit = observed(1), read = observed();
+      expect(miss['candidates'], isEmpty);
+      expect(miss['partial'], isNull);
+      expect(read['id'], hit['candidates'].single['id']);
+      expect(read['data'], {'question': question, 'answer': answer});
+      for (final result in [miss, hit, read]) {
+        final text = jsonEncode(result);
+        expect(text, isNot(contains(summary)));
+        expect(text, isNot(contains('processSteps')));
+      }
+    });
+
     test('AG-3a R2 计算与图解同轮时可跨会话读取原件，正文只含讲解', () async {
       allow();
       f.model.tool('calculate', {

@@ -1,0 +1,656 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/features/ai/agent_run.dart';
+import 'package:guga_schedule/features/ai/answer.dart';
+import 'package:guga_schedule/features/ai/glass.dart';
+import 'package:guga_schedule/features/ai/process_step.dart';
+import 'package:guga_schedule/features/ai/run_progress.dart';
+import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/user_message.dart';
+import '../tool/lang_capture.dart' show loadFonts, previewTheme;
+
+const _first = '**先看以前聊过的实验，再确认考试时间**\n后续思路';
+const _sources = [
+  {'title': '高频电子线路复习提纲（第 3–6 章）', 'url': 'https://study.edu.cn/outline'},
+  {'title': 'LC 正弦波振荡器的起振条件', 'url': 'https://zhihu.com/answer'},
+  {'title': '小信号调谐放大器知识点汇总', 'url': 'https://csdn.net/note'},
+  {'title': '高频电路实验手册', 'url': 'https://example.org/manual'},
+];
+const _reason =
+    '这学期 10.5 学分、绩点 3.70。下学期如果\n再修 21 学分，累计要到 3.8，需要下学期\n平均达到 (3.8×31.5 − 3.70×10.5) ÷ 21 ≈ 3.85';
+const _failed = ProcessStep(
+  'web_search',
+  '搜索',
+  summary: '沈阳理工大学 2027 寒假 放假',
+  status: StepStatus.failed,
+  reason: '网络超时',
+);
+const _live = ValueKey('agent-progress');
+const _saved = ValueKey('saved-progress');
+
+const _candidate = {
+  'id': 'candidate-a',
+  'source': 'history',
+  'date': '2025-05-29',
+  'title': '林木样本采集',
+  'snippet': '不展示候选正文',
+};
+
+AgentRunView _lookupView({bool questionOnly = false}) {
+  final run = AgentRun('lookup')
+    ..start()
+    ..beginTool(
+      'search_context',
+      args: {
+        'query': '铁杉样本',
+        'sources': ['history'],
+      },
+    )
+    ..toolResult({
+      'candidates': [_candidate],
+    })
+    ..finishTool('查找以前的对话')
+    ..beginTool('read_context', args: {'id': _candidate['id'], 'query': '定位用词'})
+    ..toolResult({
+      'id': _candidate['id'],
+      if (questionOnly) 'note': '不展示说明原文',
+      'data': {'question': '不展示问题原文', if (!questionOnly) 'answer': '不展示回答原文'},
+    })
+    ..finishTool('读取以前的对话')
+    ..present('你把铁杉样本叫作「苔湾」。')
+    ..finish();
+  return AgentRunView(
+    body: run.view.body,
+    metrics: const {'modelRequests': 3, 'elapsedMs': 5600},
+    processSteps: ProcessStep.read(run.state.processRecord()),
+  );
+}
+
+AgentRunView _view(
+  String state, {
+  String? text,
+  bool long = false,
+  String body = '',
+}) {
+  final extra = long ? '这是一条很长的摘要，需要在一行内截断并保留行尾状态。' * 6 : '';
+  final running = state == 'running';
+  final waiting = state == 'waiting';
+  final first = running
+      ? '要用到这学期的成绩，先查以前的对话'
+      : waiting
+      ? '用户说明了过敏原，以后推荐要避开'
+      : _first;
+  final steps = <ProcessStep>[
+    ProcessStep('thinking', '思考', start: 0, end: first.length),
+    if (waiting) ...[
+      _failed,
+      ProcessStep(
+        'update_memory',
+        '记住',
+        summary: '对芒果过敏，推荐零食时避开$extra',
+        status: StepStatus.waiting,
+      ),
+    ] else if (state == 'collapsed') ...[
+      ProcessStep(
+        'get_schedule',
+        '查课表',
+        summary: '12月28日–1月3日$extra',
+        count: '4 节课',
+      ),
+      const ProcessStep(
+        'find_free_time',
+        '找空闲',
+        summary: '12月28日–1月3日 · 至少 120 分钟',
+        count: '5 段',
+      ),
+    ] else ...[
+      ProcessStep(
+        'search_context',
+        '查对话',
+        summary: running ? '这学期 绩点 学分$extra' : '高频 实验 振荡器$extra',
+        count: running ? '1 条' : '2 条',
+      ),
+      ProcessStep(
+        'read_context',
+        '读取',
+        summary: running ? '12月21日 · 帮我算一下这学期绩点' : '12月18日 · LC 振荡器起振不了',
+      ),
+      if (running) ...[
+        const ProcessStep(
+          'calculate',
+          '计算',
+          summary: '(4×4 + 3.3×3 + 3.7×3.5) ÷ 10.5',
+          count: '3.70',
+        ),
+        ProcessStep(
+          'thinking',
+          '思考',
+          start: first.length + 2,
+          status: StepStatus.running,
+        ),
+      ] else ...[
+        const ProcessStep('get_exams', '查考试', summary: '高频电子线路 · 12月22日 12:30'),
+        ProcessStep(
+          'web_search',
+          '搜索',
+          summary: '高频电子线路 期末 重点$extra',
+          count: '4 个来源',
+          refs: const [1, 2, 3, 4],
+        ),
+        const ProcessStep('figure', '图解', summary: 'LC 谐振选频演示'),
+      ],
+    ],
+  ];
+  return AgentRunView(
+    body: body,
+    thinking: running,
+    seconds: waiting ? 3 : 8,
+    thinkingMs: state == 'collapsed' ? 4000 : 6000,
+    metrics: const {'modelRequests': 3, 'elapsedMs': 14200},
+    sources: _sources,
+    processSteps: steps,
+    reasoning: running ? '$first\n\n${text ?? _reason}' : first,
+  );
+}
+
+Widget _page(
+  AgentRunView v, {
+  bool live = false,
+  bool still = false,
+  double scale = 1,
+  bool conversation = false,
+  Brightness mode = Brightness.light,
+  GlobalKey? boundary,
+}) => MaterialApp(
+  debugShowCheckedModeBanner: false,
+  theme: boundary == null ? ThemeData(brightness: mode) : previewTheme(mode),
+  home: MediaQuery(
+    data: MediaQueryData(
+      size: const Size(320, 640),
+      disableAnimations: still,
+      textScaler: TextScaler.linear(scale),
+    ),
+    child: Scaffold(
+      body: SingleChildScrollView(
+        child: RepaintBoundary(
+          key: boundary,
+          child: Material(
+            color: mode == Brightness.dark
+                ? const Color(0xff14161a)
+                : Colors.white,
+            child: Padding(
+              padding: const EdgeInsets.all(20),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (conversation)
+                    const UserMessage(
+                      text: '我上次给铁杉样本取了什么名字？',
+                      sentAt: null,
+                      onEdit: null,
+                    ),
+                  RunProgress(
+                    v,
+                    details: live ? null : (_) => const Text('测试面板内容'),
+                  ),
+                  if (conversation) Answer(v.body),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  ),
+);
+
+void main() {
+  test('AG-3a 回查来源、敏感查询、有结果、无结果、部分结果及失效', () {
+    for (final (sources, verb) in [
+      (null, '查对话'),
+      (['history'], '查对话'),
+      (['figure'], '查对话'),
+      (['memory', 'history'], '查对话'),
+      (['memory'], '查记忆'),
+    ]) {
+      final step = ProcessStep.tool('search_context', {
+        'query': '  林木 样本 ',
+        if (sources != null) 'sources': sources,
+      });
+      expect(step.verb, verb);
+      expect(step.summary, '林木 样本');
+      expect(
+        step.completed({
+          'candidates': [_candidate],
+        }).count,
+        '1 条',
+      );
+      expect(step.completed({'candidates': []}).count, '没有找到');
+      expect(
+        step.completed({
+          'candidates': [_candidate],
+          'partial': true,
+        }).count,
+        '1 条 · 部分结果',
+      );
+      expect(
+        step.completed({'candidates': [], 'partial': true}).count,
+        '没有找到 · 部分结果',
+      );
+    }
+    expect(
+      ProcessStep.tool('search_context', {}, memoryOnly: true).verb,
+      '查记忆',
+    );
+    final run = AgentRun('error')..start();
+    for (final name in ['search_context', 'read_context']) {
+      run
+        ..beginTool(name, args: {'query': '我的密码是 secret'})
+        ..toolResult({'error': '参数无效或资料不可用'})
+        ..toolError('rejected')
+        ..finishTool();
+      expect(run.view.processSteps.last.status, StepStatus.failed);
+      expect(run.view.processSteps.last.reason, '资料不可用');
+    }
+    expect(run.view.processSteps.first.summary, '已隐藏敏感详情');
+    run.finish();
+  });
+
+  test('AG-3a 读取按本轮编号匹配多次搜索，忽略伪造标题、定位词和其他轮次编号', () {
+    final run = AgentRun('same-session')..start();
+    for (final candidate in [
+      _candidate,
+      {..._candidate, 'id': 'b', 'title': '次条'},
+    ]) {
+      run
+        ..beginTool('search_context', args: {'query': '林木'})
+        ..toolResult({
+          'candidates': [candidate],
+        })
+        ..finishTool('查找以前的对话');
+    }
+    void read(AgentRun current, String id, String expected) {
+      current.beginTool(
+        'read_context',
+        args: {
+          'id': id,
+          'date': '2026-01-01',
+          'title': '伪造标题',
+          'query': '定位用词',
+        },
+      );
+      expect(current.view.processSteps.last.summary, expected);
+      current
+        ..toolResult({
+          'id': id,
+          'data': {'answer': '不展示回答'},
+        })
+        ..finishTool('读取以前的对话');
+      expect(current.view.processSteps.last.summary, expected);
+    }
+
+    read(run, 'candidate-a', '5月29日 · 林木样本采集');
+    read(run, 'b', '5月29日 · 次条');
+    read(run, 'missing', '');
+    run.finish();
+    final next = AgentRun('same-session')..start();
+    read(next, 'candidate-a', '');
+    next.finish();
+    final old = ProcessStep.read({
+      'tools': ['查找记忆', '查找记忆', '读取以前的图解'],
+      'toolNames': ['search_context', 'read_context', 'read_context'],
+    });
+    expect(old.map((s) => s.verb), ['查记忆', '读取', '读取']);
+  });
+
+  for (final only in [false, true]) {
+    testWidgets('AG-3a 回查行回放、展开与隐私 · ${only ? "仅用户原话" : "日期标题"}', (t) async {
+      final v = _lookupView(questionOnly: only);
+      expect(
+        jsonEncode(v.processSteps.map((s) => s.toJson()).toList()),
+        isNot(contains('不展示')),
+      );
+      await t.pumpWidget(_page(v, conversation: true));
+      expect(find.bySemanticsLabel('查对话、读取'), findsOneWidget);
+      await t.tap(find.byKey(_saved));
+      await t.pumpAndSettle();
+      expect(find.bySemanticsLabel('查对话，铁杉样本，已完成，1 条'), findsOneWidget);
+      final title = '5月29日 · 林木样本采集${only ? " · 仅用户原话" : ""}';
+      final row = find.bySemanticsLabel('读取，$title，已完成');
+      await t.tap(row);
+      await t.pumpAndSettle();
+      expect(find.text('$title · 已完成'), findsOneWidget);
+      expect(find.textContaining('不展示'), findsNothing);
+      expect(find.textContaining('定位用词'), findsNothing);
+      await t.tap(row);
+      await t.pumpAndSettle();
+      expect(find.text('$title · 已完成'), findsNothing);
+    });
+  }
+
+  test('宿主按实际参数与返回值映射动词、表达式、范围和数量', () {
+    final schedule = ProcessStep.tool('get_schedule', {
+      'from': '2026-12-21',
+      'to': '2026-12-22',
+    }).completed(['A', 'B']);
+    expect(schedule.summary, '12月21日–12月22日');
+    expect(schedule.count, '2 节课');
+    final slots = ProcessStep.tool('find_free_time', {'minMinutes': 90})
+        .completed({
+          'a': [1, 2],
+          'b': [3],
+        });
+    expect(slots.summary, contains('至少 90 分钟'));
+    expect(slots.count, '3 段');
+    final calc = ProcessStep.tool('calculate', {
+      'expr': {
+        'op': 'div',
+        'args': [
+          {
+            'op': 'add',
+            'args': [2, 3],
+          },
+          2,
+        ],
+      },
+    }).completed({'value': 2.5});
+    expect(calc.summary, '(2 + 3) ÷ 2');
+    expect(calc.count, '2.5');
+    expect(
+      ProcessStep.tool('fetch_url', {'source': 1}, sources: _sources).summary,
+      'study.edu.cn',
+    );
+    expect(ProcessStep.tool('unknown', {}).summary, 'unknown');
+    expect(ProcessStep.tool('web_search', {'query': '尚未授权'}).summary, isEmpty);
+    expect(
+      ProcessStep.tool('request_context', {'source': 'courses'}).summary,
+      '课程安排',
+    );
+    expect(
+      ProcessStep.tool('forget_memory', {'id': 'private-id'}).summary,
+      '指定的记忆',
+    );
+    expect(
+      ProcessStep.tool('update_memory', {
+        'operations': [
+          {'text': '我的密码是 secret'},
+        ],
+      }).summary,
+      '已隐藏敏感详情',
+    );
+    expect(
+      ProcessStep.tool('load_skills', {
+        'ids': ['a', 'b'],
+      }).summary,
+      'a、b',
+    );
+    expect(
+      ProcessStep.tool('mcp_42', {}, label: '本机服务 · read').summary,
+      '本机服务 · read',
+    );
+    expect(
+      ProcessStep.tool('read_file', {}, label: '文件.pdf · 第 2 页').summary,
+      '文件.pdf · 第 2 页',
+    );
+    expect(
+      ProcessStep.figure('图解 1 · 原图对照 · 移除 1 个滑块')?.summary,
+      '修改原图：移除 1 个滑块',
+    );
+    expect(ProcessStep.figure('图解 1 · 修复成功')?.summary, '已修复');
+  });
+
+  test('逐步状态、来源引用与加密回放一致，历史、复制及诊断不带步骤', () async {
+    final root = await Directory('build').createTemp('process-');
+    addTearDown(() => root.delete(recursive: true));
+    Future<List<int>> key() async => List.filled(32, 52);
+    ChatStorage disk() => ChatStorage(root: root, keyProvider: key);
+    const secret = 'UI_ONLY_78231';
+    final run = AgentRun('s')
+      ..start()
+      ..reason('第一段')
+      ..beginTool('web_search')
+      ..webStep([1], query: secret)
+      ..source(_sources.first)
+      ..finishTool('联网搜索')
+      ..reason('第二段')
+      ..beginTool('request_context')
+      ..requestApproval('context');
+    expect(run.view.processSteps.last.status, StepStatus.waiting);
+    run
+      ..resolveApproval('context', false)
+      ..toolError('rejected')
+      ..finishTool()
+      ..finish();
+    final chat = ChatSession('t')..record('user', '公开问题');
+    final message = chat.record('assistant', '公开答复');
+    message.addAll({
+      ...run.state.processRecord(),
+      'reasoning': run.state.reasoning,
+      'webSources': run.state.sources,
+    });
+    await disk().save(chat);
+    final copy = (await disk().list('t')).single;
+    final steps = ProcessStep.read(copy.messages.last);
+    expect(
+      steps.map((s) => s.toJson()),
+      run.view.processSteps.map((s) => s.toJson()),
+    );
+    expect(steps[1].refs, [1]);
+    expect(steps[1].summary, secret);
+    expect(steps[2].thoughtText(copy.messages.last['reasoning']), '第二段');
+    expect(steps.last.reason, '未授权');
+    for (final value in [
+      jsonEncode(copy.outbound()),
+      jsonEncode(copy.context),
+      jsonEncode(run.diagnostics?.snapshot),
+      copyableReply(
+        copy.messages.last['content'],
+        sources: copy.messages.last['webSources'],
+      ),
+    ]) {
+      expect(value, isNot(contains(secret)));
+      expect(value, isNot(contains('processSteps')));
+    }
+  });
+
+  test('旧工具名只有动词，兼容旧标签和无效记录', () {
+    final rows = ProcessStep.read({
+      'processSteps': [null, {}],
+      'tools': ['✓ 查询课程', 'find_free_time', '联网搜索', '远程调用 xyz', '未知'],
+    });
+    expect(rows.map((s) => s.verb), ['查课表', '找空闲', '搜索', '远程工具', '工具']);
+    expect(rows.every((s) => s.summary.isEmpty), isTrue);
+  });
+
+  test('撤销记忆提案、中断和拦截后不再显示等待或执行中', () {
+    final run = AgentRun('s')
+      ..start()
+      ..beginTool('update_memory')
+      ..toolResult({'requires_confirmation': true})
+      ..finishTool()
+      ..cancelMemorySteps()
+      ..blockedTool('missing')
+      ..beginTool('fetch_url');
+    final steps = ProcessStep.read(run.state.processRecord(interrupted: true));
+    expect(steps.map((s) => s.reason), ['已取消', '已拦截', '已中断']);
+    expect(steps.every((s) => s.status == StepStatus.failed), isTrue);
+    run.finish(stopped: true);
+  });
+
+  test('核对来源复用本轮已验证的检索词和编号', () {
+    final run = AgentRun('s')
+      ..start()
+      ..beginTool('web_search')
+      ..webStep([1], query: '实验大纲')
+      ..finishTool('联网搜索')
+      ..beginTool('search_sources')
+      ..toolResult({
+        'sources': [
+          {'id': 1},
+        ],
+      })
+      ..finishTool('核对来源')
+      ..finish();
+    final row = run.view.processSteps.last;
+    expect(row.summary, '实验大纲');
+    expect(row.refs, [1]);
+    expect(row.count, '1 个来源');
+  });
+
+  testWidgets('进行中固定三行跟随末尾，正文到达收起，手动开合优先', (t) async {
+    await t.pumpWidget(_page(_view('running', text: '一行'), live: true));
+    final size = t.getSize(find.byType(RunProgress));
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(AiShimmerLabel), findsOneWidget);
+    await t.pumpWidget(
+      _page(_view('running', text: '一\n二\n三\n四\n五'), live: true),
+    );
+    expect(t.getSize(find.byType(RunProgress)), size);
+    final text = find.text('一\n二\n三\n四\n五');
+    final clip = find.ancestor(of: text, matching: find.byType(ClipRect)).first;
+    expect(t.getSize(clip).height, 63);
+    expect(t.getBottomLeft(text).dy, t.getBottomLeft(clip).dy);
+    await t.pumpWidget(_page(_view('expanded', body: '正文'), live: true));
+    expect(find.textContaining('先看以前'), findsNothing);
+    await t.tap(find.byKey(_live));
+    await t.pump();
+    await t.pumpWidget(_page(_view('expanded', body: '正文继续'), live: true));
+    expect(find.textContaining('思考 · 先看以前'), findsOneWidget);
+    await t.tap(find.byKey(_live));
+    await t.pump();
+    await t.pumpWidget(_page(_view('running'), live: true));
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets('等待确认、失败与语义按钮，窄屏大字时保留行尾状态', (t) async {
+    t.view.devicePixelRatio = 1;
+    t.view.physicalSize = const Size(320, 640);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(
+      _page(_view('waiting', long: true), live: true, scale: 1.6),
+    );
+    expect(find.text('等待你确认 · 3 秒'), findsOneWidget);
+    expect(find.text('等待确认'), findsOneWidget);
+    expect(find.text('网络超时'), findsOneWidget);
+    final semantics = t.getSemantics(
+      find.bySemanticsLabel(RegExp('记住，.*等待确认')),
+    );
+    expect(semantics.flagsCollection.isButton, isTrue);
+    expect(
+      semantics.getSemanticsData().hasAction(ui.SemanticsAction.tap),
+      isTrue,
+    );
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('完成默认收起、原位展开、单步全文和来源、技术面板返回', (t) async {
+    await t.pumpWidget(_page(_view('expanded')));
+    expect(find.bySemanticsLabel('思考 6 秒 · 查对话、读取、查考试 等 6 步'), findsOneWidget);
+    expect(find.textContaining('后续思路'), findsNothing);
+    await t.tap(find.byKey(_saved));
+    await t.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    final first = find.textContaining('思考 · 先看以前');
+    await t.tap(first);
+    await t.pumpAndSettle();
+    expect(find.textContaining('后续思路'), findsOneWidget);
+    await t.tap(first);
+    await t.pumpAndSettle();
+    expect(find.textContaining('后续思路'), findsNothing);
+    await t.tap(find.textContaining('搜索 ·'));
+    await t.pumpAndSettle();
+    expect(find.text('还有 1 个来源'), findsOneWidget);
+    await t.tap(find.text('还有 1 个来源'));
+    await t.pumpAndSettle();
+    expect(find.text('高频电路实验手册'), findsOneWidget);
+    await t.tap(find.text('14.2 秒 · 模型请求 3 次 · 详细信息 ›'));
+    await t.pumpAndSettle();
+    expect(find.text('查看过程'), findsOneWidget);
+    expect(find.text('测试面板内容'), findsOneWidget);
+    await t.binding.handlePopRoute();
+    await t.pumpAndSettle();
+    expect(find.text('高频电路实验手册'), findsOneWidget);
+  });
+
+  testWidgets('失败数常驻且动词去重，减少动画停转和关闭闪光', (t) async {
+    await t.pumpWidget(
+      _page(const AgentRunView(processSteps: [_failed, _failed])),
+    );
+    expect(find.bySemanticsLabel('搜索 等 2 步 · 2 步失败'), findsOneWidget);
+    expect(find.text(' · 2 步失败'), findsOneWidget);
+    await t.pumpWidget(_page(_view('running'), live: true, still: true));
+    await t.pumpAndSettle();
+    expect(
+      t
+          .widget<CircularProgressIndicator>(
+            find.byType(CircularProgressIndicator),
+          )
+          .value,
+      isNotNull,
+    );
+    expect(find.byType(AiShimmerLabel), findsNothing);
+    expect(t.binding.hasScheduledFrame, isFalse);
+  });
+
+  if (const bool.fromEnvironment('AG_UI1_SHOTS') ||
+      Platform.environment['AG_UI1_SHOTS'] == 'true') {
+    setUpAll(() async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      await loadFonts();
+      await Directory('build/ag-ui1-shots').create(recursive: true);
+    });
+    for (final variant in ['light', 'dark', '320', 'long', 'context']) {
+      final lookup = variant == 'context';
+      for (final state in [
+        if (!lookup) ...['running', 'waiting'],
+        'collapsed',
+        'expanded',
+      ]) {
+        testWidgets('离屏 $variant $state', (t) async {
+          t.view.devicePixelRatio = 1;
+          t.view.physicalSize = Size(variant == '320' ? 320 : 393, 700);
+          addTearDown(t.view.reset);
+          final key = GlobalKey();
+          await t.pumpWidget(
+            _page(
+              lookup ? _lookupView() : _view(state, long: variant == 'long'),
+              conversation: lookup,
+              live: state == 'running' || state == 'waiting',
+              mode: variant == 'dark' ? Brightness.dark : Brightness.light,
+              boundary: key,
+            ),
+          );
+          if (state == 'expanded') {
+            await t.tap(find.byKey(_saved));
+            await t.pumpAndSettle();
+            if (lookup) {
+              expect(find.textContaining('读取 · 5月29日'), findsOneWidget);
+            } else {
+              await t.tap(find.textContaining('搜索 ·'));
+              await t.pumpAndSettle();
+            }
+          }
+          await t.pump(const Duration(milliseconds: 480));
+          final box =
+              key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+          await t.runAsync(() async {
+            final image = await box.toImage(pixelRatio: 2);
+            final bytes = await image.toByteData(
+              format: ui.ImageByteFormat.png,
+            );
+            image.dispose();
+            await File(
+              'build/ag-ui1-shots/$variant-$state.png',
+            ).writeAsBytes(bytes!.buffer.asUint8List());
+          });
+          expect(t.takeException(), isNull);
+        });
+      }
+    }
+  }
+}

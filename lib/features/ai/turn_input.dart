@@ -453,10 +453,17 @@ class TurnInput {
   List<AgentTool> fileTools(bool Function() active) =>
       decision.noTools || decision.story
       ? const []
-      : selectedFileTools([
-          for (final f in attachments)
-            if (f.content case final SelectedDocument d) d,
-        ], active);
+      : selectedFileTools(
+          [
+            for (final f in attachments)
+              if (f.content case final SelectedDocument d) d,
+          ],
+          active,
+          names: [
+            for (final f in attachments)
+              if (f.content is SelectedDocument) f.name,
+          ],
+        );
 
   Object get content {
     final directory = <Data>[];

@@ -1014,6 +1014,9 @@ void _memoryFlows() {
     expect(find.textContaining('已更新 1 条记忆'), findsNothing);
     expect(find.textContaining('操作无效'), findsOneWidget);
     expect(f.chat!.saved!.messages.last['pendingMemory'], isTrue);
+    final step = f.chat!.saved!.messages.last['processSteps'].single;
+    expect(step['status'], 'failed');
+    expect(step['reason'], '更新失败');
   });
 
   testWidgets('M3B S6 隐藏候选不可截去条件、错认转述或扮演者，英语陈述可接问题', (t) async {
@@ -1207,6 +1210,8 @@ void _memoryFlows() {
     expect(saved['role'], 'assistant');
     expect(saved['pendingMemory'], isTrue);
     expect(await f.records(), isEmpty);
+    expect(find.text('等待确认'), findsOneWidget);
+    expect(saved['processSteps'].single['status'], 'waiting');
     return f;
   }
 
@@ -1220,6 +1225,41 @@ void _memoryFlows() {
     expect(item.source, MemorySource.explicit);
     expect(item.text, proposal);
     expect(item.revision, 1);
+    expect(find.text('等待确认'), findsNothing);
+    expect(
+      f.chat!.saved!.messages.last['processSteps'].single['status'],
+      'done',
+    );
+  });
+  testWidgets('ag-ui1 实际写入自动记忆和明文导出不含上轮工具摘要', (t) async {
+    final f = await _memoryFlow(t);
+    await f.ask(0, '帮我做一次计算');
+    await f.query(0, 'calculate', {
+      'expr': {
+        'op': 'add',
+        'args': [72846, 295],
+      },
+    });
+    await f.complete(1, '算好了');
+    const summary = '72846 + 295';
+    expect(
+      f.chat!.saved!.messages.last['processSteps'].single['summary'],
+      summary,
+    );
+    const fact = '我一直喜欢先看图再看文字说明';
+    await f.ask(2, '$fact。');
+    await f.complete(2, _candidate(fact));
+    final items = await f.records();
+    expect(items.single.text, contains(fact));
+    for (final text in [
+      utf8.decode(f.client.requests.last.wire),
+      jsonEncode(items.single.toJson()),
+      exportMemoriesAsPlainJson(items),
+      exportMemoriesAsMarkdown(items),
+    ]) {
+      expect(text, isNot(contains(summary)));
+      expect(text, isNot(contains('processSteps')));
+    }
   });
 
   for (final action in ['拒绝', '超时', '新对话']) {
@@ -1240,6 +1280,22 @@ void _memoryFlows() {
       final saved = f.chat!.saved!.messages.last;
       expect(saved['role'], 'assistant');
       expect(saved['pendingMemory'], action == '拒绝' ? isNull : isTrue);
+      expect(find.text('等待确认'), findsNothing);
+      if (action != '新对话') {
+        final step = saved['processSteps'].single;
+        expect(step['status'], 'failed');
+        expect(step['reason'], action == '拒绝' ? '已拒绝' : '已过期');
+      } else {
+        final previous = f.chat!.saved!;
+        f.chat!.initial = previous;
+        await t.tap(find.byTooltip('对话列表'));
+        await t.pumpAndSettle();
+        await f.tap(previous.title);
+        expect(find.text('等待确认'), findsNothing);
+        expect(find.text('确认变更'), findsNothing);
+        expect(find.textContaining('1 步失败'), findsOneWidget);
+        expect(previous.messages.last['pendingMemory'], isTrue);
+      }
       expect(await f.records(), isEmpty);
     });
   }

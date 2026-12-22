@@ -65,7 +65,15 @@ class PromptSkills {
   );
 
   String get toolLabel => _users.isEmpty ? label : '查阅技能';
-  AgentTool get tool => AgentTool(_schema, toolLabel, _load);
+  AgentTool get tool => AgentTool(
+    _schema,
+    toolLabel,
+    _load,
+    processLabel: (_) => [
+      for (final id in _selected)
+        _users[id]?.name ?? (id == 'visual-detail' ? '图解语法' : '图解示例'),
+    ].join('、'),
+  );
 
   String? _callId;
   String? _pending;

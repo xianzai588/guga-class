@@ -620,11 +620,12 @@ Future<T?> showAiMenu<T>(
   },
 );
 
-/// 等待回复时的状态字：一道高光从左扫到右（学 ChatGPT 的「思考中」），前面一颗呼吸的小圆点。
+/// 等待回复时的状态字：一道高光从左扫到右（学 ChatGPT 的「思考中」）。
 class AiShimmerLabel extends StatefulWidget {
-  const AiShimmerLabel(this.text, {super.key, this.size = 15});
+  const AiShimmerLabel(this.text, {super.key, this.size = 15, this.color});
   final String text;
   final double size;
+  final Color? color;
 
   @override
   State<AiShimmerLabel> createState() => _AiShimmerLabelState();
@@ -646,44 +647,29 @@ class _AiShimmerLabelState extends State<AiShimmerLabel>
   @override
   Widget build(BuildContext context) {
     final ink = Theme.of(context).colorScheme.onSurface;
-    final dim = ink.withValues(alpha: .35);
+    final dim = widget.color ?? ink.withValues(alpha: .35);
     return AnimatedBuilder(
       animation: c,
       builder: (context, _) {
         final t = c.value;
-        // 小圆点：前半程放大变实，后半程缩回。
-        final pulse = .5 - (t - .5).abs();
-        return Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Container(
-              width: 8 + pulse * 4,
-              height: 8 + pulse * 4,
-              margin: EdgeInsets.all(2 - pulse * 2),
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: ink.withValues(alpha: .55 + pulse * .8),
-              ),
+        return ShaderMask(
+          blendMode: BlendMode.srcIn,
+          shaderCallback: (r) => LinearGradient(
+            begin: Alignment(-1 + t * 4 - 1.5, 0),
+            end: Alignment(t * 4 - 1.5, 0),
+            colors: [dim, ink, dim],
+            stops: const [0, .5, 1],
+          ).createShader(r),
+          child: Text(
+            widget.text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: widget.size,
+              fontWeight: FontWeight.w500,
+              letterSpacing: .2,
             ),
-            const SizedBox(width: 10),
-            ShaderMask(
-              blendMode: BlendMode.srcIn,
-              shaderCallback: (r) => LinearGradient(
-                begin: Alignment(-1 + t * 4 - 1.5, 0),
-                end: Alignment(t * 4 - 1.5, 0),
-                colors: [dim, ink, dim],
-                stops: const [0, .5, 1],
-              ).createShader(r),
-              child: Text(
-                widget.text,
-                style: TextStyle(
-                  fontSize: widget.size,
-                  fontWeight: FontWeight.w500,
-                  letterSpacing: .2,
-                ),
-              ),
-            ),
-          ],
+          ),
         );
       },
     );

@@ -434,6 +434,7 @@ class TurnAnswer {
     final message = <String, dynamic>{
       'role': 'assistant',
       'content': content,
+      ...state.processRecord(),
       if (state.toolSteps.isNotEmpty) 'toolSteps': state.toolSteps,
       if (!decision.localFigures) 'localFigures': false,
       'uiLanguage': 'v2',

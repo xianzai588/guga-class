@@ -479,7 +479,8 @@ void main() {
 
     // 空闲页不构建流式区域。让前台也开始回复，才能看到进度被覆盖的问题。
     await f.stream(foreground, question: '讲讲海风');
-    await f.tap(progress);
+    // 前台只有正文，没有可展开的步骤。
+    expect(t.getSemantics(progress).flagsCollection.isButton, isFalse);
     await f.delta(background, {'content': body});
     expect(find.textContaining(body), findsNothing);
     expect(find.textContaining(reasoning), findsNothing);
@@ -591,6 +592,7 @@ void main() {
     expect(find.text('确认变更'), findsNothing);
     await f.select(q);
     expect(find.textContaining('原提案已过期'), findsOneWidget);
+    expect(find.textContaining('等待你确认'), findsNothing);
     expect(find.text('确认变更'), findsNothing);
     expect(
       await t.runAsync(

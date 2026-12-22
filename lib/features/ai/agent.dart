@@ -1146,6 +1146,7 @@ Future<Completion> runAgent(
         for (final action in pending) {
           action.reject();
         }
+        if (pending.isNotEmpty) run?.cancelMemorySteps();
         pending.clear();
       }
       if (changePayload(answer.text) != null) {

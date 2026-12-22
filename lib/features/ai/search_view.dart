@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../ios.dart';
 import 'answer.dart' show confirmAnswerLink;
 import 'web_search.dart';
 
@@ -37,120 +38,53 @@ class ReplyStep {
   ];
 }
 
-/// 完成时只留一行。详情在浮层中显示，不改变下方图解的布局和状态。
-class ReplyProcess extends StatelessWidget {
-  const ReplyProcess({
-    super.key,
-    required this.steps,
-    required this.sources,
-    this.details,
-    this.notice,
-  });
-  final List steps, sources;
-  final WidgetBuilder? details;
-  final String? notice;
-
-  @override
-  Widget build(BuildContext context) {
-    final records = ReplyStep.read(steps, sources);
-    final searches = records.where((s) => s.query != null).length;
-    final refs = {for (final step in records) ...step.refs};
-    final fg = Theme.of(context).colorScheme.onSurfaceVariant;
-
-    Widget control(String title, String label, WidgetBuilder content) =>
-        Tooltip(
-          message: title,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(10),
-            onTap: () => showModalBottomSheet<void>(
-              context: context,
-              useSafeArea: true,
-              isScrollControlled: true,
-              showDragHandle: true,
-              builder: (ctx) => SafeArea(
-                top: false,
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Text(title, style: Theme.of(ctx).textTheme.titleMedium),
-                      const SizedBox(height: 10),
-                      content(ctx),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 9),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(
-                    child: Text(
-                      label,
-                      style: TextStyle(fontSize: 13, color: fg),
-                    ),
-                  ),
-                  Icon(Icons.expand_more_rounded, size: 16, color: fg),
-                ],
-              ),
-            ),
-          ),
-        );
-    return Row(
-      children: [
-        Icon(
-          notice == null
-              ? Icons.check_circle_outline_rounded
-              : Icons.info_outline_rounded,
-          size: 15,
-          color: fg,
+/// 原有的技术面板。入口在过程列表末尾，来源仍按正文的引用记录核验。
+void showProcessDetails(
+  BuildContext context,
+  List steps,
+  List sources,
+  WidgetBuilder details,
+) {
+  final records = ReplyStep.read(steps, sources);
+  showModalBottomSheet<void>(
+    context: context,
+    useSafeArea: true,
+    isScrollControlled: true,
+    showDragHandle: true,
+    builder: (ctx) => SafeArea(
+      top: false,
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('查看过程', style: Theme.of(ctx).textTheme.titleMedium),
+            const SizedBox(height: 10),
+            for (final step in records)
+              SourceDisclosure(sources, step.refs, status: step.status),
+            const SizedBox(height: 12),
+            details(ctx),
+          ],
         ),
-        const SizedBox(width: 5),
-        Flexible(
-          child: control(
-            '查看过程',
-            [
-              ?notice,
-              searches > 0 ? '搜索 $searches 次' : '${records.length} 次调用',
-            ].join(' · '),
-            (ctx) => Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                for (final step in records)
-                  SourceDisclosure(sources, step.refs, status: step.status),
-                if (details != null) ...[
-                  const SizedBox(height: 12),
-                  details!(ctx),
-                ],
-              ],
-            ),
-          ),
-        ),
-        if (refs.isNotEmpty) ...[
-          Text(' · ', style: TextStyle(color: fg)),
-          Flexible(
-            child: control(
-              '查看来源',
-              '来源 ${refs.length} 个',
-              (_) => SearchReply('', sources, numbers: refs),
-            ),
-          ),
-        ],
-      ],
-    );
-  }
+      ),
+    ),
+  );
 }
 
 /// 正文只提供位置及编号，来源地址、站名与展开列表始终取自实际响应。
 class SourceDisclosure extends StatefulWidget {
-  const SourceDisclosure(this.data, this.numbers, {super.key, this.status});
+  const SourceDisclosure(
+    this.data,
+    this.numbers, {
+    super.key,
+    this.status,
+    this.inline = false,
+  });
   final List data;
   final Set<int> numbers;
   final String? status;
+  final bool inline;
 
   @override
   State<SourceDisclosure> createState() => _SourceDisclosureState();
@@ -167,6 +101,74 @@ class _SourceDisclosureState extends State<SourceDisclosure> {
       final row = widget.data[id - 1];
       if (row is! Map) continue;
       if (SearchSource.read(row) case final s?) valid[id] = s;
+    }
+    if (widget.inline) {
+      if (valid.isEmpty) return const Text('暂无可用来源');
+      final more = valid.length - 3;
+      final sub = Theme.of(context).brightness == Brightness.dark
+          ? const Color(0xff8e8e93)
+          : const Color(0xff8a8a8e);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final s in valid.values.take(open ? valid.length : 3))
+            Semantics(
+              button: true,
+              child: IosPressable(
+                onTap: () => confirmAnswerLink(context, s.uri.toString()),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 26),
+                  child: Row(
+                    children: [
+                      DecoratedBox(
+                        decoration: BoxDecoration(
+                          color: IosColors.of(context).fill,
+                          shape: BoxShape.circle,
+                        ),
+                        child: const SizedBox.square(dimension: 10),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          s.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 88),
+                        child: Text(
+                          s.uri.host.replaceFirst(RegExp(r'^www\.'), ''),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: sub),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          if (more > 0 && !open)
+            IosPressable(
+              onTap: () => setState(() => open = true),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Text(
+                  '还有 $more 个来源',
+                  style: TextStyle(
+                    fontSize: 12,
+                    color: IosColors.of(context).dark
+                        ? const Color(0xff5d9bff)
+                        : const Color(0xff2f7cf6),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      );
     }
     final status = widget.status;
     if (valid.isEmpty && status == null) return const SizedBox.shrink();

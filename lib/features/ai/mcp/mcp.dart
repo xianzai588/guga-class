@@ -177,6 +177,7 @@ Future<List<AgentTool>> mcpTools({
           },
           remoteReadOnly: tool.readOnly,
           remoteInfo: info,
+          processLabel: (_) => '${service.endpoint.host} · ${tool.name}',
         ),
       );
     }

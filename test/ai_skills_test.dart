@@ -611,7 +611,7 @@ void main() {
       expect(inputField.controller?.text, '这学期每门课一共多少课时？');
       expect(chat.sessions, isEmpty);
 
-      // 加载含技能记录的会话，验证「已完成」展开显示技能名
+      // 旧工具标签降级成动词，技术面板仍显示技能名。
       final saved = ChatSession(store.book.active.id)
         ..title = '空闲查询'
         ..messages = [
@@ -628,8 +628,10 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('空闲查询'));
       await tester.pumpAndSettle();
-      expect(find.text('已完成 · 1 次查询'), findsOneWidget);
-      await tester.tap(find.text('已完成 · 1 次查询'));
+      expect(find.text('找空闲'), findsOneWidget);
+      await tester.tap(find.byTooltip('查看过程'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.textContaining('详细信息 ›'));
       await tester.pumpAndSettle();
       expect(find.text('技能 · 查找空闲'), findsOneWidget);
     });

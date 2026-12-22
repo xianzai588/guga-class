@@ -33,6 +33,7 @@ import 'agent_run.dart';
 import 'chat_turn.dart';
 import 'chat_dispatch.dart';
 import 'run_progress.dart';
+import 'process_step.dart';
 import 'answer.dart';
 import 'chat_timeline.dart';
 import 'components/availability_binding.dart' show availabilityRequest;
@@ -352,8 +353,8 @@ class _AssistantState extends State<AssistantPage>
   final checked = <Data, Set<AiChange>>{};
   final stamps = <Data, int>{};
   final opened = <Data>{};
+  final _processOpen = Expando<bool>();
   bool? _runOpen;
-  final _foldedSummaries = <Data>{};
   final _answers = <Data, int>{};
   final savedMemories = <Data, List<SavedMemoryNotice>>{};
   ({Data message, LocalTerm before, int revision})? undo;
@@ -439,6 +440,7 @@ class _AssistantState extends State<AssistantPage>
   bool get _preparing => _activeBudget != null;
   bool _previewing = false;
   final _confirmations = <Data, List<PendingMemoryConfirmation>>{};
+  final _approvalRows = Expando<int>();
   final _expiry = <PendingMemoryConfirmation, Timer>{};
   final _unresolved = <Data, int>{};
   void _abortTurn({
@@ -519,6 +521,9 @@ class _AssistantState extends State<AssistantPage>
   }
 
   void _rejectConfirmations() {
+    for (final message in _confirmations.keys) {
+      _cancelWaitingRows(message);
+    }
     for (final entry in _expiry.entries) {
       entry.key.reject();
       entry.value.cancel();
@@ -526,6 +531,14 @@ class _AssistantState extends State<AssistantPage>
     _expiry.clear();
     _confirmations.clear();
     _unresolved.clear();
+  }
+
+  void _cancelWaitingRows(Data message) {
+    final rows = ProcessStep.read(message);
+    if (!rows.any((s) => s.waitingMemory)) return;
+    message['processSteps'] = [
+      for (final s in rows) (s.waitingMemory ? s.cancelled : s).toJson(),
+    ];
   }
 
   Future<void> _saveInterrupted(
@@ -543,9 +556,10 @@ class _AssistantState extends State<AssistantPage>
   /// 本轮被打断时保留问题，和手动停止一样可以重发或修改。
   StoppedTurn? _captureRunning() {
     final running = _turn;
-    return identical(running?.target, session)
-        ? running?.captureStopped()
-        : null;
+    if (running == null || !identical(running.target, session)) return null;
+    final stopped = running.captureStopped();
+    if (stopped?.process case final record?) _processOpen[record] = _runOpen;
+    return stopped;
   }
 
   void _workspaceChanged() {
@@ -553,6 +567,14 @@ class _AssistantState extends State<AssistantPage>
   }
 
   void _queueConfirmation(Data message, PendingMemoryConfirmation action) {
+    final rows = ProcessStep.read(message);
+    final pending = [
+      for (final (i, s) in rows.indexed)
+        if (s.waitingMemory) i,
+    ];
+    _approvalRows[action] = pending.elementAtOrNull(
+      _confirmations[message]?.length ?? 0,
+    );
     (_confirmations[message] ??= []).add(action);
     _unresolved[message] = (_unresolved[message] ?? 0) + 1;
     _expiry[action] = Timer(action.expires.difference(DateTime.now()), () {
@@ -570,24 +592,40 @@ class _AssistantState extends State<AssistantPage>
     setState(() {});
 
     // 超时、离开会话或写入失败只关闭操作入口，仍然只允许回查用户的问题。
-    void resolved() {
+    void settled({required bool resolved, String? failure}) {
       final remaining = _unresolved[message];
-      if (remaining == null) return;
-      if (remaining > 1) {
-        _unresolved[message] = remaining - 1;
-        return;
+      if (remaining == null || !mounted) return;
+      var changed = false;
+      if (resolved) {
+        if (remaining > 1) {
+          _unresolved[message] = remaining - 1;
+        } else {
+          _unresolved.remove(message);
+          changed = message.remove('pendingMemory') == true;
+        }
       }
-      _unresolved.remove(message);
-      if (message.remove('pendingMemory') == true &&
-          session.messages.contains(message) &&
-          !busy) {
-        unawaited(persist());
+      if (!session.messages.contains(message)) return;
+      final i = _approvalRows[action];
+      final steps = ProcessStep.read(message);
+      if (i != null && i < steps.length && steps[i].waitingMemory) {
+        steps[i] = steps[i].withResult(
+          status: failure == null ? StepStatus.done : StepStatus.failed,
+          reason: failure ?? '',
+        );
+        setState(() {
+          message['processSteps'] = [for (final step in steps) step.toJson()];
+        });
+        changed = true;
       }
+      if (changed && !busy) unawaited(persist());
     }
 
     if (accept != true) {
       action.reject();
-      if (accept == false) resolved();
+      settled(
+        resolved: accept == false,
+        failure: accept == false ? '已拒绝' : '已过期',
+      );
       return;
     }
     final epoch = _memoryEpoch;
@@ -603,11 +641,10 @@ class _AssistantState extends State<AssistantPage>
       );
       if (!mounted) return;
       notice(outcome.message);
-      if (outcome.ok) {
-        resolved();
-        await _refreshMemoryCache();
-      }
+      settled(resolved: outcome.ok, failure: outcome.ok ? null : '更新失败');
+      if (outcome.ok) await _refreshMemoryCache();
     } catch (_) {
+      settled(resolved: false, failure: '更新失败');
       if (mounted) notice('记忆更新失败');
     }
   }
@@ -1153,7 +1190,6 @@ class _AssistantState extends State<AssistantPage>
       checked.clear();
       stamps.clear();
       opened.clear();
-      _foldedSummaries.clear();
       _answers.clear();
       savedMemories.clear();
       _chatTitles.clear();
@@ -2552,11 +2588,6 @@ class _AssistantState extends State<AssistantPage>
           message['status'] = pendingOperationStatus;
         }
       } else if (answer != null && message != null) {
-        if (_runOpen == true && message['toolSteps'] == null) {
-          opened.add(message);
-          // 保留展开的执行记录，任务结束后将流式思考折入可单独打开的摘要。
-          if (message['reasoning'] != null) _foldedSummaries.add(message);
-        }
         for (final (i, source) in answer.evidence.sources.indexed) {
           _chatTitles[source['id']] = answer.evidence.titles[i];
         }
@@ -2581,6 +2612,7 @@ class _AssistantState extends State<AssistantPage>
       final accepted = turn.finish(success: ok);
       final answer = dispatch.answer;
       if ((background || !accepted || !ok) && answer != null) {
+        if (dispatch.message case final m?) _cancelWaitingRows(m);
         for (final action in answer.proposed) {
           action.reject();
           _expiry.remove(action)?.cancel();
@@ -2588,6 +2620,10 @@ class _AssistantState extends State<AssistantPage>
       }
       if (background) _background = null;
       if (mounted && identical(turn, _turn)) {
+        final last = target.messages.lastOrNull;
+        if (accepted && _runOpen != null && last?['role'] == 'assistant') {
+          _processOpen[last!] = _runOpen;
+        }
         setState(() {
           _foreground = null;
           cheering = accepted && ok;
@@ -3484,10 +3520,43 @@ class _AssistantState extends State<AssistantPage>
         userSkills = '$label：${names.join("、")}';
       }
     }
-    if (m['toolSteps'] case final List steps when steps.isNotEmpty) {
-      return ReplyProcess(
-        steps: steps,
-        sources: m['webSources'] is List ? m['webSources'] as List : const [],
+    return _savedProcess(m, userSkills);
+  }
+
+  Widget _savedProcess(Data m, String? userSkills) {
+    final steps = ProcessStep.read(m);
+    if (steps.isNotEmpty) {
+      // 离开会话会撤销确认卡，重开存档时只更新显示，保留回查限制。
+      if (m['pendingMemory'] == true && !_unresolved.containsKey(m)) {
+        for (final (i, step) in steps.indexed) {
+          if (step.waitingMemory) steps[i] = step.cancelled;
+        }
+      }
+      final metrics = <String, int>{
+        if (m['runMetrics'] case final Map data)
+          for (final entry in data.entries)
+            if (entry.key is String && entry.value is int)
+              entry.key: entry.value,
+      };
+      return RunProgress(
+        AgentRunView(
+          metrics: metrics,
+          processSteps: steps,
+          thinkingMs: m['thinkingMs'] is int
+              ? m['thinkingMs']
+              : metrics['firstTextMs'] ?? 0,
+          seconds: (metrics['elapsedMs'] ?? 0) ~/ 1000,
+          reasoning: m['reasoning'] is String ? m['reasoning'] : '',
+          toolSteps: m['toolSteps'] is List
+              ? (m['toolSteps'] as List).whereType<Data>().toList()
+              : const [],
+          sources: m['webSources'] is List
+              ? (m['webSources'] as List).whereType<Data>().toList()
+              : const [],
+        ),
+        key: ObjectKey(m),
+        open: _processOpen[m],
+        onChanged: (open) => _processOpen[m] = open,
         notice: m['insufficientEvidence'] == true
             ? '联网证据不足'
             : m['failed'] == true
@@ -3678,13 +3747,6 @@ class _AssistantState extends State<AssistantPage>
                       title: const Text('查看思考摘要'),
                       children: [SelectableText(thought, style: style)],
                     )
-                  else if (_foldedSummaries.contains(m))
-                    TextButton.icon(
-                      onPressed: () =>
-                          setState(() => _foldedSummaries.remove(m)),
-                      icon: const Icon(Icons.expand_more_rounded, size: 16),
-                      label: const Text('查看思考摘要'),
-                    )
                   else
                     SelectableText(thought, style: style),
               ],
@@ -3746,12 +3808,12 @@ class _AssistantState extends State<AssistantPage>
           onEdit: saving || external ? null : () => _editStopped(stopped),
         ),
         const SizedBox(height: 6),
+        if (stopped.process case final record?) _savedProcess(record, null),
         if (partial.isNotEmpty) ...[
           Answer(
             partial,
             uiLanguage: stopped.uiLanguage,
             toolSteps: stopped.toolSteps,
-            showToolSteps: true,
             sources: stopped.sources,
             verifiedLinks: stopped.sources.isEmpty
                 ? null
@@ -4160,7 +4222,7 @@ class _AssistantState extends State<AssistantPage>
             open: _runOpen,
             onChanged: (open) => _runOpen = open,
           ),
-          if (progress.body.isNotEmpty || progress.toolSteps.isNotEmpty)
+          if (progress.body.isNotEmpty)
             Answer(
               progress.body,
               toolSteps: progress.toolSteps,
@@ -4182,30 +4244,6 @@ class _AssistantState extends State<AssistantPage>
               verifiedLinks: researched
                   ? _verifiedLinks(progress.sources)
                   : null,
-            ),
-          if (progress.pendingWeb &&
-              (progress.body.isNotEmpty || progress.pendingQuery != null))
-            Padding(
-              key: const ValueKey('pending-web'),
-              padding: const EdgeInsets.only(top: 8),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.travel_explore_rounded,
-                    size: 16,
-                    color: Theme.of(context).colorScheme.onSurfaceVariant,
-                  ),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      progress.pendingQuery == null
-                          ? progress.stage
-                          : '正在搜索 · ${progress.pendingQuery}',
-                      style: Theme.of(context).textTheme.bodySmall,
-                    ),
-                  ),
-                ],
-              ),
             ),
         ],
       );

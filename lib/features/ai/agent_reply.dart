@@ -67,7 +67,7 @@ class AgentReply {
   void start() {
     run.start();
     _clock = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (run.state.body.isEmpty) refresh();
+      if (run.state.body.isEmpty || run.state.awaitingApproval) refresh();
     });
   }
 

@@ -351,7 +351,6 @@ class Answer extends StatelessWidget {
     this.capabilities = AiCapabilityPolicy.allowAll,
     this.verifiedLinks,
     this.toolSteps = const [],
-    this.showToolSteps = false,
     this.sources = const [],
   });
 
@@ -365,7 +364,6 @@ class Answer extends StatelessWidget {
   /// 联网综合回答只允许打开本轮检索返回的结构化来源。
   final Set<String>? verifiedLinks;
   final List toolSteps, sources;
-  final bool showToolSteps;
   final bool streaming;
   final String text;
   final Widget Function(String body, WidgetBuilder fallback)? cardBuilder;
@@ -514,16 +512,6 @@ class Answer extends StatelessWidget {
         prose(s.substring(cursor, cut));
         cursor = cut;
         known.addAll(step.refs);
-        if (streaming || showToolSteps) {
-          children.add(
-            SourceDisclosure(
-              sources,
-              step.refs,
-              status: step.status,
-              key: ValueKey('tool-$stepIndex'),
-            ),
-          );
-        }
         stepIndex++;
       }
       prose(s.substring(cursor));

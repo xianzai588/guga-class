@@ -257,6 +257,122 @@ void _editSearchTests() {
 }
 
 void _contextRequestTests() {
+  testWidgets(
+    'ag-ui1-merge 回查、读取与下一轮追问逐包冻结',
+    (t) async {
+      final flow = await _memoryFlow(
+        t,
+        requests: 5,
+        options: const {
+          'memory_enabled': false,
+          'auto_memory': false,
+          'reference_chats': false,
+          'provider_consents': {},
+        },
+      );
+      const title = '林木样本采集';
+      const question = '我把样本铁杉叫作苔湾。';
+      const answer = '样本标号是青杉三十七。';
+      final term = flow.store.book.active..start = DateTime(2025, 1, 6);
+      final chat = flow.chat!;
+      chat.initial = ChatSession(term.id)
+        ..title = title
+        ..provider = 'https://example.org'
+        ..messages = [
+          {
+            'role': 'user',
+            'content': question,
+            'localOrigin': 'https://example.org',
+            'sentAt': DateTime.utc(2025, 5, 29, 6).millisecondsSinceEpoch,
+          },
+          {'role': 'assistant', 'content': answer},
+        ];
+      await t.tap(find.byTooltip('对话列表'));
+      await t.pumpAndSettle();
+      await flow.tap(title);
+      Data result() => jsonDecode(
+        (flow.client.requests.last.body['messages'] as List).lastWhere(
+          (m) => m['role'] == 'tool',
+        )['content'],
+      );
+      await flow.ask(0, '请解释断面抽样，并结合先前提到的铁杉举例。');
+      await flow.query(0, 'search_context', {'query': '无匹配词锟鹢'});
+      expect(result()['candidates'], isEmpty);
+      await flow.query(1, 'search_context', {
+        'query': '苔湾',
+        'sources': ['history'],
+      });
+      final candidate = result()['candidates'].single;
+      final id = candidate['id'] as String;
+      expect(id, matches(RegExp(r'^[A-Za-z0-9_-]{16}$')));
+      expect(candidate['title'], title);
+      expect(candidate['date'], '2025-05-29');
+      await flow.query(2, 'read_context', {'id': id});
+      expect(result()['data'], {'question': question, 'answer': answer});
+      await flow.complete(3, '沿截线按固定间隔取样。');
+      final saved = chat.saved!.messages.last;
+      expect(saved['contextRead'], isTrue);
+      expect(saved['toolNames'], [
+        'search_context',
+        'search_context',
+        'read_context',
+      ]);
+      expect(saved['tools'], ['查找以前的对话', '查找以前的对话', '读取以前的对话']);
+      expect(saved['activities'], containsAllInOrder(saved['tools']));
+      // 完整比对本机行，防止候选 id、snippet 和读取的问答写入步骤。
+      expect(saved['processSteps'], [
+        {
+          'name': 'search_context',
+          'verb': '查对话',
+          'summary': '无匹配词锟鹢',
+          'count': '没有找到',
+          'status': 'done',
+        },
+        {
+          'name': 'search_context',
+          'verb': '查对话',
+          'summary': '苔湾',
+          'count': '1 条',
+          'status': 'done',
+        },
+        {
+          'name': 'read_context',
+          'verb': '读取',
+          'summary': '5月29日 · $title',
+          'status': 'done',
+        },
+      ]);
+      await flow.ask(4, '取样间隔该怎么定？');
+      await flow.complete(4, '先测量截线长度。');
+      // b8d9b19 的五份完整 UTF-8 请求。只固定系统日期和本轮随机签发的句柄，
+      // 保留原始序列化顺序、空白和转义，并核对句柄的出现次数。
+      const hashes = [
+        'ndVBVlqGz8SD/4Q4HhBkWcY1+myu2C3Rz55uQWEWdsA=',
+        'PfoS/S93+82WuWK9xvA/1xpGC2CFX84Ztj9q+y1X6fw=',
+        'sd0hOJikLdiV/ob3Tl05nls/yD7Te+U6WGIHDs6glUo=',
+        'eBweCIC3QmAOg+b8wuGhqNfDMafDt5+y4+SD/9m5q3U=',
+        'lyesxucKEI4Zi/UVpj3Ba/uEiHZEsCZZFbvo7CGB9PA=',
+      ];
+      expect(flow.client.requests, hasLength(hashes.length));
+      for (final (i, req) in flow.client.requests.indexed) {
+        final raw = utf8.decode(req.wire);
+        expect(raw, isNot(contains('processSteps')));
+        expect(id.allMatches(raw), hasLength(const [0, 0, 1, 3, 0][i]));
+        final wire = utf8.encode(
+          raw
+              .replaceFirst(RegExp(r'今天是 [0-9-]+，周.。'), '今天是 2026-12-22，周二。')
+              .replaceAll(id, '0123456789abcdef'),
+        );
+        expect(
+          base64Encode(const DartSha256().hashSync(wire).bytes),
+          hashes[i],
+          reason: '第 ${i + 1} 包与 b8d9b19 不同',
+        );
+      }
+    },
+    skip: const bool.fromEnvironment('GUGA_HYBRID_SKILLS'),
+  );
+
   testWidgets('AG-3a R3 正式入口双关时仅可免弹窗搜读本会话，不附目录', (tester) async {
     final flow = await _memoryFlow(
       tester,

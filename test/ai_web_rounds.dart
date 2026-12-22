@@ -25,6 +25,13 @@ void _webRoundTests() {
   const middle = '甲馆五月开放 [1]。';
   const end = '乙馆六月开放 [2]。';
   Finder words(String text) => find.textContaining(text, findRichText: true);
+  final liveProcess = find.byKey(const ValueKey('agent-progress'));
+
+  Future<void> toggleProcess(WidgetTester t) async {
+    await t.ensureVisible(liveProcess);
+    await t.tap(liveProcess);
+    await t.pump();
+  }
 
   Future<void> result(
     _ChatFlow flow,
@@ -156,19 +163,17 @@ void _webRoundTests() {
           reason: '第 ${i + 1} 次检索时，之前显示的段落必须仍在',
         );
       }
-      expect(
-        find.descendant(
-          of: find.byKey(const ValueKey('pending-web')),
-          matching: words(queries[i]),
-        ),
-        findsOneWidget,
-      );
+      expect(words(queries[i]), findsNothing);
+      await toggleProcess(t);
+      expect(find.bySemanticsLabel('搜索，${queries[i]}，进行中'), findsOneWidget);
       await result(flow, i * 2 + 1, sites[i], fact: facts[i]);
       expect(
         jsonEncode(flow.client.requests.last.body['messages']),
         contains(facts[i]),
       );
       expect(words(queries[i]), findsOneWidget);
+      await toggleProcess(t);
+      expect(words(queries[i]), findsNothing);
     }
     await flow.reply(6, parts.last);
     await t.pumpAndSettle();
@@ -180,8 +185,7 @@ void _webRoundTests() {
     ]);
     for (final replay in [false, true]) {
       if (replay) await openHistory(flow, saved);
-      expect(find.text('搜索 3 次'), findsOneWidget);
-      expect(find.text('来源 3 个'), findsOneWidget);
+      expect(find.bySemanticsLabel('搜索 等 3 步'), findsOneWidget);
       for (final q in queries) {
         expect(words(q), findsNothing);
       }
@@ -204,15 +208,15 @@ void _webRoundTests() {
         expect(dy, greaterThan(y));
         y = dy;
       }
-      await t.binding.handlePopRoute();
-      await t.pumpAndSettle();
-      expect(words(queries.first), findsNothing);
-      await tapControl(t, '查看来源');
-      for (final site in sites) {
+      expect(find.byType(BottomSheet), findsNothing);
+      for (final (index, site) in sites.indexed) {
+        await t.ensureVisible(words(queries[index]));
+        await t.tap(words(queries[index]));
+        await t.pumpAndSettle();
         expect(find.text('$site 展期说明'), findsOneWidget);
       }
-      await t.binding.handlePopRoute();
-      await t.pumpAndSettle();
+      await tapControl(t, '查看过程');
+      expect(words(queries.first), findsNothing);
       final copied = await copy(t);
       expect(copied, startsWith(parts.join('\n\n')));
       for (final (index, site) in sites.indexed) {
@@ -339,15 +343,15 @@ void _webRoundTests() {
       expect(find.text('确认检索词'), findsNothing);
       expect(flow.client.requests[1].body['input'], '甲馆 展期');
       expect(words(intro), findsOneWidget, reason: '检索时仍应显示先前正文');
-      final pending = find.byKey(const ValueKey('pending-web'));
+      expect(words('甲馆 展期'), findsNothing);
+      await toggleProcess(t);
+      final pending = find.bySemanticsLabel('搜索，甲馆 展期，进行中');
       expect(pending, findsOneWidget);
-      expect(
-        t.getTopLeft(pending).dy,
-        greaterThan(t.getTopLeft(words(intro)).dy),
-      );
+      expect(t.getTopLeft(pending).dy, lessThan(t.getTopLeft(words(intro)).dy));
 
       await result(flow, 1, 'spring');
       expect(pending, findsNothing);
+      await toggleProcess(t);
       flow.client.responses[2].delta(middle);
       await flow.flush();
       expect(words('甲馆五月'), findsOneWidget);
@@ -357,13 +361,11 @@ void _webRoundTests() {
       await result(flow, 3, 'summer');
       flow.client.responses[4].delta(end);
       await flow.flush();
-      void checkOrder({required bool inline}) {
+      void checkOrder() {
         final ordered = [
           words(intro),
-          if (inline) words('甲馆 展期'),
           words('甲馆五月'),
           find.text('spring.example.org'),
-          if (inline) words('乙馆 展期'),
           words('乙馆六月'),
           find.text('summer.example.org'),
         ];
@@ -371,12 +373,14 @@ void _webRoundTests() {
         for (final f in ordered) {
           expect(f, findsOneWidget);
           final next = t.getTopLeft(f).dy;
-          expect(next, greaterThan(y), reason: '正文、工具和对应来源顺序');
+          expect(next, greaterThan(y), reason: '正文和对应来源顺序');
           y = next;
         }
+        expect(words('甲馆 展期'), findsNothing);
+        expect(words('乙馆 展期'), findsNothing);
       }
 
-      checkOrder(inline: true);
+      checkOrder();
       if (stop) {
         await t.tap(find.byTooltip('停止'));
         await flow.flush();
@@ -395,12 +399,12 @@ void _webRoundTests() {
         ]);
         await openHistory(flow, saved);
       }
-      checkOrder(inline: stop);
-      if (!stop) {
-        expect(find.text('搜索 2 次'), findsOneWidget);
-        expect(words('甲馆 展期'), findsNothing);
-        expect(words('乙馆 展期'), findsNothing);
-      }
+      checkOrder();
+      expect(find.bySemanticsLabel('搜索 等 2 步'), findsOneWidget);
+      await tapControl(t, '查看过程');
+      expect(words('甲馆 展期'), findsOneWidget);
+      expect(words('乙馆 展期'), findsOneWidget);
+      await tapControl(t, '查看过程');
       final chip = find.text('spring.example.org');
       await t.ensureVisible(chip);
       await t.tap(chip);
@@ -506,7 +510,8 @@ void _webRoundTests() {
         'args': [7, 3],
       },
     });
-    expect(words('已完成 · 计算表达式'), findsOneWidget);
+    expect(words('已完成 · 计算表达式'), findsNothing);
+    expect(find.bySemanticsLabel('计算'), findsOneWidget);
     await flow.reply(1, '购买三件共 21 元。');
     await flow.until(
       () =>
@@ -534,6 +539,10 @@ void _webRoundTests() {
     );
     expect(words('已完成 · 计算表达式'), findsNothing);
     await tapControl(t, '查看过程');
+    final details = find.textContaining('详细信息 ›');
+    await t.ensureVisible(details);
+    await t.tap(details);
+    await t.pumpAndSettle();
     expect(words('已完成 · 计算表达式'), findsOneWidget);
     await t.binding.handlePopRoute();
     await t.pumpAndSettle();

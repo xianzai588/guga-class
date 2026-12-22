@@ -9,6 +9,7 @@ import '../../ai_endpoint.dart';
 import 'model_adapter.dart';
 import 'generative_ui/lang/reply_blocks.dart';
 import 'decision_diagnostics.dart';
+import 'process_step.dart';
 
 /// 由 AG-UI 事件归并的界面快照。只显示服务商公开返回的说明与本机执行记录。
 class AgentRunView {
@@ -17,8 +18,8 @@ class AgentRunView {
     this.stage = '正在准备',
     this.tools = const [],
     this.toolSteps = const [],
-    this.pendingWeb = false,
-    this.pendingQuery,
+    this.processSteps = const [],
+    this.thinkingMs = 0,
     this.seconds = 0,
     this.figures = 0,
     this.sources = const [],
@@ -31,10 +32,11 @@ class AgentRunView {
 
   final String body, stage;
   final Map<String, int> metrics;
-  final bool awaitingApproval, pendingWeb;
-  final String? pendingQuery;
+  final bool awaitingApproval;
   final List<String> tools;
   final List<Map<String, dynamic>> toolSteps;
+  final List<ProcessStep> processSteps;
+  final int thinkingMs;
   final int seconds, figures;
   final List<Map<String, dynamic>> sources;
   final String reasoning;
@@ -50,6 +52,37 @@ class AgentRunState {
   final _toolSteps = <Map<String, dynamic>>[];
   List<Map<String, dynamic>> get toolSteps => List.unmodifiable(_toolSteps);
   final _toolNames = <String>[];
+  final _process = <ProcessStep>[];
+  List<ProcessStep> get processSteps => List.unmodifiable(_process);
+  final _thinkingTime = Stopwatch();
+  int? _toolIndex, _thoughtIndex;
+
+  void _updateTool(ProcessStep Function(ProcessStep) update) {
+    if (_toolIndex case final i?) _process[i] = update(_process[i]);
+  }
+
+  /// 和正文引用位置、AG-UI 事件及计量分离。未完成轮次不能回放成仍在执行。
+  Map<String, dynamic> processRecord({bool interrupted = false}) {
+    final rows = <Map<String, dynamic>>[];
+    for (final step in _process) {
+      // 失败快照不持久化思考原文，也不留下失效的原文索引。
+      if (interrupted && step.thought) continue;
+      final pending =
+          step.status == StepStatus.running ||
+          step.status == StepStatus.waiting;
+      rows.add(
+        interrupted && pending
+            ? step.withResult(status: StepStatus.failed, reason: '已中断').toJson()
+            : step.toJson(),
+      );
+    }
+    return {
+      if (rows.isNotEmpty) 'processSteps': rows,
+      if (!interrupted && _thoughtIndex != null)
+        'thinkingMs': _thinkingTime.elapsedMilliseconds,
+    };
+  }
+
   final _activities = <String>[];
   final _reasoning = StringBuffer();
   String? _openReasoning;
@@ -81,12 +114,28 @@ class AgentRunState {
       case ag.ReasoningMessageStartEvent(:final messageId):
         _openReasoning = messageId;
         if (_reasoning.isNotEmpty) _reasoning.write('\n\n');
+        _thinkingTime.start();
+        _thoughtIndex = _process.length;
+        _process.add(
+          ProcessStep(
+            'thinking',
+            '思考',
+            status: StepStatus.running,
+            start: _reasoning.length,
+          ),
+        );
       case ag.ReasoningMessageContentEvent(:final messageId, :final delta)
           when messageId == _openReasoning:
         _reasoning.write(delta);
       case ag.ReasoningMessageEndEvent(:final messageId)
           when messageId == _openReasoning:
         _openReasoning = null;
+        _thinkingTime.stop();
+        final i = _thoughtIndex!;
+        _process[i] = _process[i].withResult(
+          status: StepStatus.done,
+          end: _reasoning.length,
+        );
       case ag.TextMessageStartEvent(:final messageId):
         _openText = messageId;
       case ag.TextMessageContentEvent(:final messageId, :final delta)
@@ -106,16 +155,23 @@ class AgentRunState {
         _pendingTool = null;
       case ag.CustomEvent(name: 'guga.activity', value: final String label):
         _activities.add(label);
+        if (ProcessStep.figure(label) case final step?) _process.add(step);
       case ag.CustomEvent(
         name: 'guga.approval_required',
         value: final String operation,
       ):
         _approvals.add(operation);
+        _updateTool((step) => step.withResult(status: StepStatus.waiting));
       case ag.CustomEvent(
         name: 'guga.approval_resolved',
         value: final Map result,
       ):
         _approvals.remove(result['operation']);
+        _updateTool(
+          (step) => result['approved'] == true
+              ? step.withResult(status: StepStatus.running)
+              : step.withResult(status: StepStatus.failed, reason: '未授权'),
+        );
       case ag.CustomEvent(name: 'guga.reset'):
         _openText = null;
         _body.clear();
@@ -147,27 +203,23 @@ class AgentRunState {
     }
   }
 
-  AgentRunView snapshot(
-    int seconds, [
-    Map<String, int> metrics = const {},
-    bool pendingWeb = false,
-    String? pendingQuery,
-  ]) => AgentRunView(
-    metrics: metrics,
-    awaitingApproval: awaitingApproval,
-    body: body,
-    stage: _stage,
-    tools: tools,
-    toolSteps: toolSteps,
-    pendingWeb: pendingWeb,
-    pendingQuery: pendingQuery,
-    figures: _figures,
-    seconds: seconds,
-    sources: sources,
-    reasoning: reasoning,
-    thinking: _openReasoning != null,
-    activities: activities,
-  );
+  AgentRunView snapshot(int seconds, [Map<String, int> metrics = const {}]) =>
+      AgentRunView(
+        metrics: metrics,
+        awaitingApproval: awaitingApproval,
+        body: body,
+        stage: _stage,
+        tools: tools,
+        toolSteps: toolSteps,
+        processSteps: processSteps,
+        thinkingMs: _thinkingTime.elapsedMilliseconds,
+        figures: _figures,
+        seconds: seconds,
+        sources: sources,
+        reasoning: reasoning,
+        thinking: _openReasoning != null,
+        activities: activities,
+      );
 }
 
 /// 使用 AG-UI 的事件类型组织本机运行。既有模型适配器仍负责供应商协议，
@@ -212,12 +264,7 @@ class AgentRun {
   bool get pendingWeb =>
       _toolId != null &&
       const {'web_search', 'fetch_url'}.contains(state._toolNames.lastOrNull);
-  AgentRunView get view => state.snapshot(
-    _elapsed.elapsed.inSeconds,
-    metrics,
-    pendingWeb,
-    _webStep?['query'] as String?,
-  );
+  AgentRunView get view => state.snapshot(_elapsed.elapsed.inSeconds, metrics);
 
   void _emit(ag.BaseEvent event) {
     if (state.ended) return;
@@ -298,6 +345,21 @@ class AgentRun {
 
   void toolError(String reason) {
     if (_toolId == null || state.ended) return;
+    state._updateTool(
+      (step) => step.withResult(
+        status: StepStatus.failed,
+        reason: step.reason.isNotEmpty
+            ? step.reason
+            : switch (reason) {
+                'duplicate' => '重复操作',
+                'timeout' => '等待超时',
+                'invalid_output' => '结果无效',
+                'cancelled' => '已取消',
+                'rejected' => '未完成',
+                _ => '调用失败',
+              },
+      ),
+    );
     _emit(
       ag.CustomEvent(
         name: 'guga.tool_error',
@@ -385,19 +447,86 @@ class AgentRun {
     _text(next.substring(offset));
   }
 
-  /// 只接收经过本机白名单转换的工具名及可读结论，不发送函数参数和原始返回值。
-  void beginTool(String name) {
+  // 只缓存本轮已签发候选的显示文字，句柄不写入消息、事件或诊断。
+  final _contextTitles = <String, String>{};
+
+  /// 参数仅用于本地摘要。AG-UI 事件仍然只接收工具名及可读结论。
+  void beginTool(
+    String name, {
+    Map<String, dynamic> args = const {},
+    String? label,
+    bool memoryOnly = false,
+  }) {
     if (state.ended) return;
     endReasoning();
     _endText();
     finishTool();
     _toolId = '$runId-t${_sequence++}';
+    state._toolIndex = state._process.length;
+    var row = ProcessStep.tool(
+      name,
+      args,
+      label: name == 'read_context' ? _contextTitles[args['id']] : label,
+      memoryOnly: memoryOnly,
+      sources: state.sources,
+    );
+    if (name == 'search_sources' && row.summary.isEmpty) {
+      // 核对来源调用没有参数，复用本轮已获准且拿到来源的检索词。
+      final queries = {
+        for (final s in state._process)
+          if (s.name == 'web_search' && s.refs.isNotEmpty) s.summary,
+      };
+      row = row.withResult(summary: queries.join('、'));
+    }
+    state._process.add(row);
     _emit(ag.ToolCallStartEvent(toolCallId: _toolId!, toolCallName: name));
+  }
+
+  void toolResult(Object? data, {String? label}) {
+    if (state.ended) return;
+    state._updateTool((step) {
+      if (data is Map && data['requires_confirmation'] == true) {
+        return step.withResult(status: StepStatus.waiting);
+      }
+      if (data is Map && (data.containsKey('error') || data['ok'] == false)) {
+        final error = data['error'];
+        if (error is! String || step.reason.isNotEmpty) return step;
+        final reason = switch (error) {
+          _ when error.contains('资料不可用') || error.contains('失效') => '资料不可用',
+          _ when error.contains('超时') => '网络超时',
+          _ when error.contains('来源') => '无可用来源',
+          _ when error.contains('拒绝') || error.contains('授权') => '未授权',
+          _ when error.contains('参数') || error.contains('格式') => '参数无效',
+          _ when error.contains('重复') => '重复操作',
+          _ => '未完成',
+        };
+        return step.withResult(status: StepStatus.failed, reason: reason);
+      }
+      if (step.name == 'search_context') {
+        _contextTitles.addAll(ProcessStep.contextTitles(data));
+      }
+      return step.completed(data, label: label);
+    });
+  }
+
+  void blockedTool(String name) {
+    if (!state.ended) {
+      state._process.add(ProcessStep.blocked(name));
+    }
+  }
+
+  void cancelMemorySteps() {
+    for (final (i, step) in state._process.indexed) {
+      if (step.waitingMemory) state._process[i] = step.cancelled;
+    }
   }
 
   Map<String, dynamic>? _webStep;
   void webStep(Iterable<int> refs, {String? query}) {
     if (_toolId != null) {
+      state._updateTool(
+        (step) => step.withResult(summary: query, refs: refs.toList()),
+      );
       _webStep = {if (query != null) 'query': query, 'refs': refs.toList()};
     }
   }
@@ -428,6 +557,14 @@ class AgentRun {
     _emit(ag.ToolCallEndEvent(toolCallId: id));
     final web = _webStep;
     _webStep = null;
+    state._updateTool(
+      (step) => step.status != StepStatus.running
+          ? step
+          : label == null
+          ? step.withResult(status: StepStatus.failed, reason: '已中断')
+          : step.completed(null),
+    );
+    state._toolIndex = null;
     if (label != null) {
       state._toolSteps.add({'at': state.body.length, 'label': label, ...?web});
       _emit(
@@ -474,6 +611,7 @@ class AgentRun {
     endReasoning();
     _endText();
     finishTool();
+    _contextTitles.clear();
     if (_step case final String name) {
       _emit(ag.StepFinishedEvent(stepName: name));
     }

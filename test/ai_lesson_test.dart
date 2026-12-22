@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' show Random;
 
+import 'package:cryptography/dart.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart'
@@ -45,6 +46,7 @@ import 'package:guga_schedule/features/ai/files/photo_drawer.dart';
 import 'package:guga_schedule/features/ai/user_message.dart' show SentImages;
 import 'package:guga_schedule/features/ai/plans/study_plan_store.dart';
 import 'package:guga_schedule/features/ai/memory/memory_model.dart';
+import 'package:guga_schedule/features/ai/memory/memory_portability.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
@@ -175,12 +177,14 @@ class _Request extends Fake implements HttpClientRequest {
   @override
   bool followRedirects = true;
   late Data body;
+  late List<int> wire;
   bool aborted = false;
   @override
   void abort([Object? exception, StackTrace? stackTrace]) => aborted = true;
   @override
   void add(List<int> bytes) {
     if (aborted) throw StateError('请求已终止');
+    wire = List.of(bytes);
     body = jsonDecode(utf8.decode(bytes));
   }
 
@@ -268,6 +272,62 @@ void main() {
   _reportTests();
   if (aiBuiltinEnabled) _chatFlowTests();
   if (aiBuiltinEnabled) _webRoundTests();
+  testWidgets(
+    'ag-ui1 计算、保存和下一轮请求逐包冻结',
+    (t) async {
+      final chat = _Chat();
+      final f = _ChatFlow(t, [
+        for (var i = 0; i < 3; i++) _Response(200),
+      ], chat: chat);
+      f.store.book.active.start = DateTime(2025, 1, 6);
+      await f.start();
+      await f.send('请计算 2+3');
+      await f.query(0, 'calculate', {
+        'expr': {
+          'op': 'add',
+          'args': [2, 3],
+        },
+      });
+      await f.reply(1, '五');
+      await f.waitForFigure();
+      await t.pumpAndSettle();
+      await f.send('再加一呢？');
+      await f.reply(2, '六');
+      await t.pumpAndSettle();
+      final hashes = [
+        for (final req in f.client.requests)
+          base64Encode(
+            const DartSha256()
+                .hashSync(
+                  utf8.encode(
+                    utf8
+                        .decode(req.wire)
+                        .replaceFirst(
+                          RegExp(r'今天是 [0-9-]+，周.。'),
+                          '今天是 2026-12-22，周二。',
+                        ),
+                  ),
+                )
+                .bytes,
+          ),
+      ];
+      // b8d9b19 收到的完整 UTF-8 请求，只固定当天日期和星期。
+      expect(hashes, const [
+        'cZsVgEw5thI2n6jMA1r79KPFXW/bldREdfPT46CWpL4=',
+        '0F1pZ7o22NUKpdmXRDudvwPDprDQ2TxQ3bEEMEvIh7k=',
+        'kZ1TsZbVXSg6poV760ZJsZZooVlcCtXzGPBBM34ccVk=',
+      ]);
+      expect(
+        chat.saved!.messages[1]['processSteps'].single['summary'],
+        '2 + 3',
+      );
+      expect(
+        jsonEncode(f.client.requests.last.body),
+        isNot(contains('processSteps')),
+      );
+    },
+    skip: !aiBuiltinEnabled || const bool.fromEnvironment('GUGA_HYBRID_SKILLS'),
+  );
   if (aiBuiltinEnabled) _memoryFlows();
   test('本轮检索服务按发行版创建，商店版不会因旧配置开启联网', () async {
     final client = _Client([]);
@@ -2039,16 +2099,18 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('竞赛官网'), findsOneWidget);
     expect(find.text('两轮课时'), findsOneWidget);
-    expect(find.textContaining('按日期安排'), findsNothing);
+    // 手动展开的过程跨交付保留，单步只露首行。
+    expect(find.textContaining('思考 · 按日期安排'), findsOneWidget);
     expect(find.text('查看思考摘要'), findsNothing);
-    await tester.ensureVisible(find.byTooltip('查看过程'));
-    await tester.tap(find.byTooltip('查看过程'));
+    final details = find.textContaining('详细信息 ›');
+    await tester.ensureVisible(details);
+    await tester.tap(details);
     await tester.pumpAndSettle();
     expect(find.text('查看思考摘要'), findsOneWidget);
     await tester.ensureVisible(find.text('查看思考摘要'));
     await tester.tap(find.text('查看思考摘要'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('按日期安排'), findsOneWidget);
+    expect(find.textContaining('核对公开日期\n\n按日期安排'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(chat.saved!.messages.last['tools'], ['联网搜索', '计算空闲时间（08:00–22:00）']);
@@ -2392,7 +2454,8 @@ void main() {
       );
     }
 
-    await tester.enterText(find.byType(TextField), '讲讲动态规划');
+    // 使用长提问保留可滚动的历史，实时思考本身只占三行。
+    await tester.enterText(find.byType(TextField), '讲讲动态规划\n' * 40);
     await tester.pump();
     await tester.tap(find.byTooltip('发送'));
     await tester.pump(const Duration(milliseconds: 450));
@@ -2404,6 +2467,7 @@ void main() {
     final list = find.byType(ListView);
     final controller = tester.widget<ListView>(list).controller!;
     expect(controller.position.maxScrollExtent, greaterThan(200));
+    final fixedExtent = controller.position.maxScrollExtent;
     expect(controller.position.extentAfter, closeTo(0, 2));
 
     // 2. 手动往上滑：暂停自动跟随，后续继续输出思考时不再强行拉回底部。
@@ -2418,6 +2482,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 120));
     await tester.pump(const Duration(milliseconds: 120));
     expect(controller.offset, closeTo(pausedOffset, 2));
+    expect(controller.position.maxScrollExtent, fixedExtent);
 
     // 3. 手动强行一路滑到底部：恢复自动跟随，再输出新思考会继续自动往下滚。
     for (var i = 0; i < 6 && controller.position.extentAfter > 10; i++) {

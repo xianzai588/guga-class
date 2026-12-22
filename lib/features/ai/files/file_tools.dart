@@ -9,8 +9,9 @@ import 'document.dart';
 /// in-memory selection; no filename, path or URL can be passed as an argument.
 List<AgentTool> selectedFileTools(
   List<SelectedDocument> documents,
-  bool Function() active,
-) {
+  bool Function() active, {
+  List<String> names = const [],
+}) {
   if (documents.isEmpty) return const [];
   final docs = List<SelectedDocument>.unmodifiable(documents);
   const positive = {'type': 'integer', 'minimum': 1};
@@ -60,6 +61,20 @@ List<AgentTool> selectedFileTools(
         } on DocumentException catch (e) {
           return toolError(e.message);
         }
+      },
+      processLabel: (args) {
+        final file = args['file'];
+        if (file is! int || file < 1 || file > docs.length) return null;
+        final d = docs[file - 1];
+        final part = args['part'] ?? 1;
+        return [
+          names.elementAtOrNull(file - 1) ?? '文件 $file',
+          if (name != 'file_stats' &&
+              part is int &&
+              part >= 1 &&
+              part <= d.length)
+            '第 ${d[part - 1].source} ${d.unit}',
+        ].join(' · ');
       },
     );
   }

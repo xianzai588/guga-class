@@ -157,6 +157,11 @@ class ChatTurn {
         !result.referencesMatch()) {
       throw const AiEndpointException('没有可核验来源');
     }
+    run.toolResult({
+      'sources': [
+        for (var i = 1; i <= result.sources.length && i <= 16; i++) {'id': i},
+      ],
+    });
     run.finishTool('联网搜索');
     for (final source in result.sources) {
       run.source(source.toJson());
@@ -285,6 +290,16 @@ class ChatTurn {
       reason: run.budget.stopReason,
       localFigures: reply.localFigures,
       partial: interruptedReply(reply.visible.trim()).text,
+      process: run.state.processSteps.every((s) => s.thought)
+          ? null
+          : {
+              ...run.state.processRecord(interrupted: true),
+              'toolSteps': run.state.toolSteps,
+              'webSources': run.state.sources,
+              'runMetrics': run.metrics,
+              'activities': run.state.activities,
+              'tools': run.state.tools,
+            },
       toolSteps: run.state.toolSteps,
       sources: run.state.sources,
     );
@@ -327,6 +342,15 @@ class ChatTurn {
           reason ?? run.budget.stopReason ?? '回复中断，请重新发送',
         ].join('\n'),
         'runId': run.runId,
+        ...run.state.processRecord(interrupted: true),
+        if (run.state.processSteps.any((s) => !s.thought)) ...{
+          'runMetrics': run.metrics,
+          if (run.state.toolSteps.isNotEmpty) 'toolSteps': run.state.toolSteps,
+          if (run.state.sources.isNotEmpty) ...{
+            'agentSearch': true,
+            'webSources': run.state.sources,
+          },
+        },
         'uiLanguage': 'v2',
         if (!reply.localFigures) 'localFigures': false,
         'failed': true,
@@ -368,6 +392,7 @@ class StoppedTurn {
     required this.uiLanguage,
     required this.localFigures,
     required this.partial,
+    this.process,
     this.toolSteps = const [],
     this.sources = const [],
   });
@@ -379,6 +404,7 @@ class StoppedTurn {
   final UiLanguage uiLanguage;
   final bool localFigures;
   final String partial;
+  final Data? process;
   final List<Data> toolSteps, sources;
   final String? reason;
   String get sessionId => edit.target.id;

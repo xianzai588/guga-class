@@ -2,7 +2,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/ai/answer.dart';
-import 'package:guga_schedule/features/ai/search_view.dart';
+import 'package:guga_schedule/features/ai/agent_run.dart';
+import 'package:guga_schedule/features/ai/process_step.dart';
+import 'package:guga_schedule/features/ai/run_progress.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart'
     show UiLanguage;
 
@@ -80,7 +82,22 @@ void main() {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          ReplyProcess(steps: steps, sources: data),
+                          RunProgress(
+                            AgentRunView(
+                              toolSteps: steps,
+                              sources: data,
+                              processSteps: [
+                                for (final step in steps)
+                                  ProcessStep(
+                                    'web_search',
+                                    '搜索',
+                                    summary: step['query'] as String,
+                                    refs: step['refs'] as List<int>,
+                                  ).completed(null),
+                              ],
+                            ),
+                            details: (_) => const SizedBox.shrink(),
+                          ),
                           Answer(
                             '$lead\n\n$first\n\n$last',
                             uiLanguage: UiLanguage.v2,
@@ -106,20 +123,23 @@ void main() {
       expect(find.text('city.example.org'), findsOneWidget);
       expect(find.textContaining('[1,2]', findRichText: true), findsNothing);
       expect(find.textContaining('[3]', findRichText: true), findsNothing);
-      expect(find.text('搜索 2 次'), findsOneWidget);
-      expect(find.text('来源 3 个'), findsOneWidget);
-      for (final entry in {'process': '查看过程', 'sources': '查看来源'}.entries) {
-        await tester.tap(find.byTooltip(entry.value));
-        await tester.pumpAndSettle();
-        expect(find.text(entry.value), findsOneWidget);
+      expect(find.bySemanticsLabel('搜索 等 2 步'), findsOneWidget);
+      await tester.tap(find.byTooltip('查看过程'));
+      await tester.pumpAndSettle();
+      for (final state in ['process', 'sources']) {
+        if (state == 'sources') {
+          await tester.tap(find.textContaining('春季摄影展 设计展 展期'));
+          await tester.pumpAndSettle();
+          expect(find.text('河岸馆 · 春季摄影展'), findsOneWidget);
+        }
         await savePreview(
           tester,
           screen,
-          File('${dir.path}/${mode.name}-${entry.key}.png'),
+          File('${dir.path}/${mode.name}-$state.png'),
         );
-        Navigator.of(tester.element(find.text(entry.value))).pop();
-        await tester.pumpAndSettle();
       }
+      await tester.tap(find.byTooltip('查看过程'));
+      await tester.pumpAndSettle();
       for (final expanded in [false, true]) {
         if (expanded) {
           await tester.tap(chip);

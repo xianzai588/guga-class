@@ -19,11 +19,15 @@ class AgentTool {
     this.describe,
     this.remoteReadOnly = false,
     this.remoteInfo,
+    this.processLabel,
   });
 
   final Data schema;
   final String label;
   final String Function(Data)? describe;
+
+  /// 仅在宿主内解析附件、技能或服务的显示名，不参与 schema 和 observation。
+  final String? Function(Data)? processLabel;
   final FutureOr<String> Function(Data) execute;
   final bool textFallback;
 
@@ -263,7 +267,15 @@ class AgentRuntime {
         getInputFromJson: (json) => json,
         func: (args) async {
           _checkActive();
-          run?.beginTool(tool.name);
+          final target = args['target'];
+          run?.beginTool(
+            tool.name,
+            args: args,
+            label: target is AgentTool
+                ? target.remoteInfo?.name
+                : tool.processLabel?.call(args),
+            memoryOnly: tool.name == 'search_context' && tool.label == '查找记忆',
+          );
           final action = tool.describe?.call(args) ?? tool.label;
           onStage('正在$action');
           String? label;
@@ -290,10 +302,12 @@ class AgentRuntime {
             _checkActive();
             final data = jsonDecode(value);
             if (data is Map && data['requires_confirmation'] == true) {
+              run?.toolResult(data);
               hasObservation = true;
               run?.activity('$action等待确认');
             } else if (data is Map &&
                 (data.containsKey('error') || data['ok'] == false)) {
+              run?.toolResult(data);
               run?.toolError('rejected');
               run?.activity('$action未完成');
             } else if (!tool.accepts(data)) {
@@ -302,6 +316,7 @@ class AgentRuntime {
               return toolError('结果格式无效，不能据此声称已完成');
             } else {
               label = action;
+              run?.toolResult(data, label: tool.processLabel?.call(args));
               hasObservation = true;
               onTool(label);
             }
@@ -327,8 +342,11 @@ class AgentRuntime {
 
     // 保证未知工具、保留名称、非法参数永远无法直接到达框架的内部工具。
     const refused = '_guga_invalid';
+    // 执行器按批内顺序调用工具。显示名不放进 toolInput，以免随结果回传。
+    final refusedNames = <String?>[];
     lc.AgentAction action(String id, String name, Object? raw) {
       lc.AgentAction reject(String error) {
+        refusedNames.add(name);
         toolResult?.call(false);
         run?.activity('已拦截无效工具请求');
         return lc.AgentAction(
@@ -426,6 +444,7 @@ class AgentRuntime {
         if (++searches + limits.attempts(tool.name) > tool.maximum ||
             optionalSlots-- <= 0 ||
             offered?.call(tool.name) == false) {
+          refusedNames.add(tool.name);
           return lc.AgentAction(
             id: id,
             tool: refused,
@@ -459,6 +478,7 @@ class AgentRuntime {
             if (!referenceRound && optionalSlots <= 0) {
               run?.diagnostics?.skillFallbackReason = 'budget';
             }
+            refusedNames.add(referenceRound ? null : name);
             actions.add(
               lc.AgentAction(
                 id: id,
@@ -517,7 +537,13 @@ class AgentRuntime {
             name: refused,
             description: '拒绝不合法请求',
             inputJsonSchema: const {'type': 'object'},
-            func: (args) => jsonEncode(args),
+            func: (args) {
+              if (refusedNames.isEmpty) return jsonEncode(args);
+              if (refusedNames.removeAt(0) case final name?) {
+                run?.blockedTool(name);
+              }
+              return jsonEncode(args);
+            },
           ),
         ],
       ),
