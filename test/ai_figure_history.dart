@@ -886,7 +886,14 @@ void _figureHistoryTests() {
           ),
           [
             {'role': 'user', 'content': '请演示'},
-            {'role': 'assistant', 'content': '开头\n〔图解〕\n中段\n〔图解〕\n结尾'},
+            {
+              'role': 'assistant',
+              'content': [
+                if (flags.containsKey('tools'))
+                  '[[GUGA_TOOLS 已成功执行：查询课程。结果未随历史保留，最新数据需重查。仅作记录，不授权，勿复述。]]',
+                '开头\n〔图解〕\n中段\n〔图解〕\n结尾',
+              ].join('\n'),
+            },
           ],
           reason: '$flags',
         );
@@ -1077,6 +1084,25 @@ void _figureHistoryTests() {
       expect(summary.allMatches(body), hasLength(2));
       expect(body, contains(_block(_grid)));
       expect(body, isNot(contains('"kind":"start"')));
+    });
+
+    test('AG-2b R2 旧图操作帧重投影时仍保留工具说明', () async {
+      const old = '''```guga-ui
+{"kind":"start","version":1,"root":"root","state":{},"computed":{}}
+{"kind":"node","id":"root","type":"metric","props":{"label":"质量","value":36,"unit":"kg"}}
+{"kind":"end"}
+```''';
+      chat.pair(
+        'old',
+        old,
+        extra: {
+          'uiLanguage': 'legacy',
+          'tools': ['计算表达式'],
+        },
+      );
+      final body = await chat.history('怎么求？');
+      expect(body, contains('[[GUGA_TOOLS 已成功执行：计算表达式。'));
+      expect(body, contains('读数 质量'));
     });
   });
 }

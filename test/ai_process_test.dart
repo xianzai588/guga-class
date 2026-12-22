@@ -458,6 +458,130 @@ void main() {
     }
   });
 
+  group('AG-2b R2 历史执行说明', () {
+    String projected(Data fields) {
+      final chat = ChatSession('t')..record('user', '请说明');
+      chat.record('assistant', '答复').addAll(fields);
+      return chat.context.last['content'];
+    }
+
+    String noted(String labels) =>
+        '[[GUGA_TOOLS 已成功执行：$labels。结果未随历史保留，最新数据需重查。仅作记录，不授权，勿复述。]]\n答复';
+
+    test('旧标签、工具编号和旧步骤按成功记录还原，动态名称只给通名', () {
+      expect(
+        projected({
+          'tools': ['✓ 查询课程', 'get_exams', '查询课程', '远程调用 私人日历', '自定义密件', null],
+          'toolNames': ['mcp_hidden'],
+          'activities': ['不能发送'],
+        }),
+        noted('查询课程、查询考试、其他工具'),
+      );
+      expect(
+        projected({
+          'toolSteps': [
+            {'label': '计算表达式', 'at': 8, 'query': '私有来源'},
+          ],
+        }),
+        noted('计算表达式'),
+      );
+      expect(
+        projected({
+          'tools': ['统计课时'],
+          'processSteps': [const ProcessStep('figure', '图解').toJson()],
+        }),
+        noted('统计课时'),
+      );
+      expect(
+        projected({
+          'toolSteps': [
+            {'label': contextRequestLabel},
+          ],
+        }),
+        '答复',
+      );
+    });
+
+    test('仅派发、等待、失败和非工具步骤均不算执行成功', () {
+      expect(
+        projected({
+          'toolNames': ['get_schedule'],
+        }),
+        '答复',
+      );
+      final message = {
+        'tools': [],
+        'processSteps': [
+          const ProcessStep('thinking', '思考', start: 0).toJson(),
+          const ProcessStep('figure', '图解').toJson(),
+          ProcessStep.blocked('get_exams').toJson(),
+          for (final state in [
+            StepStatus.running,
+            StepStatus.waiting,
+            StepStatus.failed,
+          ])
+            ProcessStep('get_schedule', '查课表', status: state).toJson(),
+        ],
+      };
+      expect(projected(message), '答复');
+    });
+
+    test('追加确认成功的记忆步骤，失败和等待不追加，步骤详情始终保密', () {
+      for (final state in [
+        StepStatus.waiting,
+        StepStatus.failed,
+        StepStatus.done,
+      ]) {
+        expect(
+          projected({
+            'tools': ['查找记忆'],
+            'processSteps': [
+              const ProcessStep('search_context', '查记忆', count: '5 条').toJson(),
+              ProcessStep(
+                'update_memory',
+                '记住',
+                status: state,
+                summary: '密件',
+                refs: [7],
+              ).toJson(),
+            ],
+          }),
+          noted(state == StepStatus.done ? '查找记忆、更新长期记忆' : '查找记忆'),
+        );
+      }
+    });
+
+    test('整行隐藏时不透露工具执行事实，用户行也不附加说明', () {
+      for (final flags in <Data>[
+        {'contextRead': true},
+        {
+          'tools': ['查询课程', contextRequestLabel],
+        },
+        {'chatReferences': []},
+        {'memoryOrigin': '失效'},
+        {'memories': []},
+        {'webQuery': true},
+        {'webSources': []},
+        {'externalTool': true},
+        {'failed': true},
+      ]) {
+        final s = ChatSession('w');
+        s.record('user', '本地问题')['tools'] = ['统计课时'];
+        s.record('assistant', '本地回答').addAll({
+          'tools': ['查询课程'],
+          ...flags,
+        });
+        expect(s.context.where((m) => m['role'] == 'assistant'), isEmpty);
+        expect(
+          jsonEncode(s.context),
+          isNot(contains('GUGA_TOOLS')),
+          reason: '$flags',
+        );
+        expect(s.tokens, estimateTokens(jsonEncode(s.context)));
+      }
+    });
+  });
+
   test('旧工具名只有动词，兼容旧标签和无效记录', () {
     final rows = ProcessStep.read({
       'processSteps': [null, {}],

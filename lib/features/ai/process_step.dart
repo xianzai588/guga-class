@@ -1,6 +1,7 @@
 import '../workspaces/workspace.dart' show schoolToday;
 import 'memory/memory_filter.dart' show containsSensitiveMemory;
-import 'session.dart' show Data, contextRequestLabel;
+import 'session.dart' show Data;
+import 'tool_history.dart' show legacyToolNames;
 
 enum StepStatus { running, done, waiting, failed }
 
@@ -137,7 +138,9 @@ class ProcessStep {
     }
     for (final raw in labels.whereType<String>()) {
       final label = raw.replaceFirst(RegExp(r'^✓\s*'), '');
-      final name = label.startsWith('远程调用 ') ? 'mcp_' : _legacy[label] ?? label;
+      final name = label.startsWith('远程调用 ')
+          ? 'mcp_'
+          : legacyToolNames[label] ?? label;
       steps.add(ProcessStep(name, _verb(name)));
     }
     return steps;
@@ -415,37 +418,3 @@ String _verb(String name, [Data args = const {}, bool memoryOnly = false]) =>
       _ when name.startsWith('mcp_') => '远程工具',
       _ => '工具',
     };
-
-const _legacy = {
-  '查询课程': 'get_schedule',
-  '查询考试': 'get_exams',
-  '计算空闲时间（08:00–22:00）': 'find_free_time',
-  '计算空闲时间': 'find_free_time',
-  '检查日程冲突': 'check_conflicts',
-  '统计课时': 'get_statistics',
-  '计算表达式': 'calculate',
-  '本机计算': 'calculate',
-  '统计数值': 'describe_numbers',
-  '验证查找步骤': 'lookup_trace',
-  '联网搜索': 'web_search',
-  '核对来源': 'search_sources',
-  '读取网页': 'fetch_url',
-  '页内查找': 'find_in_page',
-  '查找以前的对话': 'search_context',
-  '读取以前的对话': 'read_context',
-  '读取以前的图解': 'read_context',
-  '查找记忆': 'search_memories',
-  '检索长期记忆': 'search_memories',
-  '读取单条记忆': 'get_memory',
-  '查看记忆分类路径': 'list_memory_paths',
-  '读取路径下的记忆': 'read_memory_path',
-  '更新长期记忆': 'update_memory',
-  '遗忘长期记忆': 'forget_memory',
-  '读取所选文件': 'read_file',
-  '查找所选文件': 'search_file',
-  '统计所选文件': 'file_stats',
-  contextRequestLabel: 'request_context',
-  '查阅技能': 'load_skills',
-  '查阅图解参考': 'load_skills',
-  '查找远程工具': 'discover_tools',
-};

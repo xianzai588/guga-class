@@ -1003,6 +1003,9 @@ void main() {
       expect(observed()['candidates'], isEmpty);
     });
 
+    String executionNote(String labels) =>
+        '[[GUGA_TOOLS 已成功执行：$labels。结果未随历史保留，最新数据需重查。仅作记录，不授权，勿复述。]]';
+
     group('AG-2b R1 工作区私有图解', () {
       const request = '我在准备版画展，帮我规划一周。';
       const intro = '周二可以安排一次试印。';
@@ -1078,7 +1081,11 @@ void main() {
           checkProjection(packet);
           expect((packet['messages'] as List).skip(1), [
             {'role': 'user', 'content': request},
-            {'role': 'assistant', 'content': '$intro\n〔图解〕\n$clarification'},
+            {
+              'role': 'assistant',
+              'content':
+                  '${executionNote("查询课程")}\n$intro\n〔图解〕\n$clarification',
+            },
             {'role': 'user', 'content': question},
           ]);
           expect(f.turn.reply.edit, isNull);
@@ -1117,6 +1124,169 @@ void main() {
         expect(observed(1)['candidates'].single['snippet'], request);
         expect(observed()['data'], {'question': request});
         expect(f.turn.reply.edit, isNull);
+      });
+    });
+
+    group('AG-2b R2 工具执行记录', () {
+      const request = '帮我安排这周的排练。';
+      const answer = '想排练哪个片段？';
+      const follow = '第二幕';
+      const date = '2026-12-16';
+      const args = {'from': date, 'to': date};
+      const course = '靛青丝网工坊';
+      const invalid = {'from': '2026-02-31'};
+      final note = executionNote('查询课程');
+
+      Future<void> query({bool figure = false}) async {
+        f.term.start = DateTime(2026, 12, 14);
+        parseAiReply(
+          '{"courses":[{"name":"$course","date":"$date","start_section":1,"end_section":2}]}',
+          f.term,
+        ).single.applyTo(f.term);
+        final body = figure ? '${diagram(original)}\n$answer' : answer;
+        f.model.tool('get_schedule', args);
+        f.model.reply(body);
+        await f.send(question: request, memoryEnabled: false);
+        expect(f.toolResult('get_schedule', args), contains(course));
+        final saved = f.session.messages.last;
+        expect(saved['tools'], ['查询课程']);
+        expect(saved['content'], body);
+        expect(saved['privateFigures'] == true, figure);
+      }
+
+      Future<void> checkHistory(String expected) async {
+        f.model.reply('好的。');
+        await f.send(question: follow, memoryEnabled: false);
+        final rows = f.model.bodies.last['messages'] as List;
+        expect(rows.skip(1), [
+          {'role': 'user', 'content': request},
+          {'role': 'assistant', 'content': expected},
+          {'role': 'user', 'content': follow},
+        ]);
+        expect(jsonEncode(rows.first), isNot(contains('[[GUGA_TOOLS')));
+        expect(
+          jsonEncode((await f.disk(f.session)).messages),
+          isNot(contains('[[GUGA_TOOLS')),
+        );
+      }
+
+      for (final figure in [false, true]) {
+        test('${figure ? "带图" : "无图"}回答下一轮仅带成功标签，不带参数和结果', () async {
+          await query(figure: figure);
+          await checkHistory(
+            figure ? '$note\n〔图解〕\n$answer' : '$note\n$answer',
+          );
+          final sent = jsonEncode(f.model.bodies.last);
+          for (final hidden in [course, '实验曲线', 'Math.sin']) {
+            expect(sent, isNot(contains(hidden)));
+          }
+        });
+      }
+
+      test('加密落盘重开仍能还原执行说明，原文没有说明', () async {
+        await query();
+        f.session = await f.disk(f.session);
+        expect(f.session.messages.last['content'], answer);
+        await checkHistory('$note\n$answer');
+      });
+
+      test('多工具按成功顺序去重，空列表也算成功', () async {
+        for (final name in ['get_exams', 'get_schedule', 'get_exams']) {
+          f.model.tool(name, args);
+        }
+        f.model.reply(answer);
+        await f.send(question: request, memoryEnabled: false);
+        expect(f.session.messages.last['tools'], ['查询考试', '查询课程', '查询考试']);
+        for (final packet in f.model.bodies.skip(1)) {
+          expect(jsonDecode(packet['messages'].last['content']), isEmpty);
+        }
+        await checkHistory('${executionNote("查询考试、查询课程")}\n$answer');
+      });
+
+      test('同轮先失败再成功只记录成功工具', () async {
+        f.model.tool('get_exams', invalid);
+        f.model.tool('get_schedule', args);
+        f.model.reply(answer);
+        await f.send(question: request, memoryEnabled: false);
+        final row = f.session.messages.last;
+        expect(row['toolNames'], ['get_exams', 'get_schedule']);
+        expect(row['tools'], ['查询课程']);
+        await checkHistory('$note\n$answer');
+      });
+
+      for (final failed in [false, true]) {
+        test('${failed ? "工具执行失败" : "没有调用工具"}时不采信正文里的执行声明', () async {
+          const claim = '查过了，记录为空。';
+          if (failed) f.model.tool('get_schedule', invalid);
+          f.model.reply(claim);
+          await f.send(question: request, memoryEnabled: false);
+          if (failed) {
+            expect(
+              jsonDecode(f.toolResult('get_schedule', invalid)),
+              contains('error'),
+            );
+            expect(f.session.messages.last['toolNames'], ['get_schedule']);
+          }
+          expect(f.session.messages.last['tools'], isEmpty);
+          await checkHistory(claim);
+        });
+      }
+
+      test('查询返回后整轮取消，下一轮没有执行说明', () async {
+        f.model.tool('get_schedule', args);
+        f.model.replies.add((res) {
+          f.turn.stop();
+          res.write(jsonEncode(ModelLoopback.answer(answer)));
+        });
+        await expectLater(
+          f.send(question: request, memoryEnabled: false),
+          throwsA(isA<AiEndpointException>()),
+        );
+        expect(f.turn.run.state.tools, ['查询课程']);
+        expect(f.session.messages, isEmpty);
+        f.model.reply('好的。');
+        await f.send(question: follow, memoryEnabled: false);
+        expect((f.model.bodies.last['messages'] as List).skip(1), [
+          {'role': 'user', 'content': follow},
+        ]);
+      });
+
+      test('模型照抄说明时正文和落盘只保留回答', () async {
+        await query();
+        const reply = '从第二幕开始。';
+        f.model.reply('$note\n$reply');
+        await f.send(question: follow, memoryEnabled: false);
+        expect(f.model.bodies.last['messages'][2]['content'], '$note\n$answer');
+        expect(f.turn.run.state.body, reply);
+        expect(f.dispatch.message!['content'], reply);
+        expect((await f.disk(f.session)).messages.last['content'], reply);
+      });
+
+      test('压缩请求、模型省略执行事实的摘要及重开后均保留说明', () async {
+        await query();
+        for (final next in [follow, '再选一段']) {
+          f.model.reply('确认。');
+          await f.send(question: next, memoryEnabled: false);
+        }
+        final start = f.model.bodies.length;
+        const summary = '排练第二幕。';
+        f.model.reply(summary);
+        f.model.reply('好的。');
+        await f.send(question: '继续', memoryEnabled: false, autoCompact: true);
+        expect(f.session.compactedTo, 2);
+        f.session = await f.disk(f.session);
+        expect(f.session.summary, summary);
+        f.model.reply('收到。');
+        await f.send(question: '先走位。', memoryEnabled: false);
+        final packets = f.model.bodies.skip(start);
+        expect(packets, hasLength(3));
+        for (final (i, packet) in packets.indexed) {
+          final body = jsonEncode(packet['messages']);
+          expect(note.allMatches(body), hasLength(1), reason: '第 $i 包');
+          expect(body, isNot(contains(course)));
+          expect(body, contains(i == 0 ? answer : summary));
+          if (i > 0) expect(body, isNot(contains(answer)));
+        }
       });
     });
 

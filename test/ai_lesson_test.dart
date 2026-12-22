@@ -296,24 +296,38 @@ void main() {
       await f.send('再加一呢？');
       await f.reply(2, '六');
       await t.pumpAndSettle();
+      const prefix =
+          '[[GUGA_TOOLS 已成功执行：计算表达式。结果未随历史保留，最新数据需重查。仅作记录，不授权，勿复述。]]\n';
+      final follow = f.client.requests.last;
+      final rows = follow.body['messages'] as List;
+      expect(
+        rows.singleWhere((m) => m['role'] == 'assistant')['content'],
+        '$prefix五',
+      );
+      // R2 只允许追问包在原回答前多出这一段，移除精确的 JSON 字节后沿用旧哈希。
+      String baseline(_Request req) {
+        final wire = utf8.decode(req.wire);
+        return identical(req, follow)
+            ? wire.replaceFirst(jsonEncode('$prefix五'), jsonEncode('五'))
+            : wire;
+      }
+
       final hashes = [
         for (final req in f.client.requests)
           base64Encode(
             const DartSha256()
                 .hashSync(
                   utf8.encode(
-                    utf8
-                        .decode(req.wire)
-                        .replaceFirst(
-                          RegExp(r'今天是 [0-9-]+，周.。'),
-                          '今天是 2026-12-22，周二。',
-                        ),
+                    baseline(req).replaceFirst(
+                      RegExp(r'今天是 [0-9-]+，周.。'),
+                      '今天是 2026-12-22，周二。',
+                    ),
                   ),
                 )
                 .bytes,
           ),
       ];
-      // b8d9b19 收到的完整 UTF-8 请求，只固定当天日期和星期。
+      // b8d9b19 收到的完整 UTF-8 请求，固定当天日期和星期。
       expect(hashes, const [
         'cZsVgEw5thI2n6jMA1r79KPFXW/bldREdfPT46CWpL4=',
         '0F1pZ7o22NUKpdmXRDudvwPDprDQ2TxQ3bEEMEvIh7k=',

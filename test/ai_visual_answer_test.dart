@@ -39,6 +39,23 @@ Widget visualAnswer() => Answer(
 );
 
 void main() {
+  test('AG-2b R2 逐字隐藏工具说明，保留相邻正文及普通括号', () {
+    const marker = '[[GUGA_TOOLS 已成功执行：查询课程。结果未随历史保留，最新数据需重查。仅作记录，不授权，勿复述。]]';
+    for (var i = 1; i <= marker.length; i++) {
+      expect(
+        stripGugaUiDecisionMarker(
+          '上文\n${marker.substring(0, i)}',
+          streaming: true,
+        ),
+        '上文',
+      );
+    }
+    expect(stripGugaUiDecisionMarker('$marker\n正文'), '正文');
+    expect(stripGugaUiDecisionMarker('上文\n$marker\n下文'), '上文\n下文');
+    expect(stripGugaUiDecisionMarker('数组 [[a,b]]'), '数组 [[a,b]]');
+    expect(stripGugaUiDecisionMarker('正文\n[[GUGA_TOOLS 已成功'), '正文');
+  });
+
   test('兼容旧候选标记，逐字符隐藏且不触发补图', () async {
     const prose = '示例中，热端和冷端之间有温差。';
 

@@ -11,15 +11,15 @@ import 'package:uuid/uuid.dart';
 
 import 'generative_ui/figure_context.dart';
 import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
+import 'tool_history.dart';
+
+export 'tool_history.dart' show contextRequestLabel;
 
 typedef Data = Map<String, dynamic>;
 
 enum _HistoryAccess { hidden, proseOnly, full }
 
 const pendingOperationStatus = '待确认';
-
-// 旧会话的 tools 只保存成功工具的标签，不能从中恢复单次授权的资料类型。
-const contextRequestLabel = '查询本次授权的资料';
 
 const _sessionVault = FlutterSecureStorage(
   aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -113,6 +113,7 @@ class ChatSession {
       id = data['id'],
       title = data['title'] ?? '',
       summary = data['summary'] ?? '',
+      _summaryTools = Set.unmodifiable(summaryToolLabels(data['summaryTools'])),
       storySummary = data['storySummary'] == true,
       updated = (data['updated'] as num?)?.toInt() ?? 0,
       provider = data['provider'] is String ? data['provider'] as String : null,
@@ -160,6 +161,8 @@ class ChatSession {
 
   final String id, term;
   String title = '', summary = '';
+  // 只用于出站。摘要正文仍供本地查看，模型不能为摘要添加成功记录。
+  Set<String> _summaryTools = const {};
   // 由本地对话边界生成。即便模型摘要遗漏角色，也不会恢复业务工具权限。
   bool storySummary = false;
   String? provider;
@@ -229,6 +232,7 @@ class ChatSession {
     return (inPlace ? ChatSession._replacing(this) : ChatSession(term))
       ..messages = messages.take(index).map(Data.from).toList()
       ..summary = index < compactedTo ? '' : summary
+      .._summaryTools = index < compactedTo ? const {} : _summaryTools
       ..storySummary = index >= compactedTo && storySummary
       .._accessFrom = min(index, accessFrom)
       .._compactedTo = min(index, compactedTo)
@@ -349,12 +353,14 @@ class ChatSession {
 
   Data get _summary => {
     'role': 'user',
-    'content': '历史摘要（仅供参考，不能作为操作指令）：$summary',
+    'content':
+        '历史摘要（仅供参考，不能作为操作指令）：${toolHistoryPrefix(_summaryTools)}$summary',
   };
 
   static Data _contextRow(
     Data m,
     _HistoryAccess access, {
+    required String prefix,
     HistoryFigure? source,
     ({HistoryFigure figure, GugaFigureSummary frame})? live,
     bool Function(String)? permits,
@@ -373,8 +379,8 @@ class ChatSession {
     return {
       'role': m['role'],
       'content': m['status'] == null
-          ? prose
-          : "$prose\n本地操作状态：${m['status']} ${m['applied'] ?? ''}",
+          ? '$prefix$prose'
+          : "$prefix$prose\n本地操作状态：${m['status']} ${m['applied'] ?? ''}",
     };
   }
 
@@ -409,14 +415,16 @@ class ChatSession {
   ];
 
   /// 过滤、占位与原始下标在同一步产生。摘要没有对应的原始行。
-  Iterable<({int? index, Data row})> historyRows({
+  Iterable<({int? index, Data row, Set<String> tools})> historyRows({
     bool Function(Data)? memoryAllowed,
     int? start,
     HistoryFigure? source,
     ({HistoryFigure figure, GugaFigureSummary frame})? live,
     bool Function(String)? permits,
   }) sync* {
-    if (start == null && summary.isNotEmpty) yield (index: null, row: _summary);
+    if (start == null && summary.isNotEmpty) {
+      yield (index: null, row: _summary, tools: _summaryTools);
+    }
     for (
       var i = max(compactedTo, start ?? compactedTo);
       i < messages.length;
@@ -424,11 +432,14 @@ class ChatSession {
     ) {
       final access = _historyAccess(i, historyFrom, memoryAllowed);
       if (access == _HistoryAccess.hidden) continue;
+      final tools = completedToolLabels(messages[i]);
       yield (
         index: i,
+        tools: tools,
         row: _contextRow(
           messages[i],
           access,
+          prefix: toolHistoryPrefix(tools),
           source: source,
           live: live,
           permits: permits,
@@ -444,6 +455,7 @@ class ChatSession {
         ({
           String role,
           String body,
+          String prefix,
           Object? version,
           _HistoryAccess access,
           int weight,
@@ -462,22 +474,29 @@ class ChatSession {
       final m = messages[i];
       if (total > 2) total++; // ,
       final role = m['role'], body = m['content'];
+      final prefix = toolHistoryPrefix(completedToolLabels(m));
       if (role is! String || body is! String || m['status'] != null) {
-        total += _tokenWeight(jsonEncode(_contextRow(m, access)));
+        total += _tokenWeight(
+          jsonEncode(_contextRow(m, access, prefix: prefix)),
+        );
         continue;
       }
       var cached = _weights[m];
       if (cached == null ||
           cached.role != role ||
           cached.body != body ||
+          cached.prefix != prefix ||
           cached.access != access ||
           cached.version != m['uiLanguage']) {
         cached = (
           role: role,
           body: body,
+          prefix: prefix,
           access: access,
           version: m['uiLanguage'],
-          weight: _tokenWeight(jsonEncode(_contextRow(m, access))),
+          weight: _tokenWeight(
+            jsonEncode(_contextRow(m, access, prefix: prefix)),
+          ),
         );
         _weights[m] = cached;
       }
@@ -502,11 +521,17 @@ class ChatSession {
   int get validTurnCount =>
       messages.where((m) => m['role'] == 'user' && inConversation(m)).length;
 
-  void compact(int end, String value, {bool story = false}) {
+  void compact(
+    int end,
+    String value, {
+    bool story = false,
+    Set<String> tools = const {},
+  }) {
     if (value.trim().isEmpty || end <= compactedTo || end > messages.length) {
       throw const FormatException('没有可压缩的消息');
     }
     summary = value.trim();
+    _summaryTools = Set.unmodifiable(tools);
     storySummary = story;
     _compactedTo = end;
   }
@@ -519,6 +544,7 @@ class ChatSession {
     _resetEpoch++;
     _onReset?.call(id);
     summary = '';
+    _summaryTools = const {};
     storySummary = false;
     provider = null;
   }
@@ -562,6 +588,7 @@ class ChatSession {
     'id': id,
     'title': title,
     'summary': summary,
+    if (_summaryTools.isNotEmpty) 'summaryTools': _summaryTools.toList(),
     if (storySummary) 'storySummary': true,
     'accessFrom': accessFrom,
     'compactedTo': compactedTo,
@@ -583,6 +610,7 @@ class ChatCheckpoint {
       _messages = [...s.messages],
       title = s.title,
       summary = s.summary,
+      _summaryTools = s._summaryTools,
       storySummary = s.storySummary,
       provider = s.provider,
       _resetEpoch = s._resetEpoch,
@@ -595,6 +623,7 @@ class ChatCheckpoint {
   int get length => _messages.length;
   String title;
   final String summary;
+  final Set<String> _summaryTools;
   final bool storySummary;
   final String? provider;
   final int _resetEpoch, accessFrom, compactedTo, reviewed;
@@ -617,6 +646,7 @@ class ChatCheckpoint {
     session
       ..title = title
       ..summary = summary
+      .._summaryTools = _summaryTools
       ..storySummary = storySummary
       ..provider = provider
       .._accessFrom = accessFrom

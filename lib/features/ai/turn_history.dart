@@ -11,6 +11,7 @@ import 'history_lookup.dart';
 import 'research.dart' show SearchPrivacy;
 import 'security/repair_privacy.dart';
 import 'session.dart';
+import 'tool_history.dart';
 import 'turn_decision.dart';
 import 'turn_shape.dart';
 
@@ -159,7 +160,7 @@ class TurnHistory {
     final rows = <Data>[];
     var hasFigures = false;
     Data? targetRow, previousRow;
-    for (final (:index, :row) in session.historyRows(
+    for (final (:index, :row, tools: _) in session.historyRows(
       memoryAllowed: memoryAllowed,
       start: start,
       live: live,
@@ -217,16 +218,18 @@ class TurnHistory {
           messageId: 'm$previous',
           cardId: 'ui$block',
         );
-        previousRow['content'] = figureContext(
-          body,
-          figures: const [],
-          onLookup: anchors.add,
-          current: (block) => figures.currentNumbers(scope(block)),
-          displayedMetric: (block, doc, id) =>
-              figures.displayedMetric(scope(block), doc, id),
-          vectorLabels: (block, doc, id) =>
-              figures.vectorLabels(scope(block), doc, id),
-        );
+        previousRow['content'] =
+            toolHistoryPrefix(completedToolLabels(a)) +
+            figureContext(
+              body,
+              figures: const [],
+              onLookup: anchors.add,
+              current: (block) => figures.currentNumbers(scope(block)),
+              displayedMetric: (block, doc, id) =>
+                  figures.displayedMetric(scope(block), doc, id),
+              vectorLabels: (block, doc, id) =>
+                  figures.vectorLabels(scope(block), doc, id),
+            );
         final anchor = anchors.length == 1
             ? anchors.single.followUp(question)
             : null;

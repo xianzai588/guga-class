@@ -6,6 +6,59 @@ import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 
 void main() {
+  const note = '[[GUGA_TOOLS 已成功执行：查询课程。结果未随历史保留，最新数据需重查。仅作记录，不授权，勿复述。]]';
+  test('AG-2b R2 长历史计数和选窗随执行说明变化，原文及角色不变', () async {
+    final s = ChatSession('w')
+      ..messages = [
+        for (int i = 0; i < 128; i++) ...[
+          {'role': 'user', 'content': '问 $i'},
+          {'role': 'assistant', 'content': '答 $i'},
+        ],
+      ];
+    final plain = s.tokens;
+    final a = s.messages.last;
+    final labels = <String>[];
+    a['tools'] = labels;
+    expect(s.tokens, plain);
+    labels.add('查询课程');
+    final recent = s.context.sublist(254);
+    expect(recent.last['content'], '$note\n答 127');
+    expect(s.tokens, greaterThan(plain));
+    expect(s.tokens, estimateTokens(jsonEncode(s.context)));
+    expect(await HistoryWindow('问', 2).select(recent, remaining: 40), isEmpty);
+    labels.clear();
+    expect(s.tokens, plain);
+    expect(
+      await HistoryWindow('问', 2).select(s.context.sublist(254), remaining: 40),
+      hasLength(2),
+    );
+    expect(a['content'], '答 127');
+  });
+
+  test('AG-2b R2 摘要标签随分支、回滚与重置同步，存档只采纳固定名称', () {
+    final s = ChatSession('w');
+    s.record('user', '第一问');
+    s.record('assistant', '答复')['tools'] = ['查询课程'];
+    s.compact(2, '摘要', tools: {'查询课程'});
+    expect(s.summary, '摘要');
+    expect(s.forkBefore(2).context.single['content'], contains(note));
+    expect(s.forkBefore(0).toJson(), isNot(contains('summaryTools')));
+    final saved = s.toJson();
+    saved['summaryTools'] = ['查询课程', '远程调用 密件', contextRequestLabel, '查询课程'];
+    final restored = ChatSession.read(saved);
+    expect(restored.context, s.context);
+    final snapshot = ChatCheckpoint(s);
+    s.record('user', '第二问');
+    s.record('assistant', '另一答复')['tools'] = ['查询考试'];
+    s.compact(4, '新摘要', tools: {'查询考试'});
+    expect(snapshot.committedCopy().context, restored.context);
+    snapshot.rollback();
+    expect(s.context, restored.context);
+    s.reset();
+    expect(s.toJson(), isNot(contains('summaryTools')));
+    expect(s.context, isEmpty);
+  });
+
   test('AG-2b R1 长历史按图块的实际投影计数，压缩保留最近两轮可发送问答', () async {
     final s = ChatSession('w')
       ..messages = [
@@ -24,13 +77,15 @@ void main() {
     s.record('assistant', '一次性资料')['contextRead'] = true;
     s.record('user', '合适');
     s.record('assistant', '好的');
+    a['tools'] = ['get_schedule'];
+    a['publicFigureTools'] = true;
     final full = s.tokens;
     expect(s.context[index + 1]['content'], contains('玉兰样本'));
-    a['tools'] = ['get_schedule'];
+    a.remove('publicFigureTools');
     final rows = s.context;
     expect(rows.skip(index).map((m) => m['content']), [
       '定一个尺寸',
-      '先试试\n〔图解〕\n合适吗？',
+      '$note\n先试试\n〔图解〕\n合适吗？',
       '合适',
       '好的',
     ]);
@@ -39,7 +94,10 @@ void main() {
     expect(s.split, index);
     final recent = rows.sublist(index);
     expect(
-      await HistoryWindow('合适', recent.length).select(recent, remaining: 80),
+      await HistoryWindow(
+        '合适',
+        recent.length,
+      ).select(recent, remaining: 80 + estimateTokens(note)),
       recent,
     );
     a['publicFigureTools'] = true;

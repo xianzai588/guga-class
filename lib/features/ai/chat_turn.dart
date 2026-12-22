@@ -16,6 +16,7 @@ import 'research.dart';
 import 'security/repair_privacy.dart';
 import 'session.dart';
 import 'source_evidence.dart';
+import 'tool_history.dart';
 import 'turn_decision.dart';
 import 'turn_input.dart';
 import 'web_search.dart';
@@ -214,14 +215,17 @@ class ChatTurn {
       ),
     );
     final rows = <Data>[];
+    // 只汇总实际进入压缩请求的记录，不能从被过滤或超过预算的行补取。
+    final executed = <String>{};
     var end = begin;
     var count = 0;
     var length = estimateTokens(instructions) + 128;
-    for (final (:index, :row) in history) {
+    for (final (:index, :row, :tools) in history) {
       if (index != null && index >= latest) break;
       length += estimateTokens(jsonEncode(row)) + 1;
       if (length > limit) break;
       rows.add(row);
+      executed.addAll(tools);
       if (index != null && row['role'] == 'assistant') {
         end = index + 1;
         count = rows.length;
@@ -248,10 +252,12 @@ class ChatTurn {
     );
     if (!active()) return false;
     final summary = clean(result).trim();
-    if (summary.isEmpty || estimateTokens(summary) >= estimateTokens(text)) {
+    if (summary.isEmpty ||
+        estimateTokens(toolHistoryPrefix(executed) + summary) >=
+            estimateTokens(text)) {
       throw const AiEndpointException('摘要没有节省空间，已保留上下文');
     }
-    target.compact(end, summary, story: current.story);
+    target.compact(end, summary, story: current.story, tools: executed);
     run.activity('压缩上下文');
     return true;
   }
