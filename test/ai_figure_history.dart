@@ -855,6 +855,100 @@ void _figureHistoryTests() {
       expect(await chat.history(edit), '$reset\n这是长曝光的结果。');
     });
 
+    test('AG-2b R1 单独限制图解的来源保留正文，不能带回任一图的数据', () async {
+      for (final flags in <Data>[
+        {'privateFigures': true},
+        {
+          'tools': ['get_schedule'],
+        },
+        {
+          'memories': [
+            {'id': 'item'},
+          ],
+        },
+      ]) {
+        chat.session = ChatSession(chat.term.id);
+        chat.pair(
+          'old',
+          '开头\n${_block(_wave)}\n中段\n${_block(_grid)}\n结尾',
+          extra: flags,
+        );
+        final session = chat.session;
+        final row = session.messages.last;
+        final figure = HistoryFigure.inMessage(row).first;
+        expect(session.canRecallPair(0), isFalse);
+        if (flags.containsKey('memories')) expect(session.context, isEmpty);
+        expect(
+          session.outbound(
+            memoryAllowed: (_) => true,
+            source: figure,
+            permits: (_) => true,
+          ),
+          [
+            {'role': 'user', 'content': '请演示'},
+            {'role': 'assistant', 'content': '开头\n〔图解〕\n中段\n〔图解〕\n结尾'},
+          ],
+          reason: '$flags',
+        );
+      }
+    });
+
+    test('AG-2b R1 占位也受出站校验，过滤和占位不影响后续公开图定位', () async {
+      chat.pair('hidden', '当轮授权', extra: {'contextRead': true});
+      chat.pair('private', _block(_wave), extra: {'privateFigures': true});
+      await expectLater(
+        chat.send(
+          '改图',
+          beforeSend: (rows) => rows[1]['content'] = _block(_wave),
+        ),
+        throwsA(isA<AiEndpointException>()),
+      );
+      chat.pair('public', _block(_grid));
+      chat.pair('follow', '说明完毕');
+      expect(
+        await chat.history('修改图1，把线改成蓝色'),
+        '请演示\n〔图解〕\n请演示\n${_block(_grid)}\n请演示\n说明完毕',
+      );
+    });
+
+    test('AG-2b R1 受限图叠加输入或撤权边界时仍然整对排除', () {
+      for (final (q, a) in <(Data, Data)>[
+        ({'hasAttachments': true}, {}),
+        ({'hasImages': true}, {}),
+        ({'fromCard': true}, {}),
+        ({'scene': 'enter'}, {}),
+        ({'scene': 'story'}, {}),
+        ({'story': true}, {}),
+        ({'status': '暂存'}, {}),
+        ({}, {'story': true}),
+        ({}, {'status': '完成'}),
+        ({}, {'contextRead': true}),
+        (
+          {},
+          {
+            'tools': [contextRequestLabel],
+          },
+        ),
+        ({}, {'chatReferences': []}),
+        ({}, {'memoryOrigin': 'other'}),
+        for (final bad in <Data>[
+          {'failed': true},
+          {'webSources': []},
+          {'webQuery': true},
+          {'externalTool': true},
+        ]) ...[(bad, {}), ({}, bad)],
+      ]) {
+        chat.session = ChatSession(chat.term.id);
+        chat.pair(
+          'old',
+          '首句\n${_block(_wave)}',
+          extra: {'privateFigures': true, ...a},
+        );
+        chat.session.messages.first.addAll(q);
+        expect(chat.session.context, isEmpty, reason: '$q $a');
+      }
+    });
+
     test('S7 私密来源、剧情、状态、工具和清空边界不能恢复图', () async {
       for (final (q, a) in <(Data, Data)>[
         ({'hasAttachments': true}, {}),

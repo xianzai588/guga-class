@@ -147,9 +147,7 @@ class TurnHistory {
         live = (figure: immediate.figures[event.index], frame: event.frame);
       }
     }
-    var hasFigures = false;
     bool permits(String value) {
-      hasFigures = true;
       return same &&
           RepairPrivacy.permitsFigure(
             value,
@@ -158,13 +156,24 @@ class TurnHistory {
           );
     }
 
-    final rows = session.outbound(
+    final rows = <Data>[];
+    var hasFigures = false;
+    Data? targetRow, previousRow;
+    for (final (:index, :row) in session.historyRows(
       memoryAllowed: memoryAllowed,
       start: start,
       live: live,
       source: source,
       permits: permits,
-    );
+    )) {
+      rows.add(row);
+      if (index == null) continue;
+      if (index == reply?.index) targetRow = row;
+      if (index == previous) previousRow = row;
+      // 只有占位的历史也要防止序列化前被换回原图。
+      hasFigures =
+          hasFigures || HistoryFigure.inMessage(original[index]).isNotEmpty;
+    }
     rows.last['content'] = content;
     FigureEditTarget? target;
     if (source != null && reply != null && source.initial != null) {
@@ -174,8 +183,7 @@ class TurnHistory {
           input = q['content'],
           run = a['runId'],
           version = a['uiLanguage'];
-      // 从目标到当前问题的问答已逐项通过 visible，出站过滤不会改变这段的相对下标。
-      final row = rows[rows.length - (original.length - i)]['content'];
+      final row = targetRow?['content'];
       final b = source.block;
       if (row is String && row.contains(reply.text.substring(b.start, b.end))) {
         target = FigureEditTarget(
@@ -196,11 +204,11 @@ class TurnHistory {
     }
     // 旧 JSONL 与空档卡同样只投影紧邻一轮，先核对原始配对，避免过滤后错位。
     if (allow &&
+        previousRow != null &&
         visiblePair(previous) &&
         HistoryFigure.inMessage(original[previous]).isEmpty) {
       final a = original[previous];
       final body = a['content'] as String;
-      final cursor = rows.length - 2;
       if (body.contains('```guga-ui')) {
         final anchors = <LookupAnchor>[];
         String scope(int block) => GugaUiStateRegistry.scopeKey(
@@ -209,7 +217,7 @@ class TurnHistory {
           messageId: 'm$previous',
           cardId: 'ui$block',
         );
-        rows[cursor]['content'] = figureContext(
+        previousRow['content'] = figureContext(
           body,
           figures: const [],
           onLookup: anchors.add,
@@ -230,8 +238,8 @@ class TurnHistory {
           a['runId'] is String &&
           body.contains('```guga-card') &&
           _selection.hasMatch(question)) {
-        final cleaned = rows[cursor]['content'] as String;
-        rows[cursor]['content'] = cleaned.replaceAllMapped(fences, (m) {
+        final cleaned = previousRow['content'] as String;
+        previousRow['content'] = cleaned.replaceAllMapped(fences, (m) {
           if (m[1]?.trim() != 'guga-card' ||
               availabilityRequest('guga-card', m[2]!) == null) {
             return m[0]!;

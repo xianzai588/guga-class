@@ -455,6 +455,32 @@ var v = <int>{4};
       expect(entry['note'], contains('助手回答未纳入'));
     }
 
+    test('AG-2b R1 旧档非公开工具图不能借跨会话回查取得原件', () async {
+      final s = old(
+        '蜡染样品',
+        '底色已定\n```guga\n<card title="银杏叶"><text>靛青</text></card>\n```',
+      );
+      s.messages.last.addAll({
+        'uiLanguage': 'v2',
+        'tools': ['查询日程'],
+        'toolNames': ['get_schedule'],
+      });
+      await disk.save(s);
+      final tools = withWorkspace(() => {}).tools(SearchPrivacy(), () => true);
+      final result = jsonDecode(await tools.first.execute({'query': '蜡染样品'}));
+      final hit = result['candidates'].single;
+      expect(hit['source'], 'history');
+      final read = jsonDecode(await tools.last.execute({'id': hit['id']}));
+      expect(read['data'], {'question': '蜡染样品', 'answer': '底色已定'});
+      final figures = jsonDecode(
+        await tools.first.execute({
+          'query': '银杏叶',
+          'sources': ['figure'],
+        }),
+      );
+      expect(figures['candidates'], isEmpty);
+    });
+
     test('R5 工作区组合查询须同时具备初始和实时权限，缺少任一依赖只返回遮盖后的原话', () async {
       final s = old(
         '棉纱织法 654321',

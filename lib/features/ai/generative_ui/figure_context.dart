@@ -179,6 +179,7 @@ class HistoryFigure {
 String figureContext(
   String text, {
   List<HistoryFigure>? figures,
+  bool hideFigures = false,
   HistoryFigure? source,
   ({HistoryFigure figure, GugaFigureSummary frame})? live,
   bool Function(String)? permits,
@@ -196,6 +197,10 @@ String figureContext(
       final b = f.block;
       out.write(text.substring(start, b.start));
       start = b.end;
+      if (hideFigures) {
+        out.write('〔图解〕');
+        continue;
+      }
       final current = live?.figure == f ? live?.frame : null;
       var projection = f.checkedSummary(
         current: f == source ? null : current,
@@ -219,6 +224,7 @@ String figureContext(
     text = out.toString();
   }
   text = summarizeSvgBlocks(text, (xml) {
+    if (hideFigures) return '〔示意图〕';
     final parsed = parseSafeSvg(xml);
     return parsed == null ? '〔示意图〕' : '〔示意图，仅作参考：${parsed.semanticSummary}〕';
   });
@@ -226,7 +232,7 @@ String figureContext(
   var index = 0;
   return text.replaceAllMapped(_fence, (match) {
     final block = index++;
-    if (block >= 4) return '〔图解〕';
+    if (hideFigures || block >= 4) return '〔图解〕';
     try {
       final raw = match[1]!.trim();
       final doc = parseGugaUiJsonl(raw);

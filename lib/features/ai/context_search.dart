@@ -774,7 +774,11 @@ class ContextSearch {
           workspace: questionOnly ? const {} : access.workspace,
         );
       }
-      if (questionOnly || !selected.contains('figure')) continue;
+      if (questionOnly ||
+          !selected.contains('figure') ||
+          ChatSession.restrictsFigures(a)) {
+        continue;
+      }
       for (final f in HistoryFigure.inMessage(a)) {
         final code = f.block.source;
         final view = f.initial;

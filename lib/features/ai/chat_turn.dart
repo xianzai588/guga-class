@@ -205,7 +205,7 @@ class ChatTurn {
         protected.protectText(row['content']);
       }
     }
-    final rows = target.outbound(
+    final history = target.historyRows(
       start: from,
       permits: (text) => RepairPrivacy.permitsFigure(
         text,
@@ -213,22 +213,18 @@ class ChatTurn {
         protected: protected,
       ),
     );
-    var i = 0;
+    final rows = <Data>[];
     var end = begin;
     var count = 0;
     var length = estimateTokens(instructions) + 128;
-    if (from == null && target.summary.isNotEmpty) {
-      length += estimateTokens(jsonEncode(rows[i++])) + 1;
-    }
-    for (var j = begin; j < latest; j++) {
-      final m = target.messages[j];
-      if (!target.inHistory(j)) continue;
-      length += estimateTokens(jsonEncode(rows[i])) + 1;
+    for (final (:index, :row) in history) {
+      if (index != null && index >= latest) break;
+      length += estimateTokens(jsonEncode(row)) + 1;
       if (length > limit) break;
-      i++;
-      if (m['role'] == 'assistant') {
-        end = j + 1;
-        count = i;
+      rows.add(row);
+      if (index != null && row['role'] == 'assistant') {
+        end = index + 1;
+        count = rows.length;
       }
     }
     if (end <= begin) {

@@ -14,6 +14,8 @@ import 'generative_ui/lang/guga_lang.dart' show GugaFigureSummary;
 
 typedef Data = Map<String, dynamic>;
 
+enum _HistoryAccess { hidden, proseOnly, full }
+
 const pendingOperationStatus = '待确认';
 
 // 旧会话的 tools 只保存成功工具的标签，不能从中恢复单次授权的资料类型。
@@ -245,9 +247,17 @@ class ChatSession {
       m['hasImages'] == true ||
       m['fromCard'] == true;
 
-  /// 图的授权按原始问答成对判断。不能在删掉来源后把相邻消息误配给一张图。
+  /// 原始行能否用于图解定位、题名等。仅能发送正文的问答不授权读取原件。
   bool inHistory(int index, {bool Function(Data)? memoryAllowed}) =>
-      _inHistory(index, historyFrom, memoryAllowed);
+      _historyAccess(index, historyFrom, memoryAllowed) == _HistoryAccess.full;
+
+  /// 没有公开来源证明的图既不能投影数据，也不能通过回查取得源码。
+  static bool restrictsFigures(Data a) =>
+      a['privateFigures'] == true ||
+      a['memories'] != null && a['coreOnly'] != true ||
+      (a['tools'] is List &&
+          (a['tools'] as List).isNotEmpty &&
+          a['publicFigureTools'] != true);
 
   /// 回查只使用原始配对。问答两侧都必须合格，不能借助手的
   /// 转述恢复私密输入，也不能借此授权读取记忆或其他会话的证据。
@@ -272,30 +282,36 @@ class ChatSession {
             tools.isNotEmpty && a['publicFigureTools'] != true)) {
       return false;
     }
-    return _inHistory(i, accessFrom, null) &&
-        _inHistory(i + 1, accessFrom, null);
+    return _historyAccess(i, accessFrom, null) == _HistoryAccess.full &&
+        _historyAccess(i + 1, accessFrom, null) == _HistoryAccess.full;
   }
 
-  bool _inHistory(int index, int from, bool Function(Data)? memoryAllowed) {
-    if (index < from || index >= messages.length) return false;
+  _HistoryAccess _historyAccess(
+    int index,
+    int from,
+    bool Function(Data)? memoryAllowed,
+  ) {
+    if (index < from || index >= messages.length) return _HistoryAccess.hidden;
     final m = messages[index];
-    if (!inConversation(m)) return false;
+    if (!inConversation(m)) return _HistoryAccess.hidden;
     final i = m['role'] == 'user' ? index + 1 : index;
-    if (i >= messages.length || messages[i]['role'] != 'assistant') return true;
+    if (i >= messages.length || messages[i]['role'] != 'assistant') {
+      return _HistoryAccess.full;
+    }
     final a = messages[i], q = i > from ? messages[i - 1] : null;
     // 单次授权只覆盖当轮。回答可能复述工具结果，后续历史、压缩和回查均排除该问答。
-    if (a['contextRead'] == true) return false;
+    if (a['contextRead'] == true) return _HistoryAccess.hidden;
     if (a['tools'] case final List tools
         when tools.contains(contextRequestLabel)) {
-      return false;
+      return _HistoryAccess.hidden;
     }
     // 省略已失效的整个问答，避免重发被遗忘的原话或用回答把它带出。
     if (a['chatReferences'] != null ||
         (a['memoryOrigin'] != null || a['memories'] != null) &&
             memoryAllowed?.call(a) != true) {
-      return false;
+      return _HistoryAccess.hidden;
     }
-    final restricted =
+    final restrictedPair =
         q == null ||
         q['role'] != 'user' ||
         !inConversation(q) ||
@@ -307,13 +323,13 @@ class ChatSession {
         !inConversation(a) ||
         privateInput(a) ||
         a['story'] == true ||
-        a['status'] != null ||
-        a['privateFigures'] == true ||
-        a['memories'] != null && a['coreOnly'] != true ||
-        (a['tools'] is List &&
-            (a['tools'] as List).isNotEmpty &&
-            a['publicFigureTools'] != true);
-    return !restricted || HistoryFigure.inMessage(a).isEmpty;
+        a['status'] != null;
+    // 没有图时沿用正文口径。只有图源受限时，保留原问和图块之外的回答。
+    if ((!restrictedPair && !restrictsFigures(a)) ||
+        HistoryFigure.inMessage(a).isEmpty) {
+      return _HistoryAccess.full;
+    }
+    return restrictedPair ? _HistoryAccess.hidden : _HistoryAccess.proseOnly;
   }
 
   List<Data> get context => contextFrom();
@@ -337,7 +353,8 @@ class ChatSession {
   };
 
   static Data _contextRow(
-    Data m, {
+    Data m,
+    _HistoryAccess access, {
     HistoryFigure? source,
     ({HistoryFigure figure, GugaFigureSummary frame})? live,
     bool Function(String)? permits,
@@ -347,6 +364,7 @@ class ChatSession {
         ? figureContext(
             text,
             figures: HistoryFigure.inMessage(m),
+            hideFigures: access == _HistoryAccess.proseOnly,
             source: source,
             live: live,
             permits: permits,
@@ -380,21 +398,57 @@ class ChatSession {
     ({HistoryFigure figure, GugaFigureSummary frame})? live,
     bool Function(String)? permits,
   }) => [
-    if (start == null && summary.isNotEmpty) _summary,
+    for (final item in historyRows(
+      start: start,
+      memoryAllowed: memoryAllowed,
+      source: source,
+      live: live,
+      permits: permits,
+    ))
+      item.row,
+  ];
+
+  /// 过滤、占位与原始下标在同一步产生。摘要没有对应的原始行。
+  Iterable<({int? index, Data row})> historyRows({
+    bool Function(Data)? memoryAllowed,
+    int? start,
+    HistoryFigure? source,
+    ({HistoryFigure figure, GugaFigureSummary frame})? live,
+    bool Function(String)? permits,
+  }) sync* {
+    if (start == null && summary.isNotEmpty) yield (index: null, row: _summary);
     for (
       var i = max(compactedTo, start ?? compactedTo);
       i < messages.length;
       i++
-    )
-      // 搜索是独立的一次性请求，网页及检索词不进入后续带工具权限的对话。
-      if (inHistory(i, memoryAllowed: memoryAllowed))
-        _contextRow(messages[i], source: source, live: live, permits: permits),
-  ];
+    ) {
+      final access = _historyAccess(i, historyFrom, memoryAllowed);
+      if (access == _HistoryAccess.hidden) continue;
+      yield (
+        index: i,
+        row: _contextRow(
+          messages[i],
+          access,
+          source: source,
+          live: live,
+          permits: permits,
+        ),
+      );
+    }
+  }
 
   // 输入焦点、键盘动画等都会重建页面，避免每帧把所有历史再次串成一个大 JSON。
-  // 弱引用跟随消息生存期；仅复用正文与角色均未改变且不带可变操作状态的计数。
+  // 图的公开范围变化也会改变出站长度，即使正文与角色没有变化。
   static final _weights =
-      Expando<({String role, String body, Object? version, int weight})>();
+      Expando<
+        ({
+          String role,
+          String body,
+          Object? version,
+          _HistoryAccess access,
+          int weight,
+        })
+      >();
 
   int get tokens {
     if (messages.length - compactedTo < 256) {
@@ -403,24 +457,27 @@ class ChatSession {
     var total = 2; // []
     if (summary.isNotEmpty) total += _tokenWeight(jsonEncode(_summary));
     for (var i = compactedTo; i < messages.length; i++) {
-      if (!inHistory(i)) continue;
+      final access = _historyAccess(i, historyFrom, null);
+      if (access == _HistoryAccess.hidden) continue;
       final m = messages[i];
       if (total > 2) total++; // ,
       final role = m['role'], body = m['content'];
       if (role is! String || body is! String || m['status'] != null) {
-        total += _tokenWeight(jsonEncode(_contextRow(m)));
+        total += _tokenWeight(jsonEncode(_contextRow(m, access)));
         continue;
       }
       var cached = _weights[m];
       if (cached == null ||
           cached.role != role ||
           cached.body != body ||
+          cached.access != access ||
           cached.version != m['uiLanguage']) {
         cached = (
           role: role,
           body: body,
+          access: access,
           version: m['uiLanguage'],
-          weight: _tokenWeight(jsonEncode(_contextRow(m))),
+          weight: _tokenWeight(jsonEncode(_contextRow(m, access))),
         );
         _weights[m] = cached;
       }
@@ -433,7 +490,7 @@ class ChatSession {
     var rounds = 0;
     for (var i = messages.length - 1; i >= compactedTo; i--) {
       if (messages[i]['role'] == 'user' &&
-          inConversation(messages[i]) &&
+          _historyAccess(i, historyFrom, null) != _HistoryAccess.hidden &&
           ++rounds == 2) {
         return i;
       }

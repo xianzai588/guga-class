@@ -30,6 +30,8 @@ import 'package:guga_schedule/features/ai/components/cards.dart'
     show FreeTimeCard;
 import 'package:guga_schedule/features/ai/completion.dart'
     show IncompleteCompletion, testAiConnection;
+import 'package:guga_schedule/features/ai/generative_ui/figure_context.dart'
+    show HistoryFigure;
 import 'package:guga_schedule/features/ai/generative_ui/lesson.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lang/lang_view.dart';
 import 'package:guga_schedule/features/ai/generative_ui/lesson_view.dart';

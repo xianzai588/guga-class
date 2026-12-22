@@ -6,6 +6,47 @@ import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 
 void main() {
+  test('AG-2b R1 长历史按图块的实际投影计数，压缩保留最近两轮可发送问答', () async {
+    final s = ChatSession('w')
+      ..messages = [
+        for (var i = 0; i < 128; i++) ...[
+          {'role': 'user', 'content': '问 $i'},
+          {'role': 'assistant', 'content': '答 $i'},
+        ],
+      ];
+    final index = s.messages.length;
+    s.record('user', '定一个尺寸');
+    final a = s.record(
+      'assistant',
+      '先试试\n```guga\n<card title="玉兰样本"><text>宽度 49127</text></card>\n```\n合适吗？',
+    )..['uiLanguage'] = 'v2';
+    s.record('user', '只限本轮');
+    s.record('assistant', '一次性资料')['contextRead'] = true;
+    s.record('user', '合适');
+    s.record('assistant', '好的');
+    final full = s.tokens;
+    expect(s.context[index + 1]['content'], contains('玉兰样本'));
+    a['tools'] = ['get_schedule'];
+    final rows = s.context;
+    expect(rows.skip(index).map((m) => m['content']), [
+      '定一个尺寸',
+      '先试试\n〔图解〕\n合适吗？',
+      '合适',
+      '好的',
+    ]);
+    expect(s.tokens, estimateTokens(jsonEncode(rows)));
+    expect(s.tokens, lessThan(full));
+    expect(s.split, index);
+    final recent = rows.sublist(index);
+    expect(
+      await HistoryWindow('合适', recent.length).select(recent, remaining: 80),
+      recent,
+    );
+    a['publicFigureTools'] = true;
+    expect(s.tokens, full);
+    expect(s.tokens, estimateTokens(jsonEncode(s.context)));
+  });
+
   test('长会话显示的用量与实际上下文一致，重写消息或切换边界后不使用失效统计', () {
     final s = ChatSession('w')
       ..messages = [

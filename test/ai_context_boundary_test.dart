@@ -1003,6 +1003,123 @@ void main() {
       expect(observed()['candidates'], isEmpty);
     });
 
+    group('AG-2b R1 工作区私有图解', () {
+      const request = '我在准备版画展，帮我规划一周。';
+      const intro = '周二可以安排一次试印。';
+      const clarification = '你想用哪种材料？';
+      const source = '''{@state plateCount=47831}
+<card title="靛蓝试印盘">
+  <slider label="铜版批号" min={47830} max={47865} bind:value={plateCount}/>
+  <text>金属雕塑 {plateCount}</text>
+</card>
+''';
+      final answer = '$intro\n${diagram(source)}\n$clarification';
+
+      Future<void> plan() async {
+        const date = '2026-12-15';
+        f.term.start = DateTime(2026, 12, 14);
+        parseAiReply(
+          '{"courses":[{"name":"金属雕塑","date":"$date","start_section":1,"end_section":2}]}',
+          f.term,
+        ).single.applyTo(f.term);
+        const args = {'from': date, 'to': date};
+        f.model.tool('get_schedule', args);
+        f.model.reply(answer);
+        await f.send(question: request, memoryEnabled: false);
+        expect(f.toolResult('get_schedule', args), contains('金属雕塑'));
+        final row = f.session.messages.last;
+        expect(row['toolNames'], ['get_schedule']);
+        expect(row['tools'], isNotEmpty);
+        expect(row['privateFigures'], isTrue);
+        expect(row['content'], answer);
+        final scope = GugaUiStateRegistry.scopeKey(
+          workspaceId: f.term.id,
+          sessionId: f.session.id,
+          messageId: row['runId'],
+          cardId: 'guga',
+        );
+        f.figures.rememberControls('$scope/0', source, {'plateCount': 47863});
+        expect(
+          f.figures.controlValues('$scope/0', source)['plateCount'],
+          47863,
+        );
+      }
+
+      void checkProjection(Data packet) {
+        final body = jsonEncode(packet);
+        for (final marker in [
+          'plateCount',
+          '靛蓝试印盘',
+          '铜版批号',
+          '金属雕塑',
+          '47831',
+          '47863',
+          '当前图解控件读数',
+          '编辑原图时只改指定处',
+        ]) {
+          expect(body, isNot(contains(marker)), reason: marker);
+        }
+        for (final text in [request, intro, '〔图解〕', clarification]) {
+          expect(body, contains(text));
+        }
+      }
+
+      for (final (name, question, reopen) in [
+        ('反问后短答保留原问和正文', '椴木', false),
+        ('明确改图也不提供原件和操作帧', '把刚才那张图改一下', false),
+        ('重开加密存档后短答仍只隐藏图块', '水性油墨', true),
+      ]) {
+        test(name, () async {
+          await plan();
+          if (reopen) f.session = await f.disk(f.session);
+          f.model.reply('好的。');
+          await f.send(question: question, memoryEnabled: false);
+          final packet = f.model.bodies.last;
+          checkProjection(packet);
+          expect((packet['messages'] as List).skip(1), [
+            {'role': 'user', 'content': request},
+            {'role': 'assistant', 'content': '$intro\n〔图解〕\n$clarification'},
+            {'role': 'user', 'content': question},
+          ]);
+          expect(f.turn.reply.edit, isNull);
+          expect((await f.disk(f.session)).messages[1]['content'], answer);
+        });
+      }
+
+      test('压缩输入保留首轮问答且只给图块占位', () async {
+        await plan();
+        for (final next in ['亚麻布', '再选一个颜色']) {
+          f.model.reply('已选好。');
+          await f.send(question: next, memoryEnabled: false);
+        }
+        final start = f.model.bodies.length;
+        f.model.reply('周二试印');
+        f.model.reply('好的。');
+        await f.send(question: '继续', memoryEnabled: false, autoCompact: true);
+        expect(f.model.bodies.skip(start), hasLength(2));
+        checkProjection(f.model.bodies[start]);
+        expect(f.session.compactedTo, 2);
+        expect(f.session.summary, '周二试印');
+        expect(jsonEncode(f.model.bodies.last), isNot(contains('靛蓝试印盘')));
+      });
+
+      test('本会话回查仍只有原问，图解没有候选', () async {
+        await plan();
+        expect(f.session.canRecallPair(0), isFalse);
+        f.model.tool('search_context', {
+          'query': '靛蓝试印盘',
+          'sources': ['figure'],
+        });
+        retrieve('版画展', 'history');
+        f.model.reply('好的。');
+        await f.send(question: '换个话题，介绍纸张', memoryEnabled: false);
+        expect(observed(2)['candidates'], isEmpty);
+        expect(observed(1)['candidates'].single['snippet'], request);
+        expect(observed()['data'], {'question': request});
+        expect(f.turn.reply.edit, isNull);
+      });
+    });
+
     test('AG-3a R6 已派发后失败的问答仍可跨会话搜读用户原话', () async {
       allow();
       const question = '我喜欢观察石竹的花瓣。';
