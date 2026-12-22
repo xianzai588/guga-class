@@ -67,7 +67,7 @@ class _UserSkills extends ChangeNotifier {
   }) async {
     final saved = await Navigator.push<UserSkill>(
       context,
-      CupertinoPageRoute(builder: (_) => _SkillEditor(this, skill, draft)),
+      aiRoute(context, (_) => _SkillEditor(this, skill, draft)),
     );
     if (saved != null) put(saved);
   }
@@ -84,8 +84,9 @@ class _UserGroup extends StatelessWidget {
     var current = skill;
     Navigator.push(
       context,
-      CupertinoPageRoute<void>(
-        builder: (_) => ListenableBuilder(
+      aiRoute<void>(
+        context,
+        (_) => ListenableBuilder(
           listenable: users,
           builder: (_, _) {
             // 删除后列表立即更新，退出动画仍使用最后一次显示的内容。
@@ -113,7 +114,7 @@ class _UserGroup extends StatelessWidget {
           ? _pickSkill()
           : Navigator.push<SkillImport>(
               context,
-              CupertinoPageRoute(builder: (_) => const _PasteSkill()),
+              aiRoute(context, (_) => const _PasteSkill()),
             ));
       if (context.mounted && draft != null) {
         await users.edit(context, draft: draft);
@@ -192,7 +193,7 @@ Future<bool> _confirm(
   String action, {
   String cancel = '取消',
 }) async =>
-    await showCupertinoDialog<bool>(
+    await showIosDialog<bool>(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
         title: Text(title),

@@ -534,6 +534,8 @@ void main() {
       await tester.tap(find.text('中'));
       await tester.pumpAndSettle();
       expect(find.text('中'), findsOneWidget);
+      await tester.scrollUntilVisible(find.text('能力权限'), 200);
+      await tester.pumpAndSettle();
       await tester.tap(find.text('能力权限'));
       await tester.pumpAndSettle();
       expect(find.byType(BottomSheet), findsNothing);

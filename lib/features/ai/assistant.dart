@@ -30,6 +30,7 @@ import '../../photo_picker.dart';
 import '../../today_page.dart' show teachingWeekOf;
 import '../workspaces/workspace.dart';
 import 'agent_budget.dart';
+import 'ai_theme.dart';
 import 'agent_run.dart';
 import 'chat_turn.dart';
 import 'chat_dispatch.dart';
@@ -69,6 +70,7 @@ import 'search_view.dart';
 import 'skill_manager.dart';
 import 'skills.dart';
 import 'user_skills.dart';
+import 'theme_page.dart';
 import 'tools.dart';
 import 'turn_input.dart';
 import 'turn_decision.dart';
@@ -127,10 +129,14 @@ class AiBackdrop extends StatelessWidget {
     this.dock,
     this.push,
     this.sink,
+    this.paper,
     required this.child,
   }) : assert(dock != null || (push != null && sink != null));
   final AiDock? dock;
   final ValueNotifier<double>? push, sink;
+
+  /// 侧栏底色；不给时按当前主题取。
+  final Color? paper;
   final Widget child;
 
   static double drawerWidth(BuildContext context) =>
@@ -140,7 +146,7 @@ class AiBackdrop extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = push ?? dock!.push, s = sink ?? dock!.sink;
     final ios = IosColors.of(context);
-    final paper = ios.dark ? ios.page : Colors.white;
+    final paper = this.paper ?? (ios.dark ? ios.page : Colors.white);
     return ListenableBuilder(
       listenable: Listenable.merge([p, s]),
       child: child,
@@ -2894,7 +2900,10 @@ class _AssistantState extends State<AssistantPage>
   Widget sendButton({double size = 36}) => ListenableBuilder(
     listenable: input,
     builder: (context, _) {
+      // 底栏里用 App 主题、输入卡里用 AI 主题，颜色都从所在位置取。
       final ios = IosColors.of(context);
+      final ink = Theme.of(context).colorScheme.onSurface;
+      final paper = ios.dark ? ios.page : Colors.white;
       final running = _turn != null;
       final empty = input.text.trim().isEmpty && _shown.isEmpty;
       final waiting = !running && !empty && _attachmentsPending;
@@ -2997,7 +3006,8 @@ class _AssistantState extends State<AssistantPage>
     );
   }
 
-  Widget effortChip() {
+  Widget effortChip(BuildContext context) {
+    final ink = Theme.of(context).colorScheme.onSurface;
     final e = endpoint!;
     final effort = selectedEffort(e);
     return TapRegion(
@@ -3062,8 +3072,10 @@ class _AssistantState extends State<AssistantPage>
   );
 
   /// 底栏拉长后的一行：＋、草稿或提示、强度、发送。点文字开始打字。
+  /// 属于底栏，[context] 是底栏的，按 App 主题取色。
   Widget compactBar(BuildContext context) {
     final ios = IosColors.of(context);
+    final ink = Theme.of(context).colorScheme.onSurface;
     final draft = input.text.trim().replaceAll('\n', ' ');
     return Material(
       type: MaterialType.transparency,
@@ -3118,7 +3130,7 @@ class _AssistantState extends State<AssistantPage>
               flex: 6,
               child: Align(
                 alignment: Alignment.centerRight,
-                child: effortChip(),
+                child: effortChip(context),
               ),
             ),
           sendButton(size: 34),
@@ -3256,7 +3268,7 @@ class _AssistantState extends State<AssistantPage>
                       Expanded(
                         child: Align(
                           alignment: Alignment.centerRight,
-                          child: effortChip(),
+                          child: effortChip(context),
                         ),
                       )
                     else ...[

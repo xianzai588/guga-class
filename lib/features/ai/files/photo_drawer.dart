@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 
+import '../ai_theme.dart';
 import '../../../ios.dart';
 import '../glass.dart';
 import 'photo_library.dart';
@@ -444,13 +445,16 @@ class PhotoDrawerState extends State<PhotoDrawer> {
         opaque: true,
         transitionDuration: Duration(milliseconds: _calm ? 1 : 200),
         reverseTransitionDuration: Duration(milliseconds: _calm ? 1 : 160),
-        pageBuilder: (_, _, _) => PhotoPreview(
-          items: List.of(_items),
-          start: index,
-          thumbs: widget.thumbs,
-          selection: selection,
-          onToggle: (item) => _toggle(item, sweep: true),
-        ),
+        pageBuilder: (route, _, _) => aiThemed(
+          context,
+          (_) => PhotoPreview(
+            items: List.of(_items),
+            start: index,
+            thumbs: widget.thumbs,
+            selection: selection,
+            onToggle: (item) => _toggle(item, sweep: true),
+          ),
+        )(route),
         transitionsBuilder: (_, a, _, child) =>
             FadeTransition(opacity: a, child: child),
       ),

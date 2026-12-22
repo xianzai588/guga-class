@@ -858,7 +858,7 @@ void main() {
     expect(store.book.accent, 'purple');
     expect(
       Theme.of(tester.element(find.byType(SettingsTab))).colorScheme.primary,
-      GugaAccent.purple.light,
+      GugaAccent.purple.colors.light,
     );
     final saved = await tester.runAsync(store.file.readAsString);
     expect(Workbook.read(jsonDecode(saved!)).accent, 'purple');

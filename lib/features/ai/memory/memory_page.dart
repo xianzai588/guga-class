@@ -198,7 +198,7 @@ class _MemoryPageState extends State<MemoryPage>
 
   Future<void> _deleteSelected() async {
     if (_selectedIds.isEmpty) return;
-    final ok = await showCupertinoDialog<bool>(
+    final ok = await showIosDialog<bool>(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
         title: Text('删除选中的 ${_selectedIds.length} 条记忆？'),
@@ -227,7 +227,7 @@ class _MemoryPageState extends State<MemoryPage>
   }
 
   Future<void> _clearAllMemories() async {
-    final ok = await showCupertinoDialog<bool>(
+    final ok = await showIosDialog<bool>(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
         title: const Text('清空全部长期记忆？'),
@@ -743,7 +743,7 @@ class _MemoryPageState extends State<MemoryPage>
     Future<Object?>? closed;
     var working = false;
     String? err;
-    final exported = await showCupertinoDialog<String>(
+    final exported = await showIosDialog<String>(
       context: context,
       builder: (ctx) {
         closed ??= ModalRoute.of(ctx)?.completed;
@@ -859,7 +859,7 @@ class _MemoryPageState extends State<MemoryPage>
     Future<Object?>? closed;
     var working = false;
     String? err;
-    final decrypted = await showCupertinoDialog<DecryptedMemoryArchive>(
+    final decrypted = await showIosDialog<DecryptedMemoryArchive>(
       context: context,
       builder: (ctx) {
         closed ??= ModalRoute.of(ctx)?.completed;
@@ -933,7 +933,7 @@ class _MemoryPageState extends State<MemoryPage>
       tombstones: _tombstones,
     );
 
-    final confirmed = await showCupertinoDialog<bool>(
+    final confirmed = await showIosDialog<bool>(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
         title: const Text('导入预览（非破坏性合并）'),
@@ -971,7 +971,7 @@ class _MemoryPageState extends State<MemoryPage>
       showDockToast(context, '当前没有可导出的记忆');
       return;
     }
-    final ok = await showCupertinoDialog<bool>(
+    final ok = await showIosDialog<bool>(
       context: context,
       builder: (ctx) => CupertinoAlertDialog(
         title: Text('确认明文导出（${markdown ? 'Markdown' : 'JSON'}）？'),
@@ -1375,7 +1375,7 @@ class _MemoryPageState extends State<MemoryPage>
                         icon: Icons.shield_outlined,
                         tint: const Color(0xff35836d),
                         title: '记忆与隐私',
-                        onTap: () => showCupertinoDialog<void>(
+                        onTap: () => showIosDialog<void>(
                           context: context,
                           builder: (ctx) => CupertinoAlertDialog(
                             title: const Text('记忆与隐私'),
@@ -1554,7 +1554,6 @@ class _MemoryEmptyState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     final message = hasFilter
         ? '试试其他关键词或调整筛选条件。'
         : memoryEnabled
@@ -1578,15 +1577,7 @@ class _MemoryEmptyState extends StatelessWidget {
             ),
           ),
           IosRow(
-            tile: IosTile(
-              null,
-              scheme.primary,
-              child: Icon(
-                hasFilter ? Icons.refresh_rounded : Icons.add_rounded,
-                color: scheme.onPrimary,
-                size: 20,
-              ),
-            ),
+            icon: hasFilter ? Icons.refresh_rounded : Icons.add_rounded,
             title: hasFilter ? '显示全部' : '添加记忆',
             onTap: hasFilter ? onShowAll : onAdd,
           ),

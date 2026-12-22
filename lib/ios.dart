@@ -7,14 +7,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart' show SpringSimulation;
 import 'package:flutter/services.dart';
 
+import 'feature_icons.dart';
 import 'glass/dynamics.dart';
 
 /// iOS 分组列表配色：页面底色比单元格深一档，单元格白底、细分隔线。
 class IosColors {
   const IosColors._(this.dark);
   final bool dark;
-  static IosColors of(BuildContext context) =>
-      IosColors._(Theme.of(context).brightness == Brightness.dark);
+  static IosColors of(BuildContext context) => ofTheme(Theme.of(context));
+  static IosColors ofTheme(ThemeData theme) =>
+      IosColors._(theme.brightness == Brightness.dark);
 
   /// iOS 分组页底色（systemGroupedBackground）；课表页用主题底色，不受影响。
   Color get page => dark ? const Color(0xFF14161A) : const Color(0xFFF2F2F7);
@@ -368,33 +370,52 @@ class IosGroup extends StatelessWidget {
   }
 }
 
-/// iOS 设置风格的彩色小图标方块。
+/// iOS 设置风格的彩色小图标方块。AI 页面里换成用户选的图标样式（见 [FeatureIcon]），
+/// 跟随主色、不用 [color]；带自定义图形 [child] 的始终是方块。
 class IosTile extends StatelessWidget {
-  const IosTile(this.icon, this.color, {super.key, this.size = 30, this.child});
+  const IosTile(
+    this.icon,
+    this.color, {
+    super.key,
+    this.size = 30,
+    this.glyphColor,
+    this.child,
+  });
   final IconData? icon;
   final Color color;
   final double size;
 
+  /// AI 页面里代替主色画 [icon]：红色的删除行、不可用的灰色行。
+  final Color? glyphColor;
+
   /// 代替 [icon] 的白色图形，如 GitHub 标志。
   final Widget? child;
   @override
-  Widget build(BuildContext context) => Container(
-    width: size,
-    height: size,
-    // 上亮下深的渐变 + 顶部一道细高光，接近 iOS 设置图标的质感。
-    decoration: BoxDecoration(
-      borderRadius: BorderRadius.circular(size * .27),
-      gradient: LinearGradient(
-        begin: Alignment.topCenter,
-        end: Alignment.bottomCenter,
-        colors: [Color.lerp(color, Colors.white, .22)!, color],
-      ),
-      border: const Border(
-        top: BorderSide(color: Color(0x59FFFFFF), width: .5),
-      ),
-    ),
-    child: child ?? Icon(icon, size: size * .64, color: Colors.white),
-  );
+  Widget build(BuildContext context) =>
+      child == null && FeatureIconTheme.of(context) != null
+      ? SizedBox.square(
+          dimension: size,
+          child: Center(
+            child: FeatureIcon(icon!, size: size * 28 / 30, color: glyphColor),
+          ),
+        )
+      : Container(
+          width: size,
+          height: size,
+          // 上亮下深的渐变 + 顶部一道细高光，接近 iOS 设置图标的质感。
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(size * .27),
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [Color.lerp(color, Colors.white, .22)!, color],
+            ),
+            border: const Border(
+              top: BorderSide(color: Color(0x59FFFFFF), width: .5),
+            ),
+          ),
+          child: child ?? Icon(icon, size: size * .64, color: Colors.white),
+        );
 }
 
 class IosChevron extends StatelessWidget {
@@ -470,6 +491,7 @@ class IosRow extends StatelessWidget {
                     IosTile(
                       icon!,
                       tint ?? Theme.of(context).colorScheme.primary,
+                      glyphColor: enabled ? titleColor : c.chevron,
                     ),
                 const SizedBox(width: 12),
               ] else if (leading != null) ...[
@@ -619,6 +641,80 @@ class _IosSliderRowState extends State<IosSliderRow> {
   }
 }
 
+/// 局部换主题。只包 [Theme] 时 iOS 风格的弹窗、输入框仍沿用外层深浅色，
+/// 这里把两套一起换掉。
+class IosTheme extends StatelessWidget {
+  const IosTheme({super.key, required this.data, required this.child});
+  final ThemeData data;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Theme(
+    data: data,
+    child: CupertinoTheme(
+      data: MaterialBasedCupertinoThemeData(materialTheme: data),
+      // 光标和选区颜色由 App 根部给定，也要换。
+      child: DefaultSelectionStyle(
+        cursorColor: data.colorScheme.primary,
+        selectionColor: data.colorScheme.primary.withValues(alpha: .4),
+        child: child,
+      ),
+    ),
+  );
+}
+
+/// 弹层挂在 Navigator 上，默认拿不到页面自己的主题（AI 页面有单独的主题），
+/// 这三个入口把打开处的主题带进去。
+Future<T?> showIosDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  bool barrierDismissible = false,
+}) => showCupertinoDialog<T>(
+  context: context,
+  barrierDismissible: barrierDismissible,
+  builder: _themed(context, builder),
+);
+
+Future<T?> showIosPopup<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+}) => showCupertinoModalPopup<T>(
+  context: context,
+  builder: _themed(context, builder),
+);
+
+Future<T?> showIosOverlay<T>({
+  required BuildContext context,
+  required RoutePageBuilder pageBuilder,
+  required bool barrierDismissible,
+  required Color barrierColor,
+  required Duration transitionDuration,
+  String? barrierLabel,
+  RouteTransitionsBuilder? transitionBuilder,
+}) {
+  final theme = Theme.of(context);
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: barrierDismissible,
+    barrierLabel: barrierLabel,
+    barrierColor: barrierColor,
+    transitionDuration: transitionDuration,
+    transitionBuilder: transitionBuilder,
+    pageBuilder: (_, a, b) => IosTheme(
+      data: theme,
+      child: Builder(builder: (ctx) => pageBuilder(ctx, a, b)),
+    ),
+  );
+}
+
+WidgetBuilder _themed(BuildContext context, WidgetBuilder builder) {
+  final theme = Theme.of(context);
+  return (_) => IosTheme(
+    data: theme,
+    child: Builder(builder: builder),
+  );
+}
+
 /// iOS 操作表：选项列表 + 单独的“取消”。返回选中的文字，取消为 null。
 Future<String?> showIosActions(
   BuildContext context, {
@@ -633,7 +729,7 @@ Future<String?> showIosActions(
 
   /// 选项下面的一行灰色小字，如格式能用在哪里。
   Map<String, String> subtitles = const {},
-}) => showCupertinoModalPopup<String>(
+}) => showIosPopup<String>(
   context: context,
   builder: (ctx) => CupertinoActionSheet(
     title: title == null ? null : Text(title),
@@ -800,7 +896,7 @@ Future<DateTime?> showIosDatePicker(
   String? title,
 }) {
   var picked = DateTime(initial.year, initial.month, initial.day);
-  return showCupertinoModalPopup<DateTime>(
+  return showIosPopup<DateTime>(
     context: context,
     builder: (ctx) => IosPickerSheet(
       title: title,
@@ -836,7 +932,7 @@ Future<String?> showIosInput(
   String placeholder = '名称',
 }) {
   final controller = TextEditingController(text: value);
-  return showCupertinoDialog<String>(
+  return showIosDialog<String>(
     context: context,
     builder: (ctx) => CupertinoAlertDialog(
       title: Text(title),

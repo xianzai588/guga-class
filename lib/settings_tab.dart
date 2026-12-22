@@ -447,7 +447,7 @@ class SettingsTab extends StatelessWidget {
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    for (final a in GugaAccent.values)
+                    for (final a in GugaAccent.appChoices)
                       Padding(
                         padding: const EdgeInsets.only(left: 8),
                         child: Semantics(
@@ -464,8 +464,8 @@ class SettingsTab extends StatelessWidget {
                                         store.change((b) => b.accent = a.name),
                                   ),
                             child: _Swatch(
-                              color: dark ? a.dark : a.light,
-                              mark: dark ? a.onDark : Colors.white,
+                              color: dark ? a.colors.dark : a.colors.light,
+                              mark: dark ? a.colors.onDark : Colors.white,
                               selected: a == accent,
                             ),
                           ),

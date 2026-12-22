@@ -2,7 +2,7 @@ part of 'assistant.dart';
 
 extension _Panels on _AssistantState {
   Future<ProviderConsentDecision> askMemoryProviderConsent(String host) async =>
-      await showCupertinoDialog<ProviderConsentDecision>(
+      await showIosDialog<ProviderConsentDecision>(
         context: context,
         builder: (ctx) => CupertinoAlertDialog(
           title: const Text('允许向此服务商发送长期记忆？'),
@@ -34,7 +34,7 @@ extension _Panels on _AssistantState {
       ProviderConsentDecision.deny;
 
   Future<bool> confirm(String title, String body) async =>
-      await showCupertinoDialog<bool>(
+      await showIosDialog<bool>(
         context: context,
         builder: (ctx) => CupertinoAlertDialog(
           title: Text(title),
@@ -65,15 +65,13 @@ extension _Panels on _AssistantState {
     if (!aiBuiltinEnabled) return;
     await Navigator.push(
       context,
-      CupertinoPageRoute<void>(builder: (_) => const AiSettingsPage()),
+      aiRoute<void>(context, (_) => const AiSettingsPage()),
     );
     if (mounted) await loadSettings();
   }
 
-  void externalImport() => Navigator.push(
-    context,
-    MaterialPageRoute(builder: (_) => AiImportPage(store)),
-  );
+  void externalImport() =>
+      Navigator.push(context, aiRoute(context, (_) => AiImportPage(store)));
 
   /// 毛玻璃底部面板，内容是一串 iOS 分组。
   /// 质感 v2 的弹层：曲线 (.32,.72,0,1) 500ms 上滑，背后整页压暗 18% 并缩到 0.97。
@@ -228,8 +226,9 @@ extension _Panels on _AssistantState {
     final here = ModalRoute.of(context);
     await Navigator.push(
       context,
-      CupertinoPageRoute<void>(
-        builder: (_) => SkillManagerPage(
+      aiRoute<void>(
+        context,
+        (_) => SkillManagerPage(
           disabled: disabledSkills,
           userSkillStore: _skillStore,
           onChanged: saveDisabledSkills,
@@ -253,8 +252,9 @@ extension _Panels on _AssistantState {
     final workspaceNames = {for (final t in store.book.tables) t.id: t.name};
     await Navigator.push(
       context,
-      CupertinoPageRoute<void>(
-        builder: (_) => MemoryPage(
+      aiRoute<void>(
+        context,
+        (_) => MemoryPage(
           store: memory!,
           memoryEnabled: memoryEnabled,
           onMemoryEnabledChanged: saveMemoryEnabled,
@@ -285,8 +285,9 @@ extension _Panels on _AssistantState {
     if (!aiBuiltinEnabled) return;
     await Navigator.push(
       context,
-      CupertinoPageRoute<void>(
-        builder: (_) => StudyPlansPage(
+      aiRoute<void>(
+        context,
+        (_) => StudyPlansPage(
           store: studyPlans!,
           term: term,
           onAskReplan: (plan) {
@@ -539,8 +540,9 @@ extension _Panels on _AssistantState {
     List<Widget> Function(BuildContext, StateSetter) rows,
   ) => Navigator.push<void>(
     context,
-    CupertinoPageRoute<void>(
-      builder: (ctx) => Scaffold(
+    aiRoute<void>(
+      context,
+      (ctx) => Scaffold(
         backgroundColor: IosColors.of(ctx).page,
         appBar: IosSettingsBar(title, actions: const []),
         body: SafeArea(
@@ -590,6 +592,15 @@ extension _Panels on _AssistantState {
         ),
       ],
     );
+  }
+
+  /// 存课表文件里的设置，失败时提示。
+  Future<void> _saved(Future<void> Function() action) async {
+    try {
+      await action();
+    } catch (_) {
+      notice('未能保存设置，请重试');
+    }
   }
 
   Future<void> configPage() async {
@@ -677,8 +688,9 @@ extension _Panels on _AssistantState {
                 onTap: () async {
                   final limits = await Navigator.push<TaskLimits>(
                     ctx,
-                    CupertinoPageRoute(
-                      builder: (_) => TaskSettingsPage(
+                    aiRoute(
+                      ctx,
+                      (_) => TaskSettingsPage(
                         initial: profiles.taskLimits,
                         model: e.model,
                         window: profiles.limit,
@@ -700,8 +712,9 @@ extension _Panels on _AssistantState {
               title: '远程工具 · MCP',
               onTap: () => Navigator.push(
                 ctx,
-                CupertinoPageRoute<void>(
-                  builder: (_) => McpSettingsPage(
+                aiRoute<void>(
+                  ctx,
+                  (_) => McpSettingsPage(
                     modelHost: e == null ? '' : Uri.parse(e.url).origin,
                     reservedTokens: profiles.reservedTokens,
                   ),
@@ -713,6 +726,19 @@ extension _Panels on _AssistantState {
         IosGroup(
           header: '个性化',
           children: [
+            IosRow(
+              key: const ValueKey('guga-ai-theme'),
+              icon: Icons.palette_rounded,
+              tint: const Color(0xFF5E5CE6),
+              title: '主题',
+              subtitle: themeSummary(store.book),
+              onTap: () => open(
+                () => Navigator.push<void>(
+                  ctx,
+                  aiRoute(ctx, (_) => ThemePage(store: store, guard: _saved)),
+                ),
+              ),
+            ),
             IosRow(
               icon: Icons.bookmark_rounded,
               tint: const Color(0xff7061cf),
@@ -837,7 +863,7 @@ extension _Panels on _AssistantState {
               IosRow(
                 title: '当前摘要',
                 value: '${kilo(estimateTokens(session.summary))} Token',
-                onTap: () => showCupertinoDialog<void>(
+                onTap: () => showIosDialog<void>(
                   context: ctx,
                   barrierDismissible: true,
                   builder: (d) => CupertinoAlertDialog(
@@ -1137,7 +1163,7 @@ extension _Panels on _AssistantState {
     drawerC.value = 0;
     drawerC.animateTo(1, duration: span(420), curve: curve);
     var closing = false;
-    final next = await showGeneralDialog<ChatSession>(
+    final next = await showIosOverlay<ChatSession>(
       context: context,
       barrierDismissible: false,
       barrierColor: Colors.transparent,

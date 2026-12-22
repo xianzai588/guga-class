@@ -423,13 +423,14 @@ class LocalTerm {
   }
 
   /// 已结束的考试，按时间倒序（最近考完的排前面）。
-  List<LocalExam> finishedExams(DateTime now) => [
-    for (final e in exams)
-      if (e.isEnded(now)) e,
-  ]..sort((a, b) {
-    final d = b.date.compareTo(a.date);
-    return d != 0 ? d : b.startMinute.compareTo(a.startMinute);
-  });
+  List<LocalExam> finishedExams(DateTime now) =>
+      [
+        for (final e in exams)
+          if (e.isEnded(now)) e,
+      ]..sort((a, b) {
+        final d = b.date.compareTo(a.date);
+        return d != 0 ? d : b.startMinute.compareTo(a.startMinute);
+      });
 
   Json toJson() => {
     'id': id,
@@ -703,6 +704,21 @@ class Workbook {
   String theme = 'system';
   bool startupAnimation = true;
 
+  /// 以下几项只作用于 AI 页面。深浅色：app 跟随 App，light / dark 为手动指定。
+  String aiTheme = 'app';
+
+  /// AI 主色（GugaAccent.name，自定义时为 custom）；没选过时为空，跟随 [accent]。
+  String? aiAccent;
+
+  /// 自定义 AI 主色 `#RRGGBB`；改选预设后仍留着，再点「自定义」时接着用。
+  String? aiCustomAccent;
+
+  /// AI 主色跟随当前课表的壁纸；没有壁纸时仍用 [aiAccent]。
+  bool aiWallpaperAccent = false;
+
+  /// AI 设置和二级页的图标样式（FeatureIconStyle.name）。
+  String aiIconStyle = 'duotone';
+
   /// 设置页按住圆钮解锁的「开发者」分组。全局生效。
   bool developer = false;
   String dockEntry = 'ai';
@@ -724,6 +740,11 @@ class Workbook {
     'accent': accent,
     'theme': theme,
     'startupAnimation': startupAnimation,
+    if (aiTheme != 'app') 'aiTheme': aiTheme,
+    'aiAccent': ?aiAccent,
+    'aiCustomAccent': ?aiCustomAccent,
+    if (aiWallpaperAccent) 'aiWallpaperAccent': true,
+    if (aiIconStyle != 'duotone') 'aiIconStyle': aiIconStyle,
     if (developer) 'developer': true,
     if (dockEntry == 'import') 'dockEntry': dockEntry,
     'uiLanguage': uiLanguage.name,
@@ -743,6 +764,19 @@ class Workbook {
           ..accent = data['accent'] is String
               ? data['accent'] as String
               : 'blue'
+          ..aiTheme = const ['light', 'dark'].contains(data['aiTheme'])
+              ? data['aiTheme'] as String
+              : 'app'
+          ..aiAccent = data['aiAccent'] is String
+              ? data['aiAccent'] as String
+              : null
+          ..aiCustomAccent = data['aiCustomAccent'] is String
+              ? data['aiCustomAccent'] as String
+              : null
+          ..aiWallpaperAccent = data['aiWallpaperAccent'] == true
+          ..aiIconStyle = data['aiIconStyle'] is String
+              ? data['aiIconStyle'] as String
+              : 'duotone'
           ..theme = const ['light', 'dark'].contains(data['theme'])
               ? data['theme'] as String
               : 'system'

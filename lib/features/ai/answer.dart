@@ -314,7 +314,7 @@ class _HtmlSheetState extends State<_HtmlSheet> {
 
 Future<void> confirmAnswerLink(BuildContext context, String? url) async {
   if (url == null || Uri.tryParse(url)?.scheme != 'https') return;
-  final open = await showCupertinoDialog<bool>(
+  final open = await showIosDialog<bool>(
     context: context,
     builder: (ctx) => CupertinoAlertDialog(
       title: const Text('使用浏览器打开？'),

@@ -8,6 +8,7 @@ import 'package:timetable/timetable.dart';
 
 import 'ai_endpoint.dart';
 import 'ai_settings.dart';
+import 'features/ai/ai_theme.dart';
 import 'features/workspaces/workspace.dart';
 import 'glass_dock.dart';
 import 'ios.dart';
@@ -511,7 +512,7 @@ class _AiImportState extends State<AiImportPage> {
     FocusScope.of(context).unfocus();
     await Navigator.push(
       context,
-      MaterialPageRoute<void>(builder: (_) => const AiSettingsPage()),
+      aiRoute<void>(context, (_) => const AiSettingsPage()),
     );
     await loadEndpoint();
   }

@@ -14,6 +14,7 @@ import 'package:timetable/campus_theme.dart';
 import 'package:timetable/timetable.dart';
 
 import 'ai_endpoint.dart' show aiBuiltinEnabled;
+import 'features/ai/ai_theme.dart';
 import 'features/ai/assistant.dart';
 import 'features/ai/files/image_import.dart';
 import 'appearance_page.dart';
@@ -380,17 +381,20 @@ class _SchedulePageState extends State<SchedulePage>
   Future<void> _pushAssistant({required bool autofocus}) async {
     if (_assistantRoute != null) return;
     final route = MaterialPageRoute<void>(
-      builder: (_) => AssistantPage(
+      builder: (_) => AiTheme(
         widget.store,
-        key: _assistantKey,
-        showBack: true,
-        autofocus: autofocus,
-        fieldShown: autofocus,
-        onOpenExam: (e) => guarded(() => examEditor(exam: e)),
-        onOpenSchedule: (day) {
-          Navigator.of(context).pop();
-          _showSchedule(day);
-        },
+        child: AssistantPage(
+          widget.store,
+          key: _assistantKey,
+          showBack: true,
+          autofocus: autofocus,
+          fieldShown: autofocus,
+          onOpenExam: (e) => guarded(() => examEditor(exam: e)),
+          onOpenSchedule: (day) {
+            Navigator.of(context).pop();
+            _showSchedule(day);
+          },
+        ),
       ),
     );
     setState(() {
@@ -1733,15 +1737,18 @@ class _SchedulePageState extends State<SchedulePage>
     }
 
     final assistant = visited.contains(2) && _assistantRoute == null
-        ? AssistantPage(
+        ? AiTheme(
             widget.store,
-            key: _assistantKey,
-            dock: ai,
-            active: tab == 2 && !importTab,
-            fieldShown: compose,
-            bottomInset: lift + GugaDock.height,
-            onOpenExam: (e) => guarded(() => examEditor(exam: e)),
-            onOpenSchedule: _showSchedule,
+            child: AssistantPage(
+              widget.store,
+              key: _assistantKey,
+              dock: ai,
+              active: tab == 2 && !importTab,
+              fieldShown: compose,
+              bottomInset: lift + GugaDock.height,
+              onOpenExam: (e) => guarded(() => examEditor(exam: e)),
+              onOpenSchedule: _showSchedule,
+            ),
           )
         : const SizedBox.shrink();
 
@@ -1781,170 +1788,182 @@ class _SchedulePageState extends State<SchedulePage>
     );
 
     // AI 页开侧栏、弹配置时，整页（含底栏）被推开或缩小；其他页面不受影响。
-    return AiBackdrop(
-      dock: ai,
-      child: Scaffold(
-        resizeToAvoidBottomInset: false,
-        backgroundColor: ios.page,
-        body: LiquidGlassScene(
-          background: NotificationListener<ScrollNotification>(
-            onNotification: dockScroll,
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                _TabSwitcher(
-                  tab: tab,
-                  canvas: [
-                    todayPageTone(context, term).color,
-                    scheduleCanvas(context, term),
-                    importTab || ios.dark ? ios.page : Colors.white,
-                    ios.page,
-                  ],
-                  children: [
-                    TodayBackdrop(
-                      store: widget.store,
-                      term: term,
-                      child: SafeArea(
-                        bottom: false,
-                        child: insetPage(
-                          0,
-                          (inset) => TodayPage(
-                            store: widget.store,
-                            day: selectedDay,
-                            bottomInset: inset,
-                            onImport: () => guarded(openImport),
-                            onCourseTap: (c, w) =>
-                                guarded(() => detail(c, shownWeek: w)),
-                            onExamTap: (e) =>
-                                guarded(() => examEditor(exam: e)),
-                            onAddExam: (d) => guarded(() => examEditor(day: d)),
-                            onExamHistory: () => guarded(examHistory),
-                          ),
-                        ),
-                      ),
-                    ),
-                    RepaintBoundary(
-                      key: picture,
-                      child: ScheduleBackdrop(
+    final aiIos = IosColors.ofTheme(
+      aiThemeOf(Theme.of(context), widget.store.book),
+    );
+    final aiPaper = aiIos.dark ? aiIos.page : Colors.white;
+    // AI 主题会改状态栏图标深浅，离开 AI 页时由这里换回 App 的。
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: ios.dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
+      child: AiBackdrop(
+        dock: ai,
+        paper: aiPaper,
+        child: Scaffold(
+          resizeToAvoidBottomInset: false,
+          backgroundColor: ios.page,
+          body: LiquidGlassScene(
+            background: NotificationListener<ScrollNotification>(
+              onNotification: dockScroll,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  _TabSwitcher(
+                    tab: tab,
+                    canvas: [
+                      todayPageTone(context, term).color,
+                      scheduleCanvas(context, term),
+                      importTab ? ios.page : aiPaper,
+                      ios.page,
+                    ],
+                    children: [
+                      TodayBackdrop(
                         store: widget.store,
                         term: term,
-                        child: SafeArea(child: timetable(pages)),
-                      ),
-                    ),
-                    if (importTab)
-                      importVisited ? importPage : const SizedBox.shrink()
-                    else
-                      assistant,
-                    if (visited.contains(3))
-                      ColoredBox(
-                        color: ios.page,
                         child: SafeArea(
                           bottom: false,
                           child: insetPage(
-                            3,
-                            (inset) => SettingsTab(
+                            0,
+                            (inset) => TodayPage(
                               store: widget.store,
-                              currentWeek: currentWeek,
-                              today: todayStatus(),
-                              guard: guarded,
+                              day: selectedDay,
                               bottomInset: inset,
-                              actions: SettingsActions(
-                                guide: showGuide,
-                                aiSettings: aiBuiltinEnabled
-                                    ? _openAiSettings
-                                    : null,
-                                openAi: () => _pushAssistant(autofocus: false),
-                                manage: manage,
-                                startDate: startDate,
-                                removed: removed,
-                                toggleReminder: toggle,
-                                toggleCalendar: calendarBusy
-                                    ? null
-                                    : toggleCalendar,
-                                testReminder: testReminder,
-                                reminderSetup: reminderSetup,
-                                toggleKeepAlive: toggleKeepAlive,
-                                widgets: widgets,
-                                periods: periods,
-                                appearance: appearance,
-                                disconnect: disconnect,
-                                licenses: licenses,
-                              ),
+                              onImport: () => guarded(openImport),
+                              onCourseTap: (c, w) =>
+                                  guarded(() => detail(c, shownWeek: w)),
+                              onExamTap: (e) =>
+                                  guarded(() => examEditor(exam: e)),
+                              onAddExam: (d) =>
+                                  guarded(() => examEditor(day: d)),
+                              onExamHistory: () => guarded(examHistory),
                             ),
                           ),
                         ),
-                      )
-                    else
-                      const SizedBox.shrink(),
-                    // 导入模式下 AI 页从「＋」推成独立页面；收回时停在这个永不显示的位置，
-                    // 会话和草稿不丢，下次推出来还是同一个页面。
-                    if (importTab) assistant else const SizedBox.shrink(),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          overlay: Positioned(
-            left: 16,
-            right: 16,
-            bottom: lift,
-            // 输入卡在右侧胶囊的位置展开，两者同步交接，不再各自动画。
-            child: ListenableBuilder(
-              listenable: ai,
-              builder: (context, child) => AnimatedBuilder(
-                animation: ai.expansion,
-                child: child,
-                builder: (_, child) {
-                  final t = tab == 2 && !importTab ? ai.expansion.value : 0.0;
-                  final fade = AiDock.handoff.transform(t);
-                  return IgnorePointer(
-                    ignoring:
-                        tab == 2 && !importTab && (ai.typing || fade == 1),
-                    child: Opacity(
-                      opacity: 1 - fade,
-                      child: _KeyboardLift(
-                        active: searchOpen && importFocus.hasFocus,
-                        pad: pad,
-                        child: child!,
                       ),
-                    ),
-                  );
-                },
-              ),
-              child: ValueListenableBuilder(
-                valueListenable: selectedDay,
-                builder: (_, day, _) => DockSwipe(
-                  collapsed: collapsed,
-                  enabled: !compose && !searchOpen,
-                  onChanged: foldDock,
-                  // 「下一节」交给底栏摆放：展开时托在上方，收起时同一块玻璃连贯地落进底栏中间。
-                  child: GugaDock(
-                    tab: tab,
-                    importEntry: dockEntry == 'import',
-                    onTab: select,
-                    action: dockAction(day),
-                    field: compose
-                        ? ListenableBuilder(
-                            listenable: ai,
-                            builder: (context, _) => ai.bar(context),
-                          )
-                        : searchOpen
-                        ? SchoolSearchField(importQuery, importFocus)
-                        : null,
-                    onFieldEnd: searchOpen
-                        ? endImportSearch
-                        : () => setState(() => aiTabs = true),
-                    collapsed: collapsed,
-                    onExpand: () => foldDock(false),
-                    onFold: foldDock,
-                    accessory: next == null
-                        ? null
-                        : (fold) => NextClassBar(
-                            term,
-                            next,
-                            fold: fold,
-                            onTap: () => openDay(schoolToday()),
+                      RepaintBoundary(
+                        key: picture,
+                        child: ScheduleBackdrop(
+                          store: widget.store,
+                          term: term,
+                          child: SafeArea(child: timetable(pages)),
+                        ),
+                      ),
+                      if (importTab)
+                        importVisited ? importPage : const SizedBox.shrink()
+                      else
+                        assistant,
+                      if (visited.contains(3))
+                        ColoredBox(
+                          color: ios.page,
+                          child: SafeArea(
+                            bottom: false,
+                            child: insetPage(
+                              3,
+                              (inset) => SettingsTab(
+                                store: widget.store,
+                                currentWeek: currentWeek,
+                                today: todayStatus(),
+                                guard: guarded,
+                                bottomInset: inset,
+                                actions: SettingsActions(
+                                  guide: showGuide,
+                                  aiSettings: aiBuiltinEnabled
+                                      ? _openAiSettings
+                                      : null,
+                                  openAi: () =>
+                                      _pushAssistant(autofocus: false),
+                                  manage: manage,
+                                  startDate: startDate,
+                                  removed: removed,
+                                  toggleReminder: toggle,
+                                  toggleCalendar: calendarBusy
+                                      ? null
+                                      : toggleCalendar,
+                                  testReminder: testReminder,
+                                  reminderSetup: reminderSetup,
+                                  toggleKeepAlive: toggleKeepAlive,
+                                  widgets: widgets,
+                                  periods: periods,
+                                  appearance: appearance,
+                                  disconnect: disconnect,
+                                  licenses: licenses,
+                                ),
+                              ),
+                            ),
                           ),
+                        )
+                      else
+                        const SizedBox.shrink(),
+                      // 导入模式下 AI 页从「＋」推成独立页面；收回时停在这个永不显示的位置，
+                      // 会话和草稿不丢，下次推出来还是同一个页面。
+                      if (importTab) assistant else const SizedBox.shrink(),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            overlay: Positioned(
+              left: 16,
+              right: 16,
+              bottom: lift,
+              // 输入卡在右侧胶囊的位置展开，两者同步交接，不再各自动画。
+              // 底栏始终用 App 主题，不跟 AI 主题变。
+              child: ListenableBuilder(
+                listenable: ai,
+                builder: (context, child) => AnimatedBuilder(
+                  animation: ai.expansion,
+                  child: child,
+                  builder: (_, child) {
+                    final t = tab == 2 && !importTab ? ai.expansion.value : 0.0;
+                    final fade = AiDock.handoff.transform(t);
+                    return IgnorePointer(
+                      ignoring:
+                          tab == 2 && !importTab && (ai.typing || fade == 1),
+                      child: Opacity(
+                        opacity: 1 - fade,
+                        child: _KeyboardLift(
+                          active: searchOpen && importFocus.hasFocus,
+                          pad: pad,
+                          child: child!,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+                child: ValueListenableBuilder(
+                  valueListenable: selectedDay,
+                  builder: (_, day, _) => DockSwipe(
+                    collapsed: collapsed,
+                    enabled: !compose && !searchOpen,
+                    onChanged: foldDock,
+                    // 「下一节」交给底栏摆放：展开时托在上方，收起时同一块玻璃连贯地落进底栏中间。
+                    child: GugaDock(
+                      tab: tab,
+                      importEntry: dockEntry == 'import',
+                      onTab: select,
+                      action: dockAction(day),
+                      field: compose
+                          ? ListenableBuilder(
+                              listenable: ai,
+                              builder: (context, _) => ai.bar(context),
+                            )
+                          : searchOpen
+                          ? SchoolSearchField(importQuery, importFocus)
+                          : null,
+                      onFieldEnd: searchOpen
+                          ? endImportSearch
+                          : () => setState(() => aiTabs = true),
+                      collapsed: collapsed,
+                      onExpand: () => foldDock(false),
+                      onFold: foldDock,
+                      accessory: next == null
+                          ? null
+                          : (fold) => NextClassBar(
+                              term,
+                              next,
+                              fold: fold,
+                              onTap: () => openDay(schoolToday()),
+                            ),
+                    ),
                   ),
                 ),
               ),
