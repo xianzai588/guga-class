@@ -30,7 +30,10 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "app.guga.schedule"
+        // 手环测试包独立安装，避免调试签名与原版冲突。
+        val bandPreview = project.findProperty("gugaBandPreview") == "true"
+        applicationId = if (bandPreview) "app.guga.schedule.band7" else "app.guga.schedule"
+        manifestPlaceholders["gugaLabel"] = if (bandPreview) "咕嘎手环版" else "咕嘎课程表"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.

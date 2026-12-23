@@ -33,6 +33,7 @@ import 'ios.dart';
 import 'library_page.dart';
 import 'periods_page.dart';
 import 'platform/calendar_sync.dart';
+import 'platform/mi_band_7.dart';
 import 'platform/projection.dart';
 import 'settings_tab.dart';
 import 'startup_page.dart';
@@ -774,6 +775,7 @@ class _SchedulePageState extends State<SchedulePage>
     final kinds = {
       'WakeUp 课程表 CSV': 'WakeUp 可直接导入，Excel、WPS 能打开',
       '日历 ICS': '手机日历、Google、Outlook、飞书、钉钉',
+      '小米手环 7': '导出含课程和考试的离线小程序，需手动安装',
       if (current) '本周课表图片': '发给同学或存到相册',
       '咕嘎存档': '作息、调课、颜色全保留，用咕嘎打开',
     };
@@ -785,6 +787,10 @@ class _SchedulePageState extends State<SchedulePage>
     );
     if (!mounted || kind == null) return;
     final name = archiveFileName(t.name);
+    if (kind == '小米手环 7') {
+      final bytes = await miBand7Package(t);
+      return shareBytes(bytes, 'application/octet-stream', '$name-band7.bin');
+    }
     if (kind == '本周课表图片') {
       leave?.call();
       return shareBytes(await captureWeek(), 'image/png', '$name.png');
