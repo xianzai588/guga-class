@@ -33,6 +33,7 @@ class AiGlass extends StatelessWidget {
     required this.child,
     this.menu = false,
     this.raised = false,
+    this.reveal,
   });
   final double radius;
   final Widget child;
@@ -42,6 +43,10 @@ class AiGlass extends StatelessWidget {
 
   /// 输入框：描边稍深、影子稍大。
   final bool raised;
+
+  /// 弹出进度 0～1。毛玻璃外面不能套透明度动画：半透明期间取不到背后的画面，
+  /// 模糊会等动画结束才突然出现。所以由玻璃自己把模糊、底色和内容一起渐变。
+  final Animation<double>? reveal;
 
   static ui.ImageFilter filter(double blur, double saturation) {
     final s = saturation, r = .2126 * (1 - s), g = .7152 * (1 - s);
@@ -63,6 +68,18 @@ class AiGlass extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final reveal = this.reveal;
+    if (reveal == null) return _glass(context, 1, child);
+    return AnimatedBuilder(
+      animation: reveal,
+      child: FadeTransition(opacity: reveal, child: child),
+      builder: (context, child) =>
+          _glass(context, reveal.value.clamp(0.0, 1.0), child!),
+    );
+  }
+
+  Widget _glass(BuildContext context, double t, Widget child) {
+    Color fade(Color c) => c.withValues(alpha: c.a * t);
     final dark = Theme.of(context).brightness == Brightness.dark;
     final solid = !menu && AiGlassScope.solidOf(context);
     final r = BorderRadius.circular(radius);
@@ -90,27 +107,38 @@ class AiGlass extends StatelessWidget {
             ),
           ];
     return DecoratedBox(
-      decoration: BoxDecoration(borderRadius: r, boxShadow: shadows),
+      decoration: BoxDecoration(
+        borderRadius: r,
+        boxShadow: [for (final s in shadows) s.copyWith(color: fade(s.color))],
+      ),
       position: DecorationPosition.background,
       child: ClipRRect(
         borderRadius: r,
         child: BackdropFilter(
-          enabled: !solid,
-          filter: menu ? filter(40, 1.8) : filter(18, 1.6),
+          enabled: !solid && t > 0,
+          filter: menu
+              ? filter(40 * t, 1 + .8 * t)
+              : filter(18 * t, 1 + .6 * t),
           child: DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: r,
-              color: menu
-                  ? (dark ? const Color(0x992C2F36) : const Color(0x78FFFFFF))
-                  : (dark ? const Color(0xF02C2F36) : const Color(0xF5FFFFFF))
-                        .withValues(alpha: solid ? 1 : null),
+              color: fade(
+                menu
+                    ? (dark ? const Color(0x992C2F36) : const Color(0x78FFFFFF))
+                    : (dark ? const Color(0xF02C2F36) : const Color(0xF5FFFFFF))
+                          .withValues(alpha: solid ? 1 : null),
+              ),
               border: Border.all(
                 width: .5,
-                color: menu
-                    ? (dark ? const Color(0x1FFFFFFF) : const Color(0x0F000000))
-                    : dark
-                    ? const Color(0x14FFFFFF)
-                    : Color.fromRGBO(0, 0, 0, raised ? .09 : .07),
+                color: fade(
+                  menu
+                      ? (dark
+                            ? const Color(0x1FFFFFFF)
+                            : const Color(0x0F000000))
+                      : dark
+                      ? const Color(0x14FFFFFF)
+                      : Color.fromRGBO(0, 0, 0, raised ? .09 : .07),
+                ),
               ),
             ),
             child: child,
@@ -500,11 +528,15 @@ class AiMenuPanel<T> extends StatelessWidget {
     required this.entries,
     required this.onSelected,
     this.title,
+    this.reveal,
   });
 
   final List<AiMenuEntry<T>?> entries;
   final ValueChanged<T> onSelected;
   final String? title;
+
+  /// 弹出进度，见 [AiGlass.reveal]。
+  final Animation<double>? reveal;
 
   @override
   Widget build(BuildContext context) {
@@ -515,6 +547,7 @@ class AiMenuPanel<T> extends StatelessWidget {
     return AiGlass(
       radius: 28,
       menu: true,
+      reveal: reveal,
       child: Material(
         type: MaterialType.transparency,
         child: Padding(
@@ -612,10 +645,8 @@ Future<T?> showAiMenu<T>(
   barrierLabel: '关闭菜单',
   barrierColor: Colors.transparent,
   transitionDuration: const Duration(milliseconds: 220),
-  transitionBuilder: (ctx, a, _, child) {
-    final t = CurvedAnimation(parent: a, curve: Curves.easeOutCubic);
-    return FadeTransition(opacity: t, child: child);
-  },
+  // 不能在这里整体淡入（不传也会默认淡入），由菜单的玻璃自己渐变。
+  transitionBuilder: (_, _, _, child) => child,
   pageBuilder: (ctx, a, _) {
     final t = CurvedAnimation(parent: a, curve: Curves.easeOutBack);
     return Stack(
@@ -636,6 +667,7 @@ Future<T?> showAiMenu<T>(
             alignment: Alignment.topRight,
             child: AiMenuPanel<T>(
               title: title,
+              reveal: CurvedAnimation(parent: a, curve: Curves.easeOutCubic),
               entries: entries,
               onSelected: (value) => Navigator.pop(ctx, value),
             ),
