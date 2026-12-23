@@ -19,7 +19,17 @@ function start(events, extra = {}) {
   const data = { events, labels, monday, weeks: 20, starts, seasons: [], ...extra }
   const app = { current: {} }
   const widgets = new Set()
-  let tick
+  let tick, pulse
+  const timer = {
+    createTimer(delay, interval, callback) {
+      assert.ok(delay > 0 && delay <= 1000)
+      assert.equal(interval, 1000)
+      assert.ok(!pulse)
+      pulse = callback
+      return 0
+    },
+    stopTimer(id) { assert.equal(id, 0); pulse = null }
+  }
   const clock = {
     event: { MINUTEEND: 1 },
     addEventListener(event, handler) { assert.equal(event, 1); tick = handler },
@@ -30,7 +40,7 @@ function start(events, extra = {}) {
       p.y + p.h <= 480, JSON.stringify(p))
   }
   const ui = {
-    widget: { TEXT: 1, BUTTON: 2, FILL_RECT: 3, IMG: 4 },
+    widget: { TEXT: 1, BUTTON: 2, FILL_RECT: 3, IMG: 4, ARC: 5 },
     align: {}, text_style: {}, prop: { TEXT: 1, MORE: 2 }, event: { CLICK_UP: 1 },
     createWidget(type, p) {
       bounds(p)
@@ -51,15 +61,16 @@ function start(events, extra = {}) {
   const device = vm.createContext({
     __$$hmAppManager$$__: { currentApp: app },
     DeviceRuntimeCore: { App: x => x, Page: x => x },
-    hmSensor: { id: { TIME: 1 }, createSensor: () => clock }, hmUI: ui
+    hmSensor: { id: { TIME: 1 }, createSensor: () => clock }, hmUI: ui, timer
   })
   vm.runInContext(read('app.js'), device)
   vm.runInContext(read('index.js').replace('/* GUGA_DATA */null',
     () => JSON.stringify(JSON.stringify(data))), device)
   const page = app.current.module
   const at = iso => {
-    clock.utc = Date.parse(iso + ':00+08:00')
-    if (tick) tick()
+    clock.utc = Date.parse(iso + '+08:00')
+    if (pulse) pulse()
+    else if (tick) tick()
     else page.build()
   }
   const has = name => [...widgets].some(w => w.p.text === name)
@@ -68,8 +79,69 @@ function start(events, extra = {}) {
     assert.ok(w, name)
     ;(w.click || w.p.click_func)()
   }
-  return { at, has, tap, widgets, stop() { page.onDestroy(); assert.equal(tick, null) } }
+  return { at, has, tap, widgets, running: () => !!pulse, stop() {
+    page.onDestroy()
+    assert.equal(tick, null)
+    assert.ok(!pulse)
+  } }
 }
+
+test('默认倒计时从顶部顺时针沿整圈前进，最后一分钟按秒刷新，切页释放计时器', () => {
+  const { at, has, tap, widgets, running, stop } = start([[thursday, 890, 990, 0]])
+  const head = () => {
+    const p = [...widgets].find(w => w.type === 3 && w.p.w === 8 && w.p.h === 8 && w.p.color === 0xffffff).p
+    return [p.x + 4, p.y + 4]
+  }
+  at('2026-12-31T14:30')
+  assert.ok(has('距上课') && has('20') && !running())
+  at('2026-12-31T14:35')
+  assert.ok(has('15') && has('分钟') && running())
+  assert.deepEqual(head(), [96, 9])
+  at('2026-12-31T14:42:30')
+  assert.deepEqual(head(), [96, 471])
+  at('2026-12-31T14:49:00')
+  assert.ok(has('60') && has('秒'))
+  at('2026-12-31T14:49:59')
+  assert.ok(has('1') && has('秒'))
+  at('2026-12-31T14:50')
+  assert.ok(has('距下课') && has('100') && has('分钟'))
+  assert.deepEqual(head(), [96, 9])
+  at('2026-12-31T15:15')
+  assert.deepEqual(head(), [183, 240])
+  at('2026-12-31T15:40')
+  assert.deepEqual(head(), [96, 471])
+  at('2026-12-31T16:05')
+  assert.deepEqual(head(), [9, 240])
+  tap('概率论')
+  assert.ok(has('返回') && !running())
+  tap('返回')
+  assert.ok(running())
+  tap('今天')
+  assert.ok(has('今日课程') && !running())
+  tap('倒计时')
+  at('2026-12-31T16:29:37')
+  assert.ok(has('23') && has('秒'))
+  at('2026-12-31T16:30')
+  assert.ok(has('今天的课已上完') && !running())
+  stop()
+})
+
+test('倒计时跨天切换课程和考试，退出时停止秒级刷新', () => {
+  const { at, has, tap, running, stop } = start([
+    [thursday, 480, 580, 2], [thursday + 1, 5, 60, 1]
+  ])
+  at('2026-12-31T23:59')
+  assert.ok(has('今天的课已上完') && has('英语'))
+  at('2027-01-01T00:00')
+  assert.ok(has('距开考') && has('5') && running())
+  at('2027-01-01T00:05')
+  assert.ok(has('距结束') && has('55'))
+  tap('课表')
+  assert.ok(!running())
+  tap('倒计时')
+  assert.ok(running())
+  stop()
+})
 
 test('上课前只显示分钟，课中横条按实际时长增长，结束自动切换考试和次日', () => {
   const { at, has, tap, widgets, stop } = start([
@@ -77,6 +149,7 @@ test('上课前只显示分钟，课中横条按实际时长增长，结束自�
   ])
   const bar = () => [...widgets].find(w => w.p.h === 5 && w.p.color === pink)
   at('2026-12-31T14:49')
+  tap('今天')
   assert.ok(has('下一节 · 第7-8节') && has('距上课') && has('1'))
   assert.ok([...widgets].some(w => w.p.src === 'plane-' + pink + '.png'))
   assert.equal(bar(), undefined)
@@ -145,6 +218,7 @@ test('无课日、超长地点、手动浏览和返回不泄漏控件', () => {
     labels: [['高级计算机网络原理与应用课程设计', '某某大学东校区第一教学大楼北侧A305', false, pink, 1, 2]]
   })
   at('2026-12-30T07:00')
+  tap('今天')
   assert.ok(has('今天没课'))
   tap('31')
   assert.ok(has('当日课程'))

@@ -4,10 +4,12 @@
   const rows = book.events // [day, start minute, end minute, label index]
   const labels = book.labels // [name, room, isExam, rgb, first section, last section]
   const DAY = 86400000
+  const LEAD = 15
   const ink = 0xf3f5fa, soft = 0xb4bac6, card = 0x202328, blue = 0x79b1ff
   const widgets = []
   let clock, today, minute, selected, gridStart, detail, live
-  let grid = false, section = 0, pair = -1
+  let island = true, grid = false, section = 0, pair = -1
+  let pulse = null
 
   function time(m) {
     const h = Math.floor(m / 60)
@@ -84,11 +86,153 @@
     draw()
   }
   function dayView(day) {
+    island = false
     selected = day === today ? null : day
     detail = null
     grid = false
     pair = -1
     draw()
+  }
+
+  function showGrid() {
+    const day = selected == null ? today : selected
+    const dayIndex = weekday(day)
+    island = false
+    grid = true
+    gridStart = day - dayIndex + (dayIndex < 2 ? 0 : dayIndex < 5 ? 2 : 4)
+    section = 0
+    draw()
+  }
+
+  // Stretch NextClassService.ring around the capsule. Measure by path length
+  // so progress travels at the same speed on the arcs and on the straight sides.
+  function perimeter() {
+    const track = 0x424453, purple = 0xa69bfa
+    const r = 87, side = 288, quarter = Math.PI * r / 2
+    const lengths = [quarter, side, 2 * quarter, side, quarter]
+    const total = 4 * quarter + 2 * side
+    const parts = [], amounts = []
+    function shape(i, t, color) {
+      if (i === 1 || i === 3) {
+        const h = Math.max(1, Math.round(side * t))
+        return { x: i === 1 ? 179 : 5, y: i === 1 ? 96 : 384 - h, w: 8, h, radius: 0, color }
+      }
+      const start = i === 0 ? 270 : i === 2 ? 0 : 180
+      return {
+        x: 5, y: i === 2 ? 293 : 5, w: 182, h: 182, radius: r,
+        start_angle: start, end_angle: start + Math.max(1, Math.round(t * (i === 2 ? 180 : 90))),
+        line_width: 8, color
+      }
+    }
+    for (let i = 0; i < lengths.length; i++) {
+      const type = i % 2 ? hmUI.widget.FILL_RECT : hmUI.widget.ARC
+      add(type, shape(i, 1, track))
+      parts.push(add(type, shape(i, 0, track)))
+    }
+    const cap = box(89, 2, 14, 14, 7, purple)
+    const dot = box(92, 5, 8, 8, 4, 0xffffff)
+    let last = -1
+    return fraction => {
+      let distance = Math.round(total * Math.max(0, Math.min(1, fraction)))
+      if (distance === last) return
+      last = distance
+      let x = 96, y = 9
+      for (let i = 0; i < lengths.length; i++) {
+        const t = Math.max(0, Math.min(1, distance / lengths[i]))
+        const props = shape(i, t, t ? purple : track)
+        if (amounts[i] !== t) {
+          parts[i].setProperty(hmUI.prop.MORE, props)
+          amounts[i] = t
+        }
+        if (distance >= 0) {
+          if (i % 2) {
+            x = props.x + 4
+            y = i === 1 ? 96 + t * side : 384 - t * side
+          } else {
+            const angle = (props.start_angle + t * (i === 2 ? 180 : 90)) * Math.PI / 180
+            x = 96 + Math.cos(angle) * r
+            y = (i === 2 ? 384 : 96) + Math.sin(angle) * r
+          }
+        }
+        distance -= lengths[i]
+      }
+      x = Math.round(x)
+      y = Math.round(y)
+      cap.setProperty(hmUI.prop.MORE, { x: x - 7, y: y - 7, w: 14, h: 14, radius: 7, color: purple })
+      dot.setProperty(hmUI.prop.MORE, { x: x - 4, y: y - 4, w: 8, h: 8, radius: 4, color: 0xffffff })
+    }
+  }
+
+  function countdown() {
+    const begin = first(today), end = first(today + 1)
+    let index = begin
+    while (index < end && rows[index][2] <= minute) index++
+    const setProgress = perimeter()
+    live.clock = text(38, 29, 116, 36, time(minute), 25, ink)
+    const start = widgets.length
+    if (index < end) {
+      const [, from, to, id] = rows[index]
+      const [name, room, exam, color] = labels[id]
+      const playing = minute >= from
+      const target = playing ? to : from
+      const duration = (playing ? to - from : LEAD) * 60
+      const timed = typeof timer !== 'undefined' && typeof timer.createTimer === 'function'
+      const caption = exam ? (playing ? '距结束' : '距开考') : (playing ? '距下课' : '距上课')
+      text(18, 79, 156, 35, short(name, 7), name.length > 6 ? 21 : 24, ink)
+      text(18, 115, 156, 26, short(room || '地点待定', 8, true), 18, soft)
+      box(49, 160, 94, 29, 14, 0x2d2946)
+      box(60, 171, 8, 8, 4, color)
+      text(71, 160, 63, 29, caption, 18, 0xccc4ff)
+      const number = text(16, 189, 160, 91, '', 76, 0xffffff)
+      const unit = text(27, 276, 138, 30, '', 20, 0xbab2ff)
+      text(19, 324, 154, 28, time(from) + ' – ' + time(to), 18, soft)
+      tapSince(start, () => open(index))
+      let lastValue, lastUnit, lastSize
+      live.update = () => {
+        const left = target * 60 - Math.floor(((clock.utc + 8 * 3600000) % DAY) / 1000)
+        const seconds = left <= 60 && timed
+        const value = seconds ? left : Math.ceil(left / 60)
+        const suffix = seconds ? '秒' : '分钟'
+        if (lastValue !== value) {
+          const size = value >= 1000 ? 51 : value >= 100 ? 64 : 76
+          if (size !== lastSize) {
+            number.setProperty(hmUI.prop.MORE, { x: 16, y: 189, w: 160, h: 91, text_size: size })
+            lastSize = size
+          }
+          number.setProperty(hmUI.prop.TEXT, String(value))
+          lastValue = value
+        }
+        if (lastUnit !== suffix) {
+          unit.setProperty(hmUI.prop.TEXT, suffix)
+          lastUnit = suffix
+        }
+        setProgress(1 - left / duration)
+      }
+      live.update()
+      if (timed && (playing || target - minute <= LEAD)) {
+        pulse = timer.createTimer(1000 - clock.utc % 1000, 1000, tick, {})
+      }
+    } else {
+      text(17, 108, 158, 40, begin < end ? '今天的课已上完' : '今天没课', 21, ink)
+      if (rows[end]) {
+        const [day, from, , id] = rows[end]
+        const [name, room, exam, color] = labels[id]
+        add(hmUI.widget.IMG, { x: 67, y: 157, w: 58, h: 47, src: 'plane-' + color + '.png' })
+        text(16, 216, 160, 30, (exam ? '考试 ' : '下次 ') + stamp(day) + ' ' + time(from), 16, 0xbab2ff)
+        text(16, 253, 160, 36, short(name, 7), 22, ink)
+        text(16, 295, 160, 30, short(room || '地点待定', 8, true), 18, soft)
+        tapSince(start, () => open(end))
+      } else text(16, 210, 160, 34, '暂无后续安排', 19, soft)
+    }
+    button(26, 374, 67, '今天', () => dayView(today))
+    button(99, 374, 67, '课表', showGrid)
+  }
+
+  function stopPulse() {
+    if (pulse != null) {
+      timer.stopTimer(pulse)
+      pulse = null
+    }
   }
 
   function strip(day) {
@@ -318,20 +462,21 @@
   }
 
   function draw() {
+    stopPulse()
     while (widgets.length) hmUI.deleteWidget(widgets.pop())
     live = {}
     if (detail != null) return details()
+    if (island) return countdown()
     const day = selected == null ? today : selected
     if (grid) weekGrid()
     else daily(day)
-    button(21, 407, 73, '今天', () => dayView(today), !grid && day === today)
-    button(98, 407, 73, '课表', () => {
-      grid = true
-      const dayIndex = weekday(day)
-      gridStart = day - dayIndex + (dayIndex < 2 ? 0 : dayIndex < 5 ? 2 : 4)
-      section = 0
+    button(11, 403, 49, '今天', () => dayView(today), !grid && day === today)
+    button(63, 403, 66, '倒计时', () => {
+      island = true
+      selected = null
       draw()
-    }, grid)
+    })
+    button(132, 403, 49, '课表', showGrid, grid)
   }
 
   function tick() {
@@ -343,9 +488,14 @@
       pair = -1
       return draw()
     }
+    if (minute === previous) {
+      if (live.update) live.update()
+      return
+    }
     for (let i = first(day); i < rows.length && rows[i][0] === day; i++) {
       const [, start, end] = rows[i]
-      if ((previous < start && minute >= start) || (previous < end && minute >= end)) {
+      if ((previous < start && minute >= start) || (previous < end && minute >= end) ||
+        (island && detail == null && previous < start - LEAD && minute >= start - LEAD)) {
         pair = -1
         return draw()
       }
@@ -361,6 +511,7 @@
       clock.addEventListener(clock.event.MINUTEEND, tick)
     },
     onDestroy() {
+      stopPulse()
       if (clock && clock.removeEventListener) clock.removeEventListener(clock.event.MINUTEEND, tick)
     }
   })
