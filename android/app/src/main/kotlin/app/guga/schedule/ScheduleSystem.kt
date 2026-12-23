@@ -67,6 +67,17 @@ object ScheduleSystem {
     }
     const val TEST = "app.guga.schedule.TEST_REMINDER"
 
+    /** 手动分享只更新同一张通知，不改闹钟或当前课表。 */
+    fun sendToWrist(c: Context, title: String, body: String, end: Long): Boolean {
+        val manager = c.getSystemService(NotificationManager::class.java)
+        if (!manager.areNotificationsEnabled() || end <= System.currentTimeMillis()) return false
+        channel(c)
+        if (Build.VERSION.SDK_INT >= 26 &&
+            manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
+        post(c, 0x47554741, title, body, end)
+        return true
+    }
+
     /** 高优先级渠道：原生 Android 直接弹横幅；国产系统还要在渠道里打开「悬浮通知 / 横幅」。 */
     fun channel(c: Context) {
         if (Build.VERSION.SDK_INT < 26) return

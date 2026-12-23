@@ -33,7 +33,8 @@ import 'ios.dart';
 import 'library_page.dart';
 import 'periods_page.dart';
 import 'platform/calendar_sync.dart';
-import 'platform/mi_band_7.dart';
+import 'platform/wear_schedule.dart';
+import 'wear_share_page.dart';
 import 'platform/projection.dart';
 import 'settings_tab.dart';
 import 'startup_page.dart';
@@ -770,12 +771,16 @@ class _SchedulePageState extends State<SchedulePage>
 
   /// 分享一张课表。WakeUp 能导入的 CSV 排第一，咕嘎存档放最后；
   /// 课表图片只有当前课表才有，要先 [leave] 回到课表页再截。
-  Future<void> share(LocalTerm t, {VoidCallback? leave}) async {
-    final current = t.id == term.id;
+  Future<void> share(
+    LocalTerm t, {
+    VoidCallback? leave,
+    bool archived = false,
+  }) async {
+    final current = !archived && t.id == term.id;
     final kinds = {
       'WakeUp 课程表 CSV': 'WakeUp 可直接导入，Excel、WPS 能打开',
       '日历 ICS': '手机日历、Google、Outlook、飞书、钉钉',
-      '小米手环 7': '导出倒计时和今日课程，振动提醒用手机通知',
+      '分享至手环': '小米、华为、荣耀、三星、Amazfit 等',
       if (current) '本周课表图片': '发给同学或存到相册',
       '咕嘎存档': '作息、调课、颜色全保留，用咕嘎打开',
     };
@@ -787,13 +792,64 @@ class _SchedulePageState extends State<SchedulePage>
     );
     if (!mounted || kind == null) return;
     final name = archiveFileName(t.name);
-    if (kind == '小米手环 7') {
-      final bytes = await miBand7Package(t);
-      return shareBytes(
-        bytes,
-        'application/octet-stream',
-        '$name-band7-1.5.bin',
+    if (kind == '分享至手环') {
+      void checkActive() {
+        if (!mounted || term.id != t.id) {
+          throw const FormatException('当前课表已切换，请重新选择');
+        }
+      }
+
+      final WearLive? live = current && (Platform.isAndroid || Platform.isIOS)
+          ? (
+              mode: () => !term.reminders
+                  ? WearAlerts.off
+                  : term.wristMode
+                  ? WearAlerts.wrist
+                  : WearAlerts.courses,
+              calendarOn: () => widget.store.book.calendarEnabled,
+              alerts: (mode) async {
+                checkActive();
+                if (mode != WearAlerts.off && !await notificationsAllowed()) {
+                  return;
+                }
+                checkActive();
+                await edit((t) {
+                  t.reminders = mode != WearAlerts.off;
+                  t.wristMode = mode == WearAlerts.wrist;
+                }, expected: revision);
+              },
+              calendar: () async {
+                checkActive();
+                await toggleCalendar(true);
+              },
+              test: testReminder,
+              send: (event) async {
+                checkActive();
+                if (!await notificationsAllowed()) return;
+                checkActive();
+                final sent = await schedulePlatform.invokeMethod<bool>(
+                  'sendToWrist',
+                  wristMessage(event),
+                );
+                if (mounted) {
+                  message(
+                    sent == true
+                        ? (Platform.isIOS
+                              ? '5 秒后发出通知，可以先锁屏'
+                              : '已发到手机通知栏，请在手环上查看')
+                        : '通知未发出，请检查课前提醒权限和课程时间',
+                  );
+                }
+              },
+            )
+          : null;
+      await Navigator.push<void>(
+        context,
+        MaterialPageRoute(
+          builder: (_) => WearSharePage(term: t, share: shareBytes, live: live),
+        ),
       );
+      return;
     }
     if (kind == '本周课表图片') {
       leave?.call();
@@ -813,7 +869,7 @@ class _SchedulePageState extends State<SchedulePage>
     if (!mounted) return;
     if (a.summary != null) {
       final data = jsonDecode(text) as Map<String, dynamic>;
-      return share(LocalTerm.read(data['table']));
+      return share(LocalTerm.read(data['table']), archived: true);
     }
     final mime = switch (a.file.split('.').last.toLowerCase()) {
       'csv' => 'text/csv',

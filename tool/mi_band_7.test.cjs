@@ -14,7 +14,7 @@ const labels = [
 ]
 const courses = [[0, 480, 580, 2], [0, 890, 990, 0], [0, 1170, 1270, 1]]
 
-function device(events = courses, gestures = true) {
+function device(events = courses, gestures = true, compact = false) {
   const enc = (n, w) => n.toString(36).padStart(w, '0')
   const rows = events.map(([day, from, to, id]) =>
     enc(base + day * 1440 + from, 6) + enc(to - from, 3) + enc(id, 2)
@@ -55,7 +55,8 @@ function device(events = courses, gestures = true) {
     createWidget(type, p) {
       function valid(params) {
         assert.ok(params.w > 0 && params.h > 0 && params.x >= 0 && params.y >= 0 &&
-          params.x + params.w <= 192 && params.y + params.h <= 480, JSON.stringify(params))
+          params.x + params.w <= (compact ? 194 : 192) &&
+          params.y + params.h <= (compact ? 368 : 480), JSON.stringify(params))
         assert.equal(params.click_func, undefined)
         if (type === 1) assert.equal(typeof params.text, 'string')
         else if (type === 5) assert.match(params.src, /^plane-\d+\.png$/)
@@ -97,7 +98,7 @@ function device(events = courses, gestures = true) {
     hmUI, hmApp: gestures ? hmApp : undefined
   })
   vm.runInContext(read('app.js'), context)
-  vm.runInContext(read('index.js').replace('/* GUGA_DATA */null',
+  vm.runInContext(read('index.js').replace('/* GUGA_AMAZFIT */false', String(compact)).replace('/* GUGA_DATA */null',
     () => JSON.stringify([rows, labels])), context)
   const page = app.current.module
   return {
@@ -119,6 +120,31 @@ function device(events = courses, gestures = true) {
     }
   }
 }
+
+test('Amazfit Band 7 在 194 × 368 内绘制倒计时、进度和两页课程', () => {
+  const d = device(courses, true, true)
+  d.at('15:40')
+  const check = () => {
+    for (const w of d.widgets) {
+      assert.ok(w.x >= 0 && w.x + w.w <= 194)
+      assert.ok(w.y >= 0 && w.y + w.h <= 368)
+    }
+  }
+  assert.ok(d.has('概率论', '50'))
+  check()
+  d.up()
+  check()
+  d.up()
+  check()
+  assert.ok(d.has('英语'))
+  d.down()
+  d.down()
+  for (let i = 0; i < 60; i++) {
+    d.at('15:' + String(i).padStart(2, '0'))
+    check()
+  }
+  d.close()
+})
 
 test('课前、课中和考试只按分钟刷新，最后一分钟不创建秒表', () => {
   const d = device()

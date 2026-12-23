@@ -97,6 +97,16 @@ class MainActivity : FlutterActivity() {
                         ScheduleSystem.test(this)
                         result.success(null)
                     }
+                    "velaKey" -> kotlin.concurrent.thread(name = "GugaVela") {
+                        try {
+                            result.success(VelaKey.request(call.arguments as? ByteArray))
+                        } catch (_: Exception) {
+                            result.error("vela", "系统密钥不可用", null)
+                        }
+                    }
+                    "sendToWrist" -> result.success(ScheduleSystem.sendToWrist(this,
+                        call.argument<String>("title").orEmpty(), call.argument<String>("body").orEmpty(),
+                        call.argument<Long>("end") ?: 0L))
                     "previewNotification" -> {
                         NotifyPreview.show(this, call.arguments as String)
                         result.success(null)

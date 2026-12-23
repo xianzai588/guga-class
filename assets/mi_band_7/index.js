@@ -2,6 +2,7 @@
 // Each record is 11 base-36 digits: start minute (UTC+8, 6), duration (3), label (2).
 (function () {
   const data = /* GUGA_DATA */null
+  const compact = /* GUGA_AMAZFIT */false
   const rows = data[0], labels = data[1]
   const count = rows.length / 11
   const white = 0xf6f7ff, soft = 0xadaeb6
@@ -54,6 +55,17 @@
     // Each key owns a single native widget for the entire session. No widget
     // groups, click listeners, timers, animations or deletions during swipes.
     function draw(key, type, props) {
+      // Amazfit Band 7 is 194 × 368. Keep arcs circular and reduce the
+      // vertical gaps and font heights in the two shared content layouts.
+      if (compact) {
+        props.x++
+        if (key === 'outer' || key === 'inner') props.h -= 112
+        else if (key !== 'tip' && String(key).slice(0, 3) !== 'arc') {
+          props.y = Math.round(props.y * 368 / 480)
+          if (key !== 'plane') props.h = Math.max(1, Math.round(props.h * 368 / 480))
+          if (props.text_size) props.text_size = Math.min(props.text_size, props.h - 1)
+        }
+      }
       if (widgets[key]) widgets[key].setProperty(hmUI.prop.MORE, props)
       else widgets[key] = hmUI.createWidget(type, props)
     }
@@ -84,7 +96,7 @@
 
     // Stretch NextClassService.ring over the capsule. The two straight strokes
     // overlap the curved ends by 2 px. Only a changed segment gets a native write.
-    const radius = 89, side = 288, quarter = Math.PI * radius / 2
+    const radius = 89, side = compact ? 176 : 288, quarter = Math.PI * radius / 2
     const lengths = [quarter, side, 2 * quarter, side, quarter]
     const amounts = []
     function perimeter(fraction) {
@@ -99,11 +111,11 @@
           const color = t ? violet : gray
           if (i % 2) {
             const h = Math.round(t * side) + (t === 1 ? 4 : 2)
-            box('arc' + i, i === 1 ? 182 : 4, i === 1 ? 94 : 386 - h, 6, h, 0, color)
+            box('arc' + i, i === 1 ? 182 : 4, i === 1 ? 94 : 98 + side - h, 6, h, 0, color)
           } else {
             const angle = i === 0 ? -90 : i === 2 ? 0 : 180
             draw('arc' + i, hmUI.widget.ARC, {
-              x: 4, y: i === 2 ? 292 : 4, w: 184, h: 184, radius,
+              x: 4, y: i === 2 ? side + 4 : 4, w: 184, h: 184, radius,
               start_angle: angle, end_angle: angle + Math.max(1, Math.round(t * (i === 2 ? 180 : 90))),
               line_width: 6, color
             })
@@ -112,11 +124,11 @@
         if (distance >= 0 && distance <= lengths[i]) {
           if (i % 2) {
             x = i === 1 ? 185 : 7
-            y = i === 1 ? 96 + distance : 384 - distance
+            y = i === 1 ? 96 + distance : 96 + side - distance
           } else {
             const angle = (i === 0 ? -Math.PI / 2 : i === 2 ? 0 : Math.PI) + distance / radius
             x = 96 + Math.cos(angle) * radius
-            y = (i === 2 ? 384 : 96) + Math.sin(angle) * radius
+            y = (i === 2 ? 96 + side : 96) + Math.sin(angle) * radius
           }
         }
         distance -= lengths[i]

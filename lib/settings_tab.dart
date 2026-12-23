@@ -306,6 +306,7 @@ class SettingsTab extends StatelessWidget {
                 icon: Icons.notifications_rounded,
                 tint: const Color(0xFFFF9F0A),
                 title: '课程提醒',
+                subtitle: term.wristMode ? '手环短通知，包含考试' : null,
                 trailing: IosSwitch(
                   key: const ValueKey('guga-reminder-switch'),
                   value: term.reminders,

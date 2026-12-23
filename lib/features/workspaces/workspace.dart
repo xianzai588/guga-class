@@ -246,6 +246,7 @@ class LocalTerm {
   String? school;
   String? sourceTerm;
   bool reminders = false;
+  bool wristMode = false;
   int advance = 10;
 
   String get title => '$name · $term';
@@ -460,6 +461,7 @@ class LocalTerm {
     'school': school,
     'sourceTerm': sourceTerm,
     'reminders': reminders,
+    if (wristMode) 'wristMode': true,
     'advance': advance,
   };
 
@@ -504,6 +506,7 @@ class LocalTerm {
           ..school = json['school'] as String?
           ..sourceTerm = json['sourceTerm'] as String?
           ..reminders = json['reminders'] as bool
+          ..wristMode = json['wristMode'] == true
           ..advance = json['advance'] as int;
     bool validSetting(String key, double min, double max) {
       final value = term.appearance[key];
