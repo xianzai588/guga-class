@@ -3,25 +3,33 @@ import 'dart:ui' as ui;
 
 import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
-import 'package:timetable/timetable.dart' show getCourseColor;
 
-import '../accent.dart';
-import '../appearance_page.dart' show courseColorSetting;
 import '../features/workspaces/transfer.dart';
 import '../features/workspaces/workspace.dart';
 import '../periods_page.dart' show clockMinutes;
-import '../sky_card.dart';
 
-int _day(DateTime d) =>
-    DateTime.utc(d.year, d.month, d.day).millisecondsSinceEpoch ~/
-    Duration.millisecondsPerDay;
+/// 手环只显示一行，地点优先保留末尾的教室号。在手机端限制长度。
+String _line(String raw, int length, {bool tail = false}) {
+  final text = raw.replaceAll(RegExp(r'[\s\x00-\x1f\x7f]+'), ' ').trim();
+  final chars = text.runes;
+  if (chars.length <= length) return text;
+  if (tail) {
+    return '…${String.fromCharCodes(chars.skip(chars.length - length + 1))}';
+  }
+  return '${String.fromCharCodes(chars.take(length - 1))}…';
+}
 
-/// 只导出显示用的字段。重复课次引用同一份名称和地点，避免在手环上解析整个存档。
-({String data, Set<int> colors}) _schedule(LocalTerm term) {
-  final labels = <(String, String, bool, int, int, int), int>{};
-  final uniform = courseColorSetting(term.appearance);
-  final events = <List<int>>[];
-  String clean(String text) => text.replaceAll(RegExp(r'\s+'), ' ').trim();
+/// 每个课次用 11 个 ASCII 字符保存，手环可按位置读数，避免展开整学期的对象。
+String _schedule(LocalTerm term) {
+  final labels = <(String, String, bool), int>{};
+  final events = <String>[];
+  String digits(int number, int width) {
+    final s = number.toRadixString(36);
+    if (number < 0 || s.length > width) {
+      throw const FormatException('课表超出手环支持的日期或容量范围');
+    }
+    return s.padLeft(width, '0');
+  }
 
   void add(
     DateTime day,
@@ -29,27 +37,26 @@ int _day(DateTime d) =>
     int end,
     String name,
     String room,
-    int first,
-    int last,
+    bool exam,
   ) {
     if (start < 0 || end > 1440 || start >= end) {
       throw FormatException('请检查「$name」的起止时间');
     }
-    final exam = first == 0;
-    final color = exam
-        ? 0xffae42
-        : (uniform ??
-                      getCourseColor(
-                        name,
-                        palette: gugaCoursePalette,
-                        slots: term.colors,
-                      ))
-                  .toARGB32() &
-              0xffffff;
-    final key = (clean(name), clean(room), exam, color, first, last);
-    final label = labels.putIfAbsent(key, () => labels.length);
-    // UTC 零点的天数只表示校历日期，时分另存为当天分钟数。
-    events.add([_day(day), start, end, label]);
+    final title = _line(name, 7);
+    final place = _line(room, 8, tail: true);
+    final key = (
+      title.isEmpty ? (exam ? '考试' : '课程') : title,
+      place.isEmpty ? '地点待定' : place,
+      exam,
+    );
+    final id = labels.putIfAbsent(key, () => labels.length);
+    // 使用学校的日历日期，配合手环的 UTC 分钟数加 480。
+    final midnight =
+        DateTime.utc(day.year, day.month, day.day).millisecondsSinceEpoch ~/
+        Duration.millisecondsPerMinute;
+    events.add(
+      '${digits(midnight + start, 6)}${digits(end - start, 3)}${digits(id, 2)}',
+    );
   }
 
   for (final e in courseOccurrences(term)) {
@@ -60,47 +67,27 @@ int _day(DateTime d) =>
       clockMinutes(e.end),
       e.course.name,
       e.course.location ?? '',
-      e.course.startSection,
-      e.course.endSection,
+      false,
     );
   }
   for (final e in term.exams) {
     final date = e.parsedDate;
     if (date == null) throw FormatException('请检查「${e.name}」的考试日期');
-    add(date, e.startMinute, e.endMinute, e.name, e.location, 0, 0);
+    add(date, e.startMinute, e.endMinute, e.name, e.location, true);
   }
   if (events.isEmpty) throw const FormatException('课表里还没有课程或考试');
-  events.sort((a, b) {
-    for (var i = 0; i < a.length; i++) {
-      final order = a[i].compareTo(b[i]);
-      if (order != 0) return order;
-    }
-    return 0;
-  });
-  List<int> bells(List<String> times) => times.map(clockMinutes).toList();
-  final data = jsonEncode({
-    'monday': _day(term.start) - term.start.weekday + 1,
-    'weeks': term.weeks,
-    'starts': bells(term.starts),
-    'seasons': [
-      for (final plan in term.datedPeriods)
-        [
-          _day(DateTime.parse(plan.first)),
-          _day(DateTime.parse(plan.last)),
-          bells(plan.periods.starts),
-        ],
+  events.sort();
+  final data = jsonEncode([
+    events.join(),
+    [
+      for (final (name, room, exam) in labels.keys) [name, room, exam],
     ],
-    'labels': [
-      for (final (name, room, exam, color, first, last) in labels.keys)
-        [name, room, exam, color, first, last],
-    ],
-    'events': events,
-  });
-  // 这是本应用的内存预算，超限时拒绝导出，不能悄悄丢课。
-  if (utf8.encode(data).length > 32 * 1024) {
+  ]);
+  // 应用自身的导出预算。明确拒绝过大的课表，避免静默漏课。
+  if (utf8.encode(data).length > 12 * 1024 || labels.length > 128) {
     throw const FormatException('手环课表过大，请拆分课表后再导出');
   }
-  return (data: data, colors: labels.keys.map((key) => key.$4).toSet());
+  return data;
 }
 
 /// 填满手环的 100 像素圆形图标位，避免小尺寸图标偏在左上角。
@@ -123,16 +110,6 @@ Future<Uint8List> _launcherIcon() async {
   } finally {
     codec.dispose();
   }
-}
-
-/// 直接用手机主卡的画笔生成小图，按课程颜色复用。
-Future<Uint8List> _plane(int color) async {
-  final recorder = ui.PictureRecorder();
-  SkyFlightPainter(
-    1,
-    ui.Color(0xff000000 | color),
-  ).paint(ui.Canvas(recorder), const ui.Size(58, 47));
-  return _encodeAsset(recorder.endRecording(), 58, 47);
 }
 
 /// Zepp TGA-32 使用 BGRA，设备包内仍使用 .png 文件名。
@@ -173,11 +150,11 @@ Future<Uint8List> _encodeAsset(
 
 /// 小米手环 7 的 .bin 是扁平的设备 ZIP 包，图标以 .png 命名，内容为 Zepp TGA。
 Future<Uint8List> miBand7Package(LocalTerm term) async {
-  final (:data, :colors) = _schedule(term);
+  final data = _schedule(term);
   const path = 'assets/mi_band_7';
   final page = await rootBundle.loadString('$path/index.js');
-  // 把整个 JSON 编成一个字符串字面量，课名、地点不会被解释为脚本。
-  final script = page.replaceFirst('/* GUGA_DATA */null', jsonEncode(data));
+  // 整个数组由 jsonEncode 生成，课名、地点始终作为字符串字面量。
+  final script = page.replaceFirst('/* GUGA_DATA */null', data);
   final archive = Archive()
     ..addFile(
       ArchiveFile.string(
@@ -193,10 +170,5 @@ Future<Uint8List> miBand7Package(LocalTerm term) async {
     ..addFile(
       ArchiveFile.string('LICENSE', await rootBundle.loadString('LICENSE')),
     );
-  for (final color in colors) {
-    archive.addFile(
-      ArchiveFile.bytes('assets/plane-$color.png', await _plane(color)),
-    );
-  }
   return ZipEncoder().encodeBytes(archive);
 }

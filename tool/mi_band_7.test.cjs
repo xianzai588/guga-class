@@ -1,340 +1,281 @@
-// Run the Zepp 1.0 entry points against a controllable clock and widget surface.
+// Run the real Zepp entry point with a strict text-only UI and a controllable clock.
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
 const vm = require('node:vm')
 const test = require('node:test')
 const read = name => fs.readFileSync(path.join(__dirname, '../assets/mi_band_7', name), 'utf8')
-const monday = Date.UTC(2026, 11, 28) / 86400000
-const thursday = monday + 3
-const pink = 0xec407a
+const base = Date.UTC(2026, 11, 31) / 60000
 const labels = [
-  ['概率论', '教一-305', false, pink, 7, 8],
-  ['英语', '', true, 0xffae42, 0, 0],
-  ['物理', 'B201', false, 0x448aff, 1, 2]
+  ['概率论', '教一-305', false],
+  ['英语', '外语楼', true],
+  ['物理', 'B201', false],
+  ['高等数学', 'C102', false]
 ]
-const starts = [480, 535, 600, 655, 780, 835, 890, 945, 1000, 1055, 1170, 1225]
+const courses = [[0, 480, 580, 2], [0, 890, 990, 0], [0, 1170, 1270, 1]]
 
-function start(events, extra = {}) {
-  const data = { events, labels, monday, weeks: 20, starts, seasons: [], ...extra }
+function device(events = courses, gestures = true) {
+  const enc = (n, w) => n.toString(36).padStart(w, '0')
+  const rows = events.map(([day, from, to, id]) =>
+    enc(base + day * 1440 + from, 6) + enc(to - from, 3) + enc(id, 2)
+  ).sort().join('')
   const app = { current: {} }
-  const widgets = new Set()
-  const stats = { created: 0, deleted: 0, groups: 0, writes: 0 }
-  let tick, pulse
-  const timer = {
-    createTimer(delay, interval, callback) {
-      assert.ok(delay > 0 && delay <= 1000)
-      assert.ok(interval === 500 || interval === 1000)
-      assert.ok(!pulse)
-      pulse = callback
-      return 0
-    },
-    stopTimer(id) { assert.equal(id, 0); pulse = null }
-  }
+  let tick, swipe, writes = 0, reads = 0
+  const widgets = []
   const clock = {
     event: { MINUTEEND: 1 },
-    addEventListener(event, handler) { assert.equal(event, 1); tick = handler },
-    removeEventListener(event, handler) { assert.equal(handler, tick); tick = null }
-  }
-  function bounds(p) {
-    assert.ok(p.w > 0 && p.h > 0 && p.x >= 0 && p.y >= 0 && p.x + p.w <= 192 &&
-      p.y + p.h <= 480, JSON.stringify(p))
-  }
-  const ui = {
-    widget: { TEXT: 1, BUTTON: 2, FILL_RECT: 3, IMG: 4, ARC: 5, GROUP: 6 },
-    align: {}, text_style: {}, prop: { TEXT: 1, MORE: 2, VISIBLE: 3 }, event: { CLICK_UP: 1 },
-    createWidget(type, p) {
-      bounds(p)
-      stats.created++
-      if (type === 6) {
-        stats.groups++
-        const children = []
-        return {
-          children,
-          createWidget(t, props) {
-            const w = ui.createWidget(t, props)
-            children.push(w)
-            return w
-          },
-          setProperty(prop, show) {
-            assert.equal(prop, 3)
-            for (const w of children) {
-              if (show) widgets.add(w)
-              else widgets.delete(w)
-            }
-          }
-        }
-      }
-      const w = {
-        p, type,
-        addEventListener(event, fn) { assert.equal(event, 1); this.click = fn },
-        setProperty(prop, value) {
-          stats.writes++
-          if (prop === 1) p.text = value
-          else { assert.equal(prop, 2); Object.assign(p, value); bounds(p) }
-        }
-      }
-      widgets.add(w)
-      return w
+    addEventListener(event, fn) {
+      assert.equal(event, 1)
+      assert.equal(tick, undefined)
+      tick = fn
     },
-    deleteWidget(w) {
-      stats.deleted++
-      if (w.children) {
-        stats.groups--
-        for (const child of w.children) widgets.delete(child)
-      } else assert.ok(widgets.delete(w))
+    removeEventListener(event, fn) {
+      assert.equal(event, 1)
+      assert.equal(fn, tick)
+      tick = undefined
     }
   }
-  const device = vm.createContext({
+  const hmApp = {
+    gesture: { UP: 1, DOWN: 2, LEFT: 3, RIGHT: 4 },
+    registerGestureEvent(fn) {
+      assert.equal(swipe, undefined)
+      swipe = fn
+    },
+    unregisterGestureEvent() {
+      assert.ok(swipe)
+      swipe = undefined
+    }
+  }
+  const hmUI = {
+    widget: { TEXT: 1 }, prop: { TEXT: 1 }, align: {}, text_style: {},
+    createWidget(type, p) {
+      assert.equal(type, 1)
+      assert.ok(p.w > 0 && p.h > 0 && p.x >= 0 && p.y >= 0 &&
+        p.x + p.w <= 192 && p.y + p.h <= 480)
+      assert.equal(p.click_func, undefined)
+      assert.equal(typeof p.text, 'string')
+      widgets.push(p)
+      return {
+        setProperty(prop, text) {
+          assert.equal(prop, 1)
+          assert.ok(widgets.includes(p), 'stale write after exit')
+          assert.equal(typeof text, 'string')
+          assert.notEqual(text, p.text)
+          writes++
+          p.text = text
+        }
+      }
+    }
+  }
+  const context = vm.createContext({
     __$$hmAppManager$$__: { currentApp: app },
     DeviceRuntimeCore: { App: x => x, Page: x => x },
-    hmSensor: { id: { TIME: 1 }, createSensor: () => clock }, hmUI: ui, timer
+    hmSensor: { id: { TIME: 1 }, createSensor: () => clock },
+    parseInt(s, radix) { reads++; return parseInt(s, radix) },
+    hmUI, hmApp: gestures ? hmApp : undefined
   })
-  vm.runInContext(read('app.js'), device)
+  vm.runInContext(read('app.js'), context)
   vm.runInContext(read('index.js').replace('/* GUGA_DATA */null',
-    () => JSON.stringify(JSON.stringify(data))), device)
+    () => JSON.stringify([rows, labels])), context)
   const page = app.current.module
-  const at = iso => {
-    clock.utc = Date.parse(iso + '+08:00')
-    if (pulse) pulse()
-    else if (tick) tick()
-    else page.build()
+  return {
+    at(hm, day = 0) {
+      clock.utc = Date.parse('2026-12-31T' + hm + '+08:00') + day * 86400000
+      if (tick) tick()
+      else page.build()
+    },
+    up() { assert.equal(swipe(1), true) },
+    down() { assert.equal(swipe(2), true) },
+    has(...items) { return items.every(s => widgets.some(p => p.text === s)) },
+    widgets, page, writes: () => writes, reads: () => reads,
+    callbacks: () => ({ tick, swipe }),
+    close() {
+      page.onDestroy()
+      widgets.length = 0 // Firmware owns and releases native widgets on page exit.
+      assert.equal(tick, undefined)
+      assert.equal(swipe, undefined)
+    }
   }
-  const has = name => [...widgets].some(w => w.p.text === name)
-  function tap(name) {
-    const w = [...widgets].find(w => w.p.text === name && (w.click || w.p.click_func))
-    assert.ok(w, name)
-    ;(w.click || w.p.click_func)()
-  }
-  return { at, has, tap, widgets, stats, running: () => !!pulse, stop() {
-    page.onDestroy()
-    assert.equal(tick, null)
-    assert.ok(!pulse)
-  } }
 }
 
-test('默认倒计时从顶部顺时针沿整圈前进，最后一分钟按秒刷新，切页释放计时器', () => {
-  const { at, has, tap, widgets, running, stop } = start([[thursday, 890, 990, 0]])
-  const head = () => {
-    const p = [...widgets].find(w => w.type === 3 && w.p.w === 8 && w.p.h === 8 && w.p.color === 0xffffff).p
-    return [p.x + 4, p.y + 4]
+test('课前、课中和考试只按分钟刷新，最后一分钟不创建秒表', () => {
+  const d = device()
+  d.at('14:49')
+  assert.ok(d.has('概率论', '教一-305', '距上课', '1', '分钟'))
+  const writes = d.writes()
+  d.at('14:49:59')
+  assert.equal(d.writes(), writes)
+  d.at('14:50')
+  assert.ok(d.has('距下课', '100', '14:50–16:30'))
+  d.at('15:54')
+  assert.ok(d.has('36'))
+  const last = d.writes()
+  d.at('15:55')
+  assert.equal(d.writes() - last, 2)
+  d.at('16:30')
+  assert.ok(d.has('英语', '距开考', '180'))
+  d.at('19:30')
+  assert.ok(d.has('距结束', '100'))
+  d.at('21:10')
+  assert.ok(d.has('今日已下课', '暂无后续安排'))
+  assert.ok(!d.has('英语'))
+  d.close()
+})
+
+test('上滑每页两节，下滑回到最新倒计时，左右手势交给系统', () => {
+  const d = device()
+  d.at('14:49')
+  d.down()
+  assert.ok(d.has('距上课'))
+  d.up()
+  assert.ok(d.has('今日课程', '物理', '概率论', '1 / 2'))
+  const writes = d.writes()
+  d.at('14:50')
+  assert.equal(d.writes(), writes)
+  d.up()
+  assert.ok(d.has('英语', '考 19:30–21:10', '2 / 2'))
+  assert.ok(!d.has('概率论') && !d.has('物理') && !d.has('分钟'))
+  const last = d.writes()
+  d.up()
+  assert.equal(d.callbacks().swipe(3), false)
+  assert.equal(d.callbacks().swipe(4), false)
+  assert.equal(d.writes(), last)
+  d.down()
+  assert.ok(d.has('1 / 2'))
+  d.down()
+  assert.ok(d.has('14:50', '距下课', '100'))
+  d.close()
+})
+
+test('高频滑动仅复用十个文字控件，不注册点击、不创建定时器或控件组', () => {
+  const d = device()
+  d.at('15:54')
+  assert.equal(d.widgets.length, 10)
+  const initial = d.widgets.slice()
+  for (let i = 0; i < 2500; i++) {
+    d.up()
+    d.up()
+    d.down()
+    d.down()
   }
-  at('2026-12-31T14:30')
-  assert.ok(has('距上课') && has('20') && !running())
-  at('2026-12-31T14:35')
-  assert.ok(has('15') && has('分钟') && running())
-  assert.deepEqual(head(), [96, 9])
-  at('2026-12-31T14:42:30')
-  assert.deepEqual(head(), [96, 471])
-  at('2026-12-31T14:49:00')
-  assert.ok(has('60') && has('秒'))
-  at('2026-12-31T14:49:59')
-  assert.ok(has('1') && has('秒'))
-  at('2026-12-31T14:50')
-  assert.ok(has('距下课') && has('100') && has('分钟'))
-  assert.deepEqual(head(), [96, 9])
-  at('2026-12-31T15:15')
-  assert.deepEqual(head(), [183, 240])
-  at('2026-12-31T15:40')
-  assert.deepEqual(head(), [96, 471])
-  at('2026-12-31T16:05')
-  assert.deepEqual(head(), [9, 240])
-  tap('概率论')
-  assert.ok(has('返回') && !running())
-  tap('返回')
-  assert.ok(running())
-  tap('今天')
-  assert.ok(has('上课中') && !running())
-  tap('倒计时')
-  at('2026-12-31T16:29:37')
-  assert.ok(has('23') && has('秒'))
-  at('2026-12-31T16:30')
-  assert.ok(has('今日已下课') && !running())
-  stop()
+  assert.equal(d.widgets.length, 10)
+  assert.ok(initial.every((w, i) => d.widgets[i] === w))
+  assert.ok(d.has('距下课', '36'))
+  d.close()
 })
 
-test('倒计时跨天切换课程和考试，退出时停止秒级刷新', () => {
-  const { at, has, tap, running, stop } = start([
-    [thursday, 480, 580, 2], [thursday + 1, 5, 60, 1]
-  ])
-  at('2026-12-31T23:59')
-  assert.ok(has('今日已下课') && has('英语'))
-  at('2027-01-01T00:00')
-  assert.ok(has('距开考') && has('5') && running())
-  at('2027-01-01T00:05')
-  assert.ok(has('距结束') && has('55'))
-  tap('课表')
-  assert.ok(!running())
-  tap('倒计时')
-  assert.ok(running())
-  stop()
+test('重入、退出和重复打开不叠加监听，旧分钟和滑动回调不会访问新页面', () => {
+  const d = device()
+  let old
+  for (let i = 0; i < 500; i++) {
+    d.at('15:54')
+    d.page.build()
+    assert.equal(d.widgets.length, 10)
+    if (old) {
+      old.tick()
+      assert.equal(old.swipe(1), false)
+    }
+    assert.ok(d.has('36'))
+    d.up()
+    old = d.callbacks()
+    d.close()
+    d.close()
+    old.tick()
+    assert.equal(old.swipe(2), false)
+  }
 })
 
-test('上课前只显示分钟，课中横条按实际时长增长，结束自动切换考试和次日', () => {
-  const { at, has, tap, widgets, stop } = start([
-    [thursday, 890, 990, 0], [thursday, 950, 1020, 1], [thursday + 1, 480, 580, 2]
-  ])
-  const bar = () => [...widgets].find(w => w.p.h === 5 && w.p.color === pink)
-  at('2026-12-31T14:49')
-  tap('今天')
-  assert.ok(has('下一节') && has('距上课 1 分钟'))
-  assert.ok([...widgets].some(w => w.p.src === 'plane-' + pink + '.png'))
-  assert.equal(bar(), undefined)
-  at('2026-12-31T14:50')
-  assert.ok(has('上课中') && has('距下课 100 分钟'))
-  at('2026-12-31T15:54')
-  assert.ok(has('距下课 36 分钟'))
-  const fill = bar()
-  assert.equal(fill.p.w, 102)
-  at('2026-12-31T15:55')
-  assert.equal(bar(), fill)
-  assert.equal(fill.p.w, 104)
-  at('2026-12-31T16:30')
-  assert.ok(has('考试中') && has('距结束 30 分钟'))
-  at('2026-12-31T17:00')
-  assert.ok(has('今日已下课') && has('下次 1/1 08:00'))
-  tap('物理')
-  assert.ok(has('B201'))
-  tap('上一节')
-  assert.ok(has('考场') && has('地点待定'))
-  tap('返回')
-  at('2027-01-01T00:00')
-  assert.ok(has('第 1 周') && has('1/1') && has('距上课 480 分钟'))
-  at('2027-01-01T09:40')
-  assert.ok(has('暂无后续安排'))
-  stop()
+test('空课日、跨年、零点和重设时间均重算日期与课次', () => {
+  const d = device([[1, 5, 60, 1], [1, 1390, 1440, 3], [5, 480, 580, 0]])
+  d.at('19:20')
+  assert.ok(d.has('明天 00:05', '英语', '4', '小时 45 分钟'))
+  d.up()
+  assert.ok(d.has('今日课程', '今天没课'))
+  d.at('00:00', 1)
+  assert.ok(d.has('距开考', '5'))
+  d.up()
+  assert.ok(d.has('23:10–24:00', '高等数学'))
+  d.at('00:00', 2)
+  assert.ok(d.has('1/5 08:00', '3', '天后'))
+  d.at('23:59', 1)
+  assert.ok(d.has('距下课', '1'))
+  d.close()
 })
 
-test('周课表按日期作息和节次合并色块，支持跨周、晚课、冲突及详情返回', () => {
-  const { at, has, tap, widgets, stop } = start([
-    [thursday, 480, 580, 2], [thursday, 530, 570, 1], [thursday, 890, 990, 0],
-    [thursday + 1, 1170, 1265, 3],
-  ], { labels: [...labels, ['算法设计', 'A103', false, pink, 11, 12]],
-    seasons: [[thursday - 1, thursday - 1, [490, ...starts.slice(1)]]] })
-  at('2026-12-31T15:00')
-  tap('课表')
-  assert.ok(has('08:10') && has('12/30') && has('12/31') && has('+'))
-  assert.ok([...widgets].some(w => w.p.y === 92 + 6 * 33 && w.p.w === 69 && w.p.h === 64))
-  tap('概率论')
-  assert.ok(has('教一-305') && has('第7-8节'))
-  tap('下一节')
-  assert.ok(has('算法设计'))
-  tap('返回')
-  tap('>')
-  tap('1-8节')
-  assert.ok(has('算法') && has('设计') && has('9-12节'))
-  tap('>')
-  tap('>')
-  assert.ok(has('第 2 周') && has('1/4'))
-  tap('<')
-  tap('<')
-  tap('<')
-  tap('9-12节')
-  tap('+')
-  assert.ok(has('其他课程') && has('物理') && has('英语'))
-  tap('>')
-  assert.ok(has('第 1 周') && has('1/1') && has('算法设计'))
-  tap('1/1')
-  assert.ok(has('12/31'))
-  stop()
+test('同一时间的考试优先，结束后继续显示未结束的课', () => {
+  const d = device([[0, 480, 590, 2], [0, 490, 540, 1]])
+  d.at('08:00')
+  assert.ok(d.has('物理'))
+  d.at('08:10')
+  assert.ok(d.has('英语', '距结束'))
+  d.at('09:00')
+  assert.ok(d.has('物理', '50'))
+  d.close()
 })
 
-test('无课日、超长地点、手动浏览和返回不泄漏控件', () => {
-  const { at, tap, has, stop, widgets } = start([[thursday, 480, 580, 0]], {
-    labels: [['高级计算机网络原理与应用课程设计', '某某大学东校区第一教学大楼北侧A305', false, pink, 1, 2]]
+test('手势接口不可用时仍可看倒计时，不显示无效的滑动提示', () => {
+  const d = device(courses, false)
+  d.at('15:54')
+  assert.ok(d.has('36') && !d.has('上滑看今天'))
+  d.at('16:00')
+  assert.ok(d.has('30'))
+  d.close()
+})
+
+test('接近导出预算的课表可直接定位学期末一节', () => {
+  const all = Array.from({ length: 1000 }, (_, i) => {
+    const start = 480 + (i % 5) * 120
+    return [Math.floor(i / 5), start, start + 100, i % 4]
   })
-  at('2026-12-30T07:00')
-  tap('今天')
-  assert.ok(has('今天没课'))
-  tap('>')
-  assert.ok(has('12/31') && has('第一节'))
-  const count = widgets.size
-  for (let i = 0; i < 12; i++) {
-    tap('08:00 – 09:40')
-    assert.ok([...widgets].some(w => w.p.text && w.p.text.endsWith('A305')))
-    at('2026-12-30T07:01')
-    assert.ok(has('返回'))
-    tap('返回')
-    assert.equal(widgets.size, count)
-  }
-  stop()
+  const d = device(all)
+  d.at('16:01', 199)
+  assert.ok(d.has('高等数学', '99', '距下课'))
+  d.up()
+  d.up()
+  d.up()
+  assert.ok(d.has('3 / 3', '高等数学'))
+  d.close()
 })
 
-test('三个主页面预热后反复切换不重建控件，离开时停表，回来时同步进度', () => {
-  const { at, tap, has, stats, running, stop, widgets } = start([[thursday, 890, 990, 0]])
-  at('2026-12-31T14:34')
-  assert.equal([...widgets][0].p.color, 0)
-  tap('今天')
-  tap('课表')
-  at('2026-12-31T14:35')
-  tap('倒计时')
-  assert.ok(has('15') && running())
-  tap('今天')
-  tap('课表')
-  tap('倒计时')
-  const { created, deleted } = stats
-  for (let i = 0; i < 20; i++) {
-    tap('今天')
-    assert.ok(has('下一节') && !running() && !has('距上课'))
-    tap('课表')
-    assert.ok(has('1-8节') && !has('下一节'))
-    tap('倒计时')
-    assert.ok(has('距上课') && !has('1-8节') && running())
+test('节电：一小时内每分钟只写时钟和余量，今日页面不重绘，两者都不重新解码记录', () => {
+  const d = device()
+  d.at('14:50')
+  assert.equal(d.writes(), 0)
+  const initial = d.reads()
+  for (let i = 1; i <= 60; i++) {
+    const m = 890 + i
+    const stamp = Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0')
+    d.at(stamp)
+    d.at(stamp + ':59')
   }
-  assert.equal(stats.created, created)
-  assert.equal(stats.deleted, deleted)
-  assert.equal(stats.groups, 3)
-  tap('课表')
-  at('2026-12-31T14:49:37')
-  tap('倒计时')
-  assert.ok(has('23') && has('秒') && has('14:49'))
-  tap('今天')
-  at('2026-12-31T14:50')
-  tap('倒计时')
-  assert.ok(has('距下课') && has('100'))
-  tap('课表')
-  for (let i = 0; i < 15; i++) tap('>')
-  assert.equal(stats.groups, 3)
-  stop()
+  assert.equal(d.writes(), 120)
+  assert.equal(d.reads(), initial)
+  assert.ok(d.has('15:50', '40'))
+  d.up()
+  const before = [d.writes(), d.reads()]
+  for (let i = 1; i <= 60; i++) {
+    const m = 950 + i
+    d.at(Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0'))
+  }
+  assert.deepEqual([d.writes(), d.reads()], before)
+  d.down()
+  assert.ok(d.has('16:50', '英语', '距开考', '160'))
+  const stale = d.callbacks()
+  d.close()
+  const closed = [d.writes(), d.reads()]
+  for (let i = 0; i < 60; i++) stale.tick()
+  assert.deepEqual([d.writes(), d.reads()], closed)
 })
 
-test('整圈每半秒采样，四处接缝均连续，重复时刻不重绘', () => {
-  const { at, widgets, stats, stop } = start([[thursday, 890, 990, 0]])
-  let prev
-  const joints = new Set()
-  for (let i = 0; i < 1800; i++) {
-    const stamp = new Date(Date.UTC(2026, 11, 31, 14, 35) + i * 500).toISOString().slice(0, -1)
-    at(stamp)
-    const dot = [...widgets].find(w => w.p.w === 8 && w.p.color === 0xffffff).p
-    const x = dot.x + 4, y = dot.y + 4
-    if (prev) assert.ok(Math.hypot(x - prev.x, y - prev.y) <= 1.5)
-    prev = { x, y }
-    if ((x === 9 || x === 183) && (y === 96 || y === 384)) joints.add(x + ',' + y)
-    const writes = stats.writes
-    at(stamp)
-    assert.equal(stats.writes, writes)
-  }
-  assert.equal(joints.size, 4)
-  stop()
-})
-
-test('今天主卡课程不重复，其他课程分页可返回，结束后可回看全部课程', () => {
-  const { at, tap, has, widgets, stop } = start([
-    [thursday, 480, 580, 2], [thursday, 600, 660, 1],
-    [thursday, 890, 990, 0], [thursday, 1170, 1265, 3]
-  ], { labels: [...labels, ['算法设计', 'A103', false, pink, 11, 12]] })
-  at('2026-12-31T15:00')
-  tap('今天')
-  assert.equal([...widgets].filter(w => w.p.text === '概率论').length, 1)
-  assert.ok(has('算法设计') && has('2/2  ›'))
-  tap('其他课程')
-  assert.ok(has('物理') && has('英语') && has('1/2  ›'))
-  tap('物理')
-  tap('返回')
-  assert.ok(has('1/2  ›'))
-  at('2026-12-31T22:00')
-  assert.ok(has('今日已下课') && has('概率论') && has('算法设计'))
-  tap('2/2  ›')
-  assert.ok(has('物理') && has('英语'))
-  stop()
+test('跨越 48 小时显示边界和同日校时，缓存失效后重新计算', () => {
+  const d = device([[2, 480, 580, 2]])
+  d.at('08:00')
+  assert.ok(d.has('2', '天后'))
+  d.at('08:01')
+  assert.ok(d.has('47', '小时 59 分钟'))
+  d.at('08:15', 2)
+  assert.ok(d.has('距下课', '85'))
+  d.at('07:59', 2)
+  assert.ok(d.has('距上课', '1'))
+  d.close()
 })

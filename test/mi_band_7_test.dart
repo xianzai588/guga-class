@@ -12,7 +12,6 @@ void main() {
 
   test('手环包只含实际课次、考试和设备资源，按日期排序并复用标签', () async {
     final t = LocalTerm.create('隐私课表')..start = DateTime(2026, 9, 7);
-    t.colors['数学");throw Error("x")//'] = 8;
     ImportDraft.capture(
       {
         'rows': [
@@ -31,7 +30,7 @@ void main() {
       '示例',
     ).reconcileInto(t);
     final course = t.blocks.single;
-    const name = '数学");throw Error("x")//';
+    const name = '数学");一';
     t.renameCourse(course.courseKey!, name);
     t.adjust(course, ScheduleOverrideType.cancel, {3});
     t.adjust(
@@ -71,8 +70,6 @@ void main() {
         'app.json',
         'page/index.js',
         'assets/icon.png',
-        'assets/plane-${0xec407a}.png',
-        'assets/plane-${0xffae42}.png',
         'LICENSE',
       ]),
     );
@@ -96,34 +93,52 @@ void main() {
     }
     final script = read('page/index.js');
     expect(script, isNot(contains('隐私')));
+    expect(script, isNot(contains('JSON.parse(')));
     final data = jsonDecode(
-      jsonDecode(RegExp(r'JSON\.parse\((.*)\)').firstMatch(script)![1]!),
+      RegExp(r'const data = (.*)').firstMatch(script)![1]!,
     );
-    final labels = data['labels'] as List;
-    final plane = zip.findFile('assets/plane-${0xec407a}.png')!.content;
-    expect(plane.sublist(12, 18), [58, 0, 47, 0, 32, 32]);
-    expect(plane.skip(64).any((b) => b != 0), isTrue);
+    final rows = data[0] as String;
+    final labels = data[1] as List;
     expect(labels.length, 3);
-    final events = data['events'] as List;
+    expect(rows.length, 4 * 11);
+    final events = <List<Object?>>[];
+    for (var i = 0; i < rows.length; i += 11) {
+      int field(int a, int b) =>
+          int.parse(rows.substring(i + a, i + b), radix: 36);
+      final start = field(0, 6);
+      events.add([
+        start ~/ 1440,
+        start % 1440,
+        start % 1440 + field(6, 9),
+        ...(labels[field(9, 11)] as List),
+      ]);
+    }
     final monday = DateTime.utc(2026, 9, 7).millisecondsSinceEpoch ~/ 86400000;
-    expect(data['monday'], monday);
-    expect(data['seasons'][0], [
-      monday + 1,
-      monday + 1,
-      [480, 540, 615, 675],
+    expect(events, [
+      [monday, 930, 1020, '英语', '东楼', true],
+      [monday + 1, 615, 720, name, '南楼 201', false],
+      [monday + 7, 480, 580, name, '旧教室', false],
+      [monday + 21, 480, 580, name, '旧教室', false],
     ]);
-    expect(labels[events[1][3]].skip(3), [0xec407a, 3, 4]);
-    expect(
-      [
-        for (final e in events) [...e.take(3), ...labels[e[3]].take(3)],
-      ],
-      [
-        [monday, 930, 1020, '英语', '东楼', true],
-        [monday + 1, 615, 720, name, '南楼 201', false],
-        [monday + 7, 480, 580, name, '旧教室', false],
-        [monday + 21, 480, 580, name, '旧教室', false],
-      ],
+  });
+
+  test('长课名和地点先在手机缩短，不写入整段原文，保留末尾教室号', () async {
+    final t = LocalTerm.create('测试');
+    t.exams.add(
+      LocalExam(
+        id: 'e',
+        name: '计算机网络原理${'长' * 12000}',
+        location: '南区\n  第三教学楼-305',
+        date: '2026-12-30',
+        start: '10:00',
+        end: '11:30',
+      ),
     );
+    final zip = ZipDecoder().decodeBytes(await miBand7Package(t), verify: true);
+    final page = utf8.decode(zip.findFile('page/index.js')!.content);
+    expect(page, contains('计算机网络原…'));
+    expect(page, contains('…教学楼-305'));
+    expect(page, isNot(contains('长长')));
   });
 
   test('空课表、错误时间和超出内存预算的数据不得生成残缺的手环包', () async {
@@ -139,9 +154,18 @@ void main() {
       ),
     );
     await expectLater(miBand7Package(t), throwsFormatException);
-    t.exams.single
-      ..end = '12:00'
-      ..name = '长' * 12000;
+    t.exams.single.end = '12:00';
+    for (var n = 1; n <= 1120; n++) {
+      t.exams.add(
+        LocalExam(
+          id: 'e$n',
+          name: '同一科目',
+          date: '2026-09-07',
+          start: '10:00',
+          end: '11:30',
+        ),
+      );
+    }
     await expectLater(miBand7Package(t), throwsFormatException);
   });
 }
