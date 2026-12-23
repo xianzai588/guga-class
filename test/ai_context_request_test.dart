@@ -18,7 +18,7 @@ import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/skills.dart';
 import 'package:guga_schedule/features/ai/turn_decision.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart'
-    show calendarDate;
+    show calendarDate, schoolToday;
 
 class _ObservedStorage extends ChatStorage {
   _ObservedStorage({required super.root, required super.keyProvider});
