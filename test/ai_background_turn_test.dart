@@ -570,6 +570,8 @@ void main() {
           ..reply('[表情:得意]都改好啦。');
       });
       await f.until(() => find.text('确认修改 2 项').evaluate().isNotEmpty);
+      // 回复来得慢时，卡片从零高度开始展开，等它停下来再点。
+      await f.flush();
       expect(find.byType(ChatTimeline), findsNothing);
       expect(f.store.book.active.overrides, isEmpty);
       final before = courses(f);
