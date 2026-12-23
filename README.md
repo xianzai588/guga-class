@@ -33,9 +33,9 @@
 
 ## 下载
 
-[最新正式版](https://github.com/zhouwu97/guga-class/releases/latest) · [预览版 2.0.1-beta.3](https://github.com/zhouwu97/guga-class/releases/tag/v2.0.1-beta.3) · [全部版本](https://github.com/zhouwu97/guga-class/releases) · [Gitee 镜像](https://gitee.com/chunhezi/guga-class/releases)
+[最新正式版](https://github.com/zhouwu97/guga-class/releases/latest) · [全部版本](https://github.com/zhouwu97/guga-class/releases) · [Gitee 镜像](https://gitee.com/chunhezi/guga-class/releases)
 
-**想体验上图的互动教学，请选 2.0.1-beta.3 完整版。** 本页按该预览版介绍功能，正式版 1.0.0 未包含全部新功能。安装预览版前请先导出课表备份。
+**想体验上图的互动教学，请选完整版。** 本页按正式版 2.0.1 介绍功能，升级前建议先导出课表备份。
 
 | 发行版 | 适合谁 | 更新方式 |
 | --- | --- | --- |
@@ -49,6 +49,8 @@
 | Android 7.0+，大多数手机 | `*-full-arm64.apk` | `*-store-arm64.apk` |
 | Android 其他架构 | `*-full-universal.apk` | `*-store-universal.apk` |
 | iOS，需自行签名，真机尚未完整实测 | `*-full-ios-unsigned.ipa` | `*-store-ios-unsigned.ipa` |
+
+安卓手表（Android 8.0+）另装 `guga-watch-*.apk`，两个发行版共用。装好后在手机「设置 → 同步到手表」里传课表（手机需 Android 12 或更高版本），以后可在手表的「关于」页检查更新。目前只在 OPPO Watch 2 上实测过。
 
 ## 功能
 
@@ -107,7 +109,7 @@
 
 文档在本机解析，接口先收到文件名与结构，再按需读取片段。小文件可能一次读完。图片会发给接口。附件轮次禁用联网搜索、远程 MCP 和自动记忆。
 
-「··· → 技能」可以分别控制读课表、查考试、找空档、提出变更和读写记忆。新版首次安装默认开启自动记忆，首次向服务商发送记忆前会询问授权。临时对话不读写记忆、不保留聊天记录，提问仍会发送到所选接口。2.0.1-beta.3 的联网搜索仅开放 Responses，每次检索需单独确认；下一版起默认自动联网，说「不要联网」可关闭本轮，在 AI 设置里选择「禁止联网」可持续关闭，点按段落旁的来源标签可核对出处。
+「··· → 技能」可以分别控制读课表、查考试、找空档、提出变更和读写记忆。新版首次安装默认开启自动记忆，首次向服务商发送记忆前会询问授权。临时对话不读写记忆、不保留聊天记录，提问仍会发送到所选接口。默认自动联网，说「不要联网」可关闭本轮，在 AI 设置里选择「禁止联网」可持续关闭，点按段落旁的来源标签可核对出处。
 
 [助手使用指南](docs/ai-user-guide.md) · [文档读取范围](docs/ai-file-tools.md) · [远程 MCP 工具](docs/ai-mcp.md) · [对话架构](docs/ai-architecture.md) · [验收规范](docs/ai-acceptance.md)
 
@@ -228,7 +230,7 @@ iOS 只允许 App 在前台时开始和更新实时活动。下课后打开一�
 
 ## 开发与构建
 
-环境：Flutter 3.41.8、Dart 3.11.5、JDK 21。应用标识 `app.guga.schedule`，Android 最低 API 24，当前预发布版本 2.0.1-beta.3+2015。
+环境：Flutter 3.41.8、Dart 3.11.5、JDK 21。应用标识 `app.guga.schedule`，Android 最低 API 24，当前版本 2.0.1+2016。
 
 ```sh
 flutter pub get
@@ -261,7 +263,7 @@ python tool/audit_apk.py build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
 
 ### 自动发布
 
-推送 `v1.2.3` 这样的版本标签后，[Release](.github/workflows/release.yml) 会并行运行测试，构建完整版（`full`）和应用商店版（`store`）。每个发行版生成正式签名的 Android arm64 和通用 APK，以及未签名的 iOS IPA。测试通过且六个安装包都通过校验后，一起发布到 GitHub Release。App 里的「检查更新」读的就是这里。
+推送 `v1.2.3` 这样的版本标签后，[Release](.github/workflows/release.yml) 会并行运行测试，构建完整版（`full`）和应用商店版（`store`）。每个发行版生成正式签名的 Android arm64 和通用 APK，以及未签名的 iOS IPA，另附手表版 APK 和手表检查更新用的 `guga-watch.json`。测试通过且全部安装包都通过校验后，一起发布到 GitHub Release。App 里的「检查更新」读的就是这里。
 
 ```sh
 # 1. 同时改 pubspec.yaml 的 version 和 lib/app_info.dart 的 appVersion / appBuild，提交并推送
@@ -272,6 +274,7 @@ git push origin v1.0.1
 
 - 标签必须和 pubspec 版本一致，否则发布失败。带后缀的标签（如 `v1.1.0-beta.1`）发成预发布，App 不会提示。
 - 首次使用前在仓库 Settings → Secrets and variables → Actions 配置：secrets `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`，variable `GUGA_ADAPTER_PUBLIC_KEY`。
+- 手表版有自己的版本号，更新它要改 `watch/app/build.gradle.kts` 的版本和 `watch/app/src/main/res/raw/whatsnew.txt`。
 - 发布前会检查 APK 不是调试签名，并附上 `SHA256SUMS.txt`。
 
 ### Android 学校冒烟测试
