@@ -30,6 +30,7 @@ class MainActivity : Activity() {
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             fixed = intent.getStringExtra("now")?.let(LocalDateTime::parse)
             empty = intent.getBooleanExtra("empty", false)
+            intent.getStringExtra("feed")?.let { Updates.feeds = listOf(it) }
             view.round = intent.getBooleanExtra("round", false)
             view.show(intent.getIntExtra("page", 0), intent.getStringExtra("day")?.let(LocalDate::parse))
         }
@@ -48,6 +49,7 @@ class MainActivity : Activity() {
     override fun onPause() {
         view.run(false)
         Pairing.visible = false
+        Updates.leave()
         Store.listeners -= changed
         super.onPause()
     }
@@ -62,6 +64,7 @@ class MainActivity : Activity() {
         }
         view.request = Pairing.request
         view.paired = Pairing.load(this)?.name
+        view.update = Updates.state
         view.link(Store.receiving, if (empty) null else Store.load(this), Pairing.fresh)
         view.describe()
     }

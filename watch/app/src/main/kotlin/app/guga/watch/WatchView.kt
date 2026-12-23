@@ -18,7 +18,7 @@ import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** 主界面：此刻、今天、考试三页左右滑；从「今天」点标题进入按日期查看。 */
+/** 主界面：此刻、今天、考试、关于四页左右滑；从「今天」点标题进入按日期查看。 */
 class WatchView(context: Context, private val clock: () -> LocalDateTime,
                 private val retry: () -> Unit, private val exit: () -> Unit,
                 private val forget: () -> Unit) : Face(context) {
@@ -54,6 +54,27 @@ class WatchView(context: Context, private val clock: () -> LocalDateTime,
             invalidate()
         }
     private val putAway = Runnable { scanning = false }
+
+    /** 检查更新到哪一步了。查到新版就把更新内容翻开。 */
+    var update: Updates.State = Updates.State.Idle
+        set(value) {
+            if (value === field) return
+            if (value is Updates.State.Fresh && field is Updates.State.Checking) open(true)
+            else if (value !is Updates.State.Fresh) reading = false
+            field = value
+            describe()
+            invalidate()
+        }
+    /** 在看更新内容：有新版时看新版的，没有时看这一版的。 */
+    private var reading = false
+    private val version = BuildInfo.version(context)
+    private val notes = BuildInfo.notes(context)
+
+    private fun open(on: Boolean) { reading = on; scroll[READING] = 0f; describe(); invalidate() }
+
+    /** 更新过程占满整屏，盖住四页。 */
+    private val sheet get() = page == ABOUT && (reading || update.let {
+        it is Updates.State.Loading || it is Updates.State.Asking || it is Updates.State.Failed })
 
     private fun buzz() = context.getSystemService(Vibrator::class.java)
         ?.vibrate(VibrationEffect.createOneShot(120, VibrationEffect.DEFAULT_AMPLITUDE))
@@ -95,8 +116,8 @@ class WatchView(context: Context, private val clock: () -> LocalDateTime,
 
     private var page = 0
     private var offset = 0f // 设计稿单位，正在拖动的横向位移
-    private val scroll = FloatArray(4) // 三页加按日期查看
-    private val height = FloatArray(4)
+    private val scroll = FloatArray(6) // 四页加按日期查看、更新内容
+    private val height = FloatArray(6)
     private var picked: LocalDate? = null // 非空时在按日期查看
     private var settle: ValueAnimator? = null
     private val scroller = OverScroller(context)
@@ -104,7 +125,7 @@ class WatchView(context: Context, private val clock: () -> LocalDateTime,
 
     private val hm = DateTimeFormatter.ofPattern("H:mm")
     private fun weekday(d: LocalDate) = "周" + "一二三四五六日"[d.dayOfWeek.value - 1]
-    private val slot get() = if (picked != null) 3 else page
+    private val slot get() = if (picked != null) DAY else if (sheet) READING else page
 
     // ───────── 画面 ─────────
 
@@ -120,16 +141,17 @@ class WatchView(context: Context, private val clock: () -> LocalDateTime,
             postInvalidateOnAnimation()
         }
         picked?.let { return dayPage(c, s, it, now) }
-        for (i in 0..2) {
+        if (sheet) return updating(c, now)
+        for (i in 0..ABOUT) {
             val x = (i - page) * DW + offset
             if (abs(x) >= DW) continue
             c.save()
             c.translate(x, 0f)
             c.clipRect(0f, 0f, DW, DH)
-            when (i) { 0 -> nowPage(c, s, now); 1 -> todayPage(c, s, now); else -> examPage(c, s, now) }
+            when (i) { 0 -> nowPage(c, s, now); 1 -> todayPage(c, s, now); 2 -> examPage(c, s, now); else -> aboutPage(c, now) }
             c.restore()
         }
-        for (k in 0..2) brush.dot(c, 168f + k * 18, 401f, if (k == page) 5f else 4f, if (k == page) INK else 0xFF5D5763.toInt())
+        for (k in 0..ABOUT) brush.dot(c, 159f + k * 18, 401f, if (k == page) 5f else 4f, if (k == page) INK else 0xFF5D5763.toInt())
     }
 
     private fun header(c: Canvas, label: String, now: LocalDateTime) {
@@ -282,10 +304,82 @@ class WatchView(context: Context, private val clock: () -> LocalDateTime,
             brush.text(c, 186f, 334f, "这天没有课", 27f, SUB, 400, 0)
             return
         }
-        scrolling(c, 3, 170f, 420f) {
+        scrolling(c, DAY, 170f, 420f) {
             list.forEachIndexed { i, it -> card(c, 178f + i * 94, it) }
             168f + list.size * 94
         }
+    }
+
+    private fun aboutPage(c: Canvas, now: LocalDateTime) {
+        val u = update
+        header(c, "关于", now)
+        Pet.draw(c, if (u is Updates.State.Latest || u is Updates.State.Fresh) Mood.HAPPY else Mood.LISTEN, 116f, 190f, 5f, frame, hop)
+        fun card(fill: Int, ink: Int, title: String, shown: String) {
+            brush.box(c, 28f, 189f, 316f, 104f, 34f, fill)
+            brush.text(c, 186f, 234f, title, 32f, ink, 700, 0, 276f)
+            brush.text(c, 186f, 271f, "版本 $shown", 24f, if (ink == INK) SUB else ink, 400, 0, 276f)
+        }
+        when (u) {
+            is Updates.State.Latest -> { card(GREEN, DARK, "已经是最新版", version); button(c, 312f, "更新了什么", SURFACE, INK) }
+            is Updates.State.Fresh -> { card(PINK, DARK, "有新版啦", u.info.version); button(c, 312f, "更新了什么", SURFACE, INK) }
+            else -> {
+                card(SURFACE, INK, "咕嘎手表版", version)
+                if (u is Updates.State.Checking) button(c, 312f, "正在检查", SURFACE, SUB) else button(c, 312f, "检查更新", PINK, DARK)
+            }
+        }
+    }
+
+    private fun button(c: Canvas, y: Float, label: String, fill: Int, ink: Int) {
+        brush.box(c, 76f, y, 220f, 62f, 31f, fill)
+        brush.text(c, 186f, y + 41, label, 28f, ink, 700, 0, 196f)
+    }
+
+    private fun updating(c: Canvas, now: LocalDateTime) {
+        val blue = pastel("#448aff")
+        when (val u = update) {
+            is Updates.State.Loading -> {
+                brush.edge(c, u.part, blue)
+                Pet.draw(c, Mood.WORK, 102f, 205f, 6f, frame, hop)
+                notice(c, 204f, blue, DARK, "正在下载", "${(u.part * 100).roundToInt()}%")
+            }
+            is Updates.State.Asking -> {
+                Pet.draw(c, Mood.WAIT, 102f, 185f, 6f, frame, hop)
+                notice(c, 184f, PINK, DARK, "请点安装", "系统会问你要不要装", "再弹一次")
+            }
+            is Updates.State.Failed -> {
+                Pet.draw(c, Mood.SLEEP, 102f, 185f, 6f, frame, hop)
+                notice(c, 184f, SURFACE, INK, u.title, u.detail, "重试")
+            }
+            else -> {
+                val fresh = (u as? Updates.State.Fresh)?.info
+                header(c, if (fresh != null) "新版 ${fresh.version}" else "‹ $version 更新", now)
+                val list = (fresh?.notes ?: notes).ifEmpty { listOf("这版没写更新内容") }
+                scrolling(c, READING, 84f, if (fresh != null) 296f else 420f) {
+                    val tall = list.size * 56f + 22
+                    brush.box(c, 28f, 92f, 316f, tall, 30f, SURFACE)
+                    list.forEachIndexed { i, line ->
+                        brush.dot(c, 56f, 122f + i * 56, 5f, PINK)
+                        brush.text(c, 74f, 131f + i * 56, line, 25f, INK, 500, max = 252f)
+                    }
+                    92f + tall
+                }
+                if (fresh != null) button(c, 306f, "更新", PINK, DARK)
+            }
+        }
+    }
+
+    /** 「关于」这一页和更新过程里的点按。 */
+    private fun tapAbout(y: Float) {
+        val u = update
+        when {
+            sheet && u is Updates.State.Loading -> {}
+            sheet && u is Updates.State.Asking -> if (y > 300) Updates.install(context, u.info)
+            sheet && u is Updates.State.Failed -> if (y > 300) { if (u.info == null) Updates.check(context) else Updates.install(context, u.info) }
+            sheet && u is Updates.State.Fresh -> if (y > 300) Updates.install(context, u.info) else if (y < 78) back()
+            sheet -> if (y < 78) back()
+            y > 300 -> if (u is Updates.State.Latest || u is Updates.State.Fresh) open(true) else Updates.check(context)
+        }
+        jump()
     }
 
     private fun waiting(c: Canvas) {
@@ -376,7 +470,7 @@ class WatchView(context: Context, private val clock: () -> LocalDateTime,
         contentDescription = request?.let { r ->
             if (r.code == null) "${r.phone} 想把课表传过来，左边拒绝，右边同意"
             else "在手机上输入 ${r.code.toList().joinToString(" ")}"
-        } ?: when (val m = schedule?.moment(now)) {
+        } ?: (if (schedule != null && page == ABOUT) telling() else null) ?: when (val m = schedule?.moment(now)) {
             is Moment.Before -> "${m.wait} 分钟后，${m.course.place}，${m.course.name}"
             is Moment.During -> "正在上${m.course.name}，还有 ${m.left} 分钟下课"
             is Moment.Free -> if (m.hadClass) "今天的课都上完了" else "今天没有课"
@@ -389,6 +483,16 @@ class WatchView(context: Context, private val clock: () -> LocalDateTime,
         }
     }
 
+    private fun telling(): String = when (val u = update) {
+        is Updates.State.Checking -> "正在检查更新"
+        is Updates.State.Loading -> "正在下载新版"
+        is Updates.State.Asking -> "请在系统界面上点安装"
+        is Updates.State.Failed -> "${u.title}，${u.detail}。点屏幕下方重试"
+        is Updates.State.Fresh -> "有新版 ${u.info.version}：${u.info.notes.joinToString("，")}。点屏幕下方" + if (reading) "更新" else "查看"
+        is Updates.State.Latest -> "已经是最新版 $version" + if (reading) "：${notes.joinToString("，")}" else ""
+        else -> "咕嘎手表版 $version，点屏幕下方检查更新"
+    }
+
     // ───────── 操作 ─────────
 
     /** 按日期查看时返回今天页；已在主界面则交回系统退出。 */
@@ -397,16 +501,23 @@ class WatchView(context: Context, private val clock: () -> LocalDateTime,
         if (managing) { managing = false; invalidate(); return true }
         if (scanning) { scanning = false; return true }
         if (picked != null) { picked = null; stopScroll(); invalidate(); return true }
+        if (sheet) {
+            // 下载中不能停，等几秒就好；看更新内容时只是合上。
+            if (reading) open(false) else if (update !is Updates.State.Loading) Updates.reset()
+            return true
+        }
         if (page != 0) { go(0); return true }
         return false
     }
 
-    fun show(index: Int, day: LocalDate? = null) { page = index; picked = day; invalidate() }
+    fun show(index: Int, day: LocalDate? = null) { page = index.coerceIn(0, ABOUT); picked = day; invalidate() }
 
     private fun go(to: Int) {
-        val target = to.coerceIn(0, 2)
+        val target = to.coerceIn(0, ABOUT)
         offset += (target - page) * DW
         page = target
+        if (page != ABOUT) Updates.leave()
+        describe()
         stopScroll()
         settle?.cancel()
         settle = ValueAnimator.ofFloat(offset, 0f).apply {
@@ -422,7 +533,7 @@ class WatchView(context: Context, private val clock: () -> LocalDateTime,
 
     private fun pick(day: LocalDate) {
         picked = day
-        scroll[3] = 0f
+        scroll[DAY] = 0f
         stopScroll()
         jump()
     }
@@ -438,11 +549,11 @@ class WatchView(context: Context, private val clock: () -> LocalDateTime,
             if (schedule == null || request != null || managing) return true
             val side = sideways ?: (abs(x) > abs(y)).also { sideways = it }
             if (!side) moveTo(scroll[slot] + distance(y))
-            else if (picked == null) {
+            else if (picked == null && !sheet) {
                 settle?.cancel()
                 val next = offset - distance(x)
                 // 首尾页外侧只给一点阻尼。
-                offset = if ((page == 0 && next > 0) || (page == 2 && next < 0)) offset - distance(x) * .25f else next
+                offset = if ((page == 0 && next > 0) || (page == ABOUT && next < 0)) offset - distance(x) * .25f else next
                 invalidate()
             }
             return true
@@ -456,6 +567,7 @@ class WatchView(context: Context, private val clock: () -> LocalDateTime,
                 val day = picked
                 when {
                     day != null -> pick(day.plusWeeks(step.toLong()))
+                    sheet -> if (step < 0) back()
                     // 关掉了系统的右滑退出来翻页，在第一页右滑仍按手表习惯退出。
                     page == 0 && step < 0 -> exit()
                     else -> go(page + step)
@@ -506,6 +618,9 @@ class WatchView(context: Context, private val clock: () -> LocalDateTime,
                 pick(day.minusDays(day.dayOfWeek.value - 1L).plusDays(i.toLong()))
                 return
             }
+        } else if (page == ABOUT) {
+            tapAbout(y)
+            return
         } else if (page == 1 && y - (if (y < 78) 0f else -scroll[1]) < 170 && x < 210) {
             pick(clock().toLocalDate())
             return
@@ -528,5 +643,11 @@ class WatchView(context: Context, private val clock: () -> LocalDateTime,
         val axis = if (e.isFromSource(InputDevice.SOURCE_ROTARY_ENCODER)) MotionEvent.AXIS_SCROLL else MotionEvent.AXIS_VSCROLL
         moveTo(scroll[slot] - e.getAxisValue(axis) * 40)
         return true
+    }
+
+    private companion object {
+        const val ABOUT = 3
+        const val DAY = 4
+        const val READING = 5
     }
 }
