@@ -80,10 +80,20 @@ void main() {
     expect(manifest['module']['page']['pages'], ['page/index']);
     expect(manifest['designWidth'], 192);
     expect(manifest['permissions'], isEmpty);
-    expect(
-      zip.findFile('assets/icon.png')!.content.sublist(18, 22),
-      ascii.encode('SOMH'),
-    );
+    final icon = zip.findFile('assets/icon.png')!.content;
+    expect(icon.sublist(12, 18), [100, 0, 100, 0, 32, 32]);
+    expect(icon.sublist(18, 22), ascii.encode('SOMH'));
+    expect(icon.length, 64 + 100 * 100 * 4);
+    int alpha(int x, int y) => icon[64 + (100 * y + x) * 4 + 3];
+    for (final x in [0, 99]) {
+      for (final y in [0, 99]) {
+        expect(alpha(x, y), 0);
+      }
+    }
+    for (final n in [2, 50, 97]) {
+      expect(alpha(n, 50), 255);
+      expect(alpha(50, n), 255);
+    }
     final script = read('page/index.js');
     expect(script, isNot(contains('隐私')));
     final data = jsonDecode(

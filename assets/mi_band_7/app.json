@@ -5,7 +5,7 @@
     "appIdType": 0,
     "appType": "app",
     "appName": "咕嘎课表",
-    "version": { "code": 3, "name": "1.2.0" },
+    "version": { "code": 4, "name": "1.3.0" },
     "icon": "icon.png",
     "vender": "xianzai588",
     "description": "课程与考试离线查询"

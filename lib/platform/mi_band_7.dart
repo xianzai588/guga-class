@@ -103,15 +103,44 @@ int _day(DateTime d) =>
   return (data: data, colors: labels.keys.map((key) => key.$4).toSet());
 }
 
-/// 直接用手机主卡的画笔生成小图，按课程颜色复用。Zepp TGA-32 使用 BGRA。
+/// 填满手环的 100 像素圆形图标位，避免小尺寸图标偏在左上角。
+Future<Uint8List> _launcherIcon() async {
+  final data = await rootBundle.load('assets/branding/app-icon.jpg');
+  final codec = await ui.instantiateImageCodec(
+    Uint8List.sublistView(data),
+    targetWidth: 100,
+    targetHeight: 100,
+  );
+  try {
+    final frame = await codec.getNextFrame();
+    final recorder = ui.PictureRecorder();
+    const bounds = ui.Rect.fromLTWH(0, 0, 100, 100);
+    ui.Canvas(recorder)
+      ..clipPath(ui.Path()..addOval(bounds))
+      ..drawImage(frame.image, ui.Offset.zero, ui.Paint());
+    frame.image.dispose();
+    return _encodeAsset(recorder.endRecording(), 100, 100);
+  } finally {
+    codec.dispose();
+  }
+}
+
+/// 直接用手机主卡的画笔生成小图，按课程颜色复用。
 Future<Uint8List> _plane(int color) async {
-  const width = 58, height = 47;
   final recorder = ui.PictureRecorder();
   SkyFlightPainter(
     1,
     ui.Color(0xff000000 | color),
   ).paint(ui.Canvas(recorder), const ui.Size(58, 47));
-  final picture = recorder.endRecording();
+  return _encodeAsset(recorder.endRecording(), 58, 47);
+}
+
+/// Zepp TGA-32 使用 BGRA，设备包内仍使用 .png 文件名。
+Future<Uint8List> _encodeAsset(
+  ui.Picture picture,
+  int width,
+  int height,
+) async {
   final image = await picture.toImage(width, height);
   picture.dispose();
   try {
@@ -160,12 +189,7 @@ Future<Uint8List> miBand7Package(LocalTerm term) async {
       ArchiveFile.string('app.js', await rootBundle.loadString('$path/app.js')),
     )
     ..addFile(ArchiveFile.string('page/index.js', script))
-    ..addFile(
-      ArchiveFile.bytes(
-        'assets/icon.png',
-        Uint8List.sublistView(await rootBundle.load('$path/icon.tga')),
-      ),
-    )
+    ..addFile(ArchiveFile.bytes('assets/icon.png', await _launcherIcon()))
     ..addFile(
       ArchiveFile.string('LICENSE', await rootBundle.loadString('LICENSE')),
     );

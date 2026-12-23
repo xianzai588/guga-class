@@ -19,11 +19,12 @@ function start(events, extra = {}) {
   const data = { events, labels, monday, weeks: 20, starts, seasons: [], ...extra }
   const app = { current: {} }
   const widgets = new Set()
+  const stats = { created: 0, deleted: 0, groups: 0, writes: 0 }
   let tick, pulse
   const timer = {
     createTimer(delay, interval, callback) {
       assert.ok(delay > 0 && delay <= 1000)
-      assert.equal(interval, 1000)
+      assert.ok(interval === 500 || interval === 1000)
       assert.ok(!pulse)
       pulse = callback
       return 0
@@ -40,23 +41,49 @@ function start(events, extra = {}) {
       p.y + p.h <= 480, JSON.stringify(p))
   }
   const ui = {
-    widget: { TEXT: 1, BUTTON: 2, FILL_RECT: 3, IMG: 4, ARC: 5 },
-    align: {}, text_style: {}, prop: { TEXT: 1, MORE: 2 }, event: { CLICK_UP: 1 },
+    widget: { TEXT: 1, BUTTON: 2, FILL_RECT: 3, IMG: 4, ARC: 5, GROUP: 6 },
+    align: {}, text_style: {}, prop: { TEXT: 1, MORE: 2, VISIBLE: 3 }, event: { CLICK_UP: 1 },
     createWidget(type, p) {
       bounds(p)
+      stats.created++
+      if (type === 6) {
+        stats.groups++
+        const children = []
+        return {
+          children,
+          createWidget(t, props) {
+            const w = ui.createWidget(t, props)
+            children.push(w)
+            return w
+          },
+          setProperty(prop, show) {
+            assert.equal(prop, 3)
+            for (const w of children) {
+              if (show) widgets.add(w)
+              else widgets.delete(w)
+            }
+          }
+        }
+      }
       const w = {
         p, type,
         addEventListener(event, fn) { assert.equal(event, 1); this.click = fn },
         setProperty(prop, value) {
-          assert.ok(widgets.has(w))
+          stats.writes++
           if (prop === 1) p.text = value
-          else { assert.equal(prop, 2); bounds(value); Object.assign(p, value) }
+          else { assert.equal(prop, 2); Object.assign(p, value); bounds(p) }
         }
       }
       widgets.add(w)
       return w
     },
-    deleteWidget(w) { assert.ok(widgets.delete(w)) }
+    deleteWidget(w) {
+      stats.deleted++
+      if (w.children) {
+        stats.groups--
+        for (const child of w.children) widgets.delete(child)
+      } else assert.ok(widgets.delete(w))
+    }
   }
   const device = vm.createContext({
     __$$hmAppManager$$__: { currentApp: app },
@@ -79,7 +106,7 @@ function start(events, extra = {}) {
     assert.ok(w, name)
     ;(w.click || w.p.click_func)()
   }
-  return { at, has, tap, widgets, running: () => !!pulse, stop() {
+  return { at, has, tap, widgets, stats, running: () => !!pulse, stop() {
     page.onDestroy()
     assert.equal(tick, null)
     assert.ok(!pulse)
@@ -117,12 +144,12 @@ test('默认倒计时从顶部顺时针沿整圈前进，最后一分钟按秒�
   tap('返回')
   assert.ok(running())
   tap('今天')
-  assert.ok(has('今日课程') && !running())
+  assert.ok(has('上课中') && !running())
   tap('倒计时')
   at('2026-12-31T16:29:37')
   assert.ok(has('23') && has('秒'))
   at('2026-12-31T16:30')
-  assert.ok(has('今天的课已上完') && !running())
+  assert.ok(has('今日已下课') && !running())
   stop()
 })
 
@@ -131,7 +158,7 @@ test('倒计时跨天切换课程和考试，退出时停止秒级刷新', () =>
     [thursday, 480, 580, 2], [thursday + 1, 5, 60, 1]
   ])
   at('2026-12-31T23:59')
-  assert.ok(has('今天的课已上完') && has('英语'))
+  assert.ok(has('今日已下课') && has('英语'))
   at('2027-01-01T00:00')
   assert.ok(has('距开考') && has('5') && running())
   at('2027-01-01T00:05')
@@ -150,29 +177,29 @@ test('上课前只显示分钟，课中横条按实际时长增长，结束自�
   const bar = () => [...widgets].find(w => w.p.h === 5 && w.p.color === pink)
   at('2026-12-31T14:49')
   tap('今天')
-  assert.ok(has('下一节 · 第7-8节') && has('距上课') && has('1'))
+  assert.ok(has('下一节') && has('距上课 1 分钟'))
   assert.ok([...widgets].some(w => w.p.src === 'plane-' + pink + '.png'))
   assert.equal(bar(), undefined)
   at('2026-12-31T14:50')
-  assert.ok(has('上课中 · 第7-8节') && has('距下课') && has('100'))
+  assert.ok(has('上课中') && has('距下课 100 分钟'))
   at('2026-12-31T15:54')
-  assert.ok(has('36'))
+  assert.ok(has('距下课 36 分钟'))
   const fill = bar()
   assert.equal(fill.p.w, 102)
   at('2026-12-31T15:55')
   assert.equal(bar(), fill)
   assert.equal(fill.p.w, 104)
   at('2026-12-31T16:30')
-  assert.ok(has('考试中 · 考试') && has('距结束') && has('30'))
+  assert.ok(has('考试中') && has('距结束 30 分钟'))
   at('2026-12-31T17:00')
-  assert.ok(has('今天的课已上完') && has('下次 1/1 08:00'))
+  assert.ok(has('今日已下课') && has('下次 1/1 08:00'))
   tap('物理')
   assert.ok(has('B201'))
   tap('上一节')
   assert.ok(has('考场') && has('地点待定'))
   tap('返回')
   at('2027-01-01T00:00')
-  assert.ok(has('第 1 周 · 1/1') && has('距上课') && has('480'))
+  assert.ok(has('第 1 周') && has('1/1') && has('距上课 480 分钟'))
   at('2027-01-01T09:40')
   assert.ok(has('暂无后续安排'))
   stop()
@@ -186,13 +213,14 @@ test('周课表按日期作息和节次合并色块，支持跨周、晚课、�
     seasons: [[thursday - 1, thursday - 1, [490, ...starts.slice(1)]]] })
   at('2026-12-31T15:00')
   tap('课表')
-  assert.ok(has('08:10') && has('12/30') && has('1/1') && has('+'))
-  assert.ok([...widgets].some(w => w.p.y === 92 + 6 * 33 && w.p.w === 48 && w.p.h === 64))
+  assert.ok(has('08:10') && has('12/30') && has('12/31') && has('+'))
+  assert.ok([...widgets].some(w => w.p.y === 92 + 6 * 33 && w.p.w === 69 && w.p.h === 64))
   tap('概率论')
   assert.ok(has('教一-305') && has('第7-8节'))
   tap('下一节')
   assert.ok(has('算法设计'))
   tap('返回')
+  tap('>')
   tap('1-8节')
   assert.ok(has('算法') && has('设计') && has('9-12节'))
   tap('>')
@@ -200,16 +228,14 @@ test('周课表按日期作息和节次合并色块，支持跨周、晚课、�
   assert.ok(has('第 2 周') && has('1/4'))
   tap('<')
   tap('<')
+  tap('<')
   tap('9-12节')
   tap('+')
-  assert.ok(has('今日课程'))
-  // At 15:00 the third lesson is in progress, so the timeline opens on page two.
-  tap('2/2  ›')
-  assert.ok(has('1/2  ›') && has('物理'))
-  tap('1')
-  assert.ok(has('第 1 周 · 1/1') && has('当日课程'))
-  tap('今天')
-  assert.ok(has('第 1 周 · 12/31'))
+  assert.ok(has('其他课程') && has('物理') && has('英语'))
+  tap('>')
+  assert.ok(has('第 1 周') && has('1/1') && has('算法设计'))
+  tap('1/1')
+  assert.ok(has('12/31'))
   stop()
 })
 
@@ -220,8 +246,8 @@ test('无课日、超长地点、手动浏览和返回不泄漏控件', () => {
   at('2026-12-30T07:00')
   tap('今天')
   assert.ok(has('今天没课'))
-  tap('31')
-  assert.ok(has('当日课程'))
+  tap('>')
+  assert.ok(has('12/31') && has('第一节'))
   const count = widgets.size
   for (let i = 0; i < 12; i++) {
     tap('08:00 – 09:40')
@@ -231,5 +257,84 @@ test('无课日、超长地点、手动浏览和返回不泄漏控件', () => {
     tap('返回')
     assert.equal(widgets.size, count)
   }
+  stop()
+})
+
+test('三个主页面预热后反复切换不重建控件，离开时停表，回来时同步进度', () => {
+  const { at, tap, has, stats, running, stop, widgets } = start([[thursday, 890, 990, 0]])
+  at('2026-12-31T14:34')
+  assert.equal([...widgets][0].p.color, 0)
+  tap('今天')
+  tap('课表')
+  at('2026-12-31T14:35')
+  tap('倒计时')
+  assert.ok(has('15') && running())
+  tap('今天')
+  tap('课表')
+  tap('倒计时')
+  const { created, deleted } = stats
+  for (let i = 0; i < 20; i++) {
+    tap('今天')
+    assert.ok(has('下一节') && !running() && !has('距上课'))
+    tap('课表')
+    assert.ok(has('1-8节') && !has('下一节'))
+    tap('倒计时')
+    assert.ok(has('距上课') && !has('1-8节') && running())
+  }
+  assert.equal(stats.created, created)
+  assert.equal(stats.deleted, deleted)
+  assert.equal(stats.groups, 3)
+  tap('课表')
+  at('2026-12-31T14:49:37')
+  tap('倒计时')
+  assert.ok(has('23') && has('秒') && has('14:49'))
+  tap('今天')
+  at('2026-12-31T14:50')
+  tap('倒计时')
+  assert.ok(has('距下课') && has('100'))
+  tap('课表')
+  for (let i = 0; i < 15; i++) tap('>')
+  assert.equal(stats.groups, 3)
+  stop()
+})
+
+test('整圈每半秒采样，四处接缝均连续，重复时刻不重绘', () => {
+  const { at, widgets, stats, stop } = start([[thursday, 890, 990, 0]])
+  let prev
+  const joints = new Set()
+  for (let i = 0; i < 1800; i++) {
+    const stamp = new Date(Date.UTC(2026, 11, 31, 14, 35) + i * 500).toISOString().slice(0, -1)
+    at(stamp)
+    const dot = [...widgets].find(w => w.p.w === 8 && w.p.color === 0xffffff).p
+    const x = dot.x + 4, y = dot.y + 4
+    if (prev) assert.ok(Math.hypot(x - prev.x, y - prev.y) <= 1.5)
+    prev = { x, y }
+    if ((x === 9 || x === 183) && (y === 96 || y === 384)) joints.add(x + ',' + y)
+    const writes = stats.writes
+    at(stamp)
+    assert.equal(stats.writes, writes)
+  }
+  assert.equal(joints.size, 4)
+  stop()
+})
+
+test('今天主卡课程不重复，其他课程分页可返回，结束后可回看全部课程', () => {
+  const { at, tap, has, widgets, stop } = start([
+    [thursday, 480, 580, 2], [thursday, 600, 660, 1],
+    [thursday, 890, 990, 0], [thursday, 1170, 1265, 3]
+  ], { labels: [...labels, ['算法设计', 'A103', false, pink, 11, 12]] })
+  at('2026-12-31T15:00')
+  tap('今天')
+  assert.equal([...widgets].filter(w => w.p.text === '概率论').length, 1)
+  assert.ok(has('算法设计') && has('2/2  ›'))
+  tap('其他课程')
+  assert.ok(has('物理') && has('英语') && has('1/2  ›'))
+  tap('物理')
+  tap('返回')
+  assert.ok(has('1/2  ›'))
+  at('2026-12-31T22:00')
+  assert.ok(has('今日已下课') && has('概率论') && has('算法设计'))
+  tap('2/2  ›')
+  assert.ok(has('物理') && has('英语'))
   stop()
 })
