@@ -12,6 +12,7 @@ void main() {
 
   test('手环包只含实际课次、考试和设备资源，按日期排序并复用标签', () async {
     final t = LocalTerm.create('隐私课表')..start = DateTime(2026, 9, 7);
+    t.colors['数学");throw Error("x")//'] = 8;
     ImportDraft.capture(
       {
         'rows': [
@@ -70,6 +71,8 @@ void main() {
         'app.json',
         'page/index.js',
         'assets/icon.png',
+        'assets/plane-${0xec407a}.png',
+        'assets/plane-${0xffae42}.png',
         'LICENSE',
       ]),
     );
@@ -87,12 +90,22 @@ void main() {
       jsonDecode(RegExp(r'JSON\.parse\((.*)\)').firstMatch(script)![1]!),
     );
     final labels = data['labels'] as List;
+    final plane = zip.findFile('assets/plane-${0xec407a}.png')!.content;
+    expect(plane.sublist(12, 18), [58, 0, 47, 0, 32, 32]);
+    expect(plane.skip(64).any((b) => b != 0), isTrue);
     expect(labels.length, 3);
     final events = data['events'] as List;
     final monday = DateTime.utc(2026, 9, 7).millisecondsSinceEpoch ~/ 86400000;
+    expect(data['monday'], monday);
+    expect(data['seasons'][0], [
+      monday + 1,
+      monday + 1,
+      [480, 540, 615, 675],
+    ]);
+    expect(labels[events[1][3]].skip(3), [0xec407a, 3, 4]);
     expect(
       [
-        for (final e in events) [...e.take(3), ...labels[e[3]]],
+        for (final e in events) [...e.take(3), ...labels[e[3]].take(3)],
       ],
       [
         [monday, 930, 1020, '英语', '东楼', true],

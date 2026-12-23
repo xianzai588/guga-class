@@ -9,16 +9,28 @@ import 'package:guga_schedule/platform/mi_band_7.dart';
 
 LocalTerm demo() {
   final term = LocalTerm.create('示例');
+  term.start = term.start.subtract(const Duration(days: 7 * 11));
+  term.colors = {
+    '高等数学': 0,
+    '数据结构': 3,
+    '程序设计实践': 7,
+    '大学英语': 1,
+    '概率论': 8,
+    '线性代数': 5,
+    '中国近现代史纲要': 11,
+  };
   final today = schoolToday();
   ImportDraft.capture(
     {
       'rows': [
-        for (var day = 1; day <= 7; day++)
+        for (var day = 1; day <= 5; day++)
           for (final (name, room, section) in [
-            ('高等数学', '理学楼 A302', 1),
-            ('大学英语', '文科楼 206', 3),
-            ('数据结构与算法', '实验楼 B405', 5),
-            ('计算机网络', '信息楼 308', 9),
+            if (day.isOdd) ('高等数学', '教一-101', 1) else ('数据结构', '教二-305', 1),
+            if (day == 1 || day == 5) ('大学英语', '外语楼-204', 3),
+            if (day == 2 || day == 4) ('线性代数', '教一-203', 3),
+            if (day != 4) ('程序设计实践', '实验楼-402', 5),
+            if (day.isOdd) ('概率论', '教一-305', 7) else ('中国近现代史纲要', '文科楼-101', 7),
+            if (day == 3) ('大学英语', '外语楼-204', 11),
           ])
             {
               'name': name,
