@@ -1319,7 +1319,8 @@ var v = <int>{4};
       );
       s.messages.last['uiLanguage'] = 'v2';
       await disk.save(s);
-      final day = calendarDate(DateTime.now());
+      // 历史资料的日期固定按北京时间，不随机器时区变。
+      final day = calendarDate(schoolToday());
       for (final (q, n) in [('琥珀工坊', 1), ('篾条', 1), ('雨滴轨迹', 1), (day, 4)]) {
         final found = (await find(q))['candidates'] as List;
         expect(found, hasLength(n), reason: q);

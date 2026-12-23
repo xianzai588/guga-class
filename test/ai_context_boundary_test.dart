@@ -2755,8 +2755,9 @@ void main() {
       expect(utf8.encode(tail), hasLength(896));
       expect(utf8.encode(jsonEncode(directory)), hasLength(933));
       expect(utf8.encode(prompt), orderedEquals(utf8.encode(prefix)));
+      // 目录日期固定按北京时间，不随机器时区变。
       final date = calendarDate(
-        DateTime.fromMillisecondsSinceEpoch(mail.updated),
+        schoolToday(DateTime.fromMillisecondsSinceEpoch(mail.updated)),
       );
       expect(
         tail,
