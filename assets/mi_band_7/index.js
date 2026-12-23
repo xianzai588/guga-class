@@ -4,7 +4,7 @@
   const data = /* GUGA_DATA */null
   const rows = data[0], labels = data[1]
   const count = rows.length / 11
-  const white = 0xf6f7ff, purple = 0xb9afff, soft = 0xbac0cf
+  const white = 0xf6f7ff, soft = 0xadaeb6
   let screen
 
   function field(i, offset, width) {
@@ -30,49 +30,166 @@
     return time(start(i)) + '–' + (to % 1440 ? time(to) : '24:00')
   }
 
-  // Allocate only plain text, once. No UI callbacks, timers, native groups or deletions.
-  function line(text, x, y, h, size, color) {
-    return hmUI.createWidget(hmUI.widget.TEXT, {
-      x, y, w: 192 - 2 * x, h, text, text_size: size, color,
-      align_h: hmUI.align.CENTER_H, align_v: hmUI.align.CENTER_V,
-      text_style: hmUI.text_style.ELLIPSIS
-    })
+  // Use the phone's dark SkyCard colors and the same tint as its status badge.
+  const cell = 0x1e2126, gray = 0x666a76, violet = 0xa69bfa, lead = 15
+  function mix(a, b, t) {
+    let c = 0
+    for (let shift = 0; shift < 24; shift += 8) {
+      c |= Math.round(((a >> shift) & 255) * (1 - t) + ((b >> shift) & 255) * t) << shift
+    }
+    return c
   }
 
   function build() {
     if (screen) return
     const clock = hmSensor.createSensor(hmSensor.id.TIME)
-    let fields
-    const values = []
+    const widgets = {}, hidden = {}, values = []
     let page = 0, midnight = -1, begin, limit, pages, previous = -1
-    let nextChange = 0, target = 0
+    let nextChange = 0, target = 0, duration = 0, active = false
+    let accent, planeColor, lastWidth, lastDistance
     const swipes = typeof hmApp !== 'undefined' && hmApp.gesture &&
       typeof hmApp.registerGestureEvent === 'function' &&
       typeof hmApp.unregisterGestureEvent === 'function'
 
-    function put(i, text) {
-      const value = text || ' '
-      if (value === values[i]) return
-      if (fields) fields[i].setProperty(hmUI.prop.TEXT, value)
-      values[i] = value
+    // Each key owns a single native widget for the entire session. No widget
+    // groups, click listeners, timers, animations or deletions during swipes.
+    function draw(key, type, props) {
+      if (widgets[key]) widgets[key].setProperty(hmUI.prop.MORE, props)
+      else widgets[key] = hmUI.createWidget(type, props)
+    }
+    function show(key, visible) {
+      if (Boolean(hidden[key]) === !visible) return
+      widgets[key].setProperty(hmUI.prop.VISIBLE, visible)
+      hidden[key] = !visible
+    }
+    function box(key, x, y, w, h, radius, color) {
+      draw(key, hmUI.widget.FILL_RECT, { x, y, w, h, radius, color })
+    }
+    // Shared text slots: 0 heading, 1–3 first lesson, 4 caption/second time,
+    // 5 number, 6–7 second lesson, 8 unit/page, 9 swipe hint, 10 badge.
+    function text(key, value, x, y, w, h, size, color, left) {
+      values[key] = value || ' '
+      draw(key, hmUI.widget.TEXT, {
+        x, y, w, h, text: values[key], text_size: size, color,
+        align_h: left ? hmUI.align.LEFT : hmUI.align.CENTER_H,
+        align_v: hmUI.align.CENTER_V, text_style: hmUI.text_style.ELLIPSIS
+      })
+    }
+    function put(key, value) {
+      value = value || ' '
+      if (value === values[key]) return
+      values[key] = value
+      if (widgets[key]) widgets[key].setProperty(hmUI.prop.TEXT, value)
     }
 
-    function lesson(slot, title, i) {
+    // Stretch NextClassService.ring over the capsule. The two straight strokes
+    // overlap the curved ends by 2 px. Only a changed segment gets a native write.
+    const radius = 89, side = 288, quarter = Math.PI * radius / 2
+    const lengths = [quarter, side, 2 * quarter, side, quarter]
+    const amounts = []
+    function perimeter(fraction) {
+      let distance = Math.round((4 * quarter + 2 * side) * fraction)
+      if (distance === lastDistance) return
+      lastDistance = distance
+      let x = 96, y = 7
+      for (let i = 0; i < 5; i++) {
+        const t = Math.min(1, Math.max(0, distance / lengths[i]))
+        if (amounts[i] !== t) {
+          amounts[i] = t
+          const color = t ? violet : gray
+          if (i % 2) {
+            const h = Math.round(t * side) + (t === 1 ? 4 : 2)
+            box('arc' + i, i === 1 ? 182 : 4, i === 1 ? 94 : 386 - h, 6, h, 0, color)
+          } else {
+            const angle = i === 0 ? -90 : i === 2 ? 0 : 180
+            draw('arc' + i, hmUI.widget.ARC, {
+              x: 4, y: i === 2 ? 292 : 4, w: 184, h: 184, radius,
+              start_angle: angle, end_angle: angle + Math.max(1, Math.round(t * (i === 2 ? 180 : 90))),
+              line_width: 6, color
+            })
+          }
+        }
+        if (distance >= 0 && distance <= lengths[i]) {
+          if (i % 2) {
+            x = i === 1 ? 185 : 7
+            y = i === 1 ? 96 + distance : 384 - distance
+          } else {
+            const angle = (i === 0 ? -Math.PI / 2 : i === 2 ? 0 : Math.PI) + distance / radius
+            x = 96 + Math.cos(angle) * radius
+            y = (i === 2 ? 384 : 96) + Math.sin(angle) * radius
+          }
+        }
+        distance -= lengths[i]
+      }
+      box('tip', Math.round(x) - 4, Math.round(y) - 4, 8, 8, 4, fraction ? 0xe4e0ff : gray)
+    }
+
+    function lesson(i, y, slot) {
       const info = i < limit ? label(i) : null
-      put(slot, info ? (info[2] ? '考 ' : '') + span(i) : '')
-      put(title, info ? info[0] : '')
-      put(title + 1, info ? info[1] : '')
+      const color = info ? info[3] : soft
+      const title = info ? info[0] : begin === limit && slot === 1 ? '今天没课' : ''
+      const room = info ? info[1] : ''
+      box(slot === 1 ? 'chip' : 'dot', 19, y + 9, 12, 12, 6, info ? color : cell)
+      text(slot, info ? (info[2] ? '考 ' : '') + span(i) : '', 40, y, 142, 30,
+        info && info[2] ? 17 : 20, mix(color, white, 0.4), true)
+      const name = slot === 1 ? 2 : 6
+      text(name, title, 40, y + 33, 142, 34, title.length > 6 ? 19 : title.length > 5 ? 22 : 25, white, true)
+      text(name + 1, room, 40, y + 71, 142, 28, room.length > 7 ? 17 : 19, soft, true)
     }
 
     function today() {
       const i = begin + (page - 1) * 2
-      put(0, '今日课程')
+      const pair = i + 1 < limit
+      show('mask', true)
+      show('plane', false)
+      show('bar', false)
+      show('track', false)
+      box('card', 6, 73, 180, pair ? 260 : 132, 21, cell)
+      box('rail', 24, 104, 2, pair ? 128 : 1, 1, pair ? 0x494b52 : cell)
+      text(0, '今日课程', 29, 23, 134, 38, 25, white)
       put(5, '')
-      lesson(1, 2, i)
-      lesson(4, 6, i + 1)
-      if (begin === limit) put(2, '今天没课')
+      put(10, '')
+      lesson(i, 89, 1)
+      lesson(i + 1, 217, 4)
       put(8, pages > 1 ? page + ' / ' + pages : '')
       put(9, page < pages ? '上滑看更多' : '下滑返回')
+    }
+
+    function progress(now) {
+      const fraction = target ? Math.max(0, 1 - (target - now) / duration) : 0
+      perimeter(fraction)
+      if (!active) return
+      const width = Math.round(136 * fraction)
+      if (width === lastWidth) return
+      lastWidth = width
+      if (width) box('bar', 28, 199, width, 6, Math.min(3, width >> 1), accent)
+      show('bar', width > 0)
+    }
+
+    function card(info, badge, when) {
+      if (!widgets.mask) {
+        // A single opaque layer hides the whole ring on the timeline.
+        box('mask', 0, 0, 192, 480, 0, 0)
+      }
+      show('mask', false)
+      box('card', 15, 65, 162, 153, 20, cell)
+      box('rail', 15, 83, 4, 117, 2, accent)
+      box('chip', 27, 75, 79, 26, 13, mix(cell, accent, 0.22))
+      box('dot', 36, 85, 7, 7, 3, accent)
+      if (planeColor !== accent) {
+        draw('plane', hmUI.widget.IMG, { x: 120, y: 66, w: 52, h: 42, src: 'plane-' + accent + '.png' })
+        planeColor = accent
+      }
+      show('plane', true)
+      text(10, badge, 45, 75, 57, 26, 16, mix(accent, 0xffffff, 0.4))
+      text(2, info[0], 28, 106, 143, 35, info[0].length > 6 ? 19 : info[0].length > 5 ? 22 : 26, white, true)
+      text(3, info[1], 28, 141, 143, 28, info[1].length > 7 ? 17 : 19, soft, true)
+      text(1, when, 28, 169, 143, 27, 18, white, true)
+      box('track', 28, 199, 136, 6, 3, mix(cell, accent, 0.18))
+      if (!widgets.bar) box('bar', 28, 199, 1, 6, 3, 0)
+      show('track', active)
+      if (!active) show('bar', false)
+      lastWidth = -1
     }
 
     // Between schedule changes a minute tick needs no row reads or date objects.
@@ -87,59 +204,71 @@
         put(5, String(Math.floor(left / 60)))
         put(8, left % 60 ? '小时 ' + left % 60 + ' 分钟' : '小时')
       }
+      progress(now)
     }
 
     function countdown(now) {
       let i = begin
       while (i < limit && end(i) <= now) i++
-      // An active exam takes priority over an overlapping class.
       if (i < limit && !label(i)[2]) {
         for (let j = i + 1; j < limit && start(j) <= now; j++) {
           if (end(j) > now && label(j)[2]) { i = j; break }
         }
       }
       nextChange = midnight + 1440
-      target = 0
+      const has = i < count
+      const info = has ? label(i) : [begin < limit ? '今日已下课' : '今天没课', '暂无后续安排', false, label(0)[3]]
+      accent = info[3]
+      const from = has ? start(i) : 0
+      active = has && now >= from
+      target = active ? end(i) : from
+      duration = active ? target - from : lead
+      const days = Math.floor((from - midnight) / 1440)
+      const exam = info[2]
+      let when = '', caption = '今日安排', badge = '已结束'
+      if (has) {
+        badge = exam ? (active ? '考试中' : '待考试') : (active ? '上课中' : '下一节')
+        caption = exam ? (active ? '距结束' : '距开考') : (active ? '距下课' : '距上课')
+        if (days) {
+          const date = new Date(from * 60000)
+          const stamp = days === 1 ? '明天' : (date.getUTCMonth() + 1) + '/' + date.getUTCDate()
+          when = stamp + ' ' + time(from)
+        } else when = span(i)
+        nextChange = Math.min(nextChange, target)
+        if (active) {
+          const next = first(now + 1)
+          if (next < limit) nextChange = Math.min(nextChange, start(next))
+        }
+      }
+      if (from - now >= 2880) {
+        nextChange = Math.min(nextChange, from - 2879)
+        caption = exam ? '下次考试' : '下次上课'
+        target = 0
+      }
+      if (!widgets.outer) {
+        box('outer', 4, 4, 184, 472, 92, gray)
+        box('inner', 10, 10, 172, 460, 86, 0)
+        perimeter(target ? Math.max(0, 1 - (target - now) / duration) : 0)
+      }
+      card(info, badge, when)
+      text(0, time(now), 35, 20, 122, 39, 27, white)
+      text(4, caption, 21, 226, 150, 34, 22, 0xd6d1ff)
+      if (!widgets[5]) {
+        text(5, '', 13, 256, 166, 94, 83, 0xffffff)
+        text(6, '', 40, 250, 142, 34, 25, white, true)
+        text(7, '', 40, 288, 142, 28, 19, soft, true)
+        text(8, '', 16, 350, 160, 34, 21, 0xdcdee5)
+        text(9, '', 30, 399, 132, 30, 17, soft)
+      }
       put(6, '')
       put(7, '')
       put(9, swipes ? '上滑看今天' : '')
-      if (i === count) {
-        updateTime(now)
-        put(1, '')
-        put(2, begin < limit ? '今日已下课' : '今天没课')
-        put(3, '')
-        put(4, '暂无后续安排')
-        put(5, '')
-        put(8, '')
-        return
+      if (target) updateTime(now)
+      else {
+        perimeter(0)
+        put(5, has ? (days <= 99 ? String(days) : '') : String(limit - begin))
+        put(8, has ? (days <= 99 ? '天后' : new Date(from * 60000).getUTCFullYear() + ' 年') : '项')
       }
-      const from = start(i), to = end(i), info = label(i)
-      const active = now >= from
-      const left = (active ? to : from) - now
-      const days = Math.floor((from - midnight) / 1440)
-      if (days) {
-        const date = new Date(from * 60000)
-        const stamp = days === 1 ? '明天' : (date.getUTCMonth() + 1) + '/' + date.getUTCDate()
-        put(1, stamp + ' ' + time(from))
-      } else put(1, span(i))
-      put(2, info[0])
-      put(3, info[1])
-      if (left >= 2880) {
-        nextChange = Math.min(nextChange, from - 2879)
-        updateTime(now)
-        put(4, info[2] ? '下次考试' : '下次上课')
-        put(5, days <= 99 ? String(days) : '')
-        put(8, days <= 99 ? '天后' : new Date(from * 60000).getUTCFullYear() + ' 年')
-        return
-      }
-      put(4, info[2] ? (active ? '距结束' : '距开考') : (active ? '距下课' : '距上课'))
-      target = active ? to : from
-      nextChange = Math.min(nextChange, target)
-      if (active) {
-        const next = first(now + 1)
-        if (next < limit) nextChange = Math.min(nextChange, start(next))
-      }
-      updateTime(now)
     }
 
     function tick() {
@@ -179,18 +308,6 @@
     const session = { clock, tick, swipes }
     screen = session
     tick()
-    fields = [
-      line(values[0], 28, 22, 42, 27, white),   // clock / heading
-      line(values[1], 6, 78, 33, 21, purple),   // time
-      line(values[2], 6, 113, 40, 25, white),   // course
-      line(values[3], 6, 155, 32, 21, soft),    // room
-      line(values[4], 6, 209, 36, 23, purple),  // countdown caption / second time
-      line(values[5], 6, 244, 107, 92, white),  // countdown
-      line(values[6], 6, 250, 40, 25, white),   // second course
-      line(values[7], 6, 292, 32, 21, soft),    // second room
-      line(values[8], 12, 350, 36, 22, purple), // unit / page
-      line(values[9], 32, 401, 32, 18, soft)    // swipe hint
-    ]
     clock.addEventListener(clock.event.MINUTEEND, tick)
     if (swipes) hmApp.registerGestureEvent(swipe)
   }

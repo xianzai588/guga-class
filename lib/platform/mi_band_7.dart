@@ -3,10 +3,14 @@ import 'dart:ui' as ui;
 
 import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
+import 'package:timetable/timetable.dart' show getCourseColor;
 
+import '../accent.dart';
+import '../appearance_page.dart' show courseColorSetting;
 import '../features/workspaces/transfer.dart';
 import '../features/workspaces/workspace.dart';
 import '../periods_page.dart' show clockMinutes;
+import '../sky_card.dart' show SkyFlightPainter;
 
 /// 手环只显示一行，地点优先保留末尾的教室号。在手机端限制长度。
 String _line(String raw, int length, {bool tail = false}) {
@@ -20,8 +24,9 @@ String _line(String raw, int length, {bool tail = false}) {
 }
 
 /// 每个课次用 11 个 ASCII 字符保存，手环可按位置读数，避免展开整学期的对象。
-String _schedule(LocalTerm term) {
-  final labels = <(String, String, bool), int>{};
+({String data, Set<int> colors}) _schedule(LocalTerm term) {
+  final labels = <(String, String, bool, int), int>{};
+  final uniform = courseColorSetting(term.appearance);
   final events = <String>[];
   String digits(int number, int width) {
     final s = number.toRadixString(36);
@@ -38,16 +43,28 @@ String _schedule(LocalTerm term) {
     String name,
     String room,
     bool exam,
+    String? courseCode,
   ) {
     if (start < 0 || end > 1440 || start >= end) {
       throw FormatException('请检查「$name」的起止时间');
     }
     final title = _line(name, 7);
     final place = _line(room, 8, tail: true);
+    // 和 TodayPage 使用同一套深色调色板，先用完整课名取色再缩短显示。
+    final color =
+        uniform ??
+        getCourseColor(
+          name,
+          palette: gugaCoursePalette,
+          slots: term.colors,
+          courseCode: courseCode,
+          location: exam ? null : room,
+        );
     final key = (
       title.isEmpty ? (exam ? '考试' : '课程') : title,
       place.isEmpty ? '地点待定' : place,
       exam,
+      color.toARGB32() & 0xffffff,
     );
     final id = labels.putIfAbsent(key, () => labels.length);
     // 使用学校的日历日期，配合手环的 UTC 分钟数加 480。
@@ -68,26 +85,38 @@ String _schedule(LocalTerm term) {
       e.course.name,
       e.course.location ?? '',
       false,
+      e.course.courseCode,
     );
   }
   for (final e in term.exams) {
     final date = e.parsedDate;
     if (date == null) throw FormatException('请检查「${e.name}」的考试日期');
-    add(date, e.startMinute, e.endMinute, e.name, e.location, true);
+    add(date, e.startMinute, e.endMinute, e.name, e.location, true, null);
   }
   if (events.isEmpty) throw const FormatException('课表里还没有课程或考试');
   events.sort();
   final data = jsonEncode([
     events.join(),
     [
-      for (final (name, room, exam) in labels.keys) [name, room, exam],
+      for (final (name, room, exam, color) in labels.keys)
+        [name, room, exam, color],
     ],
   ]);
   // 应用自身的导出预算。明确拒绝过大的课表，避免静默漏课。
   if (utf8.encode(data).length > 12 * 1024 || labels.length > 128) {
     throw const FormatException('手环课表过大，请拆分课表后再导出');
   }
-  return data;
+  return (data: data, colors: labels.keys.map((key) => key.$4).toSet());
+}
+
+/// 复用「今天」课程卡的静态最后一帧。同色课次共用小图，手环不播放动画。
+Future<Uint8List> _plane(int color) {
+  final recorder = ui.PictureRecorder();
+  SkyFlightPainter(
+    1,
+    ui.Color(0xff000000 | color),
+  ).paint(ui.Canvas(recorder), const ui.Size(52, 42));
+  return _encodeAsset(recorder.endRecording(), 52, 42);
 }
 
 /// 填满手环的 100 像素圆形图标位，避免小尺寸图标偏在左上角。
@@ -150,7 +179,7 @@ Future<Uint8List> _encodeAsset(
 
 /// 小米手环 7 的 .bin 是扁平的设备 ZIP 包，图标以 .png 命名，内容为 Zepp TGA。
 Future<Uint8List> miBand7Package(LocalTerm term) async {
-  final data = _schedule(term);
+  final (:data, :colors) = _schedule(term);
   const path = 'assets/mi_band_7';
   final page = await rootBundle.loadString('$path/index.js');
   // 整个数组由 jsonEncode 生成，课名、地点始终作为字符串字面量。
@@ -170,5 +199,10 @@ Future<Uint8List> miBand7Package(LocalTerm term) async {
     ..addFile(
       ArchiveFile.string('LICENSE', await rootBundle.loadString('LICENSE')),
     );
+  for (final color in colors) {
+    archive.addFile(
+      ArchiveFile.bytes('assets/plane-$color.png', await _plane(color)),
+    );
+  }
   return ZipEncoder().encodeBytes(archive);
 }

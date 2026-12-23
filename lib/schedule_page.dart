@@ -792,7 +792,7 @@ class _SchedulePageState extends State<SchedulePage>
       return shareBytes(
         bytes,
         'application/octet-stream',
-        '$name-band7-1.4.bin',
+        '$name-band7-1.5.bin',
       );
     }
     if (kind == '本周课表图片') {

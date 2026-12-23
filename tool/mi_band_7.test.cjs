@@ -1,4 +1,4 @@
-// Run the real Zepp entry point with a strict text-only UI and a controllable clock.
+// Run the real Zepp entry point with a fixed set of native widgets and a controllable clock.
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const path = require('node:path')
@@ -7,10 +7,10 @@ const test = require('node:test')
 const read = name => fs.readFileSync(path.join(__dirname, '../assets/mi_band_7', name), 'utf8')
 const base = Date.UTC(2026, 11, 31) / 60000
 const labels = [
-  ['概率论', '教一-305', false],
-  ['英语', '外语楼', true],
-  ['物理', 'B201', false],
-  ['高等数学', 'C102', false]
+  ['概率论', '教一-305', false, 0xec407a],
+  ['英语', '外语楼', true, 0xff9800],
+  ['物理', 'B201', false, 0x00c853],
+  ['高等数学', 'C102', false, 0x448aff]
 ]
 const courses = [[0, 480, 580, 2], [0, 890, 990, 0], [0, 1170, 1270, 1]]
 
@@ -22,6 +22,7 @@ function device(events = courses, gestures = true) {
   const app = { current: {} }
   let tick, swipe, writes = 0, reads = 0
   const widgets = []
+  let updates = 0
   const clock = {
     event: { MINUTEEND: 1 },
     addEventListener(event, fn) {
@@ -46,23 +47,44 @@ function device(events = courses, gestures = true) {
       swipe = undefined
     }
   }
+  // Only the four widget types used by the band are available. Gesture tests
+  // must fail if a click handler, timer, native group or delete is reintroduced.
   const hmUI = {
-    widget: { TEXT: 1 }, prop: { TEXT: 1 }, align: {}, text_style: {},
+    widget: { TEXT: 1, FILL_RECT: 3, ARC: 4, IMG: 5 },
+    prop: { TEXT: 1, MORE: 2, VISIBLE: 3 }, align: {}, text_style: {},
     createWidget(type, p) {
-      assert.equal(type, 1)
-      assert.ok(p.w > 0 && p.h > 0 && p.x >= 0 && p.y >= 0 &&
-        p.x + p.w <= 192 && p.y + p.h <= 480)
-      assert.equal(p.click_func, undefined)
-      assert.equal(typeof p.text, 'string')
+      function valid(params) {
+        assert.ok(params.w > 0 && params.h > 0 && params.x >= 0 && params.y >= 0 &&
+          params.x + params.w <= 192 && params.y + params.h <= 480, JSON.stringify(params))
+        assert.equal(params.click_func, undefined)
+        if (type === 1) assert.equal(typeof params.text, 'string')
+        else if (type === 5) assert.match(params.src, /^plane-\d+\.png$/)
+        else {
+          assert.ok(Number.isInteger(params.color))
+          if (type === 4) assert.ok(params.end_angle > params.start_angle)
+          else assert.equal(type, 3)
+        }
+      }
+      valid(p)
       widgets.push(p)
       return {
-        setProperty(prop, text) {
-          assert.equal(prop, 1)
+        setProperty(prop, value) {
           assert.ok(widgets.includes(p), 'stale write after exit')
-          assert.equal(typeof text, 'string')
-          assert.notEqual(text, p.text)
-          writes++
-          p.text = text
+          updates++
+          if (prop === 1) {
+            assert.equal(type, 1)
+            assert.equal(typeof value, 'string')
+            assert.notEqual(value, p.text)
+            writes++
+            p.text = value
+          } else if (prop === 2) {
+            valid(value)
+            Object.assign(p, value)
+          } else {
+            assert.equal(prop, 3)
+            assert.equal(typeof value, 'boolean')
+            p.hidden = !value
+          }
         }
       }
     }
@@ -87,7 +109,7 @@ function device(events = courses, gestures = true) {
     up() { assert.equal(swipe(1), true) },
     down() { assert.equal(swipe(2), true) },
     has(...items) { return items.every(s => widgets.some(p => p.text === s)) },
-    widgets, page, writes: () => writes, reads: () => reads,
+    widgets, page, updates: () => updates, writes: () => writes, reads: () => reads,
     callbacks: () => ({ tick, swipe }),
     close() {
       page.onDestroy()
@@ -147,10 +169,10 @@ test('上滑每页两节，下滑回到最新倒计时，左右手势交给系�
   d.close()
 })
 
-test('高频滑动仅复用十个文字控件，不注册点击、不创建定时器或控件组', () => {
+test('高频滑动复用同一批控件，不注册点击、不创建定时器或控件组', () => {
   const d = device()
   d.at('15:54')
-  assert.equal(d.widgets.length, 10)
+  assert.equal(d.widgets.length, 27)
   const initial = d.widgets.slice()
   for (let i = 0; i < 2500; i++) {
     d.up()
@@ -158,7 +180,7 @@ test('高频滑动仅复用十个文字控件，不注册点击、不创建定�
     d.down()
     d.down()
   }
-  assert.equal(d.widgets.length, 10)
+  assert.equal(d.widgets.length, 27)
   assert.ok(initial.every((w, i) => d.widgets[i] === w))
   assert.ok(d.has('距下课', '36'))
   d.close()
@@ -170,7 +192,7 @@ test('重入、退出和重复打开不叠加监听，旧分钟和滑动回调�
   for (let i = 0; i < 500; i++) {
     d.at('15:54')
     d.page.build()
-    assert.equal(d.widgets.length, 10)
+    assert.equal(d.widgets.length, 27)
     if (old) {
       old.tick()
       assert.equal(old.swipe(1), false)
@@ -237,10 +259,11 @@ test('接近导出预算的课表可直接定位学期末一节', () => {
   d.close()
 })
 
-test('节电：一小时内每分钟只写时钟和余量，今日页面不重绘，两者都不重新解码记录', () => {
+test('节电：分钟事件仅更新时钟、余量和进度，今日页不重绘，不重新解码记录', () => {
   const d = device()
   d.at('14:50')
-  assert.equal(d.writes(), 0)
+  const beforeText = d.writes()
+  const beforeUpdates = d.updates()
   const initial = d.reads()
   for (let i = 1; i <= 60; i++) {
     const m = 890 + i
@@ -248,23 +271,25 @@ test('节电：一小时内每分钟只写时钟和余量，今日页面不重�
     d.at(stamp)
     d.at(stamp + ':59')
   }
-  assert.equal(d.writes(), 120)
+  assert.equal(d.writes() - beforeText, 120)
+  // At most one stroke, the tip and the bar per minute, plus joint transitions.
+  assert.ok(d.updates() - beforeUpdates <= 310)
   assert.equal(d.reads(), initial)
   assert.ok(d.has('15:50', '40'))
   d.up()
-  const before = [d.writes(), d.reads()]
+  const before = [d.updates(), d.reads()]
   for (let i = 1; i <= 60; i++) {
     const m = 950 + i
     d.at(Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0'))
   }
-  assert.deepEqual([d.writes(), d.reads()], before)
+  assert.deepEqual([d.updates(), d.reads()], before)
   d.down()
   assert.ok(d.has('16:50', '英语', '距开考', '160'))
   const stale = d.callbacks()
   d.close()
-  const closed = [d.writes(), d.reads()]
+  const closed = [d.updates(), d.reads()]
   for (let i = 0; i < 60; i++) stale.tick()
-  assert.deepEqual([d.writes(), d.reads()], closed)
+  assert.deepEqual([d.updates(), d.reads()], closed)
 })
 
 test('跨越 48 小时显示边界和同日校时，缓存失效后重新计算', () => {
@@ -277,5 +302,72 @@ test('跨越 48 小时显示边界和同日校时，缓存失效后重新计算'
   assert.ok(d.has('距下课', '85'))
   d.at('07:59', 2)
   assert.ok(d.has('距上课', '1'))
+  d.close()
+})
+
+test('超级岛课前 15 分钟起算，上课重置，教室、纸飞机与课程进度条共用课表配色', () => {
+  const d = device()
+  const tip = () => {
+    const p = d.widgets.find(w => w.w === 8 && w.h === 8)
+    return [p.x + 4, p.y + 4, p.color]
+  }
+  const bar = () => d.widgets.find(w => w.x === 28 && w.y === 199 && w.color === 0xec407a)
+  const plane = () => d.widgets.find(w => w.src)
+  const track = () => d.widgets.find(w => w.x === 28 && w.y === 199 && w.w === 136)
+  d.at('14:30')
+  assert.ok(d.has('下一节', '教一-305'))
+  assert.equal(plane().src, 'plane-' + 0xec407a + '.png')
+  assert.ok(track().hidden)
+  assert.deepEqual(tip(), [96, 7, 0x666a76])
+  d.at('14:35')
+  assert.deepEqual(tip(), [96, 7, 0x666a76])
+  d.at('14:40')
+  assert.equal(tip()[0], 185)
+  assert.ok(!bar())
+  d.at('14:50')
+  assert.deepEqual(tip(), [96, 7, 0x666a76])
+  assert.ok(d.has('上课中') && !track().hidden)
+  d.at('15:15')
+  assert.deepEqual(tip(), [185, 240, 0xe4e0ff])
+  assert.equal(bar().w, 34)
+  d.at('15:40')
+  assert.deepEqual(tip(), [96, 473, 0xe4e0ff])
+  assert.equal(bar().w, 68)
+  d.at('15:54')
+  assert.equal(bar().w, 87)
+  assert.ok(d.has('36'))
+  d.up()
+  assert.ok(bar().hidden && plane().hidden)
+  assert.ok(d.widgets.some(w => w.x === 19 && w.y === 226 && w.color === 0xec407a))
+  d.at('16:05')
+  d.down()
+  assert.equal(bar().w, 102)
+  assert.deepEqual(tip(), [7, 240, 0xe4e0ff])
+  d.at('16:30')
+  assert.ok(track().hidden && bar().hidden)
+  assert.equal(plane().src, 'plane-' + 0xff9800 + '.png')
+  assert.ok(d.has('待考试'))
+  d.at('19:30')
+  assert.ok(d.has('考试中'))
+  d.close()
+})
+
+test('整圈按路径长度前进，在四个接缝连续，同一分钟不重绘', () => {
+  const d = device([[0, 0, 1440, 0]])
+  const joints = new Set()
+  let previous
+  for (let m = 0; m < 1440; m++) {
+    const stamp = String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0')
+    d.at(stamp)
+    const point = d.widgets.find(w => w.w === 8 && w.h === 8)
+    const x = point.x + 4, y = point.y + 4
+    if (previous) assert.ok(Math.hypot(x - previous.x, y - previous.y) <= 1.5)
+    if ((x === 7 || x === 185) && (y === 96 || y === 384)) joints.add(x + ',' + y)
+    previous = { x, y }
+    const updated = d.updates()
+    d.at(stamp + ':59')
+    assert.equal(d.updates(), updated)
+  }
+  assert.equal(joints.size, 4)
   d.close()
 })

@@ -32,6 +32,8 @@ void main() {
     final course = t.blocks.single;
     const name = '数学");一';
     t.renameCourse(course.courseKey!, name);
+    t.colors[name] = 8;
+    t.colors['英语'] = 1;
     t.adjust(course, ScheduleOverrideType.cancel, {3});
     t.adjust(
       course,
@@ -70,6 +72,8 @@ void main() {
         'app.json',
         'page/index.js',
         'assets/icon.png',
+        'assets/plane-${0xec407a}.png',
+        'assets/plane-${0xff9800}.png',
         'LICENSE',
       ]),
     );
@@ -91,6 +95,10 @@ void main() {
       expect(alpha(n, 50), 255);
       expect(alpha(50, n), 255);
     }
+    final plane = zip.findFile('assets/plane-${0xec407a}.png')!.content;
+    expect(plane.sublist(12, 18), [52, 0, 42, 0, 32, 32]);
+    expect(plane.length, 64 + 52 * 42 * 4);
+    expect(plane.skip(64).any((pixel) => pixel != 0), isTrue);
     final script = read('page/index.js');
     expect(script, isNot(contains('隐私')));
     expect(script, isNot(contains('JSON.parse(')));
@@ -115,10 +123,10 @@ void main() {
     }
     final monday = DateTime.utc(2026, 9, 7).millisecondsSinceEpoch ~/ 86400000;
     expect(events, [
-      [monday, 930, 1020, '英语', '东楼', true],
-      [monday + 1, 615, 720, name, '南楼 201', false],
-      [monday + 7, 480, 580, name, '旧教室', false],
-      [monday + 21, 480, 580, name, '旧教室', false],
+      [monday, 930, 1020, '英语', '东楼', true, 0xff9800],
+      [monday + 1, 615, 720, name, '南楼 201', false, 0xec407a],
+      [monday + 7, 480, 580, name, '旧教室', false, 0xec407a],
+      [monday + 21, 480, 580, name, '旧教室', false, 0xec407a],
     ]);
   });
 
@@ -139,6 +147,34 @@ void main() {
     expect(page, contains('计算机网络原…'));
     expect(page, contains('…教学楼-305'));
     expect(page, isNot(contains('长长')));
+  });
+
+  test('统一配色同时用于考试和纸飞机，多个科目共用一张图', () async {
+    final term = LocalTerm.create('配色');
+    term.appearance['color'] = '#6699AA';
+    for (final name in ['英语', '高等数学']) {
+      term.exams.add(
+        LocalExam(
+          id: name,
+          name: name,
+          date: '2026-12-30',
+          start: '10:00',
+          end: '11:30',
+        ),
+      );
+    }
+    final zip = ZipDecoder().decodeBytes(
+      await miBand7Package(term),
+      verify: true,
+    );
+    expect(
+      zip.files.where((f) => f.name.startsWith('assets/plane-')),
+      hasLength(1),
+    );
+    expect(zip.findFile('assets/plane-${0x6699aa}.png'), isNotNull);
+    final page = utf8.decode(zip.findFile('page/index.js')!.content);
+    final data = jsonDecode(RegExp(r'const data = (.*)').firstMatch(page)![1]!);
+    expect([for (final label in data[1]) label[3]], [0x6699aa, 0x6699aa]);
   });
 
   test('空课表、错误时间和超出内存预算的数据不得生成残缺的手环包', () async {
