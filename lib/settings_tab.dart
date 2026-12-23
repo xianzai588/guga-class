@@ -19,6 +19,7 @@ import 'features/school_import/autofill.dart';
 import 'features/school_import/school_login_page.dart';
 import 'updates/adapter_page.dart';
 import 'updates/badge.dart';
+import 'watch_page.dart';
 
 /// 设置页里要回到课表页处理的操作（弹窗、权限、分享都依赖课表页状态）。
 class SettingsActions {
@@ -497,6 +498,23 @@ class SettingsTab extends StatelessWidget {
               ),
             ],
           ),
+          if (Platform.isAndroid)
+            IosGroup(
+              header: '手表',
+              children: [
+                IosRow(
+                  key: const ValueKey('guga-watch'),
+                  icon: Icons.watch_rounded,
+                  tint: const Color(0xFF5856D6),
+                  title: '同步到手表',
+                  chevron: true,
+                  onTap: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(builder: (_) => const WatchPage()),
+                  ),
+                ),
+              ],
+            ),
           schoolGroup(context, term.school),
           aboutGroup([
             IosRow(

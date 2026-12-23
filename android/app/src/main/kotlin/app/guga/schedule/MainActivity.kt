@@ -21,6 +21,7 @@ class MainActivity : FlutterActivity() {
     private var permission: MethodChannel.Result? = null
     private var archive: MethodChannel.Result? = null
     private var calendarPermission: MethodChannel.Result? = null
+    private var watchPermission: MethodChannel.Result? = null
     private var installRequest: Pair<MethodChannel.Result, java.io.File>? = null
     private var images: ImageImport? = null
     private val pendingProfilePrefs by lazy {
@@ -76,6 +77,39 @@ class MainActivity : FlutterActivity() {
                     "project" -> {
                         ScheduleSystem.update(this, call.arguments as String)
                         result.success(null)
+                    }
+                    "watchState" -> result.success(WatchSync.state(this))
+                    "watchPermission" -> when {
+                        WatchSync.allowed(this) -> result.success(true)
+                        watchPermission != null -> result.error("busy", "权限对话框已打开", null)
+                        else -> {
+                            watchPermission = result
+                            requestPermissions(WatchSync.permissions, 729)
+                        }
+                    }
+                    "watchFind" -> WatchSync.find(this) { name, code, error ->
+                        if (error == null) result.success(name) else result.error(code!!, error, null)
+                    }
+                    "watchPair" -> WatchSync.pair(this, call.arguments as String) { _, code, error ->
+                        if (error == null) result.success(null) else result.error(code!!, error, null)
+                    }
+                    "watchCancel" -> {
+                        WatchSync.cancel()
+                        result.success(null)
+                    }
+                    "watchForget" -> {
+                        WatchSync.forget(this)
+                        result.success(null)
+                    }
+                    "watchRemind" -> {
+                        WatchSync.setRemind(this, call.arguments as Boolean)
+                        result.success(null)
+                    }
+                    "watchRing" -> WatchSync.ring(this, 0) { error ->
+                        runOnUiThread { if (error == null) result.success(null) else result.error("watch", error, null) }
+                    }
+                    "watchSync" -> WatchSync.push(this, force = true) { error ->
+                        if (error == null) result.success(null) else result.error("watch", error, null)
                     }
                     "permission" -> result.success(notificationsEnabled())
                     "requestPermission" -> {
@@ -283,6 +317,10 @@ class MainActivity : FlutterActivity() {
         if (requestCode == 727) {
             calendarPermission?.success(CalendarSync.allowed(this))
             calendarPermission = null
+        }
+        if (requestCode == 729) {
+            watchPermission?.success(WatchSync.allowed(this))
+            watchPermission = null
         }
     }
 

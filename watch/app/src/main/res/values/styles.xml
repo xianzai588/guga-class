@@ -1,0 +1,8 @@
+<resources>
+    <style name="Watch" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowFullscreen">true</item>
+        <!-- 主界面左右滑是翻页，不能被系统当成退出。 -->
+        <item name="android:windowSwipeToDismiss">false</item>
+    </style>
+</resources>

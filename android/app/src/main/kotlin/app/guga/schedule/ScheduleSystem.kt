@@ -36,6 +36,7 @@ object ScheduleSystem {
         // 渠道提前建好：第一条提醒之前，用户（或国产系统的「悬浮通知」开关）就能在系统设置里看到它。
         if ((snapshot(c).optJSONArray("reminders")?.length() ?: 0) > 0) channel(c)
         restore(c)
+        WatchSync.push(c)
     }
     fun restore(c: Context) {
         val items = snapshot(c).optJSONArray("reminders") ?: JSONArray()
@@ -151,11 +152,21 @@ object ScheduleSystem {
     /** 下课时间；没有就按上课时间，再没有就当作全天有效。 */
     fun endMinute(course: JSONObject): Int =
         minuteOf(course.optString("end")) ?: minuteOf(course.optString("start")) ?: 24 * 60
-    fun notify(c: Context, index: Int) {
+    /** [hold] 在需要等手表回应时调用，返回的函数用来结束等待（广播接收器的 goAsync）。 */
+    fun notify(c: Context, index: Int, hold: () -> (() -> Unit)) {
         val row = snapshot(c).optJSONArray("reminders")?.optJSONObject(index) ?: return
         if (kotlin.math.abs(row.getLong("time") - System.currentTimeMillis()) > 2*60*60*1000) return
         val color = runCatching { tint(Color.parseColor(row.optString("color"))) }.getOrNull()
-        post(c, index, row.getString("title"), row.getString("body"), row.optLong("start", 0L), color)
+        fun send(localOnly: Boolean, quiet: Boolean = false) =
+            post(c, index, row.getString("title"), row.getString("body"), row.optLong("start", 0L), color, localOnly, quiet)
+        // 去叫手表时这条先只留在手机上；没叫到再放开，让手表照常收到转发的通知。
+        val watch = WatchSync.rings(c)
+        send(localOnly = watch)
+        if (!watch) return
+        val release = hold()
+        WatchSync.ring(c, row.getLong("time")) { error ->
+            try { if (error != null) send(localOnly = false, quiet = true) } finally { release() }
+        }
     }
     fun notifyTest(c: Context) {
         // 只认最近一次点的测试，过期的旧闹钟（比如改了系统时间）不弹。
@@ -181,7 +192,8 @@ object ScheduleSystem {
             .setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_ALL)
 
     /** [start] 是上课时刻：通知头倒数到上课，到点自动消失，免得一天下来堆满过期提醒。 */
-    private fun post(c: Context, id: Int, title: String, body: String, start: Long = 0L, color: Int? = null) {
+    private fun post(c: Context, id: Int, title: String, body: String, start: Long = 0L, color: Int? = null,
+                     localOnly: Boolean = false, quiet: Boolean = false) {
         val manager = c.getSystemService(NotificationManager::class.java)
         if (!manager.areNotificationsEnabled()) return
         channel(c)
@@ -210,6 +222,9 @@ object ScheduleSystem {
             .addAction(Notification.Action.Builder(0, "知道了", dismiss).build())
             .setContentIntent(open(c)).setAutoCancel(true)
             .apply { if (counting && Build.VERSION.SDK_INT >= 26) setTimeoutAfter(start - now) }
+            .setLocalOnly(localOnly)
+            // 没叫到手表时会用同一编号再发一次来转发，手机上不再响第二遍。
+            .setOnlyAlertOnce(quiet)
             .build()
         manager.notify(id, notification)
     }
@@ -219,7 +234,10 @@ class ReminderReceiver: BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             "app.guga.schedule.REMIND" -> {
-                ScheduleSystem.notify(context, intent.getIntExtra("index",-1))
+                ScheduleSystem.notify(context, intent.getIntExtra("index",-1)) {
+                    val pending = goAsync()
+                    pending::finish
+                }
                 // 精确闹钟到点时系统允许拉起前台服务：常驻卡片若被杀，借这次提醒恢复。
                 NextClass.ensure(context)
             }
