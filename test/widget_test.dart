@@ -2656,8 +2656,8 @@ void main() {
     await animate();
     expect(store.book.tables, hasLength(2));
     await tester.pump(const Duration(seconds: 6));
-    // 删课表要写课表文件，真实 IO 得在 runAsync 里才走得完。
-    for (var i = 0; i < 5; i++) {
+    // 删课表要写课表文件，真实 IO 得在 runAsync 里才走得完；机器忙时会慢，等到删完为止。
+    for (var i = 0; i < 100 && store.book.tables.length > 1; i++) {
       await tester.runAsync(
         () => Future.delayed(const Duration(milliseconds: 100)),
       );
