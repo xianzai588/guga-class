@@ -36,9 +36,8 @@ object WatchLink {
     const val KEY = 2
     /** 手机的证明。手表回 [OK] 或 [DENIED]（同时换一组数字）。 */
     const val PROOF = 3
-    /** 以下两种是手机编号加密文，手表回加密的 [OK] / [BAD]，不认识这台手机时回明文 [DENIED]。 */
+    /** 手机编号加密文，手表回加密的 [OK] / [BAD]，不认识这台手机时回明文 [DENIED]。11 早先用来叫手表响，别再占用。 */
     const val SCHEDULE = 10
-    const val RING = 11
 
     const val OK = 1
     const val BAD = 2

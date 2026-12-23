@@ -101,13 +101,6 @@ class MainActivity : FlutterActivity() {
                         WatchSync.forget(this)
                         result.success(null)
                     }
-                    "watchRemind" -> {
-                        WatchSync.setRemind(this, call.arguments as Boolean)
-                        result.success(null)
-                    }
-                    "watchRing" -> WatchSync.ring(this, 0) { error ->
-                        runOnUiThread { if (error == null) result.success(null) else result.error("watch", error, null) }
-                    }
                     "watchSync" -> WatchSync.push(this, force = true) { error ->
                         if (error == null) result.success(null) else result.error("watch", error, null)
                     }

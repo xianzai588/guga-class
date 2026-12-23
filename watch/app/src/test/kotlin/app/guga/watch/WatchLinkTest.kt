@@ -52,7 +52,7 @@ class WatchLinkTest {
         val secret = WatchLink.random(32)
         val sealed = WatchLink.Session(secret, hello.nonce).seal(WatchLink.SCHEDULE, "课表".toByteArray())
         assertEquals("课表", String(WatchLink.Session(secret, hello.nonce).open(WatchLink.SCHEDULE, sealed)))
-        assertThrows(GeneralSecurityException::class.java) { WatchLink.Session(secret, hello.nonce).open(WatchLink.RING, sealed) }
+        assertThrows(GeneralSecurityException::class.java) { WatchLink.Session(secret, hello.nonce).open(WatchLink.PROOF, sealed) }
         assertThrows(GeneralSecurityException::class.java) { WatchLink.Session(secret, WatchLink.random(16)).open(WatchLink.SCHEDULE, sealed) }
         sealed[20] = (sealed[20] + 1).toByte()
         assertThrows(GeneralSecurityException::class.java) { WatchLink.Session(secret, hello.nonce).open(WatchLink.SCHEDULE, sealed) }

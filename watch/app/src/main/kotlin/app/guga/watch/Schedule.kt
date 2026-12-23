@@ -1,7 +1,6 @@
 package app.guga.watch
 
 import org.json.JSONObject
-import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -27,8 +26,6 @@ data class Exam(
     val place: String, val seat: String, val color: String,
 )
 
-data class Reminder(val time: Long, val start: Long, val title: String, val body: String, val color: String)
-
 fun minuteOf(clock: String): Int? {
     val parts = clock.split(":")
     if (parts.size != 2) return null
@@ -50,7 +47,6 @@ class Schedule(json: String) {
     private val root = JSONObject(json)
     val monday: LocalDate = LocalDate.parse(root.getString("monday"))
     val weeks: Int = root.optInt("weeks", 0)
-    val remind: Boolean = root.optBoolean("watchRemind", true)
     private val days: Map<String, List<Course>> = root.getJSONObject("days").let { all ->
         all.keys().asSequence().associateWith { key ->
             val list = all.getJSONArray(key)
@@ -69,13 +65,6 @@ class Schedule(json: String) {
                 o.optString("location").trim(), o.optString("seat").trim(), o.optString("color"))
         }.sortedWith(compareBy({ it.date }, { minuteOf(it.start) ?: 0 }))
     }
-    val reminders: List<Reminder> = root.optJSONArray("reminders").let { list ->
-        (0 until (list?.length() ?: 0)).map { i ->
-            val o = list!!.getJSONObject(i)
-            Reminder(o.getLong("time"), o.optLong("start"), o.optString("title"), o.optString("body"), o.optString("color"))
-        }.sortedBy { it.time }
-    }
-
     fun on(date: LocalDate): List<Course> = days[date.toString()].orEmpty()
 
     /** 第几周，不在学期内为空。 */
@@ -110,13 +99,5 @@ class Schedule(json: String) {
             val over = left == 0 && (minuteOf(e.end) ?: minuteOf(e.start) ?: (24 * 60)) <= minute
             if (left < 0 || over) null else e to left
         }
-    }
-
-    /** 提醒对应的课，用来显示教室；课名对不上时退回提醒自带的文字。 */
-    fun courseOf(r: Reminder): Course? {
-        if (r.start <= 0) return null
-        val at = LocalDateTime.ofInstant(Instant.ofEpochMilli(r.start), ZONE)
-        val same = on(at.toLocalDate()).filter { it.start == at.hour * 60 + at.minute }
-        return same.firstOrNull { it.name in r.title || it.name in r.body } ?: same.singleOrNull()
     }
 }

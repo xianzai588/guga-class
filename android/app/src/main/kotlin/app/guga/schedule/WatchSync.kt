@@ -13,7 +13,6 @@ import android.util.Base64
 import app.guga.link.WatchLink
 import org.json.JSONObject
 import java.io.IOException
-import java.nio.ByteBuffer
 import java.security.GeneralSecurityException
 import java.security.MessageDigest
 import java.util.concurrent.Executors
@@ -45,13 +44,9 @@ object WatchSync {
     fun state(c: Context): Map<String, Any?> = prefs(c).run {
         mapOf("supported" to supported,
             "name" to if (contains("secret")) getString("name", "手表") else null,
-            "remind" to getBoolean("remind", true),
             "synced" to getLong("synced", 0),
             "error" to getString("error", null))
     }
-
-    /** 到点要不要去叫手表：配过手表、开着手表提醒、送到过课表。 */
-    fun rings(c: Context) = prefs(c).run { contains("secret") && getBoolean("remind", true) && getLong("synced", 0) > 0 }
 
     /** 在后台线程做 [work]，结果或失败原因回到主线程。 */
     private fun <T> run(done: (T?, code: String?, error: String?) -> Unit, work: () -> T) = worker.execute {
@@ -145,11 +140,6 @@ object WatchSync {
 
     // ───────── 之后 ─────────
 
-    fun setRemind(c: Context, on: Boolean) {
-        prefs(c).edit().putBoolean("remind", on).commit()
-        push(c)
-    }
-
     /** 找到配过的那块手表，加密送一次请求，返回手表的回答。 */
     private fun send(c: Context, op: Int, plain: ByteArray, search: Long, timeout: Long): Int {
         val secret = prefs(c).bytes("secret") ?: throw Failure("还没有连接手表")
@@ -178,7 +168,7 @@ object WatchSync {
             val secret = prefs.getString("secret", null)
             val snapshot = ScheduleSystem.snapshot(c)
             if (!snapshot.has("days")) throw Failure("还没有可以同步的课表")
-            val body = payload(snapshot, prefs.getBoolean("remind", true))
+            val body = payload(snapshot)
             val hash = MessageDigest.getInstance("SHA-256").digest(body).joinToString("") { "%02x".format(it) }
             if (force || hash != prefs.getString("hash", null)) {
                 if (send(c, WatchLink.SCHEDULE, WatchLink.gzip(body), 10_000, 60_000) != WatchLink.OK)
@@ -190,24 +180,8 @@ object WatchSync {
         }
     }
 
-    /**
-     * 到点叫手表弹出整屏提醒；[time] 是提醒时刻，0 是测试。手表息屏时系统可能不让它自己醒，蓝牙来数据可以。
-     * 另开线程，不排在同步后面；[done] 在后台线程回调失败原因，叫到了为空。
-     */
-    fun ring(context: Context, time: Long, done: (String?) -> Unit) {
-        val c = context.applicationContext
-        Thread {
-            done(try {
-                check(c)
-                val answer = send(c, WatchLink.RING, ByteBuffer.allocate(8).putLong(time).array(), 8_000, 6_000)
-                if (answer == WatchLink.OK) null else "手表上的课表不是最新的，请先同步"
-            } catch (e: Exception) { e.message ?: "没有叫到手表" })
-        }.start()
-    }
-
-    /** 手表只要课程、考试和提醒，手机自己的开关不送。 */
-    private fun payload(snapshot: JSONObject, remind: Boolean): ByteArray = JSONObject().apply {
-        for (key in listOf("monday", "weeks", "days", "exams", "reminders")) put(key, snapshot.opt(key))
-        put("watchRemind", remind)
+    /** 手表只要课程和考试。课前提醒是手机的普通通知，由系统转到绑定的手表。 */
+    private fun payload(snapshot: JSONObject): ByteArray = JSONObject().apply {
+        for (key in listOf("monday", "weeks", "days", "exams")) put(key, snapshot.opt(key))
     }.toString().toByteArray()
 }

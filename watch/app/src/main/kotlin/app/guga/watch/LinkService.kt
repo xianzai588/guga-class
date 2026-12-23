@@ -32,7 +32,6 @@ import android.os.ParcelUuid
 import android.os.PowerManager
 import android.util.Log
 import app.guga.link.WatchLink
-import java.nio.ByteBuffer
 
 /**
  * 等手机送课表来：低功耗蓝牙广播加一个 GATT 服务，不需要系统配对。平时一秒左右广播一次，由蓝牙芯片自己发，
@@ -282,7 +281,7 @@ class LinkService : Service() {
                 Pairing.end()
                 return say(WatchLink.OK)
             }
-            WatchLink.SCHEDULE, WatchLink.RING -> {
+            WatchLink.SCHEDULE -> {
                 val mine = Pairing.load(this)
                 if (mine == null || data.size < WatchLink.ID || !WatchLink.same(mine.phone, data.copyOf(WatchLink.ID)))
                     return say(WatchLink.DENIED)
@@ -293,11 +292,8 @@ class LinkService : Service() {
                     return say(WatchLink.DENIED)
                 }
                 val done = try {
-                    if (op == WatchLink.SCHEDULE) {
-                        Store.save(this, String(WatchLink.gunzip(plain)))
-                        Alarms.next(this)
-                        true
-                    } else Alarms.called(this, ByteBuffer.wrap(plain).long)
+                    Store.save(this, String(WatchLink.gunzip(plain)))
+                    true
                 } catch (e: Exception) {
                     Log.w(TAG, "收到的内容不能用", e)
                     false
@@ -320,4 +316,9 @@ class LinkService : Service() {
             catch (e: IllegalStateException) { Log.w(TAG, "系统暂不允许后台启动", e) }
         }
     }
+}
+
+/** 开机或更新后接着等手机。 */
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, intent: Intent) = LinkService.start(c)
 }

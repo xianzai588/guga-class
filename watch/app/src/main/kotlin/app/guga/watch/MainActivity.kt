@@ -40,7 +40,6 @@ class MainActivity : Activity() {
         super.onResume()
         Store.listeners += changed
         refresh()
-        Alarms.next(this)
         view.requestFocus()
         view.run(true)
         Pairing.visible = true

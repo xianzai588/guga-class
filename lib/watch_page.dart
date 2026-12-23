@@ -133,7 +133,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                 ? '同步到手表需要 Android 12 或更高版本。'
                 : name == null
                 ? '手表上打开咕嘎，放在手机旁边。不用在系统蓝牙里配对，手表连着别的手机也可以。'
-                : '课表改动后自动同步，手表离开手机也能看。',
+                : '课表改动后自动同步，手表离开手机也能看。\n课前提醒用手机通知：打开「课程提醒」，和这台手机绑定的手表会一起收到。',
             children: [
               IosRow(
                 key: const ValueKey('guga-watch-connect'),
@@ -158,40 +158,7 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                 ),
             ],
           ),
-          if (name != null) ...[
-            IosGroup(
-              footer: '上课前由手机通知手表，手表要在手机附近。手表亮着时才可能弹出提醒。',
-              children: [
-                IosRow(
-                  icon: Icons.vibration_rounded,
-                  tint: const Color(0xFFFF9F0A),
-                  title: '手表课前提醒',
-                  trailing: IosSwitch(
-                    key: const ValueKey('guga-watch-remind'),
-                    value: state?['remind'] != false,
-                    onChanged: busy
-                        ? null
-                        : (v) => run(
-                            () =>
-                                schedulePlatform.invokeMethod('watchRemind', v),
-                          ),
-                  ),
-                ),
-                if (state?['remind'] != false)
-                  IosRow(
-                    key: const ValueKey('guga-watch-ring'),
-                    icon: Icons.notifications_active_rounded,
-                    tint: const Color(0xFF30C15B),
-                    title: '测试手表提醒',
-                    enabled: !busy,
-                    chevron: false,
-                    onTap: () => run(() async {
-                      await schedulePlatform.invokeMethod('watchRing');
-                      if (context.mounted) showDockToast(context, '已发到手表');
-                    }),
-                  ),
-              ],
-            ),
+          if (name != null)
             IosGroup(
               children: [
                 IosRow(
@@ -206,7 +173,6 @@ class _WatchPageState extends State<WatchPage> with WidgetsBindingObserver {
                 ),
               ],
             ),
-          ],
         ],
       ),
     );

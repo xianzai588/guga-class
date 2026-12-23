@@ -40,10 +40,6 @@ class ScheduleTest {
         assertEquals(listOf("大学英语"), s.upcomingExams(at("29T11:00")).map { it.first.name })
     }
 
-    @Test fun 提醒能找回那节课() {
-        assertEquals("教三 402", s.courseOf(s.reminders.first())!!.place)
-    }
-
     @Test fun 像素小咕嘎和手机端一致() {
         val dart = File("../../lib/features/ai/mascot.dart").readText()
         val rows = Regex("'([.\\w]{11})'").findAll(dart.substringAfter("const _half = [").substringBefore("];")).map { it.groupValues[1] }.toList()

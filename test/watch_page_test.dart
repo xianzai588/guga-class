@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/platform/projection.dart';
+import 'package:guga_schedule/ui.dart';
 import 'package:guga_schedule/watch_page.dart';
 
 void main() {
@@ -14,13 +15,7 @@ void main() {
     calls = [];
     syncError = null;
     pairAnswers = [null];
-    state = {
-      'supported': true,
-      'name': null,
-      'remind': true,
-      'synced': 0,
-      'error': null,
-    };
+    state = {'supported': true, 'name': null, 'synced': 0, 'error': null};
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(schedulePlatform, (call) async {
           calls.add(call);
@@ -37,8 +32,6 @@ void main() {
               state['name'] = 'OPPO Watch';
             case 'watchForget':
               state['name'] = null;
-            case 'watchRemind':
-              state['remind'] = call.arguments;
             case 'watchSync':
               if (syncError != null) {
                 state['error'] = syncError;
@@ -60,7 +53,7 @@ void main() {
 
   final code = find.byKey(const ValueKey('guga-watch-code'));
 
-  testWidgets('输对数字后立即同步，可关提醒，可停止同步', (t) async {
+  testWidgets('输对数字后立即同步，可停止同步', (t) async {
     // 第一次输错，手表换了数字，接着输。
     pairAnswers = [
       PlatformException(code: 'watch_code', message: '数字不对，请输入手表上新的数字'),
@@ -83,17 +76,9 @@ void main() {
     expect(calls.map((c) => c.method), isNot(contains('watchCancel')));
     expect(find.textContaining('上次同步 今天'), findsOneWidget);
 
-    await t.tap(find.byKey(const ValueKey('guga-watch-ring')));
-    await t.pumpAndSettle();
-    expect(calls.map((c) => c.method), contains('watchRing'));
-    // 送到不等于弹出来了，不替手表说已经震动。
-    expect(find.text('已发到手表'), findsOneWidget);
-    expect(find.textContaining('震动'), findsNothing);
-
-    await t.tap(find.byKey(const ValueKey('guga-watch-remind')));
-    await t.pumpAndSettle();
-    expect(state['remind'], false);
-    expect(find.text('测试手表提醒'), findsNothing);
+    // 课前提醒靠手机通知转到手表，这里只说明，不再有单独的开关和试响。
+    expect(find.textContaining('打开「课程提醒」'), findsOneWidget);
+    expect(find.byType(IosSwitch), findsNothing);
 
     await t.tap(find.byKey(const ValueKey('guga-watch-forget')));
     await t.pumpAndSettle();
