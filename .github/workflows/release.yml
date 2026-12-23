@@ -217,6 +217,8 @@ jobs:
           extension="$app/PlugIns/CourseScheduleWidget.appex"
           test -f "$app/Info.plist"
           test -f "$extension/Info.plist"
+          # 立绘小咕嘎的运行库要随包，且保留 Dart 查找的函数。
+          nm -gU "$app/Frameworks/p2l_runtime.framework/p2l_runtime" | grep -q _p2l_rig_load
           xcrun lipo "$app/Runner" -verify_arch arm64
           xcrun lipo "$extension/CourseScheduleWidget" -verify_arch arm64
           for key in CFBundleShortVersionString CFBundleVersion; do

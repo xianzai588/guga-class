@@ -17,6 +17,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:timetable/timetable.dart' show timetableWeekdayNames;
 import 'package:uuid/uuid.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart'
@@ -26,16 +27,19 @@ import '../../ai_endpoint.dart';
 import '../../ai_import.dart';
 import '../../ai_settings.dart';
 import '../../exam_sheet.dart';
+import '../../glass/scene.dart';
 import '../../glass_dock.dart';
 import 'glass.dart';
 import '../../ios.dart';
 import '../../photo_picker.dart';
 import '../../today_page.dart' show teachingWeekOf;
 import '../workspaces/workspace.dart';
+import 'agent_actions.dart';
 import 'agent_budget.dart';
 import 'ai_theme.dart';
 import 'agent_run.dart';
 import 'chat_turn.dart';
+import 'companion.dart';
 import 'chat_dispatch.dart';
 import 'run_progress.dart';
 import 'process_step.dart';
@@ -52,6 +56,9 @@ import 'generative_ui/lesson_view.dart';
 import 'generative_ui/lang/render_probe.dart';
 import 'reply_intent.dart';
 import 'generative_ui/state.dart';
+import 'live2d/scene.dart';
+import 'live2d/stage.dart';
+import 'live2d/talk.dart';
 import 'mascot.dart';
 import 'memory/memory_card.dart';
 import 'memory/memory_model.dart';
@@ -81,6 +88,7 @@ import 'user_message.dart';
 
 part 'library_flow.dart';
 part 'panels.dart';
+part 'pet_face.dart';
 
 enum _ComposerMenu { attachments, effort }
 
@@ -93,12 +101,45 @@ class _PageTurn {
   final ProviderConsentStore consents;
   TaskRecovery? recovery;
   ChatSession get target => turn.target;
+
+  /// 正在等用户确认的修改。切走再回来时确认卡还在。
+  final ask = ValueNotifier<_TurnAsk?>(null);
+
+  /// 本轮第一次写入前的课表和已写入的内容，整轮可以一次撤销。
+  LocalTerm? before;
+  int revision = 0;
+  final written = <String>[];
+
+  /// 存进别处的结果。回答没能收尾时要告诉用户。
+  final saved = <String>[];
+}
+
+/// 回答过程中的一次确认，内容由这一轮自己保管，切换对话不会丢。
+class _TurnAsk {
+  _TurnAsk.changes(this.items, this.revision)
+    : plan = null,
+      chosen = {...items};
+  _TurnAsk.plan(StudyPlan this.plan)
+    : items = const [],
+      chosen = const {},
+      revision = 0;
+  final List<AiChange> items;
+  final Set<AiChange> chosen;
+  final int revision;
+  final StudyPlan? plan;
+  final _answer = Completer<Object?>();
+  void answer(Object? value) {
+    if (!_answer.isCompleted) _answer.complete(value);
+  }
 }
 
 /// 底栏和 AI 输入卡共用一段收展动画，反向时从当前位置继续。
 class AiDock extends ChangeNotifier {
   bool typing = false;
   Animation<double> expansion = kAlwaysDismissedAnimation;
+
+  /// 立绘小咕嘎在场：输入框常驻在 AI 页里，底栏只放四个标签。
+  final standing = ValueNotifier(false);
   static const gap = GugaDock.height + 8;
   // 在胶囊的原位交接内容，等两份文字不再重叠才开始改变轮廓。
   static const handoff = Interval(0, .16);
@@ -113,6 +154,7 @@ class AiDock extends ChangeNotifier {
   void dispose() {
     push.dispose();
     sink.dispose();
+    standing.dispose();
     super.dispose();
   }
 
@@ -364,6 +406,9 @@ class _AssistantState extends State<AssistantPage>
   StoppedTurn? _stopped;
   bool saving = false;
   bool get busy => _turn != null || saving;
+
+  /// 身前的对话框里有要确认的内容。
+  bool get _asking => _foreground?.ask.value != null;
   bool autoCompact = false;
   int autoCompactThreshold = 75;
   bool get external => endpoint == null;
@@ -397,8 +442,29 @@ class _AssistantState extends State<AssistantPage>
   bool get menuOpen => _menu != null;
   final _menuRegion = Object();
 
-  /// 陪伴形象：guga 小咕嘎，off 不显示。
+  /// 陪伴形象：guga 像素小咕嘎，live 立绘小咕嘎，off 不显示。
   String pet = 'guga';
+
+  /// 立绘小咕嘎是测试功能，要先打开开发者模式；没打开、不支持或加载失败时用像素版。
+  LivePetController? livePet;
+  bool _livePetFailed = false;
+  bool get livePetAllowed =>
+      store.book.developer && LivePetController.supported;
+
+  /// 她说完收起的那条、正在倒计时的那条。
+  Data? _petHidden, _petShown;
+  Timer? _petHush, _petCalm;
+  bool _petSeek = false, _petStanding = false;
+  final _petAnswer = GlobalKey();
+
+  void _hideWords(Data message) => setState(() => _petHidden = message);
+  void _showWords(Data message) => setState(() => _petHidden = null);
+
+  /// 她嘴上的话已经出到第几个字，变多时立绘小咕嘎跟着动嘴。
+  int _spoken = 0;
+
+  /// 对话展开成抽屉。平时只看她正在说的这一句。
+  final _petOpen = ValueNotifier(false);
 
   /// 小咕嘎沿对话框上沿的归一化位置（0 最左 ～ 1 最右），默认靠右坐。
   double petPos = .84;
@@ -583,6 +649,7 @@ class _AssistantState extends State<AssistantPage>
   }
 
   void _workspaceChanged() {
+    if ((livePet != null) != _wantsLivePet) setState(_syncLivePet);
     if (term.id != termId) _invalidateMemory(rebuild: true);
   }
 
@@ -703,11 +770,18 @@ class _AssistantState extends State<AssistantPage>
       if (!focus.hasFocus && typing && docked && !menuOpen && !_photosOpen) {
         sawKeyboard = false;
         setState(() => typing = false);
+      } else if (focus.hasFocus && _petStanding && docked && !typing) {
+        beginTyping();
       } else if (mounted) {
         setState(() {});
       }
     });
-    input.addListener(() => widget.dock?.refresh());
+    input.addListener(() {
+      widget.dock?.refresh();
+      livePet?.sync(mood, typed: input.text.characters.length);
+    });
+    live.addListener(_speakAlong);
+    _petOpen.addListener(_petOpened);
     _sheet.addListener(_onSheet);
     if (aiBuiltinEnabled) {
       ImageImport.shared.addListener(_takeShared);
@@ -743,6 +817,7 @@ class _AssistantState extends State<AssistantPage>
           disabled: AiCapability.parseDisabled(p['disabled_capabilities']),
         );
         if (p['pet'] is String) pet = p['pet'];
+        _syncLivePet();
         if (aiBuiltinEnabled) {
           disabledSkills = AiSkill.parseDisabled(p['disabled_skills']);
           memoryEnabled = p['memory_enabled'] != false;
@@ -834,6 +909,15 @@ class _AssistantState extends State<AssistantPage>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final glass = LiquidGlassScene.maybeOf(context);
+    if (glass == _dockGlass) return;
+    _releaseDockGlass();
+    _dockGlass = glass?..calm = _onlyPetMoves;
+  }
+
+  @override
   void didUpdateWidget(AssistantPage old) {
     super.didUpdateWidget(old);
     if (!old.active && widget.active && aiBuiltinEnabled) {
@@ -901,6 +985,7 @@ class _AssistantState extends State<AssistantPage>
   @override
   void dispose() {
     unawaited(_saveGuide());
+    _releaseDockGlass();
     WidgetsBinding.instance.removeObserver(this);
     _awaitKeyboard?.cancel();
     _composerMotion.dispose();
@@ -918,6 +1003,8 @@ class _AssistantState extends State<AssistantPage>
     ownSink.dispose();
     cheer?.cancel();
     petSpeechTimer?.cancel();
+    _petHush?.cancel();
+    _petCalm?.cancel();
     _replayCards?.dispose();
     if (widget.cardStateStore == null) _cardState?.dispose();
     _incognitoCardState?.clearEphemeral();
@@ -931,6 +1018,8 @@ class _AssistantState extends State<AssistantPage>
     _sheetPx.dispose();
     input.dispose();
     focus.dispose();
+    livePet?.dispose();
+    _petOpen.dispose();
     _showLatest.dispose();
     scroll.dispose();
     super.dispose();
@@ -938,7 +1027,12 @@ class _AssistantState extends State<AssistantPage>
 
   void notice(String message) {
     _guideVisible = false;
-    if (mounted) showDockToast(context, message);
+    if (!mounted) return;
+    showDockToast(
+      context,
+      message,
+      above: livePet == null ? 0 : LivePetScene.composerHeight + 8,
+    );
   }
 
   void _jumpTo(double target) {
@@ -981,11 +1075,16 @@ class _AssistantState extends State<AssistantPage>
 
   bool _onScrollMetrics(ScrollMetrics metrics) {
     if (metrics.axis != Axis.vertical) return false;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _showLatest.value =
-          scroll.hasClients && scroll.position.extentAfter > 180;
-    });
+    _edgesSoon();
+    if (livePet != null &&
+        composing &&
+        _petOpen.value &&
+        _typingAtEnd &&
+        !_pointerDown &&
+        !_userDragging &&
+        metrics.extentAfter > 1) {
+      bottom(force: true);
+    }
     if (_turn != null &&
         !_pausedFollow &&
         !_pointerDown &&
@@ -1005,6 +1104,7 @@ class _AssistantState extends State<AssistantPage>
     if (event is UserScrollNotification) {
       if (event.direction == ScrollDirection.forward) {
         _pausedFollow = true;
+        _typingAtEnd = false;
         _manualScrollDir = -1;
       } else if (event.direction == ScrollDirection.reverse) {
         _manualScrollDir = 1;
@@ -1056,11 +1156,7 @@ class _AssistantState extends State<AssistantPage>
         }
       }
     }
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      _showLatest.value =
-          scroll.hasClients && scroll.position.extentAfter > 180;
-    });
+    _edgesSoon();
     return false;
   }
 
@@ -1117,8 +1213,7 @@ class _AssistantState extends State<AssistantPage>
       if (!mounted || !scroll.hasClients) return;
       if (!forced && (_pausedFollow || _pointerDown || _userDragging)) return;
       _jumpTo(scroll.position.maxScrollExtent);
-      _showLatest.value =
-          scroll.hasClients && scroll.position.extentAfter > 180;
+      _updateEdges();
     });
   }
 
@@ -1157,6 +1252,9 @@ class _AssistantState extends State<AssistantPage>
     bool keepBudget = false,
   }) {
     if (saving) return;
+    _petOpen.value = false;
+    _petHidden = null;
+    livePet?.face = PetFace.calm;
     final normal = !incognito && !temporary;
     final returning = normal && _background?.target.id == next.id
         ? _background
@@ -1251,8 +1349,13 @@ class _AssistantState extends State<AssistantPage>
   void beginTyping() {
     if (docked && !widget.active) return;
     dismissPetSpeech();
+    _typingAtEnd = !scroll.hasClients || scroll.position.extentAfter <= 30;
     sawKeyboard = false;
-    setState(() => typing = true);
+    livePet?.face = PetFace.calm;
+    setState(() {
+      typing = true;
+      if (_turn == null) _petHidden = _petLast;
+    });
     // 输入框尚未挂载时，FocusNode 会在挂载时兑现这次请求。
     focus.requestFocus();
   }
@@ -1365,6 +1468,142 @@ class _AssistantState extends State<AssistantPage>
       notice('未保存，课表可能已变化或调整有冲突');
     } finally {
       if (mounted) setState(() => saving = false);
+    }
+  }
+
+  static const _askLifetime = Duration(minutes: 5);
+
+  /// 在回答中等用户点头。没回应、已停止都返回 null，不算同意。
+  Future<Object?> _askInTurn(_PageTurn owner, _TurnAsk ask) async {
+    final run = owner.turn.run;
+    owner.ask.value = ask;
+    if (mounted) setState(() {});
+    run.requestApproval('action');
+    owner.turn.reply.stage('等你确认');
+    if (identical(owner, _foreground)) {
+      HapticFeedback.mediumImpact();
+      _pausedFollow = false;
+      bottom(force: true);
+    }
+    final timer = Timer(_askLifetime, () => ask.answer(null));
+    unawaited(run.budget.whenCancelled.then((_) => ask.answer(null)));
+    try {
+      final value = await run.budget.hold(() => ask._answer.future);
+      run.resolveApproval('action', value != null && value != false);
+      return owner.turn.active() ? value : null;
+    } finally {
+      timer.cancel();
+      owner.ask.value = null;
+      if (mounted) setState(() {});
+    }
+  }
+
+  AgentActions _actionsFor(_PageTurn owner, LocalTerm initial) {
+    LocalTerm read() =>
+        store.book.active.id == initial.id ? store.book.active : initial;
+    bool current() =>
+        mounted &&
+        widget.active &&
+        !incognito &&
+        identical(owner, _foreground) &&
+        owner.turn.active() &&
+        term.id == initial.id;
+    return AgentActions(
+      read: read,
+      confirmChanges: (items) async {
+        ChangeReceipt none(ActionReply reply) =>
+            (reply: reply, applied: const [], term: read());
+        if (!mounted) return none(ActionReply.unanswered);
+        final ask = _TurnAsk.changes(items, store.revision);
+        try {
+          final answer = await _askInTurn(owner, ask);
+          if (answer == false) return none(ActionReply.declined);
+          if (answer != true) return none(ActionReply.unanswered);
+          final applied = [
+            for (final item in items)
+              if (ask.chosen.contains(item) &&
+                  capabilityPolicy.allowsKind(ChangeKind.of(item)))
+                item,
+          ];
+          if (applied.isEmpty) return none(ActionReply.declined);
+          if (!current()) return none(ActionReply.failed);
+          final before = read();
+          await store.change((b) {
+            for (final item in applied) {
+              item.applyTo(b.active);
+            }
+          }, expected: ask.revision);
+          owner
+            ..before ??= before
+            ..revision = store.revision
+            ..written.addAll([
+              for (final (title, detail, tag) in applied.map(
+                (c) => describeChange(c, before),
+              ))
+                '${tag ?? '新增'} · $title  $detail',
+            ]);
+          return (reply: ActionReply.applied, applied: applied, term: read());
+        } catch (_) {
+          return none(ActionReply.failed);
+        }
+      },
+      plans: studyPlans == null ? null : () => studyPlans!.plansFor(initial.id),
+      confirmPlan: studyPlans == null
+          ? null
+          : (plan) async {
+              final old = studyPlans!.byId(plan.id);
+              final confirmation = PlanConfirmation(
+                workspace: store,
+                initial: plan,
+                allowSave: true,
+                current: current,
+              );
+              final answer = await _askInTurn(owner, _TurnAsk.plan(plan));
+              if (answer == false) {
+                return (reply: ActionReply.declined, plan: null);
+              }
+              if (answer is! StudyPlan) {
+                return (reply: ActionReply.unanswered, plan: null);
+              }
+              try {
+                if (old != null) {
+                  // 改已有的计划。等待期间在侧栏改过就作废，不覆盖用户刚做的事。
+                  final latest = studyPlans!.byId(plan.id);
+                  if (!current() ||
+                      latest == null ||
+                      latest.updatedAt != old.updatedAt) {
+                    return (reply: ActionReply.failed, plan: null);
+                  }
+                  final next = await studyPlans!.savePlan(
+                    answer.copyWith(revisionSummary: '和咕嘎对话时调整'),
+                  );
+                  owner.saved.add('复习计划「${next.title}」已改好，在侧栏可以查看。');
+                  return (reply: ActionReply.applied, plan: next);
+                }
+                await confirmation.confirm(answer, studyPlans!);
+                owner.saved.add('复习计划「${plan.title}」已保存，在侧栏可以查看。');
+                return (
+                  reply: ActionReply.applied,
+                  plan: studyPlans!.byId(plan.id) ?? answer,
+                );
+              } catch (_) {
+                return (reply: ActionReply.failed, plan: null);
+              }
+            },
+    );
+  }
+
+  /// 把本轮已经写入的修改记到这条回答上，可以一次撤销。
+  void _recordWrites(_PageTurn owner, Data? message) {
+    final before = owner.before;
+    if (before == null || message == null) return;
+    owner.before = null;
+    if (pending.containsKey(message)) return;
+    message
+      ..['status'] = '已应用 ${owner.written.length} 项'
+      ..['applied'] = [...owner.written];
+    if (store.revision == owner.revision && term.id == before.id) {
+      undo = (message: message, before: before, revision: owner.revision);
     }
   }
 
@@ -1644,8 +1883,11 @@ class _AssistantState extends State<AssistantPage>
       _photosOpen = false;
       _photosYield = false;
       // 换成键盘时留在输入状态；直接关掉抽屉则回到底栏。
-      if (docked && !yielded && !focus.hasFocus && input.text.isEmpty) {
-        typing = _items.isNotEmpty;
+      if (docked &&
+          !yielded &&
+          !focus.hasFocus &&
+          (_petStanding || input.text.isEmpty)) {
+        typing = _items.isNotEmpty && !_petStanding;
       }
     });
     _sheetPx.value = 0;
@@ -2560,7 +2802,11 @@ class _AssistantState extends State<AssistantPage>
       _stopped = null;
       _menu = null;
       cheering = false;
+      _petHidden = null;
     });
+    _petCalm?.cancel();
+    _spoken = 0;
+    livePet?.face = PetFace.calm;
     target.pendingTask = null;
     if (budget.policy.recovery &&
         !incognito &&
@@ -2585,6 +2831,7 @@ class _AssistantState extends State<AssistantPage>
       library: library,
       figures: activeUiRegistry,
       cards: () => cardState,
+      companion: livePet != null,
     );
     try {
       final done = await dispatch.execute(
@@ -2596,6 +2843,10 @@ class _AssistantState extends State<AssistantPage>
         informRecipient: () => approve(() => showTavilyNotice(context)),
         readPage: widget.readPage,
         approveMcp: (request) => approve(() => askMcp(context, request)),
+        // ignore: invalid_use_of_visible_for_testing_member
+        actions: aiBuiltinEnabled && AgentActions.enabled
+            ? _actionsFor(owner, term)
+            : null,
         approveContext: (access) => approve(
           () =>
               confirm(access.title, access.description(Uri.parse(e.url).host)),
@@ -2661,13 +2912,34 @@ class _AssistantState extends State<AssistantPage>
           _queueConfirmation(message, action);
         }
         usage = answer.usage;
-        parse(message, revision, decision, verified: answer.changes);
+        parse(
+          message,
+          owner.before == null ? revision : owner.revision,
+          decision,
+          verified: answer.changes,
+        );
       }
+      if (turn.reply.companion && message != null) {
+        final from = Spoken.startIn(message['content'], turn.reply.saying);
+        if (from > 0) message['saidFrom'] = from;
+      }
+      _recordWrites(owner, message);
       ok = true;
       onSuccess();
     } catch (error) {
       dispatch.fail(error, inform);
+      final last = target.messages.lastOrNull;
+      if (last?['role'] == 'assistant' && last?['failed'] == true) {
+        if (owner.saved.isNotEmpty) {
+          last!['content'] = [last['content'], ...owner.saved].join('\n\n');
+        }
+        _recordWrites(owner, last);
+      }
     } finally {
+      if (owner.before != null && mounted) {
+        // 用户中途停止，回答没有留下，但确认过的修改是真的。
+        notice('已确认的 ${owner.written.length} 项修改已写入课表');
+      }
       final background = identical(_background, owner);
       final interrupted =
           (background || visible()) && !turn.active() && turn.keepInterrupted
@@ -2688,6 +2960,7 @@ class _AssistantState extends State<AssistantPage>
         if (accepted && _runOpen != null && last?['role'] == 'assistant') {
           _processOpen[last!] = _runOpen;
         }
+        _faceAfter(failed: accepted && !ok);
         setState(() {
           _foreground = null;
           cheering = accepted && ok;
@@ -2797,7 +3070,9 @@ class _AssistantState extends State<AssistantPage>
   Color get ink => Theme.of(context).colorScheme.onSurface;
 
   PetMood get mood {
-    if (_turn != null) return PetMood.work;
+    if (_turn != null) {
+      return live.value.awaitingApproval ? PetMood.wait : PetMood.work;
+    }
     if (session.messages.isNotEmpty &&
         pending.containsKey(session.messages.last)) {
       return PetMood.wait;
@@ -2807,6 +3082,236 @@ class _AssistantState extends State<AssistantPage>
       return PetMood.listen;
     }
     return PetMood.sleep;
+  }
+
+  // ───────── 立绘小咕嘎 ─────────
+
+  bool get _wantsLivePet => pet == 'live' && livePetAllowed && !_livePetFailed;
+
+  /// 按设置和开发者模式建立或收掉立绘，在 setState 里调用。
+  void _syncLivePet() {
+    final old = livePet;
+    if ((old != null) == _wantsLivePet) return;
+    if (old != null) {
+      livePet = null;
+      // 舞台这一帧还挂着，等它卸下来再释放模型。
+      WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+      return;
+    }
+    final next = LivePetController();
+    next.addListener(() {
+      if (!mounted || !next.failed || livePet != next) return;
+      setState(() {
+        _livePetFailed = true;
+        _syncLivePet();
+      });
+      notice('立绘小咕嘎没能加载，先换回像素版');
+    });
+    livePet = next;
+  }
+
+  LiquidGlassSceneSource? _dockGlass;
+
+  void _releaseDockGlass() {
+    if (_dockGlass?.calm == _onlyPetMoves) _dockGlass?.calm = null;
+    _dockGlass = null;
+  }
+
+  /// 只有立绘自己在动，页面其他部分都停着：底栏玻璃不用每帧重取背景。
+  bool _onlyPetMoves() =>
+      widget.active &&
+      (livePet?.onStage.value ?? false) &&
+      _turn == null &&
+      !menuOpen &&
+      !_pointerDown &&
+      !_composerMotion.isAnimating &&
+      !(scroll.hasClients && scroll.position.isScrollingNotifier.value);
+
+  /// 抽屉展开时开始打字，正看着末尾就跟着键盘贴住末尾。
+  bool _typingAtEnd = false;
+
+  void _speakAlong() {
+    if (_turn != null) {
+      livePet
+        ?..doing(_petTask)
+        ..sync(mood);
+      _edgesSoon();
+    }
+    if (_turn case final turn?) {
+      livePet?.face = turn.reply.face ?? PetFace.calm;
+      final length = _saying.words.length;
+      if (length > _spoken) livePet?.say();
+      _spoken = length;
+    }
+  }
+
+  /// 说完停一会儿回到平静；没答完就难过着，等用户处理。
+  void _faceAfter({required bool failed}) {
+    _spoken = 0;
+    _petCalm?.cancel();
+    if (failed) {
+      livePet?.face = PetFace.sad;
+    } else if (livePet?.face != PetFace.sad) {
+      _petCalm = Timer(const Duration(milliseconds: 3500), () {
+        if (mounted && _turn == null) livePet?.face = PetFace.calm;
+      });
+    }
+  }
+
+  /// 等布局和滚动都落定再看位置。列表停住后可能没有下一帧，要主动要一帧。
+  void _edgesSoon() => WidgetsBinding.instance
+    ..addPostFrameCallback((_) => _updateEdges())
+    ..ensureVisualUpdate();
+
+  /// 滚动位置变化后更新「跳到最新」和立绘小窗。
+  void _updateEdges() {
+    if (!mounted) return;
+    final at = scroll.hasClients && scroll.position.hasContentDimensions
+        ? scroll.position
+        : null;
+    _showLatest.value = at != null && at.extentAfter > 180;
+  }
+
+  /// 抽屉展开或收起。列表只在抽屉里挂载，位置由 [_revealLog] 定。
+  void _petOpened() {
+    if (!mounted) return;
+    setState(() {
+      if (!_petOpen.value) _petHidden = null;
+    });
+    if (!_petOpen.value) _pausedFollow = false;
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  /// 正在输入框里写字（键盘弹起，消息可见区很矮）。
+  bool get composing => docked ? typing : focus.hasFocus;
+
+  /// 她正在做的事，取自这一轮真实的步骤。
+  String get _petTask {
+    final view = live.value;
+    if (view.awaitingApproval) return '等你确认';
+    final step = view.processSteps
+        .where((s) => !s.thought && s.status == StepStatus.running)
+        .lastOrNull;
+    return switch (step?.verb) {
+      null => view.body.isEmpty ? '在想' : '在回答你',
+      '载入技能' || '查找远程工具' => '在想',
+      '工具' || '远程工具' => '在用工具',
+      '记住' => '在记下来',
+      final verb => '在$verb',
+    };
+  }
+
+  /// 对话小窗里她旁边的气泡：只在有事时出现。
+  Widget _petStatusBubble(LivePetController pet) => ListenableBuilder(
+    listenable: Listenable.merge([pet.label, live]),
+    builder: (context, _) {
+      final ios = IosColors.of(context);
+      final last = session.messages.lastOrNull;
+      final failed =
+          !busy &&
+          session.messages.length > session.historyFrom + 1 &&
+          last?['role'] == 'assistant' &&
+          last?['failed'] == true;
+      final resting = pet.resting;
+      final retry = failed && resting && !external && isExplanation(last!);
+      final text = !resting
+          ? pet.label.value
+          : failed
+          ? '没答完'
+          : '';
+      final detail = retry
+          ? '点我重试'
+          : _turn != null && live.value.body.isEmpty && !pet.reacting
+          ? '${live.value.seconds} 秒'
+          : '';
+      return AnimatedSwitcher(
+        duration: const Duration(milliseconds: 180),
+        // 换字时原地换，只有出现和收起才淡入淡出。
+        child: text.isEmpty
+            ? const SizedBox.shrink()
+            : GestureDetector(
+                key: const ValueKey('guga-pet-status'),
+                onTap: retry ? () => request(retryExplanation: last) : null,
+                child: Semantics(
+                  button: retry,
+                  child: AiGlass(
+                    radius: 16,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 7, 13, 8),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _petDot(
+                                failed && resting
+                                    ? const Color(0xffff453a)
+                                    : null,
+                              ),
+                              const SizedBox(width: 6),
+                              Flexible(
+                                child: Text(
+                                  text,
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 13.5,
+                                    height: 1.35,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (detail.isNotEmpty)
+                            Text(
+                              detail,
+                              maxLines: 1,
+                              style: TextStyle(
+                                fontSize: 12,
+                                height: 1.4,
+                                color: ios.secondary,
+                                fontFeatures: const [
+                                  ui.FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+      );
+    },
+  );
+
+  Widget _petDot([Color? color]) => DecoratedBox(
+    decoration: BoxDecoration(
+      shape: BoxShape.circle,
+      color:
+          color ??
+          switch (mood) {
+            PetMood.work => Theme.of(context).colorScheme.primary,
+            PetMood.wait => const Color(0xffff9f0a),
+            _ => const Color(0xff34c759),
+          },
+    ),
+    child: const SizedBox.square(dimension: 7),
+  );
+
+  void _toLatest() {
+    _pausedFollow = false;
+    _preferBottom = true;
+    bottom(force: true);
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+
+  void onLivePetInteract(PetInteraction kind) {
+    if (kind == PetInteraction.combo) return;
+    onPetInteract(kind);
   }
 
   void showPetSpeech(
@@ -2877,7 +3382,7 @@ class _AssistantState extends State<AssistantPage>
                     copyPrompt();
                   },
                 ),
-                const PetSpeech('呼…被戳醒了！左右拖我可以散步哦'),
+                _idleTip,
               ]
             : <PetSpeech>[
                 if (next != null)
@@ -2895,7 +3400,7 @@ class _AssistantState extends State<AssistantPage>
                     '今天没课啦，看看明天有什么课？',
                     onTap: () => askFromPet('明天有哪些课？几点开始，在哪个教室？'),
                   ),
-                const PetSpeech('呼…被戳醒了！左右拖我可以散步哦'),
+                _idleTip,
                 PetSpeech(
                   '喵～要帮你找下周空闲时间吗？',
                   onTap: () => askFromPet('下周有哪些至少连续两小时的空闲时间？'),
@@ -2904,6 +3409,9 @@ class _AssistantState extends State<AssistantPage>
         showPetSpeech(pool[step % pool.length]);
     }
   }
+
+  PetSpeech get _idleTip =>
+      PetSpeech(livePet == null ? '呼…被戳醒了！左右拖我可以散步哦' : '我在呢，按住我可以摸头哦');
 
   Widget buildPetRail({required bool visible}) => GugaPetRail(
     visible: visible,
@@ -3206,6 +3714,56 @@ class _AssistantState extends State<AssistantPage>
     ],
   );
 
+  Widget _inputField({Key? key, required int maxLines, required String hint}) =>
+      TextField(
+        key: key,
+        controller: input,
+        focusNode: focus,
+        autofocus: widget.autofocus,
+        minLines: 1,
+        maxLines: maxLines,
+        onTap: () {
+          closeMenu();
+          _yieldPhotos();
+        },
+        onTapOutside: (_) {
+          if (!menuOpen && !_photosOpen) endTyping();
+        },
+        // 输入法里的剪贴板图片、表情图直接作为图片附件。
+        contentInsertionConfiguration: aiBuiltinEnabled && !external
+            ? ContentInsertionConfiguration(
+                allowedMimeTypes: const [
+                  'image/png',
+                  'image/jpeg',
+                  'image/webp',
+                  'image/gif',
+                ],
+                onContentInserted: (content) {
+                  final data = content.data;
+                  if (data == null || data.isEmpty) {
+                    notice('无法读取这张图片');
+                  } else if (_canAddAttachment()) {
+                    _importImages(raw: data);
+                  }
+                },
+              )
+            : null,
+        contextMenuBuilder: aiBuiltinEnabled && !external
+            ? (context, editable) => _PasteImageToolbar(
+                editable: editable,
+                onPasteImage: () {
+                  editable.hideToolbar();
+                  _pasteImage();
+                },
+              )
+            : null,
+        style: TextStyle(fontSize: 16, color: ink),
+        decoration: InputDecoration.collapsed(
+          hintText: hint,
+          hintStyle: TextStyle(color: IosColors.of(context).secondary),
+        ),
+      );
+
   /// 打字时（或单独打开时）的输入卡。
   Widget composer({required bool small}) {
     final ios = IosColors.of(context);
@@ -3230,52 +3788,9 @@ class _AssistantState extends State<AssistantPage>
                   ),
                 );
               },
-              child: TextField(
-                controller: input,
-                focusNode: focus,
-                autofocus: widget.autofocus,
-                minLines: 1,
+              child: _inputField(
                 maxLines: small ? 2 : 5,
-                onTap: () {
-                  closeMenu();
-                  _yieldPhotos();
-                },
-                onTapOutside: (_) {
-                  if (!menuOpen && !_photosOpen) endTyping();
-                },
-                // 输入法里的剪贴板图片、表情图直接作为图片附件。
-                contentInsertionConfiguration: aiBuiltinEnabled && !external
-                    ? ContentInsertionConfiguration(
-                        allowedMimeTypes: const [
-                          'image/png',
-                          'image/jpeg',
-                          'image/webp',
-                          'image/gif',
-                        ],
-                        onContentInserted: (content) {
-                          final data = content.data;
-                          if (data == null || data.isEmpty) {
-                            notice('无法读取这张图片');
-                          } else if (_canAddAttachment()) {
-                            _importImages(raw: data);
-                          }
-                        },
-                      )
-                    : null,
-                contextMenuBuilder: aiBuiltinEnabled && !external
-                    ? (context, editable) => _PasteImageToolbar(
-                        editable: editable,
-                        onPasteImage: () {
-                          editable.hideToolbar();
-                          _pasteImage();
-                        },
-                      )
-                    : null,
-                style: TextStyle(fontSize: 16, color: ink),
-                decoration: InputDecoration.collapsed(
-                  hintText: external ? '粘贴 AI 回复…' : '问问课表，或粘贴一条通知…',
-                  hintStyle: TextStyle(color: ios.secondary),
-                ),
+                hint: external ? '粘贴 AI 回复…' : '问问课表，或粘贴一条通知…',
               ),
             ),
             FadeTransition(
@@ -3368,11 +3883,16 @@ class _AssistantState extends State<AssistantPage>
     '换教室': Color(0xff2f6fe4),
   };
 
-  Widget proposal(Data m) {
+  /// 回答末尾的变更卡用消息 [m] 找内容，回答过程中的确认卡用 [ask]。
+  /// [bare] 时外面已经有卡片，不再画自己的底。
+  Widget proposal(Data? m, [_TurnAsk? ask, bool bare = false]) {
+    // 回答过程中的确认卡要能点，其余时候忙碌就锁住。
+    final busy = ask == null && this.busy;
     final ios = IosColors.of(context);
-    final list = pending[m]!;
-    final selection = checked[m]!;
-    final stale = stamps[m] != store.revision || term.id != termId;
+    final list = ask?.items ?? pending[m]!;
+    final selection = ask?.chosen ?? checked[m]!;
+    final stale =
+        (ask?.revision ?? stamps[m]) != store.revision || term.id != termId;
     var warnings = <String>[];
     if (!stale) {
       try {
@@ -3396,12 +3916,14 @@ class _AssistantState extends State<AssistantPage>
     final edits = rows.length - adds - drops;
     const green = Color(0xff1f8f3f), red = Color(0xffd70015);
     return Container(
-      margin: const EdgeInsets.only(top: 6),
-      decoration: BoxDecoration(
-        color: dark ? ios.cell : Colors.white,
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: ios.separator, width: .6),
-      ),
+      margin: EdgeInsets.only(top: bare ? 0 : 6),
+      decoration: bare
+          ? null
+          : BoxDecoration(
+              color: dark ? ios.cell : Colors.white,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: ios.separator, width: .6),
+            ),
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -3540,8 +4062,10 @@ class _AssistantState extends State<AssistantPage>
                     shape: const StadiumBorder(),
                     padding: const EdgeInsets.symmetric(horizontal: 20),
                   ),
-                  onPressed: busy ? null : () => ignore(m),
-                  child: const Text('忽略'),
+                  onPressed: busy
+                      ? null
+                      : () => ask == null ? ignore(m!) : ask.answer(false),
+                  child: Text(ask == null ? '忽略' : '先不改'),
                 ),
               ),
               const SizedBox(width: 8),
@@ -3557,13 +4081,13 @@ class _AssistantState extends State<AssistantPage>
                     ),
                     onPressed: busy || incognito || stale || selection.isEmpty
                         ? null
-                        : () => apply(m),
+                        : () => ask == null ? apply(m!) : ask.answer(true),
                     child: Text(
                       incognito
                           ? '临时对话仅供预览'
                           : stale
                           ? '课表已变化，请重新生成'
-                          : '应用 ${selection.length} 项',
+                          : '${ask == null ? '应用' : '确认修改'} ${selection.length} 项',
                     ),
                   ),
                 ),
@@ -3613,6 +4137,7 @@ class _AssistantState extends State<AssistantPage>
         AgentRunView(
           metrics: metrics,
           processSteps: steps,
+          tasks: AgentActions.readSteps(m['taskSteps']) ?? const [],
           thinkingMs: m['thinkingMs'] is int
               ? m['thinkingMs']
               : metrics['firstTextMs'] ?? 0,
@@ -3965,6 +4490,76 @@ class _AssistantState extends State<AssistantPage>
     return first;
   }
 
+  Widget _memoryAsk(Data m, PendingMemoryConfirmation action) => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        children: [
+          const Text('记忆变更 · 5 分钟内有效'),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 180),
+            child: SingleChildScrollView(child: Text(action.summary)),
+          ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              TextButton(
+                onPressed: () => _resolveMemory(m, action, false),
+                child: const Text('拒绝'),
+              ),
+              TextButton(
+                onPressed: () => _resolveMemory(m, action, true),
+                child: const Text('确认变更'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    ),
+  );
+
+  /// 刚写入课表的回答：查看和撤销。
+  List<Widget> _undoButtons(Data m) =>
+      undo?.message == m && undo?.revision == store.revision
+      ? [
+          if (widget.onOpenSchedule != null)
+            if (_appliedExamDay(m) case final day?)
+              TextButton(
+                onPressed: busy ? null : () => widget.onOpenSchedule!(day),
+                child: const Text('在课表查看'),
+              ),
+          TextButton(onPressed: busy ? null : revert, child: const Text('撤销')),
+        ]
+      : const [];
+
+  /// 没答完或格式不对时能做的事，只给最后一条。
+  List<Widget> _retryButtons(int i, Data m) => [
+    if (!external &&
+        i == session.messages.length - 1 &&
+        i > session.historyFrom &&
+        m['failed'] == true &&
+        isExplanation(m))
+      TextButton(
+        onPressed: busy ? null : () => request(retryExplanation: m),
+        child: const Text('重试讲解'),
+      )
+    else if (!external &&
+        i == session.messages.length - 1 &&
+        (m['failed'] == true || m['error'] != null))
+      TextButton(
+        onPressed: busy
+            ? null
+            : () {
+                if (m['failed'] == true && i > 0) {
+                  _restoreInput(session.messages[i - 1]);
+                } else {
+                  input.text = '请修正 JSON：${m["error"]}';
+                }
+              },
+        child: Text(m['failed'] == true ? '恢复输入' : '修正格式'),
+      ),
+  ];
+
   Widget message(int i) {
     final m = session.messages[i];
     final language = savedUiLanguage(m['uiLanguage']);
@@ -3976,6 +4571,9 @@ class _AssistantState extends State<AssistantPage>
     final scheme = Theme.of(context).colorScheme;
     final small = TextStyle(color: ios.secondary, fontSize: 13);
     return Column(
+      key: !user && i == session.messages.length - 1 && _turn == null
+          ? _petAnswer
+          : null,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (user)
@@ -4056,35 +4654,7 @@ class _AssistantState extends State<AssistantPage>
           if (aiBuiltinEnabled)
             for (final action
                 in _confirmations[m] ?? const <PendingMemoryConfirmation>[])
-              Card(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: Column(
-                    children: [
-                      const Text('记忆变更 · 5 分钟内有效'),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 180),
-                        child: SingleChildScrollView(
-                          child: Text(action.summary),
-                        ),
-                      ),
-                      Row(
-                        mainAxisAlignment: MainAxisAlignment.end,
-                        children: [
-                          TextButton(
-                            onPressed: () => _resolveMemory(m, action, false),
-                            child: const Text('拒绝'),
-                          ),
-                          TextButton(
-                            onPressed: () => _resolveMemory(m, action, true),
-                            child: const Text('确认变更'),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+              _memoryAsk(m, action),
           if (aiBuiltinEnabled && m['chatReferences'] is List)
             for (final source in (m['chatReferences'] as List).whereType<Map>())
               if (source['id'] is String && source['sentAt'] is int)
@@ -4161,44 +4731,8 @@ class _AssistantState extends State<AssistantPage>
                   ),
                 ),
               ),
-              if (undo?.message == m && undo?.revision == store.revision) ...[
-                if (widget.onOpenSchedule != null)
-                  if (_appliedExamDay(m) case final day?)
-                    TextButton(
-                      onPressed: busy
-                          ? null
-                          : () => widget.onOpenSchedule!(day),
-                      child: const Text('在课表查看'),
-                    ),
-                TextButton(
-                  onPressed: busy ? null : revert,
-                  child: const Text('撤销'),
-                ),
-              ],
-              if (!external &&
-                  i == session.messages.length - 1 &&
-                  i > session.historyFrom &&
-                  m['failed'] == true &&
-                  isExplanation(m))
-                TextButton(
-                  onPressed: busy ? null : () => request(retryExplanation: m),
-                  child: const Text('重试讲解'),
-                )
-              else if (!external &&
-                  i == session.messages.length - 1 &&
-                  (m['failed'] == true || m['error'] != null))
-                TextButton(
-                  onPressed: busy
-                      ? null
-                      : () {
-                          if (m['failed'] == true && i > 0) {
-                            _restoreInput(session.messages[i - 1]);
-                          } else {
-                            input.text = '请修正 JSON：${m["error"]}';
-                          }
-                        },
-                  child: Text(m['failed'] == true ? '恢复输入' : '修正格式'),
-                ),
+              ..._undoButtons(m),
+              ..._retryButtons(i, m),
             ],
           ),
         ],
@@ -4286,6 +4820,7 @@ class _AssistantState extends State<AssistantPage>
       final researched = progress.sources.isNotEmpty;
       const language = UiLanguage.v2;
       return Column(
+        key: _petAnswer,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           RunProgress(
@@ -4317,10 +4852,175 @@ class _AssistantState extends State<AssistantPage>
                   ? _verifiedLinks(progress.sources)
                   : null,
             ),
+          if (_foreground case final owner?)
+            ListenableBuilder(
+              // 课表在别处变了，确认卡要立刻显示已过期。
+              listenable: Listenable.merge([owner.ask, store]),
+              builder: (_, _) => switch (owner.ask.value) {
+                null => const SizedBox.shrink(),
+                final ask when ask.plan != null => planProposal(ask.plan!, ask),
+                final ask => proposal(null, ask),
+              },
+            ),
         ],
       );
     },
   );
+
+  /// 复习计划的确认卡：按天列出排好的时间，可以先调整再保存。
+  Widget planProposal(StudyPlan plan, _TurnAsk ask, [bool bare = false]) {
+    final ios = IosColors.of(context);
+    final open = plan.tasks.where((t) => !t.completed).toList();
+    final done = plan.tasks.length - open.length;
+    final editing = studyPlans?.byId(plan.id) != null;
+    final byDay = <String, List<StudyTask>>{};
+    for (final t in [
+      ...open,
+    ]..sort((a, b) => '${a.date}${a.start}'.compareTo('${b.date}${b.start}'))) {
+      (byDay[t.date!] ??= []).add(t);
+    }
+    final minutes = open.fold(0, (n, t) => n + t.plannedMinutes);
+    String day(String date) {
+      final d = DateTime.parse(date);
+      return '${d.month}月${d.day}日 周${timetableWeekdayNames[d.weekday - 1]}';
+    }
+
+    Widget pill(String label, VoidCallback onPressed) => SizedBox(
+      height: 44,
+      child: TextButton(
+        style: TextButton.styleFrom(
+          backgroundColor: ios.fill,
+          foregroundColor: ink,
+          shape: const StadiumBorder(),
+          padding: const EdgeInsets.symmetric(horizontal: 18),
+        ),
+        onPressed: onPressed,
+        child: Text(label),
+      ),
+    );
+    return Container(
+      margin: EdgeInsets.only(top: bare ? 0 : 6),
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+      decoration: bare
+          ? null
+          : BoxDecoration(
+              color: dark ? ios.cell : Colors.white,
+              borderRadius: BorderRadius.circular(22),
+              border: Border.all(color: ios.separator, width: .6),
+            ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(Icons.checklist_rounded, size: 18, color: ink),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  editing ? '修改 · ${plan.title}' : plan.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '${open.length} 项 · ${minutes ~/ 60} 小时${minutes % 60 == 0 ? '' : ' ${minutes % 60} 分'}',
+                style: TextStyle(fontSize: 13, color: ios.secondary),
+              ),
+            ],
+          ),
+          for (final MapEntry(key: date, value: tasks) in byDay.entries) ...[
+            const SizedBox(height: 10),
+            Text(
+              day(date),
+              style: TextStyle(fontSize: 13, color: ios.secondary),
+            ),
+            for (final t in tasks)
+              Padding(
+                padding: const EdgeInsets.only(top: 5),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox(
+                      width: 96,
+                      child: Text(
+                        '${t.start}–${t.end}',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontFeatures: [ui.FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                    Expanded(
+                      child: Text(
+                        '${t.subject} · ${t.title}',
+                        style: const TextStyle(fontSize: 14),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
+          if (done > 0) ...[
+            const SizedBox(height: 10),
+            Text(
+              '已完成的 $done 项保留',
+              style: TextStyle(fontSize: 13, color: ios.secondary),
+            ),
+          ],
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              pill(editing ? '先不改' : '先不存', () => ask.answer(false)),
+              const SizedBox(width: 8),
+              // 改已有的计划时直接说想怎么改，不再打开整份调整。
+              if (!editing) ...[
+                pill('调整', () async {
+                  final edited = await showModalBottomSheet<StudyPlan>(
+                    context: context,
+                    backgroundColor: Colors.transparent,
+                    useSafeArea: true,
+                    isScrollControlled: true,
+                    constraints: BoxConstraints(
+                      maxHeight: MediaQuery.sizeOf(context).height * .86,
+                      maxWidth: 600,
+                    ),
+                    builder: (_) => StudyPlanPreview(
+                      plan: plan,
+                      workspace: store,
+                      revision: store.revision,
+                      allowSave: true,
+                      validFor: PlanConfirmation.lifetime,
+                    ),
+                  );
+                  if (edited != null) ask.answer(edited);
+                }),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                child: SizedBox(
+                  height: 44,
+                  child: FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: ink,
+                      foregroundColor: paper,
+                      shape: const StadiumBorder(),
+                    ),
+                    onPressed: () => ask.answer(plan),
+                    child: Text(editing ? '保存修改' : '保存计划'),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
 
   Set<String> _verifiedLinks(List sources) => {
     for (final source
@@ -4406,12 +5106,9 @@ class _AssistantState extends State<AssistantPage>
     return '$when有 ${e.name} 考试${days > 1 ? ' · 还有 $days 天' : ''}';
   }
 
-  Widget welcome(EdgeInsets pad) {
-    final ios = IosColors.of(context);
-    final next = nextClass();
-    final exam = next == null ? examLine() : null;
+  List<(AiIcons, String, VoidCallback)> _suggestions() {
     final preview = (AiIcons.book, '体验互动图解', () => showLessonPreview(context));
-    final suggestions = external
+    return external
         ? [
             (AiIcons.edit, '复制课表提示词', copyPrompt),
             if (aiBuiltinEnabled) (AiIcons.server, '设置 AI 接口', settings),
@@ -4454,6 +5151,13 @@ class _AssistantState extends State<AssistantPage>
                 },
               ),
           ];
+  }
+
+  Widget welcome(EdgeInsets pad) {
+    final ios = IosColors.of(context);
+    final next = nextClass();
+    final exam = next == null ? examLine() : null;
+    final suggestions = _suggestions();
     // 让视口在布局阶段分配空白，避免随键盘高度逐帧重建问候语和建议项。
     return CustomScrollView(
       slivers: [
@@ -4561,13 +5265,16 @@ class _AssistantState extends State<AssistantPage>
   // ───────────────────────── 页面 ─────────────────────────
 
   @override
-  Widget build(BuildContext context) => docked
-      ? page(context)
-      : AiBackdrop(
-          push: ownPush,
-          sink: ownSink,
-          child: Builder(builder: page),
-        );
+  Widget build(BuildContext context) => AiGlassScope(
+    solid: livePet?.onStage,
+    child: docked
+        ? page(context)
+        : AiBackdrop(
+            push: ownPush,
+            sink: ownSink,
+            child: Builder(builder: page),
+          ),
+  );
 
   void _trackKeyboard(double keyboard, double drawerHeight) {
     if (_awaitKeyboard?.isActive == true && keyboard <= widget.bottomInset) {
@@ -4599,6 +5306,16 @@ class _AssistantState extends State<AssistantPage>
         if (mounted && sawKeyboard && !menuOpen && !_photosOpen) endTyping();
       });
     }
+  }
+
+  /// 点空白处：收起选图抽屉或输入框。
+  void _tapBlank() {
+    if (_photosOpen) {
+      final drawer = _drawerKey.currentState;
+      drawer == null ? _closePhotos() : drawer.close();
+      return;
+    }
+    if ((typing || focus.hasFocus) && !menuOpen) endTyping();
   }
 
   Widget _dockedComposer(
@@ -4660,6 +5377,35 @@ class _AssistantState extends State<AssistantPage>
     );
   }
 
+  Widget _contextHint() => AiGlass(
+    radius: 16,
+    child: Material(
+      type: MaterialType.transparency,
+      child: InkWell(
+        onTap: contextPanel,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          child: Text(
+            '上下文较长 · 查看压缩选项',
+            style: TextStyle(
+              fontSize: 13,
+              color: IosColors.of(context).secondary,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  void _stand(bool on) {
+    if (_petStanding == on && (widget.dock?.standing.value ?? on) == on) return;
+    _petStanding = on;
+    // 底栏和本页同一帧构建，等这一帧结束再通知它。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.dock?.standing.value = _petStanding;
+    });
+  }
+
   Widget page(BuildContext context) {
     final ios = IosColors.of(context);
     final safe = MediaQuery.viewPaddingOf(context);
@@ -4667,13 +5413,28 @@ class _AssistantState extends State<AssistantPage>
     final height = MediaQuery.sizeOf(context).height;
     final drawerHeight = _drawerHeight(height, safe.bottom);
     _sheetSpace = height - top;
-    final withComposer =
-        !docked || (widget.active && (typing || _composerMotion.value > 0));
-    final base = docked ? widget.bottomInset : safe.bottom;
-    final lift = base + 8;
     final hasStopped = _stopped != null && _stopped!.sessionId == session.id;
     final empty = session.messages.isEmpty && _turn == null && !hasStopped;
+    final livePet = this.livePet;
+    // 屏幕太矮时，对话里不放她。
+    final petRoom = livePet != null && (empty || height >= 600);
+    final withComposer =
+        !petRoom &&
+        (!docked || (widget.active && (typing || _composerMotion.value > 0)));
+    final base = docked ? widget.bottomInset : safe.bottom;
+    // 常驻输入框占去的高度也算进底部。
+    final lift = base + 8 + (petRoom ? LivePetScene.composerHeight + 8 : 0);
+    _stand(petRoom);
+    if (petRoom) {
+      _edgesSoon();
+      _restWords(
+        empty || _turn != null || hasStopped || composing || _petOpen.value
+            ? null
+            : _petLast,
+      );
+    }
     final showPet =
+        livePet == null &&
         (empty || (docked ? typing : focus.hasFocus)) &&
         pet != 'off' &&
         !menuOpen &&
@@ -4684,7 +5445,12 @@ class _AssistantState extends State<AssistantPage>
     final reserve = withComposer ? 0.0 : base;
     final pad = empty
         ? EdgeInsets.fromLTRB(18, top + 64, 18, reserve + (showPet ? 74 : 22))
-        : EdgeInsets.fromLTRB(18, 12, 18, reserve + (docked ? 8 : 2));
+        : EdgeInsets.fromLTRB(
+            18,
+            petRoom ? 38 : 12,
+            18,
+            petRoom ? lift + 20 : reserve + (docked ? 8 : 2),
+          );
 
     // 只让输入卡外的留白跟随键盘。当前页面内容变化时这两个局部缓存也会更新。
     final showBar = widget.showBack && !widget.fieldShown && !typing;
@@ -4700,7 +5466,7 @@ class _AssistantState extends State<AssistantPage>
       children: [
         Expanded(child: Stack(children: children)),
         // 有附件时保留缩略图和滚动位置，重新弹出键盘的首帧无需再创建整条图片列表。
-        if (withComposer || _items.isNotEmpty)
+        if (withComposer || !petRoom && _items.isNotEmpty)
           Offstage(
             offstage: !withComposer,
             child: TickerMode(
@@ -4747,8 +5513,36 @@ class _AssistantState extends State<AssistantPage>
           ),
       ],
     );
+    Widget messages() => Listener(
+      onPointerDown: (_) => _pointerDown = true,
+      onPointerUp: (_) => _releasePointer(),
+      onPointerCancel: (_) => _releasePointer(),
+      child: NotificationListener<ScrollMetricsNotification>(
+        onNotification: (event) =>
+            event.depth == 0 && _onScrollMetrics(event.metrics),
+        child: NotificationListener<ScrollNotification>(
+          onNotification: (event) =>
+              event.depth == 0 && _onScrollNotification(event),
+          child: ChatTimeline(
+            key: ValueKey(session.id),
+            controller: scroll,
+            padding: pad,
+            count:
+                session.messages.length + (_turn != null || hasStopped ? 1 : 0),
+            buildEntry: (_, i) => i < session.messages.length
+                ? message(i)
+                : (_turn != null ? streaming() : _stoppedEntry(_stopped!)),
+          ),
+        ),
+      ),
+    );
     return PopScope(
-      canPop: !saving && !menuOpen && !_photosOpen && !(docked && typing),
+      canPop:
+          !saving &&
+          !menuOpen &&
+          !_photosOpen &&
+          !(docked && typing) &&
+          !(petRoom && !empty && _petOpen.value),
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         if (_photosOpen) {
@@ -4758,6 +5552,8 @@ class _AssistantState extends State<AssistantPage>
           closeMenu();
         } else if (docked && typing) {
           endTyping();
+        } else if (petRoom && _petOpen.value) {
+          _petOpen.value = false;
         }
       },
       child: Scaffold(
@@ -4772,61 +5568,44 @@ class _AssistantState extends State<AssistantPage>
                     top: empty ? 0 : top + 56,
                     child: GestureDetector(
                       behavior: HitTestBehavior.translucent,
-                      onTap: () {
-                        if (_photosOpen) {
-                          final drawer = _drawerKey.currentState;
-                          drawer == null ? _closePhotos() : drawer.close();
-                          return;
-                        }
-                        if ((typing || focus.hasFocus) && !menuOpen) {
-                          endTyping();
-                        }
-                      },
-                      child: empty
+                      onTap: _tapBlank,
+                      child: petRoom
+                          ? const SizedBox.expand()
+                          : empty
                           ? welcome(pad)
-                          : Listener(
-                              onPointerDown: (_) => _pointerDown = true,
-                              onPointerUp: (_) => _releasePointer(),
-                              onPointerCancel: (_) => _releasePointer(),
-                              child:
-                                  NotificationListener<
-                                    ScrollMetricsNotification
-                                  >(
-                                    onNotification: (event) =>
-                                        event.depth == 0 &&
-                                        _onScrollMetrics(event.metrics),
-                                    child:
-                                        NotificationListener<
-                                          ScrollNotification
-                                        >(
-                                          onNotification: (event) =>
-                                              event.depth == 0 &&
-                                              _onScrollNotification(event),
-                                          child: ChatTimeline(
-                                            key: ValueKey(session.id),
-                                            controller: scroll,
-                                            padding: pad,
-                                            count:
-                                                session.messages.length +
-                                                (_turn != null
-                                                    ? 1
-                                                    : (hasStopped ? 1 : 0)),
-                                            buildEntry: (_, i) =>
-                                                i < session.messages.length
-                                                ? message(i)
-                                                : (_turn != null
-                                                      ? streaming()
-                                                      : _stoppedEntry(
-                                                          _stopped!,
-                                                        )),
-                                          ),
-                                        ),
-                                  ),
-                            ),
+                          : messages(),
                     ),
                   ),
+                  if (petRoom)
+                    Positioned.fill(
+                      child: LivePetScene(
+                        controller: livePet,
+                        mood: mood,
+                        active: widget.active,
+                        chat: !empty,
+                        open: _petOpen,
+                        asking: _asking,
+                        talk: _petTalk,
+                        log: (_) => messages(),
+                        title: session.title,
+                        status: _petStatusBubble(livePet),
+                        paper: paper,
+                        top: top + 56,
+                        bottom: base + 8,
+                        composer: _petComposer(small: height < 700),
+                        lift: _sheetPx,
+                        liftMost: _photosOpen ? drawerHeight : 0,
+                        onKeyboard: (keyboard) =>
+                            _trackKeyboard(keyboard, drawerHeight),
+                        onReveal: _revealLog,
+                        speech: petSpeech,
+                        onInteract: onLivePetInteract,
+                        onDismissSpeech: dismissPetSpeech,
+                        onMiss: _tapBlank,
+                      ),
+                    ),
                   // 正文可以从悬浮底栏下方滚过，仅在列表末尾为最后一条消息留出空间。
-                  if (!empty && !withComposer)
+                  if (!empty && !withComposer && !petRoom)
                     Positioned(
                       left: 0,
                       right: 0,
@@ -4857,7 +5636,8 @@ class _AssistantState extends State<AssistantPage>
                       child: Center(
                         child: ValueListenableBuilder(
                           valueListenable: _showLatest,
-                          builder: (context, show, _) => !show
+                          builder: (context, show, _) =>
+                              !show || petRoom && !_petOpen.value
                               ? const SizedBox.shrink()
                               : AiGlass(
                                   radius: 24,
@@ -4870,18 +5650,14 @@ class _AssistantState extends State<AssistantPage>
                                         Icons.arrow_downward_rounded,
                                         size: 20,
                                       ),
-                                      onPressed: () {
-                                        _pausedFollow = false;
-                                        _preferBottom = true;
-                                        bottom(force: true);
-                                      },
+                                      onPressed: _toLatest,
                                     ),
                                   ),
                                 ),
                         ),
                       ),
                     ),
-                  if (empty)
+                  if (empty && !petRoom)
                     Positioned(
                       top: 0,
                       left: 0,
@@ -4991,56 +5767,49 @@ class _AssistantState extends State<AssistantPage>
                       );
                     },
                   ),
-                  Positioned(
+                  Builder(
                     key: const ValueKey('guga-composer-stack'),
-                    top: menuOpen ? top + 4 : null,
-                    left: inset,
-                    right: inset,
-                    bottom: withComposer ? 0 : (showPet ? base + 56 : lift),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (!external &&
-                            !busy &&
-                            !menuOpen &&
-                            tokens > profiles.effectiveWindow * .75)
-                          Center(
-                            child: Padding(
-                              padding: const EdgeInsets.only(bottom: 6),
-                              child: AiGlass(
-                                radius: 16,
-                                child: Material(
-                                  type: MaterialType.transparency,
-                                  child: InkWell(
-                                    onTap: contextPanel,
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 12,
-                                        vertical: 7,
-                                      ),
-                                      child: Text(
-                                        '上下文较长 · 查看压缩选项',
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          color: ios.secondary,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
+                    builder: (context) => Positioned(
+                      top: menuOpen ? top + 4 : null,
+                      left: inset,
+                      right: inset,
+                      bottom: withComposer
+                          ? 0
+                          : petRoom
+                          ? math.max(
+                              lift,
+                              MediaQuery.viewInsetsOf(context).bottom +
+                                  LivePetScene.composerHeight +
+                                  16,
+                            )
+                          : (showPet ? base + 56 : lift),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (!external &&
+                              !petRoom &&
+                              !busy &&
+                              !menuOpen &&
+                              tokens > profiles.effectiveWindow * .75)
+                            Center(
+                              child: Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: _contextHint(),
+                              ),
+                            ),
+                          if (menuOpen)
+                            Flexible(
+                              child: SingleChildScrollView(
+                                primary: false,
+                                child: composerMenu(
+                                  withComposer: withComposer || petRoom,
                                 ),
                               ),
                             ),
-                          ),
-                        if (menuOpen)
-                          Flexible(
-                            child: SingleChildScrollView(
-                              primary: false,
-                              child: composerMenu(withComposer: withComposer),
-                            ),
-                          ),
-                      ],
+                        ],
+                      ),
                     ),
                   ),
                 ],
@@ -5085,28 +5854,81 @@ class _AssistantState extends State<AssistantPage>
     );
   }
 
-  Widget titlePill() {
-    return GestureDetector(
-      onTap: session.messages.isEmpty || saving || incognito ? null : rename,
-      child: AiGlass(
-        radius: 22,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 190),
-            child: Text(
-              incognito
-                  ? '临时对话'
-                  : (session.title.isEmpty ? '咕嘎 AI' : session.title),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+  /// 立绘小咕嘎的状态：名字、小圆点和正在做什么。
+  Widget _livePetStatus(LivePetController pet) => ValueListenableBuilder(
+    valueListenable: pet.label,
+    builder: (context, label, _) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          incognito ? '临时对话' : '小咕嘎',
+          style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(width: 8),
+        _petDot(),
+        const SizedBox(width: 6),
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 13.5,
+              color: IosColors.of(context).secondary,
             ),
           ),
         ),
-      ),
+      ],
+    ),
+  );
+
+  Widget _titleText() => Text(
+    incognito ? '临时对话' : (session.title.isEmpty ? '咕嘎 AI' : session.title),
+    maxLines: 1,
+    overflow: TextOverflow.ellipsis,
+    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+  );
+
+  Widget titlePill() {
+    final pet = livePet;
+    if (pet == null ||
+        session.messages.isEmpty &&
+            _turn == null &&
+            _stopped?.sessionId != session.id) {
+      return _titleGlass(pet == null ? _titleText() : _livePetStatus(pet));
+    }
+    // 面对面时和首页一样显示状态；抽屉展开后她的头占着这里，标题在抽屉上。
+    return ValueListenableBuilder(
+      valueListenable: _petOpen,
+      builder: (_, open, _) => MediaQuery.sizeOf(context).height < 600
+          ? _titleGlass(_titleText())
+          : IgnorePointer(
+              ignoring: open,
+              child: ExcludeSemantics(
+                excluding: open,
+                child: AnimatedOpacity(
+                  opacity: open ? 0 : 1,
+                  duration: const Duration(milliseconds: 180),
+                  child: _titleGlass(_livePetStatus(pet)),
+                ),
+              ),
+            ),
     );
   }
+
+  Widget _titleGlass(Widget child) => GestureDetector(
+    onTap: session.messages.isEmpty || saving || incognito ? null : rename,
+    child: AiGlass(
+      radius: 22,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 190),
+          child: child,
+        ),
+      ),
+    ),
+  );
 }
 
 /// 长按输入框的菜单：剪贴板里有图片时多一项「粘贴图片」。

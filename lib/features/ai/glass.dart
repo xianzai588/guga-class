@@ -1,10 +1,28 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../ios.dart' show showIosOverlay;
+
+/// 背后是一直在动的立绘时，浮起的按钮和卡片改用不透明底色：原来的底色只透 4%～6%，
+/// 看不出差别，却要每帧重算一次模糊。弹出菜单仍用毛玻璃。
+class AiGlassScope extends InheritedNotifier<ValueListenable<bool>> {
+  const AiGlassScope({
+    super.key,
+    ValueListenable<bool>? solid,
+    required super.child,
+  }) : super(notifier: solid);
+
+  static bool solidOf(BuildContext context) =>
+      context
+          .dependOnInheritedWidgetOfExactType<AiGlassScope>()
+          ?.notifier
+          ?.value ??
+      false;
+}
 
 /// 咕嘎 AI 页浮起的按钮和卡片（质感 v2，学 ChatGPT）：近乎纯白、0.5px 黑 7% 细描边、
 /// 两层极淡的影子；内容滚到底下时仍有一层毛玻璃。只给 AI 页用，底栏和其他页面不变。
@@ -46,6 +64,7 @@ class AiGlass extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
+    final solid = !menu && AiGlassScope.solidOf(context);
     final r = BorderRadius.circular(radius);
     final shadows = menu
         ? [
@@ -76,13 +95,15 @@ class AiGlass extends StatelessWidget {
       child: ClipRRect(
         borderRadius: r,
         child: BackdropFilter(
+          enabled: !solid,
           filter: menu ? filter(40, 1.8) : filter(18, 1.6),
           child: DecoratedBox(
             decoration: BoxDecoration(
               borderRadius: r,
               color: menu
                   ? (dark ? const Color(0x992C2F36) : const Color(0x78FFFFFF))
-                  : (dark ? const Color(0xF02C2F36) : const Color(0xF5FFFFFF)),
+                  : (dark ? const Color(0xF02C2F36) : const Color(0xF5FFFFFF))
+                        .withValues(alpha: solid ? 1 : null),
               border: Border.all(
                 width: .5,
                 color: menu

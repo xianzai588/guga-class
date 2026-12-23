@@ -389,6 +389,9 @@ class _GlassResources {
   /// 上一帧取到的背景在玻璃坐标里的位置；某一帧取不到背景时沿用上一帧，不退回白底。
   Rect? rect;
 
+  /// 取背景时玻璃的大小。
+  Size? size;
+
   void dispose() {
     atlas?.dispose();
     capture?.dispose();
@@ -439,7 +442,9 @@ class _GlassPainter extends CustomPainter {
     if (shader != null &&
         box is RenderBox &&
         source != null &&
-        (resources.capture == null || !source!.holdCapture)) {
+        (resources.capture == null ||
+            !source!.holdCapture ||
+            source!.resting && resources.size != size)) {
       try {
         capture = source!.capture(box, (Offset.zero & size).inflate(48), dpr);
       } catch (_) {
@@ -461,6 +466,7 @@ class _GlassPainter extends CustomPainter {
       oldBlurred = resources.blurred;
       resources.capture = capture.image;
       resources.rect = captureRect = capture.rect;
+      resources.size = size;
       final ratio = capture.image.width / capture.rect.width;
       final recorder = ui.PictureRecorder();
       final blurCanvas = Canvas(recorder);

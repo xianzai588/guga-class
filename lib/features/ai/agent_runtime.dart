@@ -61,12 +61,15 @@ class AgentTool {
     'read_file' || 'search_file' || 'file_stats' => ToolSource.attachment,
     'search_context' || 'read_context' => ToolSource.memory,
     'request_context' => ToolSource.oneShot,
+    'change_schedule' || 'save_study_plan' => ToolSource.action,
+    'plan_steps' => ToolSource.progress,
     _ when name.startsWith('mcp_') => ToolSource.remote,
     _ when name.contains('memor') => ToolSource.memory,
     _ => ToolSource.workspace,
   };
   bool get mayWrite =>
       source == ToolSource.remote && !remoteReadOnly ||
+      source == ToolSource.action ||
       name == 'update_memory' ||
       name == 'forget_memory';
   bool get external =>
@@ -82,7 +85,10 @@ class AgentTool {
       : source == ToolSource.calculation
       ? 'local'
       : 'read';
-  Duration get timeout => Duration(seconds: needsApproval ? 150 : 30);
+  Duration get timeout => source == ToolSource.action
+      // 页面自己限时等用户答复，这里只兜底。
+      ? const Duration(minutes: 8)
+      : Duration(seconds: needsApproval ? 150 : 30);
   int get maximum => switch (name) {
     'web_search' => AgentBudget.maxSearches,
     'fetch_url' => AgentBudget.maxPages,
@@ -90,6 +96,7 @@ class AgentTool {
     'discover_tools' => 2,
     'search_context' => 3,
     'read_context' => 4,
+    'change_schedule' || 'save_study_plan' => 4,
     _ when source == ToolSource.remote => 3,
     _ => 12,
   };
@@ -135,6 +142,12 @@ enum ToolSource {
   attachment,
   reference,
   discovery,
+
+  /// 改动用户数据，必须先经用户确认。
+  action,
+
+  /// 只更新给用户看的任务清单。
+  progress,
 }
 
 /// 仅持有本轮能力检查过的工具。名称冲突直接失败，避免后注册的服务遮蔽本机实现。
@@ -208,6 +221,7 @@ class AgentRuntime {
     this.beforeTool,
     this.stepLimit,
     this.onStuck,
+    this.patience,
     this.budget,
     this.toolResult,
     this.run,
@@ -231,6 +245,10 @@ class AgentRuntime {
 
   /// 连续两轮工具都没有结果时调用。调用方撤下工具，下一次请求只接受答案。
   final void Function()? onStuck;
+
+  /// 连续几轮都没有结果算用不上。动手的任务多给一轮改正机会。
+  final int Function()? patience;
+  int get _patience => patience?.call() ?? 2;
   final AgentBudget? budget;
   final void Function(bool success)? toolResult;
   final AgentRun? run;
@@ -312,6 +330,12 @@ class AgentRuntime {
               hasObservation = true;
               run?.activity('$action等待确认');
             } else if (data is Map &&
+                const {'declined', 'unanswered'}.contains(data['status'])) {
+              // 用户的答复是有效结果，但这一步没有做成，不能记成已执行。
+              run?.toolResult(data);
+              hasObservation = true;
+              run?.activity('$action没有得到同意');
+            } else if (data is Map &&
                 (data.containsKey('error') || data['ok'] == false)) {
               run?.toolResult(data);
               run?.toolError('rejected');
@@ -389,10 +413,10 @@ class AgentRuntime {
       if (steps.length > processed) {
         if (hasObservation || referenceRound || unopenedRound) {
           failedRounds = 0;
-        } else if (++failedRounds >= 2) {
+        } else if (++failedRounds >= _patience) {
           // 工具一直用不上不等于答不了。先前查到的资料还在，交给模型收尾。
           final settle = onStuck;
-          if (settle == null || failedRounds > 2) throw _stuck;
+          if (settle == null || failedRounds > _patience) throw _stuck;
           settle();
         }
         for (final step in steps.skip(processed)) {
@@ -429,7 +453,7 @@ class AgentRuntime {
       // 最后一次机会只接受答案。没有后续验证轮次时不再执行副作用。
       if (round >= (stepLimit?.call() ?? maxSteps)) {
         // 收尾轮仍要调用工具就到此为止，不再多发请求。
-        if (failedRounds >= 2) throw _stuck;
+        if (failedRounds >= _patience) throw _stuck;
         return const [];
       }
       fallback = query != null;

@@ -188,7 +188,11 @@ extension _Panels on _AssistantState {
   }
 
   Future<void> savePet(String value) async {
-    setState(() => pet = value);
+    setState(() {
+      pet = value;
+      _livePetFailed = false;
+      _syncLivePet();
+    });
     await savePrefs();
   }
 
@@ -523,16 +527,34 @@ extension _Panels on _AssistantState {
     }
   }
 
+  /// 没有立绘可选时沿用原来的叫法。
+  String get _pixelPet => livePetAllowed ? '像素小咕嘎' : '小咕嘎';
+
+  /// 陪伴形象现在实际显示的是哪个。
+  String get petLabel => pet == 'off'
+      ? '不显示'
+      : livePet != null
+      ? '立绘小咕嘎'
+      : _pixelPet;
+
   Future<void> choosePet(BuildContext ctx) async {
     final v = await showIosActions(
       ctx,
       title: '陪伴形象',
-      message: '坐在输入框上，跟着回复换动作。只在 AI 页显示。',
-      actions: const ['小咕嘎', '不显示'],
-      selected: pet == 'off' ? '不显示' : '小咕嘎',
-      subtitles: const {'小咕嘎': '咕嘎图标里的猫耳女仆'},
+      message: livePetAllowed
+          ? '跟着回复换动作。只在 AI 页显示。'
+          : '坐在输入框上，跟着回复换动作。只在 AI 页显示。',
+      actions: [if (livePetAllowed) '立绘小咕嘎', _pixelPet, '不显示'],
+      selected: petLabel,
+      subtitles: {'立绘小咕嘎': '测试功能，会动的立绘，比像素版耗电', _pixelPet: '咕嘎图标里的猫耳女仆'},
     );
-    if (v != null) await savePet(v == '不显示' ? 'off' : 'guga');
+    if (v != null) {
+      await savePet(switch (v) {
+        '不显示' => 'off',
+        '立绘小咕嘎' => 'live',
+        _ => 'guga',
+      });
+    }
   }
 
   Future<void> _settingsPage(
@@ -784,7 +806,7 @@ extension _Panels on _AssistantState {
                 ),
               ),
               title: '陪伴形象',
-              value: pet == 'off' ? '不显示' : '小咕嘎',
+              value: petLabel,
               onTap: () => open(() => choosePet(ctx)),
             ),
           ],
@@ -1077,6 +1099,22 @@ extension _Panels on _AssistantState {
               Icons.visibility_off_outlined,
               trailing: incognito ? '进行中' : null,
             ),
+          // 她在场时输入框里没有模型入口，放到这里。
+          if (livePet != null && endpoint != null) ...[
+            AiMenuEntry(
+              'model',
+              '模型',
+              Icons.memory_rounded,
+              trailing: shortModel(endpoint!.model),
+            ),
+            if (selectedEffort(endpoint!) case final effort?)
+              AiMenuEntry(
+                'effort',
+                '思考强度',
+                Icons.tune_rounded,
+                trailing: effortLabels[effort],
+              ),
+          ],
           AiMenuEntry(
             'context',
             '上下文',
@@ -1127,6 +1165,11 @@ extension _Panels on _AssistantState {
         await rename();
       case 'pin':
         await togglePin();
+      case 'model':
+        await chooseModel();
+      case 'effort':
+        final v = await showEffortPicker(context, endpoint!);
+        if (v != null && mounted) await saveEffort(v);
       case 'context':
         await contextPanel();
       case 'compact':

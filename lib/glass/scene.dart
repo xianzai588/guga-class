@@ -74,8 +74,8 @@ class _LiquidGlassScopeState extends State<LiquidGlassScope> {
     // only invalidates the glass paint; scrolling/animated descendants therefore
     // stay live without a timer, async readback or an idle capture loop.
     final weakSource = WeakReference(source);
-    SchedulerBinding.instance.addPersistentFrameCallback((_) {
-      weakSource.target?.frameChanged();
+    SchedulerBinding.instance.addPersistentFrameCallback((now) {
+      weakSource.target?.frameChanged(now);
     });
   }
 
@@ -127,11 +127,26 @@ class LiquidGlassSceneSource extends ChangeNotifier {
   LiquidGlassSceneSource? underlay;
   // 首页横向翻页时复用已有玻璃背景。停止后下一帧即按新日期重新取样。
   ValueNotifier<bool>? pageScrolling;
-  bool get holdCapture => pageScrolling?.value ?? false;
+  bool get holdCapture => (pageScrolling?.value ?? false) || resting;
   bool _disposed = false;
 
-  void frameChanged() {
-    if (!_disposed && !holdCapture) notifyListeners();
+  /// 页面只剩装饰动画在动时返回 true：玻璃背景改为隔 [restInterval] 取一次样，
+  /// 不必每帧把页面再画一遍。滚动、出字和转场时应返回 false。
+  bool Function()? calm;
+  static const restInterval = Duration(milliseconds: 400);
+  Duration? _sampled;
+
+  /// 这一帧沿用上次取的背景。每帧只判断一次，同一页的几块玻璃一起更新。
+  bool resting = false;
+
+  void frameChanged(Duration now) {
+    if (_disposed) return;
+    final last = _sampled;
+    resting =
+        last != null && now - last < restInterval && (calm?.call() ?? false);
+    if (holdCapture) return;
+    _sampled = now;
+    notifyListeners();
   }
 
   LiquidGlassCapture? capture(RenderBox glass, Rect localBounds, double dpr) {

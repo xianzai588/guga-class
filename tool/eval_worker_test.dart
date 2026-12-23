@@ -433,6 +433,9 @@ const _turnKeys = [
   'mcpDiscoverCalls',
   'mcpDiscovered',
   'mcpCalled',
+  'acts',
+  'tasks',
+  'steps',
 ];
 
 // summary 保留按题的原有口径。展开所有尝试，包括未完成题已经发送的轮次。

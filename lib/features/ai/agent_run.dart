@@ -28,9 +28,11 @@ class AgentRunView {
     this.activities = const [],
     this.metrics = const {},
     this.awaitingApproval = false,
+    this.tasks = const [],
   });
 
   final String body, stage;
+  final List<TaskStep> tasks;
   final Map<String, int> metrics;
   final bool awaitingApproval;
   final List<String> tools;
@@ -53,6 +55,8 @@ class AgentRunState {
   List<Map<String, dynamic>> get toolSteps => List.unmodifiable(_toolSteps);
   final _toolNames = <String>[];
   final _process = <ProcessStep>[];
+  List<TaskStep> _tasks = const [];
+  List<TaskStep> get tasks => _tasks;
   List<ProcessStep> get processSteps => List.unmodifiable(_process);
   final _thinkingTime = Stopwatch();
   int? _toolIndex, _thoughtIndex;
@@ -78,6 +82,7 @@ class AgentRunState {
     }
     return {
       if (rows.isNotEmpty) 'processSteps': rows,
+      if (_tasks.isNotEmpty) 'taskSteps': [for (final t in _tasks) t.toJson()],
       if (!interrupted && _thoughtIndex != null)
         'thinkingMs': _thinkingTime.elapsedMilliseconds,
     };
@@ -172,6 +177,8 @@ class AgentRunState {
               ? step.withResult(status: StepStatus.running)
               : step.withResult(status: StepStatus.failed, reason: '未授权'),
         );
+      case ag.CustomEvent(name: 'guga.tasks', value: final List<TaskStep> list):
+        _tasks = List.unmodifiable(list);
       case ag.CustomEvent(name: 'guga.reset'):
         _openText = null;
         _body.clear();
@@ -207,6 +214,7 @@ class AgentRunState {
       AgentRunView(
         metrics: metrics,
         awaitingApproval: awaitingApproval,
+        tasks: _tasks,
         body: body,
         stage: _stage,
         tools: tools,
@@ -324,6 +332,10 @@ class AgentRun {
 
   void activity(String label) {
     _emit(ag.CustomEvent(name: 'guga.activity', value: label));
+  }
+
+  void showTasks(List<TaskStep> tasks) {
+    _emit(ag.CustomEvent(name: 'guga.tasks', value: tasks));
   }
 
   void requestApproval(String operation) {
@@ -462,6 +474,11 @@ class AgentRun {
     _endText();
     finishTool();
     _toolId = '$runId-t${_sequence++}';
+    if (name == 'plan_steps') {
+      // 清单本身就显示在过程里，不再占一行。
+      _emit(ag.ToolCallStartEvent(toolCallId: _toolId!, toolCallName: name));
+      return;
+    }
     state._toolIndex = state._process.length;
     var row = ProcessStep.tool(
       name,

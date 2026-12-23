@@ -42,7 +42,7 @@ enum ChangeKind {
 
   static ChangeKind of(AiChange change) {
     if (change.course != null) return addCourse;
-    if (change.block != null) return adjustCourse;
+    if (change.block != null || change.rule != null) return adjustCourse;
     return change.previous == null && !change.deleting ? addExam : editExam;
   }
 }

@@ -5,6 +5,8 @@ import '../../ai_endpoint.dart';
 import '../../ai_settings.dart';
 import '../workspaces/workspace.dart';
 import 'chat_turn.dart';
+import 'agent_actions.dart';
+import 'companion.dart';
 import 'components/availability_binding.dart';
 import 'components/card_state.dart';
 import 'context_request.dart';
@@ -41,7 +43,11 @@ class ChatDispatch {
     required this.figures,
     required this.cards,
     this.openMcpWire,
+    this.companion = false,
   });
+
+  /// 由立绘小咕嘎开口：第一段是她说的话，带表情标记。
+  final bool companion;
 
   final McpWire Function()? openMcpWire;
   final ChatTurn turn;
@@ -79,6 +85,7 @@ class ChatDispatch {
     Future<String> Function(SearchSource)? readPage,
     required ApproveContext approveContext,
     McpApproval? approveMcp,
+    AgentActions? actions,
     required void Function() onSent,
     required void Function(String message) notice,
     required MemoryPolicy? Function() currentPolicy,
@@ -86,6 +93,7 @@ class ChatDispatch {
     _check();
     if (_started) throw StateError('同一请求不能重复运行');
     _started = true;
+    turn.reply.companion = companion;
     final decision = input.decision;
     final run = turn.run;
     final reply = turn.reply;
@@ -276,6 +284,10 @@ class ChatDispatch {
     _check();
     final completion = answer = TurnAnswer(
       extraTools: extraTools,
+      persona: companion ? companionPrompt : '',
+      actions: decision.noTools || decision.story || policy.incognito
+          ? null
+          : actions,
       selected: input.selected,
       automatic: input.automatic,
       hasAttachments: input.hasAttachments,

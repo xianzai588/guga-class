@@ -3,7 +3,30 @@ import 'memory/memory_filter.dart' show containsSensitiveMemory;
 import 'session.dart' show Data;
 import 'tool_history.dart' show legacyToolNames;
 
-enum StepStatus { running, done, waiting, failed }
+/// [skipped] 是用户没让做，不算出错。
+enum StepStatus { running, done, waiting, failed, skipped }
+
+enum TaskStatus { todo, doing, done, skipped }
+
+/// 模型列给用户看的任务清单，只用于显示，不参与授权和执行。
+class TaskStep {
+  const TaskStep(this.title, this.status);
+  final String title;
+  final TaskStatus status;
+
+  static TaskStep? read(Object? row) {
+    if (row is! Map || row['title'] is! String) return null;
+    final title = _short(row['title']);
+    final status = TaskStatus.values
+        .where((s) => s.name == row['status'])
+        .firstOrNull;
+    return title.isEmpty || status == null
+        ? null
+        : TaskStep(String.fromCharCodes(title.runes.take(40)), status);
+  }
+
+  Data toJson() => {'title': title, 'status': status.name};
+}
 
 /// 本机界面投影。只保存白名单字段，思考段引用清理后的公开说明，不复制原文。
 class ProcessStep {
@@ -217,6 +240,8 @@ class ProcessStep {
         label ??
         switch (name) {
           'get_schedule' || 'find_free_time' => _range(args),
+          'get_exams' when args['from'] == null && args['to'] == null =>
+            course.isNotEmpty ? course : '本学期',
           'get_exams' ||
           'open_exam' => course.isNotEmpty ? course : _range(args),
           'calculate' => _expression(args['expr'] ?? args['expression']),
@@ -258,6 +283,8 @@ class ProcessStep {
                   'figure': '本会话图解',
                 }[source] ??
                 _string(source),
+          'change_schedule' => _changes(args),
+          'save_study_plan' => _string(args['title']),
           'load_skills' =>
             args['ids'] is List
                 ? (args['ids'] as List).whereType<String>().take(10).join('、')
@@ -275,6 +302,25 @@ class ProcessStep {
 
   ProcessStep completed(Object? value, {String? label}) {
     final data = value is Map ? value : const {};
+    if (name == 'change_schedule' || name == 'save_study_plan') {
+      final applied = data['applied'], tasks = data['tasks'];
+      return switch (data['status']) {
+        'applied' => withResult(
+          status: StepStatus.done,
+          count: '已改 ${applied is List ? applied.length : 0} 项',
+        ),
+        'saved' => withResult(
+          status: StepStatus.done,
+          count: '已存 ${tasks is List ? tasks.length : 0} 项',
+        ),
+        'declined' => withResult(status: StepStatus.skipped, reason: '你没有同意'),
+        'unanswered' => withResult(
+          status: StepStatus.skipped,
+          reason: '没有等到确认',
+        ),
+        _ => withResult(status: StepStatus.failed, reason: '没有确认'),
+      };
+    }
     if (name == 'search_context') {
       final candidates = data['candidates'];
       if (candidates is! List) {
@@ -311,6 +357,9 @@ class ProcessStep {
           ];
     final total = switch (name) {
       'get_schedule' when value is List => '${value.length} 节课',
+      'get_exams' when value is List => '${value.length} 场',
+      'get_study_plans' when data['plans'] is List =>
+        '${(data['plans'] as List).length} 份',
       'find_free_time' =>
         '${data.values.whereType<List>().fold<int>(0, (n, v) => n + v.length)} 段',
       'calculate' when data['value'] is num => '${data["value"]}',
@@ -336,6 +385,12 @@ String _short(String text) {
   if (containsSensitiveMemory(compact)) return '已隐藏敏感详情';
   return String.fromCharCodes(compact.runes.take(240));
 }
+
+String _changes(Data args) => [
+  for (final key in const ['courses', 'exams'])
+    if (args[key] case final List rows)
+      for (final row in rows.whereType<Map>().take(3)) _string(row['name']),
+].where((s) => s.isNotEmpty).toSet().join('、');
 
 String _memory(Data args) {
   final ops = args['operations'];
@@ -428,6 +483,9 @@ String _verb(String name, [Data args = const {}, String? lookup]) =>
       'forget_memory' => '忘记',
       'read_file' || 'search_file' || 'file_stats' => '读文件',
       'request_context' => '申请资料',
+      'change_schedule' => '改课表',
+      'save_study_plan' => '排计划',
+      'get_study_plans' => '查计划',
       'load_skills' => '载入技能',
       'discover_tools' => '查找远程工具',
       _ when name.startsWith('mcp_') => '远程工具',

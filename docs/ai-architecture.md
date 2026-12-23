@@ -129,6 +129,26 @@
 
 [评测程序](../tool/eval_worker_test.dart) 按原图位保留分母。失败卡不计为可见图。每题最后一轮的 `repairAttempted`、`repairSucceeded` 按轮计，至少一张正式采纳且复渲染成功才计成功轮。`attemptedFigures`、`repairedFigures` 分别按实际送修和修复成功的图数计。`safeDegraded`、`deliveryFailed` 按结果项计，同轮可有多项。旧记录无法还原的送修图数单列缺失轮数，不补造分母。历史汇总无法补验交互与语义。没有可用正文、图或初值时，单独失败卡仍计失败。
 
+## 在回答里动手
+
+[AgentActions](../lib/features/ai/agent_actions.dart) 提供三个工具，由页面传入，`runAgent` 按本轮权限注册：
+
+| 工具 | 作用 | 谁来写入 |
+| --- | --- | --- |
+| `change_schedule` | 加课、调课、停课、换教室、改考试 | 页面，用户确认后 |
+| `save_study_plan` | 按空档排复习并保存 | 页面，用户确认后 |
+| `plan_steps` | 更新给用户看的任务清单 | 只显示，不改数据 |
+
+- 参数先在本机核对，沿用 `parseAiReply` 和 `validateSchedule`。有错只把原因退给模型，不打扰用户。通过后才弹确认卡。
+- 确认卡和写入在 [AssistantPage](../lib/features/ai/assistant.dart) 的 `_actionsFor`。写入时核对课表版本，等待期间课表被改过就作废。切走对话后确认卡随这一轮保留，切回来还能用。
+- 返回给模型的是实际结果：写入了哪些、没写哪些、新增的冲突。用户不同意、没回应都不算执行成功，不会记进成功步骤。
+- 等用户时 `AgentBudget.hold` 停表，[DeadlineWatch](../lib/features/ai/agent_budget.dart) 按剩余时间重新计时。页面限时五分钟。
+- 用过动手工具的一轮最多 8 次模型请求，其余轮次的上限不变。
+- 联网或调用远程工具之后不能改课表。复习计划可以参考网页，仍要确认。导入的技能、临时对话、角色扮演和「不要用工具」的轮次都不开放。
+- 接口不支持工具、外部粘贴时，仍用回答末尾的变更代码块。
+
+评测用 `GUGA_EVAL_ACT=approve` 或 `decline` 打开固定课表并模拟答复。
+
 ## 业务协议
 
 `decision.schedule` 为真时，`runAgent.model` 将 [gugaCardProtocolPrompt](../lib/features/ai/components/renderer.dart) 传给 [agentPrompt](../lib/features/ai/tools.dart)。格式说明不授予工具和写入权限。具体查询取技能、明确限制与 `AiCapabilityPolicy` 的交集。网页、远程工具及只读任务的提案仍受生产校验约束。

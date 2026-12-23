@@ -75,7 +75,16 @@ class _RunProgressState extends State<RunProgress> {
             if (verbs.isNotEmpty) verbs.take(3).join('、'),
           ].join(' · ');
     final total = countSteps ? ' 等 ${steps.length} 步' : '';
-    final suffix = failures > 0 && !waiting ? ' · $failures 步失败' : '';
+    // 用户没让做就直说，不标成红色的失败。
+    final acted = steps.where((s) => !s.thought).lastOrNull;
+    final skipped = failures == 0 && acted?.status == StepStatus.skipped;
+    final suffix = waiting
+        ? ''
+        : failures > 0
+        ? ' · $failures 步失败'
+        : skipped
+        ? ' · ${acted!.reason}'
+        : '';
     final color = waiting ? _warning : p.sub;
     final header = _button(
       key: ValueKey(live ? 'agent-progress' : 'saved-progress'),
@@ -127,7 +136,13 @@ class _RunProgressState extends State<RunProgress> {
               ),
             ),
           if (suffix.isNotEmpty)
-            Text(suffix, style: const TextStyle(fontSize: 13, color: _failure)),
+            Text(
+              suffix,
+              style: TextStyle(
+                fontSize: 13,
+                color: failures > 0 ? _failure : p.sub,
+              ),
+            ),
           if (steps.isNotEmpty)
             Icon(
               expanded
@@ -143,6 +158,7 @@ class _RunProgressState extends State<RunProgress> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (live) header else Tooltip(message: '查看过程', child: header),
+        if (v.tasks.isNotEmpty && (live || expanded)) _TaskList(v.tasks),
         if (expanded) ...[
           const SizedBox(height: 2),
           for (final (i, step) in steps.indexed) _row(i, step, v),
@@ -217,6 +233,93 @@ Widget _button({
   ),
 );
 
+/// 多步任务的清单：做完打勾，正在做的转圈，其余空心。
+class _TaskList extends StatelessWidget {
+  const _TaskList(this.tasks);
+  final List<TaskStep> tasks;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = _Palette(context);
+    final still = MediaQuery.disableAnimationsOf(context);
+    return Container(
+      margin: const EdgeInsets.only(top: 4, bottom: 8),
+      padding: const EdgeInsets.fromLTRB(12, 9, 14, 9),
+      decoration: BoxDecoration(
+        color: p.well,
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final task in tasks)
+            Semantics(
+              label:
+                  '${task.title}，${const {TaskStatus.todo: '未开始', TaskStatus.doing: '进行中', TaskStatus.done: '已完成', TaskStatus.skipped: '已跳过'}[task.status]}',
+              excludeSemantics: true,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SizedBox.square(
+                      dimension: 20,
+                      child: switch (task.status) {
+                        TaskStatus.done => Icon(
+                          Icons.check_circle_rounded,
+                          size: 18,
+                          color: p.accent,
+                        ),
+                        TaskStatus.doing => Padding(
+                          padding: const EdgeInsets.all(3),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: p.accent,
+                            backgroundColor: p.ios.fill,
+                            value: still ? .3 : null,
+                          ),
+                        ),
+                        TaskStatus.skipped => Icon(
+                          Icons.remove_circle_outline_rounded,
+                          size: 18,
+                          color: p.sub,
+                        ),
+                        TaskStatus.todo => Icon(
+                          Icons.radio_button_unchecked_rounded,
+                          size: 18,
+                          color: p.sub,
+                        ),
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        task.title,
+                        style: TextStyle(
+                          fontSize: 14,
+                          height: 1.4,
+                          fontWeight: task.status == TaskStatus.doing
+                              ? FontWeight.w600
+                              : FontWeight.w400,
+                          color: task.status == TaskStatus.doing
+                              ? p.ink
+                              : p.sub,
+                          decoration: task.status == TaskStatus.skipped
+                              ? TextDecoration.lineThrough
+                              : null,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _StepRow extends StatelessWidget {
   const _StepRow({
     required this.step,
@@ -245,9 +348,13 @@ class _StepRow extends StatelessWidget {
       StepStatus.running => '进行中',
       StepStatus.waiting => '等待确认',
       StepStatus.failed => '失败',
+      StepStatus.skipped => '没有做',
       StepStatus.done => '已完成',
     };
-    final count = step.status == StepStatus.failed ? step.reason : step.count;
+    final count =
+        const {StepStatus.failed, StepStatus.skipped}.contains(step.status)
+        ? step.reason
+        : step.count;
     final label = [
       verb,
       if (summary.isNotEmpty) summary,
@@ -348,6 +455,11 @@ class _StepRow extends StatelessWidget {
                 StepStatus.failed => const Icon(
                   Icons.close_rounded,
                   color: _failure,
+                  size: 15,
+                ),
+                StepStatus.skipped => Icon(
+                  Icons.remove_rounded,
+                  color: p.sub,
                   size: 15,
                 ),
                 StepStatus.done => Icon(
@@ -455,6 +567,8 @@ class _ThoughtWindow extends StatelessWidget {
 IconData _icon(String verb) => switch (verb) {
   '查课表' || '查考试' => Icons.calendar_today_outlined,
   '找空闲' || '查冲突' => Icons.schedule_rounded,
+  '改课表' => Icons.edit_calendar_outlined,
+  '排计划' || '查计划' => Icons.checklist_rounded,
   '查对话' => Icons.chat_bubble_outline_rounded,
   '记住' || '忘记' || '查记忆' => Icons.bookmark_border_rounded,
   '读文件' || '读取' || '申请资料' => Icons.description_outlined,
