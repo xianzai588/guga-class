@@ -45,6 +45,7 @@
     if (screen) return
     const clock = hmSensor.createSensor(hmSensor.id.TIME)
     const widgets = {}, hidden = {}, values = []
+    let drawing = false
     let page = 0, midnight = -1, begin, limit, pages, previous = -1
     let nextChange = 0, target = 0, duration = 0, active = false
     let accent, planeColor, lastWidth, lastDistance
@@ -65,6 +66,11 @@
           if (key !== 'plane') props.h = Math.max(1, Math.round(props.h * 368 / 480))
           if (props.text_size) props.text_size = Math.min(props.text_size, props.h - 1)
         }
+      }
+      if (type === hmUI.widget.FILL_RECT) {
+        // Native rounded rectangles must fit even on a one-pixel progress
+        // bar and after scaling the shorter Amazfit layout.
+        props.radius = Math.min(props.radius, props.w >> 1, props.h >> 1)
       }
       if (widgets[key]) widgets[key].setProperty(hmUI.prop.MORE, props)
       else widgets[key] = hmUI.createWidget(type, props)
@@ -170,7 +176,7 @@
     function progress(now) {
       const fraction = target ? Math.max(0, 1 - (target - now) / duration) : 0
       perimeter(fraction)
-      if (!active) return
+      if (!target) return
       const width = Math.round(136 * fraction)
       if (width === lastWidth) return
       lastWidth = width
@@ -198,9 +204,9 @@
       text(3, info[1], 28, 141, 143, 28, info[1].length > 7 ? 17 : 19, soft, true)
       text(1, when, 28, 169, 143, 27, 18, white, true)
       box('track', 28, 199, 136, 6, 3, mix(cell, accent, 0.18))
-      if (!widgets.bar) box('bar', 28, 199, 1, 6, 3, 0)
-      show('track', active)
-      if (!active) show('bar', false)
+      if (!widgets.bar) box('bar', 28, 199, 1, 6, 0, 0)
+      show('track', target > 0)
+      if (!target) show('bar', false)
       lastWidth = -1
     }
 
@@ -278,13 +284,12 @@
       if (target) updateTime(now)
       else {
         perimeter(0)
-        put(5, has ? (days <= 99 ? String(days) : '') : String(limit - begin))
-        put(8, has ? (days <= 99 ? '天后' : new Date(from * 60000).getUTCFullYear() + ' 年') : '项')
+        put(5, has ? (days <= 999 ? String(days) : '') : String(limit - begin))
+        put(8, has ? (days <= 999 ? '天后' : new Date(from * 60000).getUTCFullYear() + ' 年') : '项')
       }
     }
 
-    function tick() {
-      if (screen !== session) return
+    function refresh() {
       const now = Math.floor(clock.utc / 60000) + 480
       if (previous === now) return
       if (now < previous) nextChange = 0
@@ -302,17 +307,29 @@
       else updateTime(now)
     }
 
+    function tick() {
+      if (screen !== session || drawing) return
+      drawing = true
+      try { refresh() } finally { drawing = false }
+    }
+
     function swipe(direction) {
       if (screen !== session) return false
       const up = direction === hmApp.gesture.UP
       if (!up && direction !== hmApp.gesture.DOWN) return false
       // Re-read wall time if a sleeping device skipped a minute event.
-      tick()
-      const next = page + (up ? 1 : -1)
-      if (next >= 0 && next <= pages) {
-        page = next
-        if (page) today()
-        else countdown(previous)
+      if (drawing) return true
+      drawing = true
+      try {
+        refresh()
+        const next = page + (up ? 1 : -1)
+        if (next >= 0 && next <= pages) {
+          page = next
+          if (page) today()
+          else countdown(previous)
+        }
+      } finally {
+        drawing = false
       }
       return true
     }

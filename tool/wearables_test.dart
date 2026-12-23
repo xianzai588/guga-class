@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/features/workspaces/transfer.dart'
+    show backupSchedule;
 import 'package:guga_schedule/platform/wear_devices.dart';
 import 'package:guga_schedule/platform/wear_image.dart';
 import 'package:guga_schedule/platform/wear_packages.dart';
@@ -26,6 +28,7 @@ void main() {
     final out = await Directory('output/wrist-demo').create(recursive: true);
     Future<File> write(String name, List<int> data) =>
         File('${out.path}/$name').writeAsBytes(data, flush: true);
+    await write('demo.guga.json', utf8.encode(backupSchedule(term)));
     await write('demo.ics', utf8.encode(wearCalendar(list, term.advance)));
     await write('amazfit-band7.zip', (await zeppExport(term)).$1);
     const cert =

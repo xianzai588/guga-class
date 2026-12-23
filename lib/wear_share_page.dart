@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 
 import 'features/workspaces/archives.dart';
@@ -11,6 +13,7 @@ import 'platform/wear_devices.dart';
 import 'platform/wear_image.dart';
 import 'platform/wear_packages.dart';
 import 'platform/wear_schedule.dart';
+import 'sky_card.dart';
 import 'ui.dart';
 
 typedef WearFile =
@@ -40,10 +43,58 @@ class WearSharePage extends StatelessWidget {
     required this.term,
     required this.share,
     this.live,
+    this.save,
+    this.remember,
   });
   final LocalTerm term;
   final WearFile share;
   final WearLive? live;
+  final Future<bool> Function(Uint8List data, String name)? save;
+  final Future<void> Function(String name)? remember;
+
+  Widget start(String? last) {
+    if (last != null) {
+      for (final family in bandFamilies) {
+        for (final model in family.models) {
+          if (model.name == last) {
+            return _DevicePage(
+              source: this,
+              family: family,
+              model: model,
+              shortcut: true,
+            );
+          }
+        }
+      }
+    }
+    return this;
+  }
+
+  Future<void> deliver(
+    BuildContext context,
+    Uint8List data,
+    String mime,
+    String file,
+  ) async {
+    if (save != null) {
+      final choice = await showIosActions(
+        context,
+        title: file,
+        actions: const ['保存到手机', '分享文件'],
+      );
+      if (!context.mounted || choice == null) return;
+      if (choice == '保存到手机') {
+        try {
+          final saved = await save!(data, file);
+          if (saved && context.mounted) showDockToast(context, '已保存到所选位置');
+        } catch (_) {
+          if (context.mounted) showDockToast(context, '保存失败，请检查可用空间或选择其他目录');
+        }
+        return;
+      }
+    }
+    await share(data, mime, file);
+  }
 
   Future<void> choose(BuildContext context, BandFamily family) async {
     final model = family.models.length == 1
@@ -82,6 +133,17 @@ class WearSharePage extends StatelessWidget {
             ),
           );
     if (model == null || !context.mounted) return;
+    if (remember != null) {
+      try {
+        await remember!(model.name);
+      } on FormatException catch (e) {
+        if (context.mounted) showDockToast(context, e.message);
+        return;
+      } catch (_) {
+        if (context.mounted) showDockToast(context, '未能记住手环型号，仍可继续使用');
+      }
+      if (!context.mounted) return;
+    }
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
@@ -128,10 +190,12 @@ class _DevicePage extends StatefulWidget {
   const _DevicePage({
     required this.source,
     required this.family,
+    this.shortcut = false,
     required this.model,
   });
   final WearSharePage source;
   final BandFamily family;
+  final bool shortcut;
   final BandModel model;
   @override
   State<_DevicePage> createState() => _DeviceState();
@@ -143,6 +207,7 @@ class _DeviceState extends State<_DevicePage> {
   BandModel get model => widget.model;
   String get name => archiveFileName(wearLine(term.name, 40));
   bool busy = false;
+  late final List<WearEvent> lessons = wearEvents(term);
 
   Future<void> run(Future<void> Function() action) async {
     if (busy) return;
@@ -160,12 +225,13 @@ class _DeviceState extends State<_DevicePage> {
 
   Future<void> exportApp() async {
     final (data, suffix) = switch (model.app!) {
-      WristApp.mi7 => (await miBand7Package(term), 'band7-1.5.bin'),
+      WristApp.mi7 => (await miBand7Package(term), 'band7-1.6.bin'),
       WristApp.vela => await velaExport(term, model),
       WristApp.zepp => await zeppExport(term),
     };
     if (mounted) {
-      await widget.source.share(
+      await widget.source.deliver(
+        context,
         data,
         suffix.endsWith('.zip')
             ? 'application/zip'
@@ -176,7 +242,7 @@ class _DeviceState extends State<_DevicePage> {
   }
 
   Future<void> exportCalendar() async {
-    final events = wearEvents(term);
+    final events = lessons;
     final today = calendarDate(schoolToday());
     final week = calendarDate(schoolToday().add(const Duration(days: 7)));
     final group = await showIosActions(
@@ -196,7 +262,8 @@ class _DeviceState extends State<_DevicePage> {
               .toList();
     if (selected.isEmpty) throw const FormatException('未来 7 天没有课程或考试');
     final data = wearCalendar(selected, term.advance);
-    await widget.source.share(
+    await widget.source.deliver(
+      context,
       utf8.encode(data),
       'text/calendar',
       '$name-${all ? "全部" : "七天"}-提醒.ics',
@@ -204,14 +271,14 @@ class _DeviceState extends State<_DevicePage> {
   }
 
   Future<void> image() async {
-    final lessons = wearEvents(term);
+    final events = lessons;
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
         builder: (_) => _PicturePage(
           model: model,
-          events: lessons,
-          send: widget.source.share,
+          events: events,
+          source: widget.source,
           name: name,
         ),
       ),
@@ -219,7 +286,7 @@ class _DeviceState extends State<_DevicePage> {
   }
 
   Future<void> sendNext() async {
-    final event = wristNext(wearEvents(term), DateTime.now());
+    final event = wristNext(lessons, DateTime.now());
     if (event == null) throw const FormatException('这张课表已没有后续安排');
     await live!.send(event);
   }
@@ -247,11 +314,24 @@ class _DeviceState extends State<_DevicePage> {
     final lead = term.advance == 0 ? '上课时' : '提前 ${term.advance} 分钟';
     return IosGroupedPage(
       title: model.name,
+      actions: [
+        if (widget.shortcut)
+          IosTextButton(
+            '换设备',
+            onPressed: busy
+                ? null
+                : () => Navigator.pushReplacement<void, void>(
+                    context,
+                    MaterialPageRoute(builder: (_) => widget.source),
+                  ),
+          ),
+      ],
       maxWidth: 560,
       busy: busy,
       body: ListView(
         padding: const EdgeInsets.symmetric(vertical: 16),
         children: [
+          _WristPreview(read: () => lessons),
           if (app != null)
             IosGroup(
               header: '离线倒计时与今日课程',
@@ -280,8 +360,7 @@ class _DeviceState extends State<_DevicePage> {
           if (phone != null)
             IosGroup(
               header: '通过手机提醒',
-              footer:
-                  '在「${widget.family.notificationPath(model)}」中允许咕嘎。保持蓝牙连接，锁屏后测试。手机无法确认手环是否收到通知。',
+
               children: [
                 IosRow(
                   icon: Icons.notifications_active_rounded,
@@ -303,6 +382,27 @@ class _DeviceState extends State<_DevicePage> {
                   title: '测试手环通知',
                   subtitle: '5 秒后发送一条测试提醒',
                   onTap: () => run(phone.test),
+                ),
+                IosDisclosure(
+                  title: '手环没收到提醒？',
+                  icon: Icons.help_outline_rounded,
+                  tint: tint,
+                  child: Column(
+                    children: [
+                      IosInfoRow(
+                        Icons.bluetooth_connected_rounded,
+                        tint,
+                        '允许转发咕嘎通知',
+                        '${widget.family.notificationPath(model)}，打开咕嘎的通知开关。',
+                      ),
+                      IosInfoRow(
+                        Icons.lock_outline_rounded,
+                        tint,
+                        '锁屏测试',
+                        '保持蓝牙连接，关闭手环勿扰。点「测试手环通知」后锁屏。手机能收到但手环没收到时，请检查配套应用的后台运行权限。',
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -341,16 +441,146 @@ class _DeviceState extends State<_DevicePage> {
   }
 }
 
+/// 在设备页复用「今天」的航班卡。锁屏、离开页面后停止刷新。
+class _WristPreview extends StatefulWidget {
+  const _WristPreview({required this.read});
+  final List<WearEvent> Function() read;
+  @override
+  State<_WristPreview> createState() => _WristPreviewState();
+}
+
+class _WristPreviewState extends State<_WristPreview> {
+  List<WearEvent> events = const [];
+  String? error;
+  Timer? timer;
+  late final AppLifecycleListener lifecycle;
+  bool visible = true;
+
+  @override
+  void initState() {
+    super.initState();
+    try {
+      events = widget.read();
+    } on FormatException catch (e) {
+      error = e.message;
+    }
+    lifecycle = AppLifecycleListener(
+      onStateChange: (state) {
+        visible = state == AppLifecycleState.resumed;
+        if (visible && mounted) setState(() {});
+        schedule();
+      },
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    schedule();
+  }
+
+  void schedule() {
+    timer?.cancel();
+    if (!mounted ||
+        !visible ||
+        events.isEmpty ||
+        !TickerMode.valuesOf(context).enabled) {
+      return;
+    }
+    final now = DateTime.now();
+    if (!events.last.end.isAfter(now.toUtc().add(schoolOffset)) &&
+        wristNext(events, now) == null) {
+      return;
+    }
+    timer = Timer(
+      Duration(milliseconds: 60020 - now.millisecondsSinceEpoch % 60000),
+      () {
+        if (!mounted) return;
+        setState(() {});
+        schedule();
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    lifecycle.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final now = DateTime.now();
+    final event = wristNext(events, now);
+    if (event == null) {
+      return SkyCard(
+        label: const Text('课表预览'),
+        title: error ?? '暂无后续安排',
+        details: Text(error == null ? '可以导出往期课表和图片' : '请先在课表中添加或修改安排'),
+      );
+    }
+    final wall = now.toUtc().add(schoolOffset);
+    final active = !event.start.isAfter(wall);
+    final remaining = (active ? event.end : event.start).difference(wall);
+    final minutes = (remaining.inMilliseconds / 60000).ceil();
+    final span = active ? event.end.difference(event.start).inMinutes : 15;
+    final fraction = (1 - minutes / span).clamp(0.0, 1.0);
+    final accent = Color(0xff000000 | event.rgb);
+    final today = DateTime.utc(wall.year, wall.month, wall.day);
+    final days = event.start.difference(today).inDays;
+    final day = days == 0
+        ? '今天'
+        : days == 1
+        ? '明天'
+        : '${event.start.month} 月 ${event.start.day} 日';
+    final target = event.exam ? (active ? '交卷' : '开考') : (active ? '下课' : '上课');
+    final countdown = minutes >= 2880
+        ? '$days 天'
+        : minutes > 180
+        ? '${minutes ~/ 60} 小时${minutes % 60 == 0 ? "" : " ${minutes % 60} 分"}'
+        : '$minutes 分钟';
+    return SkyCard(
+      label: Text('距$target $countdown'),
+      title: wearLine(event.title, 18),
+      details: Text(
+        '$day  ${event.span}\n${event.room.isEmpty ? "地点待定" : wearLine(event.room, 18, tail: true)}',
+      ),
+      color: accent,
+      background: Color.alphaBlend(
+        accent.withValues(alpha: .08),
+        Theme.of(context).colorScheme.surfaceContainerLowest,
+      ),
+      footer: active || minutes <= span
+          ? LinearProgressIndicator(
+              color: accent,
+              backgroundColor: accent.withValues(alpha: .16),
+              borderRadius: BorderRadius.circular(6),
+              minHeight: 6,
+              value: fraction,
+              semanticsLabel: active ? '课程或考试进度' : '开始前 15 分钟',
+            )
+          : null,
+    );
+  }
+}
+
+int firstWearDay(List<String> dates, DateTime today) {
+  final date = calendarDate(today);
+  final next = dates.indexWhere((d) => d.compareTo(date) >= 0);
+  return next < 0 ? dates.length - 1 : next;
+}
+
 class _PicturePage extends StatefulWidget {
   const _PicturePage({
     required this.model,
     required this.events,
-    required this.send,
+    required this.source,
     required this.name,
   });
   final BandModel model;
   final List<WearEvent> events;
-  final WearFile send;
+  final WearSharePage source;
   final String name;
   @override
   State<_PicturePage> createState() => _PictureState();
@@ -358,9 +588,7 @@ class _PicturePage extends StatefulWidget {
 
 class _PictureState extends State<_PicturePage> {
   late final dates = widget.events.map((e) => e.date).toSet().toList();
-  late int selected = dates.indexOf(
-    (wristNext(widget.events, DateTime.now()) ?? widget.events.first).date,
-  );
+  late int selected = firstWearDay(dates, schoolToday());
   ClockSpace clock = ClockSpace.top;
   int page = 0;
   bool busy = false;
@@ -399,13 +627,40 @@ class _PictureState extends State<_PicturePage> {
     }
   }
 
-  Future<void> send(WearImage painter) async {
+  Future<void> send(WearImage painter, {bool all = false}) async {
     if (busy) return;
     setState(() => busy = true);
-    final file = '${widget.name}-${dates[selected]}-${page + 1}.png';
+    final base = '${widget.name}-${dates[selected]}';
     try {
-      final data = await painter.png();
-      if (mounted) await widget.send(data, 'image/png', file);
+      if (all) {
+        final archive = Archive();
+        for (var i = 0; i < painter.pages; i++) {
+          final bytes = await WearImage(
+            painter.model,
+            painter.lessons,
+            painter.clock,
+            i,
+          ).png();
+          if (!mounted) return;
+          archive.addFile(ArchiveFile.bytes('$base-${i + 1}.png', bytes));
+        }
+        await widget.source.deliver(
+          context,
+          ZipEncoder().encodeBytes(archive),
+          'application/zip',
+          '$base.zip',
+        );
+      } else {
+        final data = await painter.png();
+        if (mounted) {
+          await widget.source.deliver(
+            context,
+            data,
+            'image/png',
+            '$base-${painter.page + 1}.png',
+          );
+        }
+      }
     } catch (_) {
       if (mounted) showDockToast(context, '图片分享未完成，请重试');
     } finally {
@@ -427,7 +682,7 @@ class _PictureState extends State<_PicturePage> {
       busy: busy,
       actions: [
         IosTextButton(
-          '分享',
+          widget.source.save == null ? '分享' : '导出',
           bold: true,
           onPressed: busy ? null : () => send(painter),
         ),
@@ -444,8 +699,9 @@ class _PictureState extends State<_PicturePage> {
             ),
           ),
           if (painter.pages > 1)
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
+            Wrap(
+              alignment: WrapAlignment.center,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 IosTextButton(
                   '上一页',
@@ -462,7 +718,7 @@ class _PictureState extends State<_PicturePage> {
             ),
           IosGroup(
             header: '${model.name} · ${model.size}',
-            footer: '分享当前页 PNG，保存后在配套应用的相册表盘中选择。图片不会自动换日，时钟位置由表盘决定。',
+            footer: '右上角导出当前页 PNG。在配套应用中选择相册表盘，图片不会自动换日。',
             children: [
               IosRow(
                 icon: Icons.event_rounded,
@@ -471,8 +727,8 @@ class _PictureState extends State<_PicturePage> {
                 onTap: pickDay,
               ),
               if (dates.length > 1)
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                Wrap(
+                  alignment: WrapAlignment.spaceEvenly,
                   children: [
                     IosTextButton(
                       '上个课日',
@@ -494,6 +750,13 @@ class _PictureState extends State<_PicturePage> {
                 value: clock.label,
                 onTap: changeClock,
               ),
+              if (painter.pages > 1)
+                IosRow(
+                  icon: Icons.collections_rounded,
+                  title: '打包当天全部图片',
+                  subtitle: '${painter.pages} 张 PNG · ZIP',
+                  onTap: busy ? null : () => send(painter, all: true),
+                ),
             ],
           ),
         ],

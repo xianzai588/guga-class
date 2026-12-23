@@ -50,7 +50,8 @@ async function verify(bytes, meta = false) {
     assert.equal(manifest.package, 'app.guga.wrist')
     const page = await zip.file('pages/index/index.js').async('string')
     assert.ok(!page.includes('GUGA_SCHEDULE_V1') && page.includes('高等数学'))
-    for (let i = 0; i <= 24; i++) assert.ok(zip.file('common/r' + i + '.png'))
+    assert.ok(page.includes('touchEnd') && page.includes('totalAngle'))
+    assert.ok(!zip.file('common/r0.png'))
   }
   const expected = { sections, options: { files } }
   SignUtil.signChunk(expected, pem('private.pem'), pem('certificate.pem'))

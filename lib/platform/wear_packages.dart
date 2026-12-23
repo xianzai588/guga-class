@@ -1,6 +1,5 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:ui' as ui;
 
 import 'package:archive/archive.dart';
 import 'package:flutter/services.dart';
@@ -21,53 +20,6 @@ Uint8List _archive(Map<String, Uint8List> files) {
   return ZipEncoder().encodeBytes(archive);
 }
 
-/// 只在导出时由手机绘制离散的外环，手环每分钟按需换一张小图。
-Future<Uint8List> _frame(BandModel model, int step) async {
-  final recorder = ui.PictureRecorder(),
-      w = model.width.toDouble(),
-      h = model.height.toDouble();
-  final canvas = ui.Canvas(recorder);
-  final r = model.capsule ? w / 2 - 7 : 42.0;
-  const inset = 7.0;
-  final outline = ui.Path()
-    ..moveTo(w / 2, inset)
-    ..lineTo(w - inset - r, inset)
-    ..arcToPoint(ui.Offset(w - inset, r + inset), radius: ui.Radius.circular(r))
-    ..lineTo(w - inset, h - r - inset)
-    ..arcToPoint(
-      ui.Offset(w - r - inset, h - inset),
-      radius: ui.Radius.circular(r),
-    )
-    ..lineTo(r + inset, h - inset)
-    ..arcToPoint(ui.Offset(inset, h - r - inset), radius: ui.Radius.circular(r))
-    ..lineTo(inset, r + inset)
-    ..arcToPoint(ui.Offset(inset + r, inset), radius: ui.Radius.circular(r))
-    ..close();
-  final paint = ui.Paint()
-    ..style = ui.PaintingStyle.stroke
-    ..strokeWidth = 6
-    ..strokeCap = ui.StrokeCap.round
-    ..color = const ui.Color(0xff545661);
-  canvas.drawPath(outline, paint);
-  if (step > 0) {
-    final path = outline.computeMetrics().first;
-    canvas.drawPath(
-      path.extractPath(0, path.length * step / 24),
-      paint..color = const ui.Color(0xffa69bfa),
-    );
-  }
-  final picture = recorder.endRecording();
-  final image = await picture.toImage(model.width, model.height);
-  picture.dispose();
-  try {
-    return Uint8List.sublistView(
-      (await image.toByteData(format: ui.ImageByteFormat.png))!,
-    );
-  } finally {
-    image.dispose();
-  }
-}
-
 Future<Map<String, Uint8List>> velaFiles(
   LocalTerm term,
   BandModel model, {
@@ -78,7 +30,14 @@ Future<Map<String, Uint8List>> velaFiles(
   Future<String> read(String path) =>
       rootBundle.loadString('assets/vela/$path');
   final manifest = jsonDecode(await read('manifest.json'));
-  manifest['config']['designWidth'] = model.capsule ? 192 : 288;
+  final width = model.capsule ? 192 : 288;
+  manifest['config']['designWidth'] = width;
+  // 与设计稿使用同一单位。外环由 4 个原生圆弧和直线拼成，无需生成整屏位图。
+  final shape = [
+    width,
+    (model.height * width / model.width).round(),
+    model.capsule ? 96 : 42,
+  ];
   final ext = compiled ? 'js' : 'ux';
   final script = await read('index.$ext');
   const marker = '"GUGA_SCHEDULE_V1"';
@@ -86,7 +45,7 @@ Future<Map<String, Uint8List>> velaFiles(
     throw const FormatException('请更新手环模板');
   }
   // 工程的 UX 还要防止课名中的结束标签提前关闭 script。
-  final value = jsonEncode(data)
+  final value = jsonEncode(jsonEncode([...(jsonDecode(data) as List), shape]))
       .replaceAll('<', r'\u003c')
       .replaceAll('\u2028', r'\u2028')
       .replaceAll('\u2029', r'\u2029');
@@ -103,8 +62,6 @@ Future<Map<String, Uint8List>> velaFiles(
     'common/icon.png': await wearIcon(png: true),
     'common/LICENSE.txt': utf8.encode(await rootBundle.loadString('LICENSE')),
     for (final c in colors) 'common/p$c.png': await wearPlane(c, png: true),
-    for (var step = 0; step <= 24; step++)
-      'common/r$step.png': await _frame(model, step),
     if (compiled)
       'META-INF/build.txt': utf8.encode('toolkit=2.0.5\ncomponent=true'),
   };

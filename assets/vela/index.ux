@@ -1,28 +1,44 @@
 <template>
-  <stack class="root" onswipe="slide">
-    <image class="root" if="{{page === 0}}" src="{{frame}}"></image>
-    <div class="column" if="{{page === 0}}">
+  <stack class="root" ontouchstart="touchStart" ontouchend="touchEnd" ontouchcancel="touchCancel">
+    <div class="root rim" show="{{page === 0}}">
+      <div class="cap" style="height: {{bend}}px;">
+        <progress type="arc" class="corner nw" percent="{{nw}}" style="width: {{bend}}px; height: {{bend}}px; center-x: {{bend}}px; center-y: {{bend}}px; radius: {{radius}}px;"></progress>
+        <div class="flat left" if="{{wide}}"><div class="fill" style="width: {{westTop}}%;"></div></div>
+        <div class="flat" if="{{wide}}"><div class="fill" style="width: {{eastTop}}%;"></div></div>
+        <progress type="arc" class="corner ne" percent="{{ne}}" style="width: {{bend}}px; height: {{bend}}px; center-x: 0px; center-y: {{bend}}px; radius: {{radius}}px;"></progress>
+      </div>
+      <div class="middle">
+        <div class="edge left"><div class="fill" style="height: {{west}}%;"></div></div>
+        <div class="edge"><div class="fill" style="height: {{east}}%;"></div></div>
+      </div>
+      <div class="cap bottom" style="height: {{bend}}px;">
+        <progress type="arc" class="corner sw" percent="{{sw}}" style="width: {{bend}}px; height: {{bend}}px; center-x: {{bend}}px; center-y: 0px; radius: {{radius}}px;"></progress>
+        <div class="flat left" if="{{wide}}"><div class="fill" style="width: {{south}}%;"></div></div>
+        <progress type="arc" class="corner se" percent="{{se}}" style="width: {{bend}}px; height: {{bend}}px; center-x: 0px; center-y: 0px; radius: {{radius}}px;"></progress>
+      </div>
+    </div>
+    <div class="column" show="{{page === 0}}">
       <text class="clock">{{clock}}</text>
       <div class="card" style="background-color: {{tint}};">
         <div class="head">
-          <text class="badge" style="color: {{tone}};">{{badge}}</text>
+          <text class="badge" style="color: {{tone}}; background-color: {{chip}};">{{badge}}</text>
           <image class="plane" src="{{plane}}"></image>
         </div>
-        <text class="name">{{name}}</text>
+        <text class="name" style="font-size: {{nameSize}}px;">{{name}}</text>
         <text class="room">{{place}}</text>
         <text class="time">{{span}}</text>
         <progress class="bar" percent="{{percent}}" style="color: {{accent}};"></progress>
       </div>
-      <text class="caption">{{caption}}</text>
-      <text class="number">{{number}}</text>
+      <text class="caption" style="margin-top: {{wide ? 4 : 13}}px;">{{caption}}</text>
+      <text class="number" style="font-size: {{numberSize}}px; height: {{wide ? 76 : 90}}px;">{{number}}</text>
       <text class="unit">{{unit}}</text>
-      <text class="hint">上滑看今天</text>
+      <text class="hint" style="margin-top: {{wide ? 2 : 16}}px;">上滑看今天</text>
     </div>
-    <div class="column" else>
+    <div class="column" show="{{page > 0}}">
       <text class="clock">今天 {{page}}/{{pages}}</text>
       <div class="item" for="{{items}}">
-        <text class="period" style="color: {{$item.color}};">{{$item.span}}</text>
-        <text class="name">{{$item.name}}</text>
+        <text class="period" style="color: {{$item.color}}; font-size: {{$item.timeSize}}px;">{{$item.span}}</text>
+        <text class="name" style="font-size: {{$item.size}}px;">{{$item.name}}</text>
         <text class="room">{{$item.place}}</text>
       </div>
       <text class="hint">{{hint}}</text>
@@ -30,8 +46,11 @@
   </stack>
 </template>
 <script>
-// Replaced before signing. The two arrays are data only, never expressions.
+// Replaced before signing. The schedule and screen geometry are data only.
 const schedule = JSON.parse("GUGA_SCHEDULE_V1")
+const shape = schedule[2] || [192, 490, 96]
+const bend = shape[2], straight = shape[0] - 2 * bend, side = shape[1] - 2 * bend
+const arc = Math.PI * (bend - 7) / 2
 const rows = schedule[0], labels = schedule[1], count = rows.length / 11
 function read(i, offset, len) {
   const p = i * 11 + offset
@@ -52,6 +71,7 @@ function first(t) {
 function pad(n) { return (n < 10 ? '0' : '') + n }
 function time(m) { return pad(Math.floor(m / 60) % 24) + ':' + pad(m % 60) }
 function span(i) { return time(start(i)) + '–' + (end(i) % 1440 ? time(end(i)) : '24:00') }
+function titleSize(name) { return !straight && name.length > 6 ? 19 : 22 }
 function hex(n) { return '#' + ('000000' + n.toString(16)).slice(-6) }
 function mix(a, b, t) {
   let c = 0
@@ -63,25 +83,43 @@ function mix(a, b, t) {
 
 export default {
   private: {
-    page: 0, pages: 1, clock: '', name: '', place: '', span: '', badge: '',
-    plane: '', accent: '#a69bfa', tone: '#d6d1ff', tint: '#1e2126',
-    percent: 0, frame: '/common/r0.png', caption: '', number: '', unit: '',
+    page: 0, pages: 1, clock: '', name: '', nameSize: 22, place: '', span: '', badge: '',
+    plane: '', accent: '#a69bfa', tone: '#d6d1ff', chip: '#373543', tint: '#1e2126',
+    percent: 0,
+    wide: straight > 0, bend: bend, radius: bend - 4,
+    ne: 0, east: 0, se: 0, south: 0, sw: 0, west: 0, nw: 0, westTop: 0, eastTop: 0, caption: '', number: '', numberSize: 72, unit: '',
     items: [], hint: '', midnight: -1
   },
   onShow() {
     this._shown = true
+    this._lastPage = -1
     this.tick()
   },
   onHide() {
     this._shown = false
+    this._touch = null
     clearTimeout(this._timer)
   },
-  onDestroy() { this._shown = false; clearTimeout(this._timer) },
+  onDestroy() { this.onHide() },
   tick() {
     if (!this._shown) return
     clearTimeout(this._timer)
     this.refresh()
     this._timer = setTimeout(() => this.tick(), 60020 - Date.now() % 60000)
+  },
+  // A stack may deliver a tap but no swipe on narrow screens. Only listen
+  // for the two endpoints. Leave horizontal movement to the system.
+  touchStart(e) {
+    this._touch = e.touches && e.touches.length === 1 ? e.touches[0] : null
+  },
+  touchCancel() { this._touch = null },
+  touchEnd(e) {
+    const from = this._touch, to = e.changedTouches && e.changedTouches[0]
+    this._touch = null
+    if (!from || !to || from.identifier !== to.identifier || !this._shown) return
+    const y = to.clientY - from.clientY
+    if (Math.abs(y) < 32 || Math.abs(y) < 1.35 * Math.abs(to.clientX - from.clientX)) return
+    this.slide({ direction: y < 0 ? 'up' : 'down' })
   },
   slide(e) {
     const d = e.direction === 'up' ? 1 : e.direction === 'down' ? -1 : 0
@@ -96,6 +134,8 @@ export default {
       this.midnight = day
       this.page = 0
     }
+    if (this.page && this._lastPage === this.page) return
+    this._lastPage = this.page
     const a = first(day), b = first(day + 1440)
     this.pages = Math.max(1, Math.ceil((b - a) / 2))
     if (this.page) {
@@ -103,9 +143,13 @@ export default {
       const base = a + (this.page - 1) * 2
       for (let i = base; i < Math.min(b, base + 2); i++) {
         const c = info(i)
-        list.push({ name: c[0], span: span(i), place: (c[2] ? '考 · ' : '') + c[1], color: mix(c[3], 0xffffff, 0.4) })
+        list.push({
+          name: c[0], size: titleSize(c[0]), place: c[1],
+          span: (c[2] ? '考 ' : '') + span(i), timeSize: c[2] ? 17 : 19,
+          color: mix(c[3], 0xffffff, 0.4)
+        })
       }
-      if (!list.length) list.push({ name: '今天没课', span: '', place: '', color: '#ffffff' })
+      if (!list.length) list.push({ name: '今天没课', size: 22, span: '', timeSize: 19, place: '', color: '#ffffff' })
       this.items = list
       this.hint = this.page < this.pages ? '上滑看更多' : '下滑返回'
       return
@@ -121,43 +165,73 @@ export default {
     const has = i < count
     const c = has ? info(i) : [a < b ? '今日已下课' : '今天没课', '暂无后续安排', false, info(0)[3]]
     this.name = c[0]
+    this.nameSize = titleSize(c[0])
     this.place = c[1]
     this.plane = '/common/p' + c[3] + '.png'
-    this.tint = mix(0x1e2126, c[3], 0.14)
+    this.tint = mix(0x1e2126, c[3], 0.08)
+    this.chip = mix(0x1e2126, c[3], 0.26)
     this.tone = mix(c[3], 0xffffff, 0.45)
     this.accent = hex(c[3])
     const from = has ? start(i) : 0, active = has && from <= now
     const left = has ? (active ? end(i) : from) - now : 0
     const days = Math.floor((from - day) / 1440)
     const date = new Date(from * 60000)
-    this.span = !has ? '' : days > 0 ? (date.getUTCMonth()+1) + '/' + date.getUTCDate() + ' ' + time(from) : span(i)
+    this.span = !has ? '' : days === 1 ? '明天 ' + time(from) : days > 0 ? (date.getUTCMonth()+1) + '/' + date.getUTCDate() + ' ' + time(from) : span(i)
     this.badge = !has ? '已结束' : c[2] ? (active ? '考试中' : '待考试') : (active ? '上课中' : '待上课')
     this.caption = !has ? '今日安排' : c[2] ? (active ? '距离交卷' : '距离开考') : (active ? '距离下课' : '距离上课')
     this.number = String(!has ? b-a : left >= 2880 ? Math.min(999, days) : left > 180 ? Math.floor(left/60) : left)
-    this.unit = !has ? '项' : left >= 2880 ? '天后' : left > 180 ? '小时 ' + left % 60 + ' 分钟' : '分钟'
+    this.numberSize = this.number.length > 2 ? 61 : 72
+    this.unit = !has ? '项' : left >= 2880 ? '天后' : left > 180 ? (left % 60 ? '小时 ' + left % 60 + ' 分钟' : '小时') : '分钟'
     const ratio = has ? Math.max(0, 1 - left / (active ? end(i) - from : 15)) : 0
     this.percent = Math.round(100 * ratio)
-    this.frame = '/common/r' + Math.round(24 * ratio) + '.png'
+    let distance = ratio * (4 * arc + 2 * side + 2 * straight)
+    function segment(length) {
+      const value = Math.max(0, Math.min(100, Math.round(distance * 100 / length)))
+      distance -= length
+      return value
+    }
+    if (straight) this.eastTop = segment(straight / 2)
+    this.ne = segment(arc)
+    this.east = segment(side)
+    this.se = segment(arc)
+    if (straight) this.south = segment(straight)
+    this.sw = segment(arc)
+    this.west = segment(side)
+    this.nw = segment(arc)
+    if (straight) this.westTop = segment(straight / 2)
   }
 }
 </script>
 <style>
 .root { width: 100%; height: 100%; }
+.rim { flex-direction: column; }
+.cap { width: 100%; padding: 0; }
+.corner { color: #a69bfa; layer-color: #545661; total-angle: 90deg; stroke-width: 6px; }
+.ne { start-angle: 0deg; }
+.se { start-angle: 90deg; }
+.sw { start-angle: 180deg; }
+.nw { start-angle: 270deg; }
+.middle { flex: 1; width: 100%; padding-left: 4px; padding-right: 4px; justify-content: space-between; }
+.edge { height: 100%; width: 6px; flex-direction: column; background-color: #545661; }
+.bottom { align-items: flex-end; }
+.flat { margin-top: 4px; margin-bottom: 4px; height: 6px; flex: 1; background-color: #545661; }
+.left { justify-content: flex-end; }
+.fill { background-color: #a69bfa; width: 100%; height: 100%; }
 .column { width: 100%; height: 100%; flex-direction: column; align-items: center; justify-content: center; }
-text { color: #f6f7ff; lines: 1; text-overflow: ellipsis; text-align: center; }
+text { color: #f6f7ff; text-align: center; }
 .clock { font-size: 24px; height: 36px; margin-bottom: 8px; }
 .card { width: 83%; height: 158px; border-radius: 21px; flex-direction: column; padding: 10px; }
 .head { height: 34px; align-items: center; justify-content: space-between; }
-.badge { font-size: 17px; }
+.badge { font-size: 16px; width: 72px; height: 26px; border-radius: 13px; }
 .plane { width: 42px; height: 34px; }
-.name { font-size: 22px; width: 100%; height: 33px; text-align: left; }
-.room { font-size: 17px; width: 100%; height: 26px; color: #cecfd6; text-align: left; }
+.name { lines: 1; text-overflow: ellipsis; font-size: 22px; width: 100%; height: 33px; text-align: left; }
+.room { lines: 1; text-overflow: ellipsis; font-size: 17px; width: 100%; height: 26px; color: #cecfd6; text-align: left; }
 .time { font-size: 17px; text-align: left; height: 28px; }
-.bar { height: 7px; width: 100%; stroke-width: 6px; background-color: #51545c; margin-top: 5px; }
+.bar { height: 7px; width: 100%; stroke-width: 6px; layer-color: #51545c; margin-top: 5px; }
 .caption { font-size: 21px; color: #d6d1ff; margin-top: 13px; }
-.number { font-size: 76px; height: 88px; }
+.number { width: 88%; height: 90px; }
 .unit { font-size: 19px; height: 31px; }
 .hint { font-size: 16px; color: #adaeb6; margin-top: 16px; }
 .item { flex-direction: column; width: 86%; height: 122px; margin-top: 10px; padding: 12px; background-color: #1e2126; border-radius: 20px; }
-.period { font-size: 19px; height: 31px; }
+.period { width: 100%; text-align: left; font-size: 19px; height: 31px; }
 </style>

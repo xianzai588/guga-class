@@ -769,6 +769,95 @@ class _SchedulePageState extends State<SchedulePage>
     ),
   );
 
+  Future<void> openWearables(
+    LocalTerm t, {
+    required bool current,
+    bool shortcut = false,
+  }) async {
+    void checkActive() {
+      if (!mounted || term.id != t.id) {
+        throw const FormatException('当前课表已切换，请重新选择');
+      }
+    }
+
+    final WearLive? live = current && (Platform.isAndroid || Platform.isIOS)
+        ? (
+            mode: () => !term.reminders
+                ? WearAlerts.off
+                : term.wristMode
+                ? WearAlerts.wrist
+                : WearAlerts.courses,
+            calendarOn: () => widget.store.book.calendarEnabled,
+            alerts: (mode) async {
+              checkActive();
+              if (mode != WearAlerts.off && !await notificationsAllowed()) {
+                return;
+              }
+              checkActive();
+              await edit((t) {
+                t.reminders = mode != WearAlerts.off;
+                t.wristMode = mode == WearAlerts.wrist;
+              }, expected: revision);
+            },
+            calendar: () async {
+              checkActive();
+              await toggleCalendar(true);
+            },
+            test: () async {
+              checkActive();
+              await testReminder();
+            },
+            send: (event) async {
+              checkActive();
+              if (!await notificationsAllowed()) return;
+              checkActive();
+              final sent = await schedulePlatform.invokeMethod<bool>(
+                'sendToWrist',
+                wristMessage(event),
+              );
+              if (mounted) {
+                message(
+                  sent == true
+                      ? (Platform.isIOS ? '5 秒后发出通知，可以先锁屏' : '已发到手机通知栏，请在手环上查看')
+                      : '通知未发出，请检查课前提醒权限和课程时间',
+                );
+              }
+            },
+          )
+        : null;
+
+    final page = WearSharePage(
+      term: t,
+      share: shareBytes,
+      live: live,
+      save: Platform.isAndroid || Platform.isIOS
+          ? (data, name) async =>
+                await FilePicker.platform.saveFile(
+                  dialogTitle: '保存到手机',
+                  fileName: name,
+                  bytes: data,
+                ) !=
+                null
+          : null,
+      remember: current
+          ? (name) async {
+              checkActive();
+              if (widget.store.book.favoriteBand != name) {
+                await widget.store.change(
+                  (book) => book.favoriteBand = name,
+                  expected: revision,
+                );
+              }
+            }
+          : null,
+    );
+    final saved = shortcut ? widget.store.book.favoriteBand : null;
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(builder: (_) => page.start(saved)),
+    );
+  }
+
   /// 分享一张课表。WakeUp 能导入的 CSV 排第一，咕嘎存档放最后；
   /// 课表图片只有当前课表才有，要先 [leave] 回到课表页再截。
   Future<void> share(
@@ -792,65 +881,7 @@ class _SchedulePageState extends State<SchedulePage>
     );
     if (!mounted || kind == null) return;
     final name = archiveFileName(t.name);
-    if (kind == '分享至手环') {
-      void checkActive() {
-        if (!mounted || term.id != t.id) {
-          throw const FormatException('当前课表已切换，请重新选择');
-        }
-      }
-
-      final WearLive? live = current && (Platform.isAndroid || Platform.isIOS)
-          ? (
-              mode: () => !term.reminders
-                  ? WearAlerts.off
-                  : term.wristMode
-                  ? WearAlerts.wrist
-                  : WearAlerts.courses,
-              calendarOn: () => widget.store.book.calendarEnabled,
-              alerts: (mode) async {
-                checkActive();
-                if (mode != WearAlerts.off && !await notificationsAllowed()) {
-                  return;
-                }
-                checkActive();
-                await edit((t) {
-                  t.reminders = mode != WearAlerts.off;
-                  t.wristMode = mode == WearAlerts.wrist;
-                }, expected: revision);
-              },
-              calendar: () async {
-                checkActive();
-                await toggleCalendar(true);
-              },
-              test: testReminder,
-              send: (event) async {
-                checkActive();
-                if (!await notificationsAllowed()) return;
-                checkActive();
-                final sent = await schedulePlatform.invokeMethod<bool>(
-                  'sendToWrist',
-                  wristMessage(event),
-                );
-                if (mounted) {
-                  message(
-                    sent == true
-                        ? (Platform.isIOS
-                              ? '5 秒后发出通知，可以先锁屏'
-                              : '已发到手机通知栏，请在手环上查看')
-                        : '通知未发出，请检查课前提醒权限和课程时间',
-                  );
-                }
-              },
-            )
-          : null;
-      await Navigator.push<void>(
-        context,
-        MaterialPageRoute(
-          builder: (_) => WearSharePage(term: t, share: shareBytes, live: live),
-        ),
-      );
-      return;
-    }
+    if (kind == '分享至手环') return openWearables(t, current: current);
     if (kind == '本周课表图片') {
       leave?.call();
       return shareBytes(await captureWeek(), 'image/png', '$name.png');
@@ -1178,8 +1209,16 @@ class _SchedulePageState extends State<SchedulePage>
   /// 走真实提醒同一条路（系统闹钟 → 广播 → 通知），退到桌面也能验证横幅。
   Future<void> testReminder() async {
     if (!await notificationsAllowed()) return;
-    await schedulePlatform.invokeMethod('testReminder');
-    if (mounted) message('5 秒后弹出测试提醒，可以先回到桌面或锁屏');
+    final sent = await schedulePlatform.invokeMethod<bool>('testReminder');
+    if (!mounted) return;
+    if (sent == false) {
+      final action = await choose('课前提醒未能发送，请检查通知设置', ['返回', '打开系统设置']);
+      if (action == '打开系统设置') {
+        await schedulePlatform.invokeMethod('notificationSettings');
+      }
+      return;
+    }
+    message('已安排 5 秒后提醒，可以先回到桌面或锁屏');
   }
 
   /// 常驻通知栏：卡片本身就是通知，先要通知权限；改完由 sync() 交给原生起停前台服务。
@@ -1938,6 +1977,11 @@ class _SchedulePageState extends State<SchedulePage>
                                   openAi: () =>
                                       _pushAssistant(autofocus: false),
                                   manage: manage,
+                                  wearables: () => openWearables(
+                                    term,
+                                    current: true,
+                                    shortcut: true,
+                                  ),
                                   startDate: startDate,
                                   removed: removed,
                                   toggleReminder: toggle,

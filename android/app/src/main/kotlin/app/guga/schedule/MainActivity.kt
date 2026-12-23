@@ -93,10 +93,7 @@ class MainActivity : FlutterActivity() {
                             else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
                         result.success(null)
                     }
-                    "testReminder" -> {
-                        ScheduleSystem.test(this)
-                        result.success(null)
-                    }
+                    "testReminder" -> result.success(ScheduleSystem.test(this))
                     "velaKey" -> kotlin.concurrent.thread(name = "GugaVela") {
                         try {
                             result.success(VelaKey.request(call.arguments as? ByteArray))

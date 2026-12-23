@@ -132,7 +132,8 @@ List<WearEvent> wearEvents(LocalTerm term) {
     final duration = lesson.end.difference(lesson.start).inMinutes;
     events.add('${digits(start, 6)}${digits(duration, 3)}${digits(id, 2)}');
   }
-  events.sort();
+  // wearEvents 已按时间、考试优先、名称排序。同一时刻不能再按编码后的
+  // 时长和标签编号重排，否则手环会先显示较短的课，手机却先显示考试。
   final data = jsonEncode([
     events.join(),
     [

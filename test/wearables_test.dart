@@ -97,6 +97,42 @@ void main() {
     expect(ids.every(zero.contains), isTrue);
   });
 
+  test('时长更短的同一时段课程不能排到考试之前', () {
+    final exam = wearEvents(fixture()).first;
+    final course = WearEvent(
+      exam.start,
+      exam.start.add(const Duration(minutes: 5)),
+      '语文',
+      'A101',
+      false,
+      0x2244ff,
+    );
+    final packed = jsonDecode(packWearEvents([exam, course]).data);
+    final rows = packed[0] as String;
+    final first = int.parse(rows.substring(9, 11), radix: 36);
+    expect(packed[1][first][2], isTrue);
+    expect(wristNext([exam, course], exam.start.subtract(schoolOffset)), exam);
+  });
+
+  test('上次选择只保存在本机，旧版数据和已移除的设备均可继续选择', () {
+    final b = Workbook.initial();
+    expect(Workbook.read(b.toJson()).favoriteBand, isNull);
+    b.favoriteBand = '小米手环 7';
+    expect(Workbook.read(b.toJson()).favoriteBand, b.favoriteBand);
+    expect(backupSchedule(b.active), isNot(contains('favoriteBand')));
+    final page = WearSharePage(term: b.active, share: (_, _, _) async {});
+    expect(page.start('已移除'), same(page));
+    expect(page.start(b.favoriteBand), isNot(same(page)));
+  });
+
+  test('今天已下课时仍显示当天，历史课表定位到最近的日期', () {
+    const dates = ['2026-12-26', '2026-12-28', '2026-12-30'];
+    expect(firstWearDay(dates, DateTime(2026, 12, 28, 23)), 1);
+    expect(firstWearDay(dates, DateTime(2026, 12, 27)), 1);
+    expect(firstWearDay(dates, DateTime(2027)), 2);
+    expect(firstWearDay(dates, DateTime(2025)), 0);
+  });
+
   test('通知使用当前或下一节，冲突优先考试，过期不发送', () {
     final list = wearEvents(fixture());
     final course = WearEvent(
@@ -138,7 +174,7 @@ void main() {
     expect(sizes.length, greaterThanOrEqualTo(12));
   });
 
-  test('Vela 手机模板与工程用同一数据，课名不能关闭脚本标签，所有进度帧齐备', () async {
+  test('Vela 手机模板与工程用同一数据，课名不能关闭脚本标签，外环按机型绘制', () async {
     final t = fixture();
     final models = bandFamilies.first.models;
     for (final m in [models[1], models[2], models[4]]) {
@@ -149,11 +185,11 @@ void main() {
       final code = utf8.decode(files['pages/index/index.js']!);
       expect(code, isNot(contains('GUGA_SCHEDULE_V1')));
       expect(code, isNot(contains('隐私')));
-      for (var i = 0; i <= 24; i++) {
-        final raw = ByteData.sublistView(files['common/r$i.png']!);
-        expect(raw.getUint32(16), m.width);
-        expect(raw.getUint32(20), m.height);
-      }
+      final width = m.capsule ? 192 : 288;
+      final height = (m.height * width / m.width).round();
+      expect(code, contains('[$width,$height,${m.capsule ? 96 : 42}]'));
+      expect(files.keys.where((k) => k.startsWith('common/r')), isEmpty);
+      expect(code, contains('touchEnd'));
     }
     final (bytes, suffix) = await velaExport(t, models[1], project: true);
     expect(suffix, endsWith('.zip'));
@@ -194,6 +230,125 @@ void main() {
     ]);
   });
 
+  testWidgets('常用手环直达、取消导出、另存日历和打包图片不触发分享', (tester) async {
+    final saves = <String, Uint8List>{};
+    final term = fixture();
+    for (final e in term.exams) {
+      e.date = calendarDate(schoolToday().add(const Duration(days: 1)));
+    }
+    final saved = <String>[];
+    final page = WearSharePage(
+      term: term,
+      share: (_, _, file) async => fail('意外分享 $file'),
+      remember: (name) async => saved.add(name),
+      save: (data, file) async {
+        saves[file] = data;
+        return true;
+      },
+    );
+    await tester.pumpWidget(MaterialApp(home: page.start('小米手环 7')));
+
+    Future<void> tap(String label) async {
+      final item = find.text(label).last;
+      await tester.ensureVisible(item);
+      await tester.pumpAndSettle();
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+
+    expect(find.text('导出手环应用 BIN'), findsOneWidget);
+    await tap('换设备');
+    await tap('小米 / REDMI');
+    await tap('小米手环 9');
+    expect(saved, ['小米手环 9']);
+    await tap('导出提醒日历 ICS');
+    await tap('整张课表');
+    await tap('取消');
+    expect(saves, isEmpty);
+    await tap('导出提醒日历 ICS');
+    await tap('未来 7 天');
+    await tap('保存到手机');
+    expect(saves.keys.single, endsWith('.ics'));
+    expect(utf8.decode(saves.values.single), contains('BEGIN:VCALENDAR'));
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    await tap('生成课表图片');
+    await tester.ensureVisible(find.text('打包当天全部图片'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('打包当天全部图片'));
+      for (var i = 0; i < 40 && find.text('保存到手机').evaluate().isEmpty; ++i) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await tester.pump();
+      }
+    });
+    await tester.pumpAndSettle();
+    await tap('保存到手机');
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pumpAndSettle();
+    expect(saves.keys.last, endsWith('.zip'));
+    final zip = ZipDecoder().decodeBytes(saves.values.last, verify: true);
+    expect(zip.length, greaterThan(1));
+    for (final file in zip) {
+      expect(file.name, endsWith('.png'));
+      expect(ByteData.sublistView(file.content).getUint32(16), 192);
+      expect(ByteData.sublistView(file.content).getUint32(20), 490);
+    }
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('小屏大字号不遮挡提醒按钮，长课名、空课表都可返回', (tester) async {
+    tester.view.physicalSize = const Size(320, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    var attempts = 0;
+    final term = LocalTerm.create('空课表');
+    await tester.pumpWidget(
+      MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.6)),
+          child: child!,
+        ),
+        home: WearSharePage(
+          term: term,
+          share: (_, _, _) async {},
+          live: (
+            mode: () => WearAlerts.off,
+            calendarOn: () => false,
+            alerts: (_) async {},
+            calendar: () async {},
+            test: () async {
+              attempts++;
+            },
+            send: (_) async {},
+          ),
+        ),
+      ),
+    );
+    Future<void> tap(String label) async {
+      final item = find.text(label).last;
+      await tester.ensureVisible(item);
+      await tester.pumpAndSettle();
+      await tester.tap(item);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('小米 / REDMI');
+    await tap('小米手环 7');
+    expect(find.text('课表里还没有课程或考试'), findsOneWidget);
+    await tap('测试手环通知');
+    expect(attempts, 1);
+    await tap('手环没收到提醒？');
+    expect(find.text('锁屏测试'), findsOneWidget);
+    await tester.tap(find.byTooltip('返回').last);
+    await tester.pumpAndSettle();
+    expect(find.text('选择品牌'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final dark in [false, true]) {
     testWidgets('手环分享在窄屏${dark ? "深色" : "浅色"}下切换设备、日历、图片和返回', (tester) async {
       tester.view.physicalSize = const Size(320, 630);
@@ -201,11 +356,18 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final sent = <String>[];
+      final term = fixture();
+      final today = schoolToday();
+      for (var i = 0; i < term.exams.length; ++i) {
+        term.exams[i].date = calendarDate(
+          today.add(Duration(days: i == 6 ? 2 : 1)),
+        );
+      }
       await tester.pumpWidget(
         MaterialApp(
           theme: dark ? ThemeData.dark() : ThemeData.light(),
           home: WearSharePage(
-            term: fixture(),
+            term: term,
             share: (data, mime, file) async {
               sent.add(file);
             },
@@ -237,7 +399,10 @@ void main() {
       await tap('时钟位置');
       await tap('底部留空');
       await tap('下个课日');
-      expect(find.text('2026-12-31'), findsOneWidget);
+      expect(
+        find.text(calendarDate(today.add(const Duration(days: 2)))),
+        findsOneWidget,
+      );
       await back();
       await back();
       await tap('Garmin 佳明');

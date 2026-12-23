@@ -14,7 +14,7 @@ const labels = [
 ]
 const courses = [[0, 480, 580, 2], [0, 890, 990, 0], [0, 1170, 1270, 1]]
 
-function device(events = courses, gestures = true, compact = false) {
+function device(events = courses, gestures = true, compact = false, reenter = false) {
   const enc = (n, w) => n.toString(36).padStart(w, '0')
   const rows = events.map(([day, from, to, id]) =>
     enc(base + day * 1440 + from, 6) + enc(to - from, 3) + enc(id, 2)
@@ -63,7 +63,10 @@ function device(events = courses, gestures = true, compact = false) {
         else {
           assert.ok(Number.isInteger(params.color))
           if (type === 4) assert.ok(params.end_angle > params.start_angle)
-          else assert.equal(type, 3)
+          else {
+            assert.equal(type, 3)
+            assert.ok(params.radius >= 0 && params.radius * 2 <= Math.min(params.h, params.w))
+          }
         }
       }
       valid(p)
@@ -71,6 +74,7 @@ function device(events = courses, gestures = true, compact = false) {
       return {
         setProperty(prop, value) {
           assert.ok(widgets.includes(p), 'stale write after exit')
+          if (reenter && swipe) { swipe(1); tick() }
           updates++
           if (prop === 1) {
             assert.equal(type, 1)
@@ -343,13 +347,13 @@ test('超级岛课前 15 分钟起算，上课重置，教室、纸飞机与课�
   d.at('14:30')
   assert.ok(d.has('下一节', '教一-305'))
   assert.equal(plane().src, 'plane-' + 0xec407a + '.png')
-  assert.ok(track().hidden)
+  assert.ok(!track().hidden)
   assert.deepEqual(tip(), [96, 7, 0x666a76])
   d.at('14:35')
   assert.deepEqual(tip(), [96, 7, 0x666a76])
   d.at('14:40')
   assert.equal(tip()[0], 185)
-  assert.ok(!bar())
+  assert.equal(bar().w, 45)
   d.at('14:50')
   assert.deepEqual(tip(), [96, 7, 0x666a76])
   assert.ok(d.has('上课中') && !track().hidden)
@@ -370,7 +374,7 @@ test('超级岛课前 15 分钟起算，上课重置，教室、纸飞机与课�
   assert.equal(bar().w, 102)
   assert.deepEqual(tip(), [7, 240, 0xe4e0ff])
   d.at('16:30')
-  assert.ok(track().hidden && bar().hidden)
+  assert.ok(!track().hidden && bar().hidden)
   assert.equal(plane().src, 'plane-' + 0xff9800 + '.png')
   assert.ok(d.has('待考试'))
   d.at('19:30')
@@ -395,5 +399,30 @@ test('整圈按路径长度前进，在四个接缝连续，同一分钟不重�
     assert.equal(d.updates(), updated)
   }
   assert.equal(joints.size, 4)
+  d.close()
+})
+
+test('同一帧收到重复手势和分钟回调时，不重入原生绘制，不累计控件', () => {
+  for (const compact of [false, true]) {
+    const d = device(courses, true, compact, true)
+    d.at('14:49')
+    const count = d.widgets.length
+    for (let i = 0; i < 500; i++) {
+      d.up()
+      assert.ok(d.has('今日课程', '1 / 2'))
+      d.down()
+      assert.ok(d.has('距上课', '1'))
+      assert.equal(d.widgets.length, count)
+    }
+    d.at('14:50')
+    assert.ok(d.has('距下课', '100'))
+    d.close()
+  }
+})
+
+test('长假后的首节课保留三位天数', () => {
+  const d = device([[123, 600, 690, 0]])
+  d.at('13:00')
+  assert.ok(d.has('123', '天后'))
   d.close()
 })
