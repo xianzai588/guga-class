@@ -67,6 +67,8 @@ with ZipFile(apk) as z:
         "assets/licenses/nju-Apache-2.0.txt", "assets/licenses/warehouse-MIT.txt", "assets/licenses/adapter-sources.txt",
         "assets/licenses/AndroidLiquidGlass-Apache-2.0.txt", "assets/licenses/design-systems-MIT.txt", "assets/badges/sylu.png",
         "assets/branding/app-icon.jpg", "assets/branding/github-mark.png",
+        "assets/licenses/p2l-runtime-MIT.txt", *(f"assets/live2d/{name}" for name in (
+            "rig.p2lrt", "motions.json", "tex.json", "tex0.webp", "tex1.webp", "tex2.webp", "tex3.webp")),
         "assets/licenses/fonts-OFL-1.1.txt", "assets/fonts/GugaKuaiLe.ttf", "assets/fonts/GugaPoppins.ttf",
         *("assets/adapters/" + s["script"] for s in schools if "script" in s),
     }
@@ -99,6 +101,12 @@ with ZipFile(apk) as z:
     unexpected = {n.removeprefix(marker) for n in names if n.startswith(marker)} - expected - engine_assets
     if unexpected:
         raise SystemExit(f"Unexpected Flutter assets: {sorted(unexpected)}")
+    # 立绘小咕嘎的运行库只带 64 位安卓版，其他架构自动用像素版。
+    library = "lib/arm64-v8a/libp2l_runtime.so"
+    if any(n.startswith("lib/arm64-v8a/") for n in names) and (
+            library not in names
+            or z.read(library) != (app / "android/app/src/main/jniLibs/arm64-v8a/libp2l_runtime.so").read_bytes()):
+        raise SystemExit("Packed Live2D runtime is missing or differs from current source")
     for n in names:
         check(n.encode(), n)
         if n.endswith((".dex", ".so", ".arsc", ".xml", ".json", ".bin")):

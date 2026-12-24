@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- 调试包可以用电脑上的假更新源走完整个更新过程；正式包只走 HTTPS。 -->
+    <application android:usesCleartextTraffic="true" />
+</manifest>

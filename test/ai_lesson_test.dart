@@ -10,6 +10,7 @@ import 'package:flutter/services.dart'
     show KeyboardInsertedContent, MethodChannel, SystemChannels, Uint8List;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:guga_schedule/features/ai/agent_actions.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/ai_settings.dart';
 import 'package:guga_schedule/ai_import.dart';
@@ -277,6 +278,8 @@ void main() {
   testWidgets(
     'ag-ui1 计算、保存和下一轮请求逐包冻结',
     (t) async {
+      AgentActions.enabled = false;
+      addTearDown(() => AgentActions.enabled = true);
       final chat = _Chat();
       final f = _ChatFlow(t, [
         for (var i = 0; i < 3; i++) _Response(200),

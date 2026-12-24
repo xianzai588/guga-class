@@ -103,6 +103,9 @@ class _SchedulePageState extends State<SchedulePage>
   void initState() {
     super.initState();
     dockEntry = widget.store.book.dockEntry;
+    ai.standing.addListener(() {
+      if (mounted) setState(() {});
+    });
     importFocus.addListener(() {
       if (mounted) setState(() {});
     });
@@ -272,12 +275,22 @@ class _SchedulePageState extends State<SchedulePage>
       selected = term.id;
       firstDay = term.start;
       week = currentWeek;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && pages.hasClients) pages.jumpToPage(week - 1);
-      });
     }
+    // 空表不画翻页视图，控制器这时没有挂上，跳页会落空；等导入后视图重新挂上，
+    // 它会按创建时的 initialPage 停在旧课表那一周。所以每次变更后都按 [week] 再对齐一次。
+    WidgetsBinding.instance.addPostFrameCallback((_) => alignPage());
     setState(() {});
     sync();
+  }
+
+  /// 翻页位置与标题周次 [week] 不一致时跳过去；用户正在拖动或动画进行中不打断。
+  void alignPage() {
+    if (!mounted || !pages.hasClients) return;
+    final position = pages.position;
+    if (position.isScrollingNotifier.value || !position.hasContentDimensions) {
+      return;
+    }
+    if ((pages.page ?? -1).round() != week - 1) pages.jumpToPage(week - 1);
   }
 
   void message(String value) => showDockToast(context, value);
@@ -692,6 +705,7 @@ class _SchedulePageState extends State<SchedulePage>
         'AndroidLiquidGlass-Apache-2.0.txt',
         'design-systems-MIT.txt',
         'fonts-OFL-1.1.txt',
+        'p2l-runtime-MIT.txt',
       ].map((p) => rootBundle.loadString('assets/licenses/$p')),
     );
     if (!mounted) return;
@@ -1816,7 +1830,8 @@ class _SchedulePageState extends State<SchedulePage>
     // 键盘弹起时底栏留在键盘下面不跟着上移，列表底部改为让出键盘高度。
     // AI 页底栏收成小圆 + 一行输入框；打字时底栏让位，输入框由 AI 页贴在键盘上方。
     // 今天页、AI 页之外，底栏上方再托一条「下一节」，列表底部一并让出。
-    final compose = tab == 2 && !importTab && !aiTabs,
+    final standing = tab == 2 && !importTab && ai.standing.value,
+        compose = tab == 2 && !importTab && !aiTabs && !standing,
         searchOpen = tab == 2 && importTab && importSearching,
         next = tab == 0 || tab == 2 ? null : nextClassOf(term, DateTime.now()),
         pad = MediaQuery.viewPaddingOf(context).bottom,
@@ -2043,12 +2058,13 @@ class _SchedulePageState extends State<SchedulePage>
                   valueListenable: selectedDay,
                   builder: (_, day, _) => DockSwipe(
                     collapsed: collapsed,
-                    enabled: !compose && !searchOpen,
+                    enabled: !compose && !standing && !searchOpen,
                     onChanged: foldDock,
                     // 「下一节」交给底栏摆放：展开时托在上方，收起时同一块玻璃连贯地落进底栏中间。
                     child: GugaDock(
                       tab: tab,
                       importEntry: dockEntry == 'import',
+                      tabsOnly: standing,
                       onTab: select,
                       action: dockAction(day),
                       field: compose

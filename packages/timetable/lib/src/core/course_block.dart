@@ -37,6 +37,15 @@ class CourseBlock {
   final String? teachingClassId;
   final String? source;
 
+  /// 给用户看的教学班号。来源没有教学班号时，导入用合成身份同时充当
+  /// [courseKey]（加 `edu:` 前缀）和 [teachingClassId]，只供重新导入时对账；
+  /// 这种内部键不显示，没有真实教学班号就返回 null。
+  String? get displayTeachingClassId {
+    final id = teachingClassId;
+    if (id == null || id.isEmpty || courseKey == 'edu:$id') return null;
+    return id;
+  }
+
   const CourseBlock({
     required this.id,
     required this.courseCode,

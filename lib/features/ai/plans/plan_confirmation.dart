@@ -14,6 +14,8 @@ StudyPlan scheduleStudyDraft(
   LocalTerm term, {
   required String origin,
   DateTime? now,
+  List<StudyTask> fixed = const [],
+  List<Event> busy = const [],
 }) {
   final instant = now ?? DateTime.now();
   final today = schoolToday(instant);
@@ -21,9 +23,19 @@ StudyPlan scheduleStudyDraft(
   final firstMinute = ((local.hour * 60 + local.minute + 15) ~/ 15) * 15;
   final from = DateTime.utc(today.year, today.month, today.day);
   final to = from.add(Duration(days: draft.days - 1));
-  final gaps = freeTimeByDay(events(term), from, to);
+  // 已经指定时间的任务先占位，其余的再往空档里排。
+  final gaps = freeTimeByDay(
+    [
+      ...events(term),
+      ...busy,
+      for (final t in fixed)
+        (day: t.date!, start: t.start!, end: t.end!, title: t.title),
+    ],
+    from,
+    to,
+  );
   final used = {for (final date in gaps.keys) date: 0};
-  final tasks = <StudyTask>[];
+  final tasks = [...fixed];
   for (final item in draft.tasks) {
     final days = gaps.keys.toList()
       ..sort((a, b) {

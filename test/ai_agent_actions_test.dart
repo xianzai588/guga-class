@@ -1,0 +1,765 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:guga_schedule/ai_endpoint.dart';
+import 'package:guga_schedule/ai_import.dart';
+import 'package:guga_schedule/features/ai/agent.dart';
+import 'package:guga_schedule/features/ai/agent_actions.dart';
+import 'package:guga_schedule/features/ai/agent_budget.dart';
+import 'package:guga_schedule/features/ai/agent_run.dart';
+import 'package:guga_schedule/features/ai/memory/memory_protocol.dart';
+import 'package:guga_schedule/features/ai/plans/study_plan_model.dart';
+import 'package:guga_schedule/features/ai/process_step.dart';
+import 'package:guga_schedule/features/ai/security/capabilities.dart';
+import 'package:guga_schedule/features/ai/session.dart';
+import 'package:guga_schedule/features/ai/skills.dart';
+import 'package:guga_schedule/features/ai/tools.dart';
+import 'package:guga_schedule/features/workspaces/workspace.dart';
+
+import 'ai_loopback.dart';
+
+/// 开学在上周一，今天总在学期内。
+LocalTerm _term() {
+  final today = schoolToday();
+  final monday = DateTime(
+    today.year,
+    today.month,
+    today.day - today.weekday - 6,
+  );
+  final t = Workbook.initial().active
+    ..start = monday
+    ..weeks = 20;
+  t.saveManual((
+    name: '线性代数',
+    weekday: 1,
+    startSection: 1,
+    endSection: 2,
+    weeks: [for (var i = 1; i <= 18; i++) i],
+    teacher: '王老师',
+    location: '一教101',
+    note: null,
+  ));
+  return t;
+}
+
+class _Host {
+  _Host([this.reply = ActionReply.applied]);
+  LocalTerm term = _term();
+  ActionReply reply;
+  final asked = <List<AiChange>>[];
+  final plans = <StudyPlan>[];
+  Future<void> Function()? wait;
+
+  final saved = <StudyPlan>[];
+  late final actions = AgentActions(
+    read: () => term,
+    plans: () => saved,
+    confirmChanges: (items) async {
+      asked.add(items);
+      await wait?.call();
+      if (reply == ActionReply.applied) {
+        final next = LocalTerm.read(term.toJson());
+        for (final item in items) {
+          item.applyTo(next);
+        }
+        term = next;
+      }
+      return (
+        reply: reply,
+        applied: reply == ActionReply.applied ? items : <AiChange>[],
+        term: term,
+      );
+    },
+    confirmPlan: (plan) async {
+      plans.add(plan);
+      return (reply: reply, plan: reply == ActionReply.applied ? plan : null);
+    },
+  );
+
+  Future<Data> change(Data args) async =>
+      jsonDecode(await actions.submitChanges(args, allowed: (_) => true));
+  Future<Data> plan(Data args) async =>
+      jsonDecode(await actions.submitPlan(args));
+}
+
+/// 第 [failAt] 次建立连接时失败一次。
+class _Flaky extends Fake implements HttpClient {
+  _Flaky(this.inner, this.failAt);
+  final HttpClient inner;
+  final int failAt;
+  int tries = 0;
+  @override
+  Future<HttpClientRequest> postUrl(Uri url) {
+    if (++tries == failAt) throw const SocketException('连接被重置');
+    return inner.postUrl(url);
+  }
+
+  @override
+  void close({bool force = false}) => inner.close(force: force);
+}
+
+const _move = {
+  'courses': [
+    {
+      'op': 'move',
+      'name': '线性代数',
+      'weekday': 1,
+      'weeks': [3],
+      'start_section': 1,
+      'to_weekday': 3,
+      'to_start_section': 3,
+    },
+  ],
+};
+
+void main() {
+  group('动手工具', () {
+    test('同意后返回实际改了什么，后续查询用新课表', () async {
+      final host = _Host();
+      final result = await host.change(_move);
+      expect(result['status'], 'applied');
+      expect(result['applied'].single, contains('线性代数'));
+      expect(result['new_conflicts'], isEmpty);
+      expect(host.actions.term.overrides, hasLength(1));
+    });
+
+    test('写错时退回原因，不打扰用户', () async {
+      final host = _Host();
+      for (final bad in [
+        {
+          'courses': [
+            {
+              'op': 'move',
+              'name': '高等数学',
+              'weekday': 1,
+              'weeks': [3],
+            },
+          ],
+        },
+        {
+          'courses': [
+            {'op': 'cancel', 'name': '线性代数', 'date': '2020-01-01'},
+          ],
+        },
+        <String, dynamic>{},
+      ]) {
+        final result = await host.change(bad);
+        expect(result['error'], isA<String>(), reason: '$bad');
+      }
+      expect(host.asked, isEmpty);
+    });
+
+    test('调过的、停掉的、换过教室的都能恢复原样', () async {
+      for (final (change, back) in [
+        // 用调整后的时间找。
+        (
+          _move,
+          {
+            'op': 'restore',
+            'name': '线性代数',
+            'weekday': 3,
+            'weeks': [3],
+          },
+        ),
+        // 停掉的课已经不在课表里，用原来的时间找。
+        (
+          {
+            'courses': [
+              {
+                'op': 'cancel',
+                'name': '线性代数',
+                'weekday': 1,
+                'weeks': [3],
+              },
+            ],
+          },
+          {
+            'op': 'restore',
+            'name': '线性代数',
+            'weekday': 1,
+            'weeks': [3],
+          },
+        ),
+        (
+          {
+            'courses': [
+              {
+                'op': 'move',
+                'name': '线性代数',
+                'weekday': 1,
+                'weeks': [3],
+                'location': '二教305',
+              },
+            ],
+          },
+          {
+            'op': 'restore',
+            'name': '线性代数',
+            'weekday': 1,
+            'weeks': [3],
+          },
+        ),
+      ]) {
+        final host = _Host();
+        final before = jsonEncode(host.term.toJson()['overrides']);
+        expect((await host.change(change))['status'], 'applied');
+        expect(host.term.overrides, hasLength(1));
+        final result = await host.change({
+          'courses': [back],
+        });
+        expect(result['status'], 'applied', reason: '$result');
+        expect(result['applied'].single, contains('恢复原安排'));
+        expect(jsonEncode(host.term.toJson()['overrides']), before);
+      }
+    });
+
+    test('只恢复说到的那一周，没调过的不能恢复', () async {
+      final host = _Host();
+      await host.change({
+        'courses': [
+          {
+            'op': 'cancel',
+            'name': '线性代数',
+            'weekday': 1,
+            'weeks': [3, 4],
+          },
+        ],
+      });
+      await host.change({
+        'courses': [
+          {
+            'op': 'restore',
+            'name': '线性代数',
+            'weekday': 1,
+            'weeks': [3],
+          },
+        ],
+      });
+      expect(host.term.overrides.single.affectedWeeks, {4});
+      final none = await host.change({
+        'courses': [
+          {
+            'op': 'restore',
+            'name': '线性代数',
+            'weekday': 1,
+            'weeks': [3],
+          },
+        ],
+      });
+      expect(none['error'], contains('没有调整过'));
+    });
+
+    test('不同意、没回应、写入失败都说清楚没有改', () async {
+      for (final (reply, key) in [
+        (ActionReply.declined, 'status'),
+        (ActionReply.unanswered, 'status'),
+        (ActionReply.failed, 'error'),
+      ]) {
+        final host = _Host(reply);
+        final result = await host.change(_move);
+        expect(result[key], isNotNull, reason: '$reply');
+        expect(result['status'], isNot('applied'));
+        expect(host.term.overrides, isEmpty);
+      }
+    });
+
+    test('超出本轮权限不弹确认', () async {
+      final host = _Host();
+      final result = jsonDecode(
+        await host.actions.submitChanges(_move, allowed: (_) => false),
+      );
+      expect(result['error'], contains('不能做这类修改'));
+      expect(host.asked, isEmpty);
+    });
+
+    test('参数说明只开放本轮允许的操作', () {
+      List ops(Set<ChangeKind> kinds, String key) => AgentActions.changeSchema(
+        kinds,
+      )['function']['parameters']['properties'][key]['items']['properties']['op']['enum'];
+      expect(ops({ChangeKind.adjustCourse}, 'courses'), [
+        'move',
+        'cancel',
+        'restore',
+        'delete',
+      ]);
+      expect(ops({ChangeKind.addExam}, 'exams'), ['add']);
+      expect(
+        AgentActions.changeSchema({
+          ChangeKind.addExam,
+        })['function']['parameters']['properties'].keys,
+        ['exams'],
+      );
+    });
+  });
+
+  group('复习计划', () {
+    final tomorrow = calendarDate(schoolToday().add(const Duration(days: 1)));
+
+    test('没写时间的自动排进空档，写了时间的照用户的来', () async {
+      final host = _Host();
+      final result = await host.plan({
+        'title': '期末复习',
+        'days': 7,
+        'tasks': [
+          {'subject': '线代', 'title': '第一章', 'minutes': 90},
+          {
+            'subject': '英语',
+            'title': '背单词',
+            'minutes': 30,
+            'date': tomorrow,
+            'start': '19:00',
+          },
+        ],
+      });
+      expect(result['status'], 'saved');
+      expect(result['tasks'], contains(contains('$tomorrow 19:00–19:30 英语')));
+      expect(host.plans.single.tasks.every((t) => t.hasValidSlot), isTrue);
+      expect(detectStudyPlanConflicts(host.plans.single, host.term), isEmpty);
+    });
+
+    test('只写日期就在那天找空档，同一天的不重叠', () async {
+      final host = _Host();
+      final days = [
+        for (var i = 1; i <= 3; i++)
+          calendarDate(schoolToday().add(Duration(days: i))),
+      ];
+      final result = await host.plan({
+        'title': '每天一小时',
+        'days': 4,
+        'tasks': [
+          for (final day in days)
+            {'subject': '线代', 'title': day, 'minutes': 60, 'date': day},
+          {'subject': '英语', 'title': '听力', 'minutes': 30, 'date': days.first},
+        ],
+      });
+      expect(result['status'], 'saved', reason: '$result');
+      final tasks = host.plans.single.tasks;
+      expect(
+        tasks.where((t) => t.subject == '线代').map((t) => t.date).toSet(),
+        days.toSet(),
+      );
+      expect(detectStudyPlanConflicts(host.plans.single, host.term), isEmpty);
+      final full = await host.plan({
+        'title': '塞满',
+        'days': 4,
+        'tasks': [
+          for (var i = 0; i < 2; i++)
+            {
+              'subject': '线代',
+              'title': '$i',
+              'minutes': 600,
+              'date': days.first,
+            },
+        ],
+      });
+      expect(full['error'], contains('放不下'));
+    });
+
+    test('放不下、撞课、过去的日期都退回，不打扰用户', () async {
+      final host = _Host();
+      final monday = host.term.start;
+      final next = DateTime(monday.year, monday.month, monday.day + 14);
+      for (final (tasks, reason) in [
+        (
+          [
+            for (var i = 0; i < 30; i++)
+              {'subject': '线代', 'title': '第 $i 遍', 'minutes': 600},
+          ],
+          '放不下',
+        ),
+        (
+          [
+            {
+              'subject': '线代',
+              'title': '撞课',
+              'minutes': 60,
+              'date': calendarDate(next),
+              'start': host.term.starts.first,
+            },
+          ],
+          '冲突',
+        ),
+        (
+          [
+            {
+              'subject': '线代',
+              'title': '过去',
+              'minutes': 60,
+              'date': '2020-01-01',
+              'start': '09:00',
+            },
+          ],
+          '已经过去',
+        ),
+        (
+          [
+            {
+              'subject': '线代',
+              'title': '今天零点',
+              'minutes': 5,
+              'date': calendarDate(schoolToday()),
+              'start': '00:00',
+            },
+          ],
+          '已经过去',
+        ),
+      ]) {
+        final result = await host.plan({
+          'title': '复习',
+          'days': 3,
+          'tasks': tasks,
+        });
+        expect(result['error'], contains(reason));
+      }
+      expect(host.plans, isEmpty);
+    });
+  });
+
+  test('能看到已有计划，修改时保留已完成的，不和别的计划撞时间', () async {
+    final host = _Host();
+    final day = calendarDate(schoolToday().add(const Duration(days: 2)));
+    Future<StudyPlan> make(String subject, String start) async {
+      final result = await host.plan({
+        'title': '$subject 复习',
+        'days': 7,
+        'tasks': [
+          for (final (i, title) in ['一', '二'].indexed)
+            {
+              'subject': subject,
+              'title': title,
+              'minutes': 60,
+              'date': day,
+              'start': i == 0 ? start : '21:00',
+            },
+        ],
+      });
+      expect(result['status'], 'saved', reason: '$result');
+      return host.plans.last;
+    }
+
+    final first = await make('线代', '19:00');
+    final done = first.copyWith(
+      tasks: [first.tasks.first.copyWith(completed: true), first.tasks.last],
+    );
+    host.saved.add(done);
+    final list = jsonDecode(host.actions.listPlans())['plans'] as List;
+    expect(list.single['id'], done.id);
+    expect(list.single['tasks'].map((t) => t['done']), [true, false]);
+
+    final result = await host.plan({
+      'plan_id': done.id,
+      'title': '线代 复习',
+      'days': 7,
+      'tasks': [
+        {
+          'subject': '线代',
+          'title': '二',
+          'minutes': 60,
+          'date': day,
+          'start': '20:00',
+        },
+      ],
+    });
+    expect(result['status'], 'saved');
+    final next = host.plans.last;
+    expect(next.id, done.id);
+    expect(next.tasks.map((t) => (t.id, t.completed, t.start)), [
+      (first.tasks.first.id, true, '19:00'),
+      (first.tasks.last.id, false, '20:00'),
+    ]);
+
+    // 另起一份计划不能占用已有计划的时间。
+    final clash = await host.plan({
+      'title': '英语',
+      'days': 7,
+      'tasks': [
+        {
+          'subject': '英语',
+          'title': '听力',
+          'minutes': 30,
+          'date': day,
+          'start': '21:15',
+        },
+      ],
+    });
+    expect(clash['error'], contains('冲突'));
+    final missing = await host.plan({
+      'plan_id': '不存在',
+      'title': '英语',
+      'days': 1,
+      'tasks': [
+        {'subject': '英语', 'title': '听力', 'minutes': 30},
+      ],
+    });
+    expect(missing['error'], contains('没有这份计划'));
+  });
+
+  test('任务清单只收规范的步骤', () {
+    expect(
+      AgentActions.readSteps([
+        {'title': '查考试', 'status': 'done'},
+        {'title': '排复习', 'status': 'doing'},
+      ])!.map((s) => s.status),
+      [TaskStatus.done, TaskStatus.doing],
+    );
+    for (final bad in [
+      null,
+      [],
+      [
+        {'title': '', 'status': 'done'},
+      ],
+      [
+        {'title': '查考试', 'status': '完成'},
+      ],
+      [
+        for (var i = 0; i < 13; i++) {'title': '$i', 'status': 'todo'},
+      ],
+    ]) {
+      expect(AgentActions.readSteps(bad), isNull, reason: '$bad');
+    }
+  });
+
+  testWidgets('等用户确认时不计时，之后按剩余时间重新算', (tester) async {
+    final budget = AgentBudget(deadline: const Duration(minutes: 3));
+    var fired = 0;
+    final watch = budget.watch(() => fired++);
+    addTearDown(watch.cancel);
+    final gate = Completer<void>();
+    unawaited(budget.hold(() => gate.future));
+    await tester.pump(const Duration(minutes: 10));
+    expect(fired, 0);
+    expect(budget.active, isTrue);
+    gate.complete();
+    await tester.pump(const Duration(seconds: 2));
+    expect(fired, 0);
+    await tester.pump(const Duration(minutes: 4));
+    expect(fired, 1);
+  });
+
+  group('工具循环', () {
+    Future<(Completion, AgentRun, _Host, ModelLoopback)> play(
+      void Function(ModelLoopback) script, {
+      String text = '第三周周一的线代调到周三',
+      ActionReply reply = ActionReply.applied,
+      bool actions = true,
+      AgentBudget? budget,
+      Future<void> Function()? wait,
+    }) async {
+      final host = _Host(reply)..wait = wait;
+      final model = await HttpOverrides.runWithHttpOverrides(
+        ModelLoopback.start,
+        LoopbackHttp(),
+      );
+      script(model);
+      final run = AgentRun('s', budget: budget)..start();
+      // 组件测试的环境会拦下网络，本机服务要用真实客户端。
+      final client = LoopbackHttp().createHttpClient(null);
+      addTearDown(() => client.close(force: true));
+      final answer = await HttpOverrides.runWithHttpOverrides(
+        () => runAgent(
+          client,
+          model.endpoint,
+          host.term,
+          [
+            {'role': 'user', 'content': text},
+          ],
+          update: (_) {},
+          onTool: (_) {},
+          budget: 32000,
+          run: run,
+          actions: actions ? host.actions : null,
+        ),
+        LoopbackHttp(),
+      );
+      return (answer, run, host, model);
+    }
+
+    List<String> offered(ModelLoopback model, int i) => [
+      for (final t in model.bodies[i]['tools'] as List? ?? const [])
+        t['function']['name'] as String,
+    ];
+
+    test('写错一次，看到原因后改正，确认后核对冲突再收尾', () async {
+      final (answer, run, host, model) = await play((m) {
+        m
+          ..tool('change_schedule', {
+            'courses': [
+              {
+                'op': 'move',
+                'name': '线代',
+                'weekday': 2,
+                'weeks': [3],
+                'to_weekday': 3,
+              },
+            ],
+          })
+          ..tool('change_schedule', _move)
+          ..tool('check_conflicts', {})
+          ..reply('改好了，没有冲突。');
+      });
+      expect(answer.text, '改好了，没有冲突。');
+      expect(host.asked, hasLength(1));
+      expect(host.term.overrides, hasLength(1));
+      final results = [
+        for (final m in model.bodies.last['messages'] as List)
+          if (m['role'] == 'tool') jsonDecode(m['content']),
+      ];
+      expect(results[0]['error'], contains('课表里'));
+      expect(results[1]['status'], 'applied');
+      expect(run.state.processSteps.map((s) => (s.verb, s.status)), [
+        ('改课表', StepStatus.failed),
+        ('改课表', StepStatus.done),
+        ('查冲突', StepStatus.done),
+      ]);
+      expect(run.state.processSteps[1].count, '已改 1 项');
+    }, skip: !aiBuiltinEnabled);
+
+    test('自动记忆开着时说明它不算动手，关着时不提', () {
+      String prompt(String memory) => agentPrompt(
+        _term(),
+        true,
+        AiSkill.free,
+        '',
+        memory,
+        '',
+        AiCapabilityPolicy.allowAll,
+        '',
+        false,
+        null,
+        true,
+        null,
+        false,
+        true,
+      );
+      expect(prompt(automaticCandidatePrompt), contains('记忆不算动手'));
+      expect(prompt(''), isNot(contains('记忆不算动手')));
+    });
+
+    test('没同意就不记成已执行', () async {
+      final (_, run, host, model) = await play((m) {
+        m
+          ..tool('change_schedule', _move)
+          ..reply('好的，没有改。');
+      }, reply: ActionReply.declined);
+      expect(host.term.overrides, isEmpty);
+      expect(run.state.tools, isEmpty);
+      expect(run.state.processSteps.single.reason, '你没有同意');
+      expect(run.state.processSteps.single.status, StepStatus.skipped);
+      expect(
+        jsonDecode((model.bodies.last['messages'] as List).last['content']),
+        containsPair('status', 'declined'),
+      );
+    }, skip: !aiBuiltinEnabled);
+
+    test('简单问题不多发请求，也没有动手工具以外的变化', () async {
+      final (answer, _, host, model) = await play(
+        (m) => m.reply('1 英寸等于 2.54 厘米。'),
+        text: '1 英寸是多少厘米',
+      );
+      expect(answer.text, contains('2.54'));
+      expect(model.bodies, hasLength(1));
+      expect(host.asked, isEmpty);
+    });
+
+    test('页面没有提供时仍用原来的变更代码块', () async {
+      final (_, _, _, model) = await play((m) => m.reply('好的'), actions: false);
+      expect(offered(model, 0), isNot(contains('change_schedule')));
+      expect(
+        (model.bodies[0]['messages'] as List).first['content'],
+        contains('json 围栏块'),
+      );
+    });
+
+    test('提供动手工具时不再教模型写变更代码块', () async {
+      final (_, _, _, model) = await play((m) => m.reply('好的'));
+      expect(
+        offered(model, 0),
+        containsAll(['change_schedule', 'save_study_plan', 'plan_steps']),
+      );
+      expect(
+        (model.bodies[0]['messages'] as List).first['content'],
+        allOf(contains('change_schedule'), isNot(contains('json 围栏块'))),
+      );
+    }, skip: !aiBuiltinEnabled);
+
+    test('中途连不上会重连，一开始就连不上仍立即报错', () async {
+      for (final (failAt, ok) in [(2, true), (1, false)]) {
+        final host = _Host();
+        final model = await HttpOverrides.runWithHttpOverrides(
+          ModelLoopback.start,
+          LoopbackHttp(),
+        );
+        model
+          ..tool('change_schedule', _move)
+          ..reply('改好了。');
+        final client = _Flaky(LoopbackHttp().createHttpClient(null), failAt);
+        final run = AgentRun('s')..start();
+        final future = runAgent(
+          client,
+          model.endpoint,
+          host.term,
+          [
+            {'role': 'user', 'content': '把第三周的线代调到周三'},
+          ],
+          update: (_) {},
+          onTool: (_) {},
+          budget: 32000,
+          run: run,
+          actions: host.actions,
+        );
+        if (ok) {
+          expect((await future).text, '改好了。');
+          expect(client.tries, 3);
+          expect(host.asked, hasLength(1));
+        } else {
+          await expectLater(future, throwsA(isA<SocketException>()));
+          expect(client.tries, 1);
+        }
+      }
+    }, skip: !aiBuiltinEnabled);
+
+    test('清单和查询同一批发出，不多一次请求，只显示不占步骤', () async {
+      final (_, run, _, model) = await play((m) {
+        m.replies.add(
+          (res) => res.write(
+            jsonEncode({
+              'choices': [
+                {
+                  'message': {
+                    'tool_calls': [
+                      {
+                        'id': 'a',
+                        'type': 'function',
+                        'function': {
+                          'name': 'plan_steps',
+                          'arguments': jsonEncode({
+                            'steps': [
+                              {'title': '查考试', 'status': 'doing'},
+                              {'title': '排复习', 'status': 'todo'},
+                            ],
+                          }),
+                        },
+                      },
+                      {
+                        'id': 'b',
+                        'type': 'function',
+                        'function': {'name': 'get_exams', 'arguments': '{}'},
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+          ),
+        );
+        m.reply('最近没有考试。');
+      }, text: '帮我安排期末复习');
+      expect(model.bodies, hasLength(2));
+      expect(run.view.tasks.map((t) => t.title), ['查考试', '排复习']);
+      expect(run.state.processSteps.map((s) => s.name), ['get_exams']);
+      expect(run.state.processRecord()['taskSteps'], hasLength(2));
+    }, skip: !aiBuiltinEnabled);
+  });
+}

@@ -37,6 +37,7 @@ class ModelExchange {
   }
 
   /// 兼容降级可重建信封，但共享这次模型调用的两次传输重试额度。
+  /// [connected] 表示本轮已经连通过，此后建立连接失败多半是网络抖动，也可以重试。
   /// 接收阶段允许服务错误、首字节前断连及工具增量中断。本地检查和写入失败直接上抛。
   Future<T?> send<T>(
     AiEndpoint endpoint, {
@@ -45,10 +46,25 @@ class ModelExchange {
     required bool Function() canRetry,
     bool Function()? hasPendingToolCall,
     bool Function()? replanRetry,
+    bool connected = false,
   }) async {
     var retry = false;
     while (true) {
-      final request = await connect(endpoint);
+      final HttpClientRequest request;
+      try {
+        request = await connect(endpoint);
+      } on IOException {
+        // 还没有发出任何内容，重连不会重复计费或重复执行。
+        if (!connected ||
+            _retries >= _backoff.length ||
+            !budget.active ||
+            !canRetry()) {
+          rethrow;
+        }
+        await _pause(_backoff[_retries++]);
+        if (!canRetry()) throw const AiEndpointException('已停止');
+        continue;
+      }
       try {
         await write(request, retry);
       } catch (_) {
@@ -93,20 +109,24 @@ class ModelExchange {
         budget.check(model: true);
         final delay = _retryAfter(response) ?? _backoff[_retries];
         _retries++;
-        final ready = Completer<void>();
-        final timer = Timer(delay, ready.complete);
-        try {
-          await budget.wait(ready.future);
-        } finally {
-          timer.cancel();
-        }
-        budget.check(model: true);
+        await _pause(delay);
         if (!canRetry()) throw const AiEndpointException('已停止');
         // 剩最后一次请求时，调用方可在同一重试额度内重建只交付答案的信封。
         if (replanRetry?.call() == true) return null;
         retry = true;
       }
     }
+  }
+
+  Future<void> _pause(Duration delay) async {
+    final ready = Completer<void>();
+    final timer = Timer(delay, ready.complete);
+    try {
+      await budget.wait(ready.future);
+    } finally {
+      timer.cancel();
+    }
+    budget.check(model: true);
   }
 
   void _arm(Duration limit, String timeout) {

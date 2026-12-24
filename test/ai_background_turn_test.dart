@@ -9,8 +9,15 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/ai_endpoint.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/assistant.dart';
+import 'package:guga_schedule/features/ai/chat_timeline.dart';
 import 'package:guga_schedule/features/ai/chat_turn.dart';
+import 'package:guga_schedule/features/ai/companion.dart';
+import 'package:guga_schedule/features/ai/glass.dart';
+import 'package:guga_schedule/features/ai/live2d/p2l.dart';
+import 'package:guga_schedule/features/ai/live2d/scene.dart';
+import 'package:guga_schedule/features/ai/live2d/stage.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
+import 'package:guga_schedule/features/ai/plans/study_plan_store.dart';
 import 'package:guga_schedule/features/ai/session.dart';
 import 'package:guga_schedule/features/ai/task_recovery.dart';
 import 'package:guga_schedule/features/ai/user_skills.dart';
@@ -54,6 +61,28 @@ class _LocalClient extends Fake implements HttpClient {
   }
 }
 
+/// 不依赖原生库的立绘模型。
+class _StillRig implements LiveRig {
+  @override
+  final params = {
+    for (final (i, id)
+        in (jsonDecode(
+                  File('test/fixtures/live_pet_motion.json').readAsStringSync(),
+                )['params']
+                as List)
+            .indexed)
+      id as String: i,
+  };
+  @override
+  void set(int index, double value) {}
+  @override
+  void update(double dt) {}
+  @override
+  void draw(Canvas canvas) {}
+  @override
+  void dispose() {}
+}
+
 // 仍用真实的加密写队列。仅检查最终文件会漏掉紧接着被删除的多余快照。
 class _RecordingStorage extends ChatStorage {
   _RecordingStorage({required super.root, required super.keyProvider});
@@ -86,6 +115,7 @@ class _Flow {
     root: Directory('${root.path}/sessions'),
     keyProvider: _key,
   );
+  late final plans = StudyPlanStore(root: Directory('${root.path}/plans'));
   late final memory = MemoryStore(
     root: Directory('${root.path}/memory'),
     keyProvider: _key,
@@ -105,6 +135,7 @@ class _Flow {
         store,
         storage: disk,
         userSkillStore: UserSkillStore(root: root),
+        studyPlanStore: plans,
         memoryStore: memory,
         active: active,
       ),
@@ -115,6 +146,7 @@ class _Flow {
     bool recovery = false,
     bool auto = false,
     bool prompt = false,
+    String pet = 'off',
   }) async {
     t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     t.view.devicePixelRatio = 1;
@@ -125,7 +157,8 @@ class _Flow {
       root = await Directory('build').createTemp('bg-turn-');
       addTearDown(() => root.delete(recursive: true));
       store = WorkspaceStore(File('${root.path}/book'))
-        ..book = Workbook.initial();
+        ..book = Workbook.initial()
+        ..book.developer = pet == 'live';
       store.book.active.start = DateTime(2027, 5, 3);
       addTearDown(store.dispose);
       history = ChatSession(store.book.activeId)
@@ -135,7 +168,7 @@ class _Flow {
         ..record('assistant', '历史回答');
       await disk.save(history);
       await disk.savePrefs({
-        'pet': 'off',
+        'pet': pet,
         'memory_guide_seen': true,
         'memory_enabled': auto,
         'auto_memory': auto,
@@ -175,6 +208,10 @@ class _Flow {
     addTearDown(() => HttpOverrides.global = previous);
     await mount();
     await flush();
+    // 立绘的设置读完以后输入框才换位置。
+    if (pet == 'live') {
+      await until(() => find.byType(LivePetScene).evaluate().isNotEmpty);
+    }
   }
 
   Future<void> flush() async {
@@ -340,6 +377,342 @@ void main() {
     expect(jsonEncode(f.model.bodies.last), isNot(contains(item.body)));
     await f.finish(1, '新答复');
   });
+  testWidgets('立绘的状态跟着真实的一轮走：在想、回答完、没答完可以点她重试', (t) async {
+    LivePetController.debugLoad = () async => _StillRig();
+    addTearDown(() => LivePetController.debugLoad = null);
+    final f = _Flow(t);
+    await f.start(pet: 'live');
+    // 面对面时状态写在顶上，和首页一样。
+    Finder said(String text) => find.descendant(
+      of: find.byWidgetPredicate((w) => w is AiGlass),
+      matching: find.text(text),
+    );
+    await f.send('讲个故事');
+    await f.until(() => said('在想').evaluate().isNotEmpty);
+    // 没有查课表就不说在翻课表。
+    expect(find.text('在翻课表'), findsNothing);
+    expect(find.text('讲个故事'), findsOneWidget);
+    expect(jsonEncode(f.model.bodies.last), contains('表情标记'));
+    f.answers[0].complete(
+      '[表情:开心]从前有一只猫。\n\n## 猫的故事\n\n${'它住在图书馆里。\n\n' * 12}',
+    );
+    await f.until(() => find.textContaining('从前有一只猫').evaluate().isNotEmpty);
+    await f.until(() => said('回答完了').evaluate().isNotEmpty);
+    await f.until(() => said('在等你').evaluate().isNotEmpty);
+    // 只看得到这一句，长的部分收成卡片，历史和问题在抽屉里。
+    expect(find.text('从前有一只猫。'), findsOneWidget);
+    expect(find.text('猫的故事'), findsOneWidget);
+    expect(find.textContaining('它住在图书馆里'), findsNothing);
+    expect(find.text('讲个故事'), findsNothing);
+    expect(find.textContaining('表情'), findsNothing);
+    expect(find.byType(ChatTimeline), findsNothing);
+
+    await t.tap(find.byKey(const ValueKey('guga-pet-grip')));
+    await f.flush();
+    await f.flush();
+    expect(find.byType(ChatTimeline), findsOneWidget);
+    expect(find.textContaining('表情'), findsNothing);
+    for (final s in await f.read()) {
+      expect(jsonEncode(s.messages), isNot(contains('表情')));
+    }
+    await f.send('再讲一个');
+    f.answers[1].complete('');
+    final bubble = find.byKey(const ValueKey('guga-pet-status'));
+    await f.until(() => find.text('没答完').evaluate().isNotEmpty);
+    expect(find.text('点我重试'), findsOneWidget);
+    final sent = f.model.bytes.length;
+    f.model.replies.add(
+      (res) async => res.write(jsonEncode(ModelLoopback.answer('第二个故事。'))),
+    );
+    // 失败记录存完才能再发。
+    for (var i = 0; i < 8; i++) {
+      await f.flush();
+    }
+    await f.tap(bubble);
+    await f.until(() => f.model.bytes.length > sent);
+    await f.until(() => find.textContaining('第二个故事').evaluate().isNotEmpty);
+    // 等对话存完再收尾，避免删临时目录时文件还开着。
+    for (var i = 0; i < 6; i++) {
+      await f.flush();
+    }
+  });
+
+  group('act 在回答里动手', () {
+    /// 等对话存完再收尾，避免删临时目录时文件还开着。
+    Future<void> settle(_Flow f) async {
+      for (var i = 0; i < 6; i++) {
+        await f.flush();
+      }
+    }
+
+    /// 学期覆盖今天，第一节课在周一。
+    void seed(_Flow f) {
+      final today = schoolToday();
+      f.store.book.active
+        ..start = DateTime(
+          today.year,
+          today.month,
+          today.day - today.weekday - 6,
+        )
+        ..weeks = 20
+        ..saveManual((
+          name: '线性代数',
+          weekday: 1,
+          startSection: 1,
+          endSection: 2,
+          weeks: [for (var i = 1; i <= 18; i++) i],
+          teacher: null,
+          location: '一教101',
+          note: null,
+        ));
+      f.model.replies.clear();
+    }
+
+    const change = {
+      'courses': [
+        {
+          'op': 'cancel',
+          'name': '线性代数',
+          'weekday': 1,
+          'weeks': [5],
+        },
+        {
+          'op': 'move',
+          'name': '线性代数',
+          'weekday': 1,
+          'weeks': [6],
+          'to_weekday': 2,
+          'to_start_section': 3,
+        },
+      ],
+    };
+
+    /// 写入时会顺带配色，只比课程和调整。
+    String courses(_Flow f) => jsonEncode([
+      f.store.book.active.toJson()['courses'],
+      f.store.book.active.toJson()['overrides'],
+    ]);
+    Data last(_Flow f) =>
+        jsonDecode((f.model.bodies.last['messages'] as List).last['content']);
+
+    Future<_Flow> ask(
+      WidgetTester t,
+      void Function(_Flow) script, {
+      String pet = 'off',
+    }) async {
+      final f = _Flow(t);
+      await f.start(pet: pet);
+      seed(f);
+      script(f);
+      await f.send('第五周线代停课，第六周调到周二');
+      return f;
+    }
+
+    testWidgets('不点不写，取消勾选的不写，结果交还模型，整轮可以撤销', (t) async {
+      final f = await ask(t, (f) {
+        f.model
+          ..tool('change_schedule', change)
+          ..reply('第六周已经调好，第五周按你说的先不停。');
+      });
+      await f.until(() => find.text('确认修改 2 项').evaluate().isNotEmpty);
+      expect(f.store.book.active.overrides, isEmpty);
+      expect(f.model.bytes, hasLength(1));
+      expect(find.textContaining('等待你确认'), findsWidgets);
+      final before = courses(f);
+
+      await t.ensureVisible(find.textContaining('停课').last);
+      await f.tap(find.text('停课'));
+      await t.ensureVisible(find.text('确认修改 1 项'));
+      await f.tap(find.text('确认修改 1 项'));
+      await f.until(() => find.textContaining('已经调好').evaluate().isNotEmpty);
+      expect(f.store.book.active.overrides, hasLength(1));
+      expect(last(f)['status'], 'applied');
+      expect(last(f)['applied'], hasLength(1));
+      expect(last(f)['not_applied'].single, contains('停课'));
+      expect(find.text('已应用 1 项'), findsOneWidget);
+
+      await t.ensureVisible(find.text('撤销'));
+      await f.tap(find.text('撤销'));
+      await f.until(() => find.text('已撤销').evaluate().isNotEmpty);
+      expect(courses(f), before);
+      expect(t.takeException(), isNull);
+      await settle(f);
+    });
+
+    testWidgets('立绘面对面时确认卡单独一张，改完能直接撤销', (t) async {
+      LivePetController.debugLoad = () async => _StillRig();
+      addTearDown(() => LivePetController.debugLoad = null);
+      final f = await ask(t, pet: 'live', (f) {
+        f.model
+          ..replies.add(
+            (res) => res.write(
+              jsonEncode({
+                'choices': [
+                  {
+                    'message': {
+                      'content': '[表情:平静]我先看看课表。',
+                      'tool_calls': [
+                        {
+                          'id': 'call-1',
+                          'type': 'function',
+                          'function': {
+                            'name': 'change_schedule',
+                            'arguments': jsonEncode(change),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+            ),
+          )
+          ..reply('[表情:得意]都改好啦。');
+      });
+      await f.until(() => find.text('确认修改 2 项').evaluate().isNotEmpty);
+      // 回复来得慢时，卡片从零高度开始展开，等它停下来再点。
+      await f.flush();
+      expect(find.byType(ChatTimeline), findsNothing);
+      expect(f.store.book.active.overrides, isEmpty);
+      final before = courses(f);
+      await t.ensureVisible(find.text('确认修改 2 项'));
+      await f.tap(find.text('确认修改 2 项'));
+      await f.until(() => find.text('都改好啦。').evaluate().isNotEmpty);
+      expect(f.store.book.active.overrides, hasLength(2));
+      expect(find.text('已应用 2 项'), findsOneWidget);
+      expect(find.textContaining('我先看看课表'), findsNothing);
+      expect(
+        t.widget<LivePetScene>(find.byType(LivePetScene)).controller.face,
+        PetFace.smug,
+      );
+      await f.flush();
+      await f.tap(find.text('撤销'));
+      await f.until(() => find.text('已撤销').evaluate().isNotEmpty);
+      expect(courses(f), before);
+      expect(t.takeException(), isNull);
+      await settle(f);
+    });
+
+    testWidgets('先不改就原样不动，模型知道没有改', (t) async {
+      final f = await ask(t, (f) {
+        f.model
+          ..tool('change_schedule', change)
+          ..reply('好的，先不动。');
+      });
+      await f.until(() => find.text('先不改').evaluate().isNotEmpty);
+      await t.ensureVisible(find.text('先不改'));
+      await f.tap(find.text('先不改'));
+      await f.until(() => find.textContaining('先不动').evaluate().isNotEmpty);
+      expect(last(f)['status'], 'declined');
+      expect(f.store.book.active.overrides, isEmpty);
+      expect(find.textContaining('已应用'), findsNothing);
+      expect(find.textContaining('步失败'), findsNothing);
+      expect(find.text(' · 你没有同意'), findsOneWidget);
+      await settle(f);
+    });
+
+    testWidgets('两次修改一起撤销', (t) async {
+      final f = await ask(t, (f) {
+        f.model
+          ..tool('change_schedule', {
+            'courses': [(change['courses']! as List).first],
+          })
+          ..tool('change_schedule', {
+            'courses': [(change['courses']! as List).last],
+          })
+          ..reply('都办好了。');
+      });
+      final before = courses(f);
+      for (var i = 0; i < 2; i++) {
+        await f.until(() => find.text('确认修改 1 项').evaluate().isNotEmpty);
+        await t.ensureVisible(find.text('确认修改 1 项'));
+        await f.tap(find.text('确认修改 1 项'));
+        await f.until(() => f.store.book.active.overrides.length == i + 1);
+      }
+      await f.until(() => find.text('已应用 2 项').evaluate().isNotEmpty);
+      await t.ensureVisible(find.text('撤销'));
+      await f.tap(find.text('撤销'));
+      await f.until(() => find.text('已撤销').evaluate().isNotEmpty);
+      expect(courses(f), before);
+      await settle(f);
+    });
+
+    testWidgets('等确认时停止，不写入也不再请求', (t) async {
+      final f = await ask(t, (f) => f.model.tool('change_schedule', change));
+      await f.until(() => find.text('确认修改 2 项').evaluate().isNotEmpty);
+      await f.tap(find.byTooltip('停止'));
+      await f.until(() => find.text('确认修改 2 项').evaluate().isEmpty);
+      expect(f.store.book.active.overrides, isEmpty);
+      expect(f.model.bytes, hasLength(1));
+      await settle(f);
+    });
+
+    testWidgets('等确认时切走再回来，确认卡还在并且能用', (t) async {
+      final f = await ask(t, (f) {
+        f.model
+          ..tool('change_schedule', change)
+          ..reply('两项都改好了。');
+      });
+      await f.until(() => find.text('确认修改 2 项').evaluate().isNotEmpty);
+      await f.fresh();
+      expect(find.text('确认修改 2 项'), findsNothing);
+      expect(f.store.book.active.overrides, isEmpty);
+      await f.select('第五周线代停课，第六周调到周二');
+      await f.until(() => find.text('确认修改 2 项').evaluate().isNotEmpty);
+      await t.ensureVisible(find.text('确认修改 2 项'));
+      await f.tap(find.text('确认修改 2 项'));
+      await f.until(() => find.textContaining('都改好了').evaluate().isNotEmpty);
+      expect(f.store.book.active.overrides, hasLength(2));
+      await settle(f);
+    });
+
+    testWidgets('等确认时课表在别处变了，不覆盖，告诉模型重新查', (t) async {
+      final f = await ask(t, (f) {
+        f.model
+          ..tool('change_schedule', change)
+          ..reply('课表刚变过，我重新看看。');
+      });
+      await f.until(() => find.text('确认修改 2 项').evaluate().isNotEmpty);
+      await t.runAsync(() => f.store.change((b) => b.active.name = '改过名字'));
+      await f.flush();
+      // 卡片按过期处理，只能放弃。
+      expect(find.text('课表已变化，请重新生成'), findsOneWidget);
+      await t.ensureVisible(find.text('先不改'));
+      await f.tap(find.text('先不改'));
+      await f.until(() => find.textContaining('重新看看').evaluate().isNotEmpty);
+      expect(f.store.book.active.overrides, isEmpty);
+      await settle(f);
+    });
+
+    testWidgets('复习计划先给看排好的时间，保存后侧栏能查到', (t) async {
+      final f = _Flow(t);
+      await f.start();
+      seed(f);
+      f.model
+        ..tool('save_study_plan', {
+          'title': '线代期末复习',
+          'days': 5,
+          'tasks': [
+            {'subject': '线代', 'title': '行列式', 'minutes': 90},
+            {'subject': '线代', 'title': '特征值', 'minutes': 60},
+          ],
+        })
+        ..reply('计划存好了。');
+      await f.send('帮我排线代复习');
+      await f.until(() => find.text('保存计划').evaluate().isNotEmpty);
+      expect(find.text('线代 · 行列式'), findsOneWidget);
+      expect(find.textContaining('2 小时 30 分'), findsOneWidget);
+      await t.ensureVisible(find.text('保存计划'));
+      await f.tap(find.text('保存计划'));
+      await f.until(() => find.textContaining('存好了').evaluate().isNotEmpty);
+      expect(last(f)['status'], 'saved');
+      expect(last(f)['tasks'], hasLength(2));
+      expect(f.plans.plansFor(f.store.book.active.id), hasLength(1));
+      expect(t.takeException(), isNull);
+      await settle(f);
+    });
+  }, skip: !aiBuiltinEnabled);
+
   testWidgets('首轮切走立即落盘并可搜索，后台完成只写回原对话', (t) async {
     final f = _Flow(t);
     await f.start();

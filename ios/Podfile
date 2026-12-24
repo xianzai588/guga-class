@@ -30,6 +30,7 @@ target 'Runner' do
   use_frameworks!
 
   flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+  pod 'p2l_runtime', :path => 'P2lRuntime'
   target 'RunnerTests' do
     inherit! :search_paths
   end

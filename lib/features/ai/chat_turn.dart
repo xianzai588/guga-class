@@ -34,7 +34,7 @@ class ChatTurn {
   }) : run = AgentRun(target.id, budget: budget, directMcp: directMcp),
        _before = ChatCheckpoint(target) {
     reply = AgentReply(run: run, active: active, publish: publish);
-    _deadline = Timer(budget.remaining, () {
+    _deadline = budget.watch(() {
       if (_closed || !isCurrent()) return;
       budget.cancel(reason: budget.timeoutMessage);
     });
@@ -54,7 +54,7 @@ class ChatTurn {
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
   void Function(bool)? _recordModel;
   late final AgentReply reply;
-  late final Timer _deadline;
+  late final DeadlineWatch _deadline;
   final availability = SessionAvailability();
   late final NoticeReview review;
   late final SearchProvider _provider;

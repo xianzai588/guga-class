@@ -265,6 +265,8 @@ void _contextRequestTests() {
   testWidgets(
     'ag-ui1-merge 回查、读取与下一轮追问逐包冻结',
     (t) async {
+      AgentActions.enabled = false;
+      addTearDown(() => AgentActions.enabled = true);
       final flow = await _memoryFlow(
         t,
         requests: 5,

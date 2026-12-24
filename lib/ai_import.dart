@@ -71,7 +71,8 @@ String aiImportPrompt(LocalTerm t, [String note = '']) {
 /// 后三种直接交给 [LocalTerm.adjust]，和手动调课生成同样的调整规则。
 class AiChange {
   const AiChange.add(CustomCourseDraft this.course)
-    : previous = null,
+    : rule = null,
+      previous = null,
       deleting = false,
       exam = null,
       block = null,
@@ -83,7 +84,8 @@ class AiChange {
     LocalExam this.exam, {
     this.previous,
     this.deleting = false,
-  }) : course = null,
+  }) : rule = null,
+       course = null,
        block = null,
        type = null,
        weeks = const {},
@@ -96,10 +98,23 @@ class AiChange {
     this.target,
     this.offset = 0,
     this.deleting = false,
-  }) : previous = null,
+  }) : rule = null,
+       previous = null,
        course = null,
        exam = null;
 
+  /// 把某次调课、停课或换教室恢复原样，只取消 [weeks] 这几周的调整。
+  const AiChange.restore(ScheduleOverride this.rule, this.weeks)
+    : previous = null,
+      course = null,
+      exam = null,
+      block = null,
+      type = null,
+      target = null,
+      offset = 0,
+      deleting = false;
+
+  final ScheduleOverride? rule;
   final CustomCourseDraft? course;
   final LocalExam? exam, previous;
   final bool deleting;
@@ -110,7 +125,19 @@ class AiChange {
   final int offset;
 
   void applyTo(LocalTerm t) {
-    if (course != null) {
+    if (rule case final old?) {
+      if (!t.overrides.any((o) => o.id == old.id)) {
+        throw const FormatException('这次调整已经不在了');
+      }
+      t.overrides = [
+        for (final o in t.overrides)
+          if (o.id != old.id)
+            o
+          else if (o.affectedWeeks.difference(weeks) case final rest
+              when rest.isNotEmpty)
+            o.copyWith(affectedWeeks: rest),
+      ];
+    } else if (course != null) {
       t.saveManual(course!);
     } else if (exam != null) {
       if (deleting) {
@@ -253,6 +280,9 @@ List<AiChange> parseAiReply(String reply, LocalTerm t) {
             location: optional(row['location']),
             note: null,
           ));
+        }
+        if (op == 'restore') {
+          return _restore(t, name, label, weekday, weeks, first);
         }
         if (op != 'cancel' && op != 'move' && op != 'delete') {
           throw FormatException('$label的 op「$op」无法识别，只支持 cancel、move、delete');
@@ -411,6 +441,49 @@ List<AiChange> parseAiReply(String reply, LocalTerm t) {
   return changes;
 }
 
+/// 用调整前或调整后的时间都能找到这次调整。停掉的课已不在课表里，只能从调整记录里找。
+AiChange _restore(
+  LocalTerm t,
+  String name,
+  String label,
+  int weekday,
+  List<int> weeks,
+  int? first,
+) {
+  final matches = <(ScheduleOverride, Set<int>)>[];
+  for (final o in t.overrides.where((o) => o.isActive)) {
+    final course = t.courses
+        .where((c) => c.courseKey == o.courseKey)
+        .firstOrNull;
+    if (course == null ||
+        !(course.name == name ||
+            course.name.contains(name) ||
+            name.contains(course.name))) {
+      continue;
+    }
+    bool at(int? day, int? section) =>
+        day == weekday && (first == null || section == first);
+    final before = at(o.fromWeekday, o.fromStartSection);
+    final after = at(
+      o.toWeekday ?? o.fromWeekday,
+      o.toStartSection ?? o.fromStartSection,
+    );
+    final hit = {
+      for (final w in o.affectedWeeks)
+        if (before && weeks.contains(w) ||
+            after && weeks.contains(w + o.weekOffset))
+          w,
+    };
+    if (hit.isNotEmpty) matches.add((o, hit));
+  }
+  final when = '第 ${weeks.join('、')} 周周${timetableWeekdayNames[weekday - 1]}';
+  if (matches.isEmpty) throw FormatException('$when$label没有调整过，不需要恢复');
+  if (matches.length > 1) {
+    throw FormatException('$when$label有不止一次调整，请写明 start_section');
+  }
+  return AiChange.restore(matches.single.$1, matches.single.$2);
+}
+
 String _slot(int weekday, int first, int last) =>
     '周${timetableWeekdayNames[weekday - 1]} 第 $first–$last 节';
 // 每项改动在结果列表里的标题、说明和右侧标签。
@@ -442,6 +515,22 @@ String _slot(int weekday, int first, int last) =>
           : c.previous != null
           ? '修改考试'
           : '考试',
+    );
+  }
+  if (c.rule case final o?) {
+    final name =
+        term.courses
+            .where((item) => item.courseKey == o.courseKey)
+            .firstOrNull
+            ?.name ??
+        '课程';
+    return (
+      name,
+      [
+        '${weeksLabel(c.weeks)}${_slot(o.fromWeekday ?? 1, o.fromStartSection ?? 1, o.fromEndSection ?? 1)}',
+        ?o.fromRoom,
+      ].join(' · '),
+      '恢复原安排',
     );
   }
   final b = c.block!, weeks = weeksLabel(c.weeks);

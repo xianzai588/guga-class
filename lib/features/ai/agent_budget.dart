@@ -102,6 +102,24 @@ class AgentBudget {
     _stopped.complete();
   }
 
+  int _holds = 0, _heldTimes = 0;
+
+  /// 等用户确认时不计时，免得犹豫一会儿整轮就超时。取消仍然立即生效。
+  Future<T> hold<T>(Future<T> Function() work) async {
+    if (_holds++ == 0) _elapsed.stop();
+    _heldTimes++;
+    try {
+      return await work();
+    } finally {
+      // 停表期间定下的等待时间也作废，按剩余时间重新等。
+      _heldTimes++;
+      if (--_holds == 0) _elapsed.start();
+    }
+  }
+
+  /// 到截止点调用 [fire]。中间停过表就按剩余时间接着等。
+  DeadlineWatch watch(void Function() fire) => DeadlineWatch._(this, fire);
+
   /// 停止只终止本地等待。供应商仍可能处理已经发出的请求。
   Future<T> wait<T>(Future<T> work) => Future.any([
     work,
@@ -115,7 +133,7 @@ class AgentBudget {
   /// 独立调用者也有整轮截止点。整个工具循环共用，重试时不重新开始。
   Future<T> withinDeadline<T>(Future<T> Function() work) async {
     check();
-    final timer = Timer(remaining, () => cancel(reason: timeoutMessage));
+    final timer = watch(() => cancel(reason: timeoutMessage));
     try {
       return await wait(work());
     } finally {
@@ -325,4 +343,23 @@ class AgentBudget {
     b.check(model: true);
     return b;
   }
+}
+
+class DeadlineWatch {
+  DeadlineWatch._(this._budget, this._fire) {
+    _arm();
+  }
+  final AgentBudget _budget;
+  final void Function() _fire;
+  Timer? _timer;
+
+  void _arm() {
+    final seen = _budget._heldTimes;
+    _timer = Timer(
+      _budget._holds > 0 ? const Duration(seconds: 1) : _budget.remaining,
+      () => _budget._holds > 0 || seen != _budget._heldTimes ? _arm() : _fire(),
+    );
+  }
+
+  void cancel() => _timer?.cancel();
 }

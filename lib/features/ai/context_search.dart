@@ -766,13 +766,17 @@ class ContextSearch {
       switch (AgentTool.sourceFor(name)) {
         case ToolSource.calculation ||
             ToolSource.reference ||
-            ToolSource.discovery:
+            ToolSource.discovery ||
+            ToolSource.progress:
           break;
         case ToolSource.publicWeb:
           web = true;
         case ToolSource.workspace:
           if (!AiCapabilityPolicy.allowAll.allowsTool(name)) return null;
           workspace.add(name);
+        case ToolSource.action:
+          // 动手前读过课表和考试，按同样的读取权限决定能不能回查。
+          workspace.addAll(const ['get_schedule', 'get_exams']);
         case ToolSource.memory:
           // 空搜索没有带回资料。旧展示名不能证明实际派发了回查工具。
           if (!isLookup(name) || a['toolNames'] is! List) return null;

@@ -1,0 +1,106 @@
+{
+ "monday": "2026-08-31",
+ "weeks": 20,
+ "days": {
+  "2026-12-23": [
+   {
+    "name": "线性代数",
+    "start": "8:00",
+    "end": "9:40",
+    "location": "教一 208",
+    "teacher": "张老师",
+    "color": "#9c27b0"
+   },
+   {
+    "name": "高等数学",
+    "start": "10:00",
+    "end": "11:40",
+    "location": "教三 402",
+    "teacher": "张老师",
+    "color": "#448aff"
+   },
+   {
+    "name": "大学英语",
+    "start": "14:00",
+    "end": "15:40",
+    "location": "外语楼 305",
+    "teacher": "张老师",
+    "color": "#ff9800"
+   },
+   {
+    "name": "体育",
+    "start": "16:00",
+    "end": "17:40",
+    "location": "东操场",
+    "teacher": "张老师",
+    "color": "#00c853"
+   }
+  ],
+  "2026-12-24": [
+   {
+    "name": "大学物理",
+    "start": "8:00",
+    "end": "9:40",
+    "location": "理学楼 101",
+    "teacher": "张老师",
+    "color": "#448aff"
+   },
+   {
+    "name": "程序设计",
+    "start": "14:00",
+    "end": "15:40",
+    "location": "机房 B203",
+    "teacher": "张老师",
+    "color": "#ff5252"
+   }
+  ],
+  "2026-12-25": [
+   {
+    "name": "没时间",
+    "start": "第9节",
+    "end": "",
+    "location": "",
+    "teacher": "张老师",
+    "color": "#9c27b0"
+   },
+   {
+    "name": "有时间",
+    "start": "8:00",
+    "end": "9:40",
+    "location": "",
+    "teacher": "张老师",
+    "color": "#00c853"
+   }
+  ],
+  "2026-12-28": [
+   {
+    "name": "线性代数",
+    "start": "8:00",
+    "end": "9:40",
+    "location": "教一 208",
+    "teacher": "张老师",
+    "color": "#9c27b0"
+   }
+  ]
+ },
+ "exams": [
+  {
+   "name": "大学英语",
+   "date": "2026-12-31",
+   "start": "14:00",
+   "end": "16:00",
+   "location": "外语楼 201",
+   "seat": "",
+   "color": "#ff9800"
+  },
+  {
+   "name": "高等数学",
+   "date": "2026-12-29",
+   "start": "9:00",
+   "end": "11:00",
+   "location": "教一 101",
+   "seat": "23",
+   "color": "#448aff"
+  }
+ ]
+}

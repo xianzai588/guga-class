@@ -2,7 +2,9 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:guga_schedule/ai_endpoint.dart';
+import 'package:guga_schedule/ai_import.dart';
 import 'package:guga_schedule/ai_settings.dart';
+import 'package:guga_schedule/features/ai/agent_actions.dart';
 import 'package:guga_schedule/features/ai/agent_budget.dart';
 import 'package:guga_schedule/features/ai/agent_reply.dart';
 import 'package:guga_schedule/features/ai/chat_dispatch.dart';
@@ -15,6 +17,7 @@ import 'package:guga_schedule/features/ai/generative_ui/state.dart';
 import 'package:guga_schedule/features/ai/memory/memory_service.dart';
 import 'package:guga_schedule/features/ai/memory/memory_store.dart';
 import 'package:guga_schedule/features/ai/model_adapter.dart';
+import 'package:guga_schedule/features/ai/plans/study_plan_model.dart';
 import 'package:guga_schedule/features/ai/prompt_skills.dart';
 import 'package:guga_schedule/features/ai/security/memory_policy.dart';
 import 'package:guga_schedule/features/ai/security/repair_privacy.dart';
@@ -207,6 +210,118 @@ Future<bool> _canUndo(MemoryStore store, List<MemoryChange> saved) async {
   return true;
 }
 
+/// GUGA_EVAL_ACT=approve 或 decline：给一份固定课表并开放动手工具，模拟用户同意或拒绝。
+/// 写入只发生在这道题的内存课表里，逐轮记录提交了什么、改成了什么。
+class _Act {
+  _Act(this.approve);
+  final bool approve;
+  final log = <Map<String, dynamic>>[];
+  LocalTerm term = _seed();
+  final plans = <StudyPlan>[];
+
+  static _Act? fromEnvironment() =>
+      switch (Platform.environment['GUGA_EVAL_ACT']) {
+        null || '' => null,
+        'approve' => _Act(true),
+        'decline' => _Act(false),
+        _ => throw const FormatException('GUGA_EVAL_ACT 仅支持 approve 或 decline'),
+      };
+
+  /// 今天在第 13 周。三门考试在两到三周后。
+  static LocalTerm _seed() {
+    final today = schoolToday();
+    DateTime day(int n) => DateTime(today.year, today.month, today.day + n);
+    final t = Workbook.initial().active
+      ..start = day(-today.weekday + 1 - 12 * 7)
+      ..weeks = 18;
+    for (final (name, weekday, from, room) in const [
+      ('线性代数', 1, 1, '一教101'),
+      ('线性代数', 3, 3, '一教101'),
+      ('大学物理', 2, 5, '理学楼110'),
+      ('大学物理', 4, 1, '理学楼110'),
+      ('数据结构', 2, 1, '二教305'),
+      ('数据结构', 5, 3, '二教305'),
+      ('大学英语', 3, 5, '三教201'),
+    ]) {
+      t.saveManual((
+        name: name,
+        weekday: weekday,
+        startSection: from,
+        endSection: from + 1,
+        weeks: [for (var i = 1; i <= 18; i++) i],
+        teacher: null,
+        location: room,
+        note: null,
+      ));
+    }
+    for (final (name, n, start, end) in const [
+      ('线性代数', 15, '09:00', '11:00'),
+      ('大学物理', 17, '14:00', '16:00'),
+      ('数据结构', 20, '09:00', '11:00'),
+    ]) {
+      t.saveExam(
+        LocalExam(
+          id: localId(),
+          name: name,
+          date: calendarDate(day(n)),
+          start: start,
+          end: end,
+        ),
+      );
+    }
+    return t;
+  }
+
+  late final actions = AgentActions(
+    read: () => term,
+    plans: () => plans,
+    confirmChanges: (items) async {
+      final old = term;
+      log.add({
+        'kind': 'change',
+        'approved': approve,
+        'items': [
+          for (final (title, detail, tag) in items.map(
+            (c) => describeChange(c, old),
+          ))
+            '${tag ?? '新增'} $title $detail',
+        ],
+      });
+      if (approve) {
+        final next = LocalTerm.read(old.toJson());
+        for (final item in items) {
+          item.applyTo(next);
+        }
+        term = next;
+      }
+      return (
+        reply: approve ? ActionReply.applied : ActionReply.declined,
+        applied: approve ? items : const <AiChange>[],
+        term: term,
+      );
+    },
+    confirmPlan: (plan) async {
+      log.add({
+        'kind': 'plan',
+        'approved': approve,
+        'items': [
+          for (final t in plan.tasks)
+            '${t.date} ${t.start}–${t.end} ${t.subject} ${t.title}',
+        ],
+      });
+      if (approve) {
+        plans
+          ..removeWhere((p) => p.id == plan.id)
+          ..add(plan);
+      }
+      return (
+        reply: approve ? ActionReply.applied : ActionReply.declined,
+        plan: approve ? plan : null,
+      );
+    },
+  );
+}
+
 // GUGA_EVAL_LIBRARY 指向一个目录，其中的文件作为用户资料库，已授权当前接口。
 Future<LibraryStore?> _library(
   Directory root,
@@ -251,7 +366,8 @@ Future<EvalAnswer> askEvalCase(
   if (mode != null && mode != 'direct' && mode != 'discover') {
     throw const FormatException('GUGA_EVAL_MCP 仅支持 direct 或 discover');
   }
-  final term = LocalTerm.create('空白学期');
+  final act = _Act.fromEnvironment();
+  final term = act?.term ?? LocalTerm.create('空白学期');
   final endpoint = profiles.endpoint;
   final root = await file.parent.createTemp('.eval-memory-');
   final random = Random.secure();
@@ -316,6 +432,7 @@ Future<EvalAnswer> askEvalCase(
       };
       turns.add(row);
       profiles.webSent.clear();
+      act?.log.clear();
       var finished = false;
       try {
         final input = TurnInput.prepare(
@@ -333,7 +450,7 @@ Future<EvalAnswer> askEvalCase(
           input: input,
           settings: profiles,
           endpoint: endpoint,
-          term: term,
+          term: act?.term ?? term,
           policy: policy,
           service: service,
           archive: archive,
@@ -341,10 +458,13 @@ Future<EvalAnswer> askEvalCase(
           figures: figures,
           cards: () => null,
           openMcpWire: mcp == null ? null : () => mcp,
+          // GUGA_EVAL_COMPANION=1 时按立绘小咕嘎的说话方式回答。
+          companion: Platform.environment['GUGA_EVAL_COMPANION'] == '1',
         );
         turn.reply.renderCheck = render;
         await dispatch.execute(
           allowTavily: false,
+          actions: act?.actions,
           approveMcp: mcp == null ? null : (_) async => true,
           autoCompact: false,
           informRecipient: () async => EvalProfiles.webStub,
@@ -362,6 +482,7 @@ Future<EvalAnswer> askEvalCase(
         answer = (original: capture.original, body: body, audit: capture.audit);
         row.addAll({
           'answer': body,
+          'face': turn.reply.face?.label,
           if (body != capture.original) 'original': capture.original,
           'memoryCount': (message['memories'] as List?)?.length ?? 0,
           'remembered': [for (final change in changes) change.item.text],
@@ -395,6 +516,18 @@ Future<EvalAnswer> askEvalCase(
           if (EvalProfiles.webStub) ...{
             'webSent': [...profiles.webSent],
             'toolNames': [...turn.run.state.toolNames],
+          },
+          if (act != null) ...{
+            'acts': [...act.log],
+            'tasks': [
+              for (final t in turn.run.state.tasks)
+                '${t.status.name} ${t.title}',
+            ],
+            'steps': [
+              for (final s in turn.run.state.processSteps)
+                if (!s.thought)
+                  '${s.verb} ${s.status.name} ${s.count}${s.reason}'.trim(),
+            ],
           },
           'skillsVariant': evalSkillsVariant,
           if (mcp != null) ...{

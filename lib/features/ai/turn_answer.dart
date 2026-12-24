@@ -6,6 +6,7 @@ import '../../ai_import.dart' show AiChange;
 import '../../ai_settings.dart';
 import '../workspaces/workspace.dart';
 import 'agent.dart';
+import 'agent_actions.dart';
 import 'agent_runtime.dart';
 import 'chat_turn.dart';
 import 'context_request.dart';
@@ -61,7 +62,12 @@ class TurnAnswer {
     this.selected = const [],
     this.automatic = const [],
     this.hasAttachments = false,
+    this.actions,
+    this.persona = '',
   });
+
+  /// 立绘小咕嘎的说话方式，没开时为空。
+  final String persona;
 
   final ChatTurn turn;
   final ApproveContext? approveContext;
@@ -86,6 +92,10 @@ class TurnAnswer {
   bool get _evidenceCurrent =>
       evidence.section.isEmpty || archive?.historyRevision == _historyRevision;
   final List<AgentTool> extraTools;
+
+  /// 本轮可以动手时提供。确认写入后课表以它为准。
+  final AgentActions? actions;
+  LocalTerm get _now => actions?.term ?? term;
   final List<UserSkill> selected, automatic;
   final bool hasAttachments;
   bool get _remote =>
@@ -286,6 +296,8 @@ class TurnAnswer {
           _excludeFromReview();
         },
         contextSearch: search,
+        actions: actions,
+        persona: persona,
         hasAttachments: contextualInput,
         approveContext: approveContext,
         capabilities: policy.capabilities,
@@ -540,7 +552,7 @@ class TurnAnswer {
     if (previous.isNotEmpty) {
       validatedChanges(
         turn.reply.edit != null ? stripEditBusiness(answer.text) : answer.text,
-        term,
+        _now,
         kinds,
         policy.capabilities,
         external: external,
@@ -615,7 +627,7 @@ class TurnAnswer {
     // 拼接、去协议和卡片校验均可能改变正文，只允许最终通过的对象进入确认队列。
     changes = validatedChanges(
       content,
-      term,
+      _now,
       kinds,
       policy.capabilities,
       external: external,

@@ -318,45 +318,11 @@ class _GugaPetRailState extends State<GugaPetRail> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // 互动气泡浮在小咕嘎上方，按当前 X 位置对齐并防止裁出左右边界。
-              AnimatedSwitcher(
-                duration: const Duration(milliseconds: 220),
-                transitionBuilder: (child, anim) => FadeTransition(
-                  opacity: CurvedAnimation(
-                    parent: anim,
-                    curve: Curves.easeOut,
-                    reverseCurve: Curves.easeIn,
-                  ),
-                  child: ScaleTransition(
-                    scale: Tween<double>(begin: .86, end: 1).animate(
-                      CurvedAnimation(
-                        parent: anim,
-                        curve: Curves.easeOutBack,
-                        reverseCurve: Curves.easeInCubic,
-                      ),
-                    ),
-                    alignment: Alignment(
-                      (pos * 2 - 1).clamp(-1.0, 1.0),
-                      1.0,
-                    ),
-                    child: child,
-                  ),
-                ),
-                child: speech == null
-                    ? const SizedBox.shrink(key: ValueKey('empty'))
-                    : Padding(
-                        key: ValueKey(speech.text),
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Align(
-                          alignment: Alignment(
-                            (pos * 2 - 1).clamp(-1.0, 1.0),
-                            1.0,
-                          ),
-                          child: _PetBubble(
-                            speech: speech,
-                            onDismiss: widget.onDismissSpeech,
-                          ),
-                        ),
-                      ),
+              PetSpeechBubble(
+                speech: speech,
+                align: (pos * 2 - 1).clamp(-1.0, 1.0),
+                gap: 4,
+                onDismiss: widget.onDismissSpeech,
               ),
               SizedBox(
                 height: petHeight,
@@ -380,13 +346,12 @@ class _GugaPetRailState extends State<GugaPetRail> {
                         onHorizontalDragUpdate: travel <= 0
                             ? null
                             : (d) {
-                                final next =
-                                    ((left + d.delta.dx) / travel).clamp(
-                                      0.0,
-                                      1.0,
-                                    );
-                                final tilt =
-                                    (d.delta.dx * .018).clamp(-.16, .16);
+                                final next = ((left + d.delta.dx) / travel)
+                                    .clamp(0.0, 1.0);
+                                final tilt = (d.delta.dx * .018).clamp(
+                                  -.16,
+                                  .16,
+                                );
                                 setState(() => _tilt = tilt);
                                 widget.onPositionChanged(next);
                               },
@@ -427,6 +392,57 @@ class _GugaPetRailState extends State<GugaPetRail> {
           );
         },
       ),
+    );
+  }
+}
+
+/// 气泡的出现、换词和消失，从 [align] 那一侧的底边弹出。
+class PetSpeechBubble extends StatelessWidget {
+  const PetSpeechBubble({
+    super.key,
+    required this.speech,
+    this.align = 0,
+    this.gap = 0,
+    this.onDismiss,
+  });
+  final PetSpeech? speech;
+  final double align, gap;
+  final VoidCallback? onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final speech = this.speech;
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 220),
+      transitionBuilder: (child, anim) => FadeTransition(
+        opacity: CurvedAnimation(
+          parent: anim,
+          curve: Curves.easeOut,
+          reverseCurve: Curves.easeIn,
+        ),
+        child: ScaleTransition(
+          scale: Tween<double>(begin: .86, end: 1).animate(
+            CurvedAnimation(
+              parent: anim,
+              curve: Curves.easeOutBack,
+              reverseCurve: Curves.easeInCubic,
+            ),
+          ),
+          alignment: Alignment(align, 1),
+          child: child,
+        ),
+      ),
+      child: speech == null
+          ? const SizedBox.shrink(key: ValueKey('empty'))
+          : Padding(
+              key: ValueKey(speech.text),
+              padding: EdgeInsets.only(bottom: gap),
+              child: Align(
+                alignment: Alignment(align, 1),
+                heightFactor: 1,
+                child: _PetBubble(speech: speech, onDismiss: onDismiss),
+              ),
+            ),
     );
   }
 }
@@ -545,8 +561,10 @@ class _PetPresenceState extends State<PetPresence>
         final t = controller.value;
         if (t == 0 && !widget.visible) return const SizedBox.shrink();
         final s = reduce ? 1.0 : shape.value;
-        final height = (reduce ? t : Curves.easeOutCubic.transform(t))
-            .clamp(0.0, 1.0);
+        final height = (reduce ? t : Curves.easeOutCubic.transform(t)).clamp(
+          0.0,
+          1.0,
+        );
         return IgnorePointer(
           ignoring: !widget.visible,
           child: Align(
@@ -700,14 +718,7 @@ const _paw = <_Px>[
   (19, 16, 'D'),
 ];
 
-const _heart = <(int, int)>[
-  (0, 0),
-  (2, 0),
-  (0, 1),
-  (1, 1),
-  (2, 1),
-  (1, 2),
-];
+const _heart = <(int, int)>[(0, 0), (2, 0), (0, 1), (1, 1), (2, 1), (1, 2)];
 
 class _PetPainter extends CustomPainter {
   const _PetPainter(
@@ -751,7 +762,12 @@ class _PetPainter extends CustomPainter {
       final l = snap(originX + x * u);
       final t = snap(originY + y * u);
       canvas.drawRect(
-        Rect.fromLTRB(l, t, snap(originX + (x + 1) * u), snap(originY + (y + 1) * u)),
+        Rect.fromLTRB(
+          l,
+          t,
+          snap(originX + (x + 1) * u),
+          snap(originY + (y + 1) * u),
+        ),
         paint,
       );
     }

@@ -17,6 +17,7 @@ List<Data> toolsFor(
   AiSkill skill, {
   AiCapabilityPolicy capabilities = AiCapabilityPolicy.allowAll,
   Set<String>? queries,
+  bool allExams = false,
 }) {
   final allowed = capabilities.allowedTools(skill.scope, queries);
   return [
@@ -27,7 +28,7 @@ List<Data> toolsFor(
           'function': {
             'name': entry.key,
             'description':
-                '${entry.value}，起止日期均包含，格式 YYYY-MM-DD。默认从今天开始 7 天，最多 31 天。统计默认全学期。',
+                '${entry.value}，起止日期均包含，格式 YYYY-MM-DD。${allExams && entry.key == 'get_exams' ? '不写日期返回本学期全部考试。' : '默认从今天开始 7 天，最多 31 天。'}统计默认全学期。',
             'parameters': {
               'type': 'object',
               'properties': {
@@ -38,6 +39,11 @@ List<Data> toolsFor(
           },
         },
   ];
+}
+
+String _clock() {
+  final now = DateTime.now().toUtc().add(const Duration(hours: 8));
+  return slotClock(now.hour * 60 + now.minute);
 }
 
 String agentPrompt(
@@ -54,6 +60,7 @@ String agentPrompt(
   bool schedule = true,
   Set<ChangeKind>? changeKinds,
   bool lookup = false,
+  bool acting = false,
 ]) {
   final allowedTools = schedule
       ? capabilities.allowedTools(skill.scope, queryTools)
@@ -93,6 +100,10 @@ String agentPrompt(
       '查询时只返回 {"tool":"${allowedTools.first}","from":"YYYY-MM-DD","to":"YYYY-MM-DD"}。可用工具：${{for (final name in allowedTools) name: toolNames[name]}}，默认未来7天，最多31天，统计默认全学期。',
     if (!add && !adjust && !exam && !edit)
       '只读任务，禁止输出变更 JSON 或声称执行了修改。'
+    else if (acting)
+      '用户要改课表或考试时调用 change_schedule，要排复习时先查考试和空闲再调用 save_study_plan，用户会看到确认卡。'
+          '现在是 ${_clock()}，今天过去的时间不能再安排。一件事没办完就接着办，办完再用一两句话说明结果。做没做成以工具返回为准，没有返回 applied 或 saved 就不能说已经改好或存好。课表和考试的变更不再写成 JSON。'
+          '${memoryProtocol.contains('memory_candidates') ? '记忆不算动手：用户说起自己的情况、或希望以后照顾的地方，不调用 update_memory，按上面的格式在回答末尾附 memory_candidates，由应用自动保存。只有直接要求记住、修改或忘掉某条记忆时才调用记忆工具。' : ''}'
     else ...[
       '仅用户明确要求变更时，先说明，再输出一个 json 围栏块供确认，绝不能声称已经保存。仅填写变动项，信息不明先追问。',
       if (add || adjust)
@@ -132,7 +143,7 @@ Iterable<String> conflicts(List<Event> list) sync* {
   }
 }
 
-String queryTerm(LocalTerm t, String name, Data args) {
+String queryTerm(LocalTerm t, String name, Data args, {bool allExams = false}) {
   if (!toolNames.containsKey(name)) throw const FormatException('未知查询');
   DateTime day(String key, DateTime fallback) {
     final s = args[key];
@@ -153,9 +164,11 @@ String queryTerm(LocalTerm t, String name, Data args) {
       d.compareTo(calendarDate(from)) >= 0 &&
       d.compareTo(calendarDate(to)) <= 0;
   if (name == 'get_exams') {
+    // 能动手的轮次常要通盘排复习。一学期的考试没几场，不写日期就一次给全。
+    final all = allExams && args['from'] == null && args['to'] == null;
     return jsonEncode([
       for (final e in t.exams)
-        if (inside(e.date))
+        if (all || inside(e.date))
           {
             'id': e.id,
             'name': e.name,

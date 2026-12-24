@@ -129,7 +129,11 @@ class GugaDock extends StatefulWidget {
     this.onFold,
     this.accessory,
     this.importEntry = false,
+    this.tabsOnly = false,
   });
+
+  /// 只放标签：胶囊铺满整行，右侧圆钮收掉。
+  final bool tabsOnly;
 
   final int tab;
   final bool importEntry;
@@ -191,6 +195,9 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
   /// 右侧圆钮拉长；和左边胶囊收成小圆用同一套弹簧参数，两边同时动、同时落定。
   late final _search = _controller(_stretched ? 1 : 0);
 
+  /// 胶囊铺满整行。
+  late final _wide = _controller(widget.tabsOnly ? 1 : 0);
+
   /// 收回时拉长的内容还在淡出，留着最后一次的样子（不再接点按）。
   Widget? _lastField;
 
@@ -243,6 +250,7 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
         _spring(_morph[key]!, fold, tune[key]!);
       }
     }
+    _spring(_wide, widget.tabsOnly ? 1 : 0, (.42, .15));
     final searching = _stretched ? 1.0 : 0.0;
     _spring(
       _search,
@@ -344,7 +352,7 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
 
   @override
   void dispose() {
-    for (final c in [..._morph.values, _presence, _search]) {
+    for (final c in [..._morph.values, _presence, _search, _wide]) {
       c.dispose();
     }
     super.dispose();
@@ -368,18 +376,22 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
             if (width < 2 * GugaDock.height + 8) {
               return const SizedBox.shrink();
             }
-            final full = math.min(
+            final beside = math.min(
               GugaDock.capsuleWidth,
               width - GugaDock.height - 8,
             );
+            final whole = math.min(width, 620.0);
             final row = shown == null ? 0.0 : lift;
             return AnimatedBuilder(
               animation: Listenable.merge([
                 ..._morph.values,
                 _presence,
                 _search,
+                _wide,
               ]),
               builder: (context, _) {
+                final wide = _wide.value.clamp(0.0, 1.0);
+                final full = ui.lerpDouble(beside, whole, wide)!;
                 // 回弹时小圆会略缩过头再弹回；缩得快时被挤得略高，像一滴被捏扁的玻璃。
                 final narrow = _narrow.value;
                 final squeeze = still
@@ -394,7 +406,7 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
                   clipBehavior: Clip.none,
                   children: [
                     Positioned(
-                      left: 0,
+                      left: (width - whole) / 2 * wide,
                       top: row,
                       bottom: 0,
                       width: ui
@@ -410,7 +422,17 @@ class _GugaDockState extends State<GugaDock> with TickerProviderStateMixin {
                         child: _capsule(full, narrow.clamp(0.0, 1.0)),
                       ),
                     ),
-                    _searchBody(width, row, still),
+                    if (wide < 1)
+                      Opacity(
+                        opacity: (1 - wide * 2).clamp(0.0, 1.0),
+                        child: IgnorePointer(
+                          ignoring: widget.tabsOnly,
+                          child: Stack(
+                            clipBehavior: Clip.none,
+                            children: [_searchBody(width, row, still)],
+                          ),
+                        ),
+                      ),
                     // 配件画在最上面：落下途中从缩回的胶囊上方经过，磨砂玻璃透出下面那层。
                     if (shown != null) _accessory(shown, row, still),
                   ],
@@ -935,8 +957,8 @@ class _ChargeRing extends CustomPainter {
       old.progress != progress || old.color != color;
 }
 
-/// 轻提示：胶囊形，浮在底栏上方，不盖住底栏。
-void showDockToast(BuildContext context, String text) {
+/// 轻提示：胶囊形，浮在底栏上方，不盖住底栏。[above] 是底栏上方还要让开的高度。
+void showDockToast(BuildContext context, String text, {double above = 0}) {
   // 弹层里的 context 可能处在 SafeArea 内，直接取窗口的系统边距。
   final inset = MediaQueryData.fromView(View.of(context)).padding.bottom;
   ScaffoldMessenger.of(context)
@@ -950,7 +972,7 @@ void showDockToast(BuildContext context, String text) {
           32,
           0,
           32,
-          inset + 12 + GugaDock.height + 10,
+          inset + 12 + GugaDock.height + 10 + above,
         ),
         duration: const Duration(seconds: 2),
       ),

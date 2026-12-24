@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../ai_endpoint.dart';
 import 'agent_run.dart';
+import 'companion.dart';
 import 'completion.dart';
 import 'components/availability_binding.dart';
 import 'reply_protocol.dart';
@@ -30,6 +31,41 @@ class AgentReply {
   void recordRenderError(String source, String message) {
     if (active()) _renderErrors[source] = message;
   }
+
+  /// 立绘小咕嘎在说话：正文里的表情标记交给她，不显示也不入库。
+  bool companion = false;
+  PetFace? _face;
+  PetFace? get face => _face;
+  String _round = '';
+
+  String _shown(String text, {required bool streaming}) {
+    if (!companion) return text;
+    _face = faceIn(text) ?? _face;
+    return withoutFaces(text, streaming: streaming);
+  }
+
+  /// 最近一段话。用过工具时前面几段已经说过，她只说最新的这段。
+  String get saying {
+    if (historyCurrent?.call() == false) return '';
+    final tail = stripStreamingMemoryProtocol(
+      stripGugaUiDecisionMarker(_prose(_partial?.text ?? ''), streaming: true),
+    );
+    final text = _shown(tail, streaming: true).trim().isEmpty || _joined
+        ? _round
+        : withhold?.call(tail) == true
+        ? ''
+        : tail;
+    // 每次出字都会问一遍。她只说开头，卡片标题也在开头，长正文不用反复解析。
+    final head = text.length > 1500 ? text.substring(0, 1500) : text;
+    if (head == _saidOf) return _said;
+    _saidOf = head;
+    final body = _protocol?.present(head, streaming: true) ?? head;
+    return _said = _shown(body, streaming: true).trim();
+  }
+
+  String? _saidOf;
+  String _said = '';
+  bool _joined = false;
 
   String _stage = '正在准备';
   Timer? _ticker, _clock;
@@ -76,6 +112,7 @@ class AgentReply {
     TurnDecision? decision,
     AvailabilityBinding? availability,
   }) {
+    _saidOf = null;
     _protocol = ReplyProtocol(
       question,
       decision: decision,
@@ -101,7 +138,10 @@ class AgentReply {
       stripGugaUiDecisionMarker(_prose(_partial?.text ?? ''), streaming: true),
     );
     final text = _join(withhold?.call(tail) == true ? '' : tail);
-    return _protocol?.present(text, streaming: true) ?? text;
+    return _shown(
+      _protocol?.present(text, streaming: true) ?? text,
+      streaming: true,
+    );
   }
 
   void refresh() {
@@ -133,7 +173,10 @@ class AgentReply {
         : stripGugaUiDecisionMarker(_prose(answer.text));
     final part = withoutMemoryPayload(raw).trim();
     _memoryProtocol |= part != raw.trim();
-    if (withhold?.call(part) != true) _prefix = _join(part).trim();
+    if (withhold?.call(part) != true) {
+      _prefix = _join(part).trim();
+      if (part.isNotEmpty) _round = part;
+    }
     _partial = null;
     refresh();
   }
@@ -141,6 +184,8 @@ class AgentReply {
   /// 交付核对完整回答，另返回此前已显示的各轮，供末段引用失配时单独复核。
   String assemble(Completion answer) {
     final previous = _prefix;
+    if (answer.text.trim().isNotEmpty) _round = answer.text.trim();
+    _joined = true;
     answer.text = _join(answer.text);
     _prefix = '';
     return previous;
@@ -183,7 +228,10 @@ class AgentReply {
     final clean = edit != null && !protocol.plain
         ? stripEditBusiness(stripped)
         : stripped;
-    final body = protocol.present(clean, streaming: false);
+    final body = protocol.present(
+      _shown(clean, streaming: false),
+      streaming: false,
+    );
     _checkCurrent();
     run.present(body);
     final checked = await checkGugaReply(

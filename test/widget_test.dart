@@ -183,6 +183,26 @@ void main() {
       '代数',
     ]);
   });
+  test('没有教学班号的课不显示内部键，有教学班号的照常显示', () async {
+    await draft([row('高数'), row('线代', day: 2, classId: '2026-01')]).commit(
+      store,
+      store.revision,
+      newTable: false,
+      startDate: store.book.active.start,
+    );
+    final blocks = {for (final b in store.book.active.blocks) b.name: b};
+    // 合成身份仍留作对账用，只是不给用户看。
+    expect(blocks['高数']!.teachingClassId, isNotNull);
+    expect(blocks['高数']!.displayTeachingClassId, isNull);
+    expect(blocks['线代']!.displayTeachingClassId, '2026-01');
+    // 再次导入同样的数据不产生新课，对账不受影响。
+    expect(
+      draft([row('高数'), row('线代', day: 2, classId: '2026-01')])
+          .reconcileInto(LocalTerm.read(store.book.active.toJson())),
+      isEmpty,
+    );
+  });
+
   test('刷新保留调课并标出消失的教学班，同名班不继承旧课安排', () async {
     await draft([row('高数', classId: 'A'), row('高数', classId: 'B')]).commit(
       store,
@@ -1736,6 +1756,71 @@ void main() {
     expect(pill, findsNothing);
   });
 
+  testWidgets('切到空表改开学日期后再导入课程：标题周次与星期栏日期一致', (tester) async {
+    final today = schoolToday();
+    ({
+      String name,
+      int weekday,
+      int startSection,
+      int endSection,
+      List<int> weeks,
+      String? teacher,
+      String? location,
+      String? note,
+    }) course(String name) => (
+      name: name,
+      weekday: 1,
+      startSection: 1,
+      endSection: 2,
+      weeks: List.generate(20, (i) => i + 1),
+      teacher: null,
+      location: null,
+      note: null,
+    );
+    String md(DateTime d) => '${d.month}/${d.day}';
+    DateTime monday(DateTime start, int week) =>
+        DateTime(start.year, start.month, start.day + (week - 1) * 7);
+    await tester.runAsync(
+      () => store.change((b) {
+        b.active.start = today.subtract(const Duration(days: 35));
+        b.active.saveManual(course('代数'));
+      }),
+    );
+    tester.view.physicalSize = const Size(440, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(GugaApp(store: store));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('guga-dock-schedule')));
+    await tester.pumpAndSettle();
+    expect(find.text('第 6 周'), findsOneWidget);
+    // 停在设置页时新建空表并设为当前：空表没有翻页视图，控制器脱离。
+    await tester.tap(find.byKey(const ValueKey('guga-dock-settings')));
+    await tester.pumpAndSettle();
+    await tester.runAsync(
+      () => store.change((b) {
+        final fresh = LocalTerm.create('新表');
+        b.tables.add(fresh);
+        b.activeId = fresh.id;
+      }),
+    );
+    await tester.pumpAndSettle();
+    final start = today.subtract(const Duration(days: 14));
+    await tester.runAsync(() => store.change((b) => b.active.start = start));
+    await tester.pumpAndSettle();
+    // 导入课程后翻页视图重新挂上，不能停在旧课表的第 6 周。
+    await tester.runAsync(
+      () => store.change((b) => b.active.saveManual(course('物理'))),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('guga-dock-schedule')));
+    await tester.pumpAndSettle();
+    final startDay = DateTime(start.year, start.month, start.day);
+    expect(find.text('第 3 周'), findsOneWidget);
+    expect(find.text(md(monday(startDay, 3))), findsOneWidget);
+    expect(find.text(md(monday(startDay, 6))), findsNothing);
+  });
+
   testWidgets('打开先到今天页；点星期栏切到那天，滑过周末进入下一周，可回到今天', (tester) async {
     await tester.runAsync(
       () => store.change((book) {
@@ -2579,8 +2664,8 @@ void main() {
     await animate();
     expect(store.book.tables, hasLength(2));
     await tester.pump(const Duration(seconds: 6));
-    // 删课表要写课表文件，真实 IO 得在 runAsync 里才走得完。
-    for (var i = 0; i < 5; i++) {
+    // 删课表要写课表文件，真实 IO 得在 runAsync 里才走得完；机器忙时会慢，等到删完为止。
+    for (var i = 0; i < 100 && store.book.tables.length > 1; i++) {
       await tester.runAsync(
         () => Future.delayed(const Duration(milliseconds: 100)),
       );

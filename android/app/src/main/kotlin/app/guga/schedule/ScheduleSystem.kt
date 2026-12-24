@@ -45,6 +45,7 @@ object ScheduleSystem {
         }
         if (items.length() > 0) channel(c)
         applySchedule(c, items, oldCount)
+        WatchSync.push(c)
     }
 
     @Synchronized fun restore(c: Context) {
@@ -197,6 +198,7 @@ object ScheduleSystem {
     /** 下课时间；没有就按上课时间，再没有就当作全天有效。 */
     fun endMinute(course: JSONObject): Int =
         minuteOf(course.optString("end")) ?: minuteOf(course.optString("start")) ?: 24 * 60
+    /** 只发一条普通通知：和手机绑定的手表由系统转过去，不要设成只留本机（setLocalOnly）。 */
     fun notify(c: Context, index: Int) {
         val row = snapshot(c).optJSONArray("reminders")?.optJSONObject(index) ?: return
         if (kotlin.math.abs(row.getLong("time") - System.currentTimeMillis()) > 2*60*60*1000) return

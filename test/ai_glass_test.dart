@@ -337,8 +337,25 @@ void main() {
           ),
         ),
       );
+      // 交界线 y=220 两侧的亮度差：越小说明越糊。开合途中也要一直糊着、
+      // 平滑过渡，不能等动画结束才突然变糊。
+      Future<double> edge() async {
+        final f = await pixels(tester, key);
+        return pixel(f, 360, 223).r - pixel(f, 360, 216).r;
+      }
+
+      final sharp = await edge();
       await tester.tap(find.text('打开菜单'));
+      await tester.pump();
+      final opening = <double>[];
+      for (var i = 0; i < 11; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+        opening.add(await edge());
+      }
       await tester.pumpAndSettle();
+      final settled = await edge();
+      expect(opening[4], lessThan(sharp * .35));
+      expect((opening.last - settled).abs(), lessThan(.03));
       final frame = await pixels(tester, key);
       debugDisableShadows = previousShadows;
       final upper = pixel(frame, 360, 145).r;
@@ -356,6 +373,9 @@ void main() {
       expect(pixel(frame, 40, 145), const Color(0xFF202020));
       expect(pixel(frame, 40, 335), const Color(0xFFE0E0E0));
       await tester.tap(find.text('菜单操作 2'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 40));
+      expect(await edge(), lessThan(sharp * .35));
       await tester.pumpAndSettle();
       expect(selected, '2');
       expect(find.text('菜单操作 2'), findsNothing);
