@@ -131,7 +131,9 @@ void main() {
       false,
       0x2244ff,
     );
-    final packed = jsonDecode(packWearEvents([exam, course]).data);
+    final packed = jsonDecode(
+      packWearEvents([exam, course], LocalTerm.create('手环')),
+    );
     final rows = packed[0] as String;
     final first = int.parse(rows.substring(9, 11), radix: 36);
     expect(packed[1][first][2], isTrue);
@@ -222,6 +224,8 @@ void main() {
     expect('</script>'.allMatches(ux), hasLength(1));
     expect(ux, isNot(contains('GUGA_SCHEDULE_V1')));
     expect(ux, isNot(contains('隐私')));
+    expect(ux, isNot(contains('GUGA_AGENDA')));
+    expect(ux, contains('function makeAgenda('));
     expect(
       () => velaFiles(t, models.first, compiled: true),
       throwsFormatException,
@@ -243,6 +247,9 @@ void main() {
     ]);
     final js = utf8.decode(z.findFile('page/index.js')!.content);
     expect(js, contains('const compact = true'));
+    expect(js, contains('function makeAgenda('));
+    expect(js, isNot(contains('GUGA_AGENDA')));
+    expect(z.findFile('assets/band/pet-listen.png'), isNotNull);
     expect(js, contains('Page({'));
     expect(js, isNot(contains('DeviceRuntimeCore')));
     expect(js, isNot(contains('隐私')));
@@ -281,6 +288,10 @@ void main() {
     }
 
     expect(find.text('导出手环应用 BIN'), findsOneWidget);
+    expect(find.text('包含考试座位号'), findsOneWidget);
+    await tap('安装与手势');
+    expect(find.text('下滑看未来七天'), findsOneWidget);
+    await tap('安装与手势');
     await tap('换设备');
     await tap('小米 / REDMI');
     await tap('小米手环 9');
@@ -319,6 +330,35 @@ void main() {
       expect(ByteData.sublistView(file.content).getUint32(20), 490);
     }
     expect(tester.takeException(), isNull);
+  });
+
+  test('只有明确选入座位的设备应用包含座位，不影响日历或下一次导出', () async {
+    final t = fixture();
+    final model = bandFamilies.first.models.firstWhere(
+      (m) => m.app == WristApp.vela,
+    );
+    final events = wearEvents(t, includeSeats: true);
+    expect(wearCalendar(events, 10), isNot(contains('座位隐私')));
+    for (final enabled in [true, false]) {
+      final vela = await velaFiles(
+        t,
+        model,
+        compiled: true,
+        includeSeats: enabled,
+      );
+      final zepp = ZipDecoder().decodeBytes(
+        (await zeppExport(t, includeSeats: enabled)).$1,
+      );
+      for (final bytes in [
+        vela['pages/index/index.js']!,
+        zepp.findFile('page/index.js')!.content,
+      ]) {
+        final script = utf8.decode(bytes);
+        expect(script.contains('座位隐私'), enabled);
+        expect(script, isNot(contains('备注隐私')));
+        expect(script, isNot(contains('GUGA_AGENDA')));
+      }
+    }
   });
 
   testWidgets('小屏大字号不遮挡提醒按钮，长课名、空课表都可返回', (tester) async {

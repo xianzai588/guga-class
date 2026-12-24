@@ -720,6 +720,11 @@ const _paw = <_Px>[
 
 const _heart = <(int, int)>[(0, 0), (2, 0), (0, 1), (1, 1), (2, 1), (1, 2)];
 
+/// 供离线设备和静态预览复用同一帧，不创建动画控制器。
+void paintPetFrame(Canvas canvas, Size size, PetMood mood) {
+  _PetPainter(mood, 0, 0, 1, bottomAnchored: true).paint(canvas, size);
+}
+
 class _PetPainter extends CustomPainter {
   const _PetPainter(
     this.mood,

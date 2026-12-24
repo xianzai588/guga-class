@@ -72,8 +72,8 @@ void main() {
         'app.json',
         'page/index.js',
         'assets/icon.png',
-        'assets/plane-${0xec407a}.png',
-        'assets/plane-${0xff9800}.png',
+        for (final mood in ['listen', 'wait', 'work', 'done'])
+          'assets/pet-$mood.png',
         'LICENSE',
       ]),
     );
@@ -95,13 +95,27 @@ void main() {
       expect(alpha(n, 50), 255);
       expect(alpha(50, n), 255);
     }
-    final plane = zip.findFile('assets/plane-${0xec407a}.png')!.content;
-    expect(plane.sublist(12, 18), [52, 0, 42, 0, 32, 32]);
-    expect(plane.length, 64 + 52 * 42 * 4);
-    expect(plane.skip(64).any((pixel) => pixel != 0), isTrue);
+    final frames = <String>{};
+    for (final mood in ['listen', 'wait', 'work', 'done']) {
+      final pet = zip.findFile('assets/pet-$mood.png')!.content;
+      expect(pet.sublist(12, 18), [56, 0, 50, 0, 32, 32]);
+      expect(pet.length, 64 + 56 * 50 * 4);
+      expect(pet.skip(64).any((pixel) => pixel != 0), isTrue);
+      frames.add(base64Encode(pet));
+    }
+    expect(frames, hasLength(4));
     final script = read('page/index.js');
     expect(script, isNot(contains('隐私')));
     expect(script, isNot(contains('JSON.parse(')));
+    expect(script, isNot(contains('GUGA_AGENDA')));
+    expect(script, contains('function makeAgenda('));
+    final withSeats = ZipDecoder().decodeBytes(
+      await miBand7Package(t, includeSeats: true),
+    );
+    final optIn = utf8.decode(withSeats.findFile('page/index.js')!.content);
+    expect(optIn, contains('隐私座位'));
+    expect(optIn, isNot(contains('隐私教师')));
+    expect(optIn, isNot(contains('隐私备注')));
     final data = jsonDecode(
       RegExp(r'const data = (.*)').firstMatch(script)![1]!,
     );
@@ -123,6 +137,7 @@ void main() {
       ]);
     }
     final monday = DateTime.utc(2026, 9, 7).millisecondsSinceEpoch ~/ 86400000;
+    expect(data[3], [monday, t.weeks]);
     expect(events, [
       [monday, 930, 1020, '英语', '东楼', true, 0xff9800],
       [monday + 1, 615, 720, name, '南楼 201', false, 0xec407a],
@@ -150,7 +165,7 @@ void main() {
     expect(page, isNot(contains('长长')));
   });
 
-  test('统一配色同时用于考试和纸飞机，多个科目共用一张图', () async {
+  test('统一配色导出原始色值，不按科目增加位图', () async {
     final term = LocalTerm.create('配色');
     term.appearance['color'] = '#6699AA';
     for (final name in ['英语', '高等数学']) {
@@ -169,10 +184,9 @@ void main() {
       verify: true,
     );
     expect(
-      zip.files.where((f) => f.name.startsWith('assets/plane-')),
-      hasLength(1),
+      zip.files.where((f) => f.name.startsWith('assets/pet-')),
+      hasLength(4),
     );
-    expect(zip.findFile('assets/plane-${0x6699aa}.png'), isNotNull);
     final page = utf8.decode(zip.findFile('page/index.js')!.content);
     final data = jsonDecode(RegExp(r'const data = (.*)').firstMatch(page)![1]!);
     expect([for (final label in data[1]) label[3]], [0x6699aa, 0x6699aa]);

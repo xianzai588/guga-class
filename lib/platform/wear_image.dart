@@ -4,9 +4,23 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
-import '../sky_card.dart';
+import '../features/ai/mascot.dart';
 import 'wear_devices.dart';
 import 'wear_schedule.dart';
+
+/// 手表端 Brush.pastel 的整数混色。考试沿用固定粉色。
+Color wearAccent(WearEvent event) {
+  if (event.exam) return const Color(0xffffb3c7);
+  int mix(int value) => ((value & 255) + 255) ~/ 2;
+  return Color.fromARGB(
+    255,
+    mix(event.rgb >> 16),
+    mix(event.rgb >> 8),
+    mix(event.rgb),
+  );
+}
+
+const wearInk = Color(0xff231a20), wearSurface = Color(0xff26222b);
 
 enum ClockSpace {
   top('顶部留空'),
@@ -38,7 +52,7 @@ class WearImage extends CustomPainter {
     final w = model.width.toDouble(), h = model.height.toDouble();
     final scale = unit, pad = w * .07;
     final day = lessons.first.start;
-    const white = Color(0xfff6f7ff), soft = Color(0xffc6c8d0);
+    const white = Colors.white, soft = Color(0xffb9b3bd);
     canvas.save();
     canvas.scale(size.width / w, size.height / h);
     canvas.drawColor(Colors.black, BlendMode.src);
@@ -82,9 +96,9 @@ class WearImage extends CustomPainter {
       '${day.month}/${day.day}$suffix',
       pad,
       y,
-      w - 2 * pad,
+      w - 2 * pad - (w >= 152 ? 30 : 0),
       19 * scale,
-      const Color(0xffd6d1ff),
+      white,
       centered: true,
       bold: true,
     );
@@ -93,35 +107,36 @@ class WearImage extends CustomPainter {
     final offset = y + 34 * scale + (available - stride * list.length) * .24;
     for (var i = 0; i < list.length; i++) {
       final event = list[i], top = offset + i * stride;
-      final color = Color(0xff000000 | event.rgb);
+      final color = wearAccent(event);
+      final first = i == 0;
       final height = stride - 7 * scale;
       final rect = Rect.fromLTWH(pad, top, w - 2 * pad, height);
       final card = RRect.fromRectAndRadius(rect, Radius.circular(16 * scale));
-      canvas.drawRRect(
-        card,
-        Paint()..color = Color.lerp(const Color(0xff1e2126), color, .13)!,
-      );
-      canvas.save();
-      canvas.clipRRect(card);
-      final planeWidth = (w < 140 ? 28 : 47) * scale;
-      canvas.translate(rect.right - planeWidth, top);
-      SkyFlightPainter(
-        1,
-        color,
-      ).paint(canvas, Size(planeWidth, planeWidth * .81));
-      canvas.restore();
-      canvas.drawRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTWH(
-            pad + 6 * scale,
-            top + height * .13,
-            4 * scale,
-            height * .74,
+      canvas.drawRRect(card, Paint()..color = first ? color : wearSurface);
+      if (first && w >= 152) {
+        canvas.save();
+        canvas.translate(rect.right - 36 * scale, top - 25);
+        paintPetFrame(
+          canvas,
+          const Size(28, 25),
+          event.exam ? PetMood.work : PetMood.listen,
+        );
+        canvas.restore();
+      }
+      if (!first) {
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(
+              pad + 6 * scale,
+              top + height * .18,
+              4 * scale,
+              height * .64,
+            ),
+            Radius.circular(2 * scale),
           ),
-          Radius.circular(2 * scale),
-        ),
-        Paint()..color = color,
-      );
+          Paint()..color = color,
+        );
+      }
       final x = pad + 16 * scale, width = rect.width - 22 * scale;
       final s = math.min(scale, height / 84);
       label(
@@ -130,7 +145,7 @@ class WearImage extends CustomPainter {
         top + height * .08,
         width,
         (w < 140 ? 14 : 16) * s,
-        Color.lerp(color, white, .63)!,
+        first ? wearInk : color,
         bold: true,
       );
       label(
@@ -139,7 +154,7 @@ class WearImage extends CustomPainter {
         top + height * .35,
         width,
         22 * s,
-        white,
+        first ? wearInk : white,
         bold: true,
       );
       label(
@@ -150,7 +165,7 @@ class WearImage extends CustomPainter {
         top + height * .69,
         width,
         17 * s,
-        soft,
+        first ? wearInk : soft,
       );
     }
     canvas.restore();

@@ -5,10 +5,10 @@
     "appIdType": 0,
     "appType": "app",
     "appName": "咕嘎课表",
-    "version": { "code": 8, "name": "1.7.0" },
+    "version": { "code": 9, "name": "2.0.0" },
     "icon": "icon.png",
     "vender": "xianzai588",
-    "description": "离线倒计时和今日安排"
+    "description": "课程倒计时、考试和七日课表"
   },
   "runtime": {
     "apiVersion": { "compatible": "1.0.0", "target": "1.0.1", "minVersion": "1.0.0" }

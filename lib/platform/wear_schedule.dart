@@ -25,10 +25,11 @@ class WearEvent {
     this.name,
     this.room,
     this.exam,
-    this.rgb,
-  );
+    this.rgb, {
+    this.seat = '',
+  });
   final DateTime start, end;
-  final String name, room;
+  final String name, room, seat;
   final bool exam;
   final int rgb;
   String get title => exam ? '考试 · $name' : name;
@@ -38,8 +39,8 @@ class WearEvent {
   String get shortRoom => wearLine(room, 8, tail: true);
 }
 
-/// 只保留手腕上会用到的字段。老师、座位、备注和账号信息均不导出。
-List<WearEvent> wearEvents(LocalTerm term) {
+/// 座位只允许在本次离线应用导出时选入。日历、通知和图片均不包含。
+List<WearEvent> wearEvents(LocalTerm term, {bool includeSeats = false}) {
   final uniform = courseColorSetting(term.appearance);
   final events = <WearEvent>[];
   void add(
@@ -49,8 +50,9 @@ List<WearEvent> wearEvents(LocalTerm term) {
     String name,
     String room,
     bool exam,
-    String? courseCode,
-  ) {
+    String? courseCode, {
+    String seat = '',
+  }) {
     if (start < 0 || end > 1440 || start >= end) {
       throw FormatException('请检查「$name」的起止时间');
     }
@@ -76,6 +78,7 @@ List<WearEvent> wearEvents(LocalTerm term) {
         wearLine(room, 96, tail: true),
         exam,
         color.toARGB32() & 0xffffff,
+        seat: includeSeats ? wearLine(seat, 6, tail: true) : '',
       ),
     );
   }
@@ -95,7 +98,16 @@ List<WearEvent> wearEvents(LocalTerm term) {
   for (final e in term.exams) {
     final date = e.parsedDate;
     if (date == null) throw FormatException('请检查「${e.name}」的考试日期');
-    add(date, e.startMinute, e.endMinute, e.name, e.location, true, null);
+    add(
+      date,
+      e.startMinute,
+      e.endMinute,
+      e.name,
+      e.location,
+      true,
+      null,
+      seat: e.seat,
+    );
   }
   if (events.isEmpty) throw const FormatException('课表里还没有课程或考试');
 
@@ -108,8 +120,8 @@ List<WearEvent> wearEvents(LocalTerm term) {
 }
 
 /// 每个课次用 11 个 ASCII 字符保存，手环可按位置读数，避免展开整学期的对象。
-({String data, Set<int> colors}) packWearEvents(List<WearEvent> lessons) {
-  final labels = <(String, String, bool, int), int>{};
+String packWearEvents(List<WearEvent> lessons, LocalTerm term) {
+  final labels = <(String, String, bool, int, String), int>{};
   final events = <String>[];
   String digits(int number, int width) {
     final s = number.toRadixString(36);
@@ -125,6 +137,7 @@ List<WearEvent> wearEvents(LocalTerm term) {
       lesson.room.isEmpty ? '地点待定' : lesson.shortRoom,
       lesson.exam,
       lesson.rgb,
+      lesson.seat,
     );
     final id = labels.putIfAbsent(key, () => labels.length);
     final start =
@@ -137,20 +150,32 @@ List<WearEvent> wearEvents(LocalTerm term) {
   final data = jsonEncode([
     events.join(),
     [
-      for (final (name, room, exam, color) in labels.keys)
-        [name, room, exam, color],
+      for (final (name, room, exam, color, seat) in labels.keys)
+        [name, room, exam, color, if (seat.isNotEmpty) seat],
     ],
     // 离线设备按下标查找后续考试，避免每次翻页都扫描整学期。
     [
       for (var i = 0; i < lessons.length; i++)
         if (lessons[i].exam) i,
     ],
+    // 与手表同步使用相同的第一周周一。UTC 容器避免夏令时切换导致周次偏移。
+    [
+      DateTime.utc(
+                term.start.year,
+                term.start.month,
+                term.start.day,
+              ).millisecondsSinceEpoch ~/
+              Duration.millisecondsPerDay -
+          term.start.weekday +
+          1,
+      term.weeks,
+    ],
   ]);
   // 应用自身的导出预算。明确拒绝过大的课表，避免静默漏课。
   if (utf8.encode(data).length > 12 * 1024 || labels.length > 128) {
     throw const FormatException('手环课表过大，请拆分课表后再导出');
   }
-  return (data: data, colors: labels.keys.map((key) => key.$4).toSet());
+  return data;
 }
 
 /// RFC 5545 按 UTF-8 字节折行，续行空格也占一个字节。

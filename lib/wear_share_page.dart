@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:flutter/material.dart';
 
+import 'features/ai/mascot.dart' show PetMood, paintPetFrame;
 import 'features/workspaces/archives.dart';
 import 'features/workspaces/workspace.dart';
 import 'platform/mi_band_7.dart';
@@ -207,6 +208,7 @@ class _DeviceState extends State<_DevicePage> {
   BandModel get model => widget.model;
   String get name => archiveFileName(wearLine(term.name, 40));
   bool busy = false;
+  bool includeSeats = false;
   late final List<WearEvent> lessons = wearEvents(term);
 
   Future<void> run(Future<void> Function() action) async {
@@ -225,11 +227,19 @@ class _DeviceState extends State<_DevicePage> {
 
   Future<void> exportApp() async {
     final (data, suffix) = switch (model.app!) {
-      WristApp.mi7 => (await miBand7Package(term), 'band7-1.7.bin'),
-      WristApp.vela => await velaExport(term, model),
-      WristApp.zepp => await zeppExport(term),
+      WristApp.mi7 => (
+        await miBand7Package(term, includeSeats: includeSeats),
+        'band7-2.0.bin',
+      ),
+      WristApp.vela => await velaExport(
+        term,
+        model,
+        includeSeats: includeSeats,
+      ),
+      WristApp.zepp => await zeppExport(term, includeSeats: includeSeats),
     };
     if (mounted) {
+      if (includeSeats) setState(() => includeSeats = false);
       await widget.source.deliver(
         context,
         data,
@@ -334,14 +344,7 @@ class _DeviceState extends State<_DevicePage> {
           _WristPreview(read: () => lessons),
           if (app != null)
             IosGroup(
-              header: '离线倒计时与今日课程',
-              footer: switch (app) {
-                WristApp.mi7 => '通过兼容的安装工具发送到小米手环 7。上滑看今天，下滑返回倒计时。课表有变动时需重新导出。',
-                WristApp.vela =>
-                  '需设备固件和安装工具支持 Vela 快应用。上下滑动切换页面。课表变动后重新导出。${Platform.isAndroid ? '' : '请在电脑上用小米工具编译工程。'}',
-                WristApp.zepp =>
-                  '使用 Zepp 开发者工具安装，需支持相应的开发者模式。请勿与小米手环 7 的安装包混用。',
-              },
+              header: '离线课表与考试',
               children: [
                 IosRow(
                   icon: Icons.watch_rounded,
@@ -354,6 +357,50 @@ class _DeviceState extends State<_DevicePage> {
                   },
                   subtitle: '${model.size} · ${term.name}',
                   onTap: () => run(exportApp),
+                ),
+                if (term.exams.any((e) => e.seat.trim().isNotEmpty))
+                  IosRow(
+                    icon: Icons.event_seat_rounded,
+                    title: '包含考试座位号',
+                    subtitle: '仅写入本次导出的手环应用',
+                    trailing: IosSwitch(
+                      value: includeSeats,
+                      onChanged: busy
+                          ? null
+                          : (v) => setState(() => includeSeats = v),
+                    ),
+                  ),
+                IosDisclosure(
+                  title: '安装与手势',
+                  icon: Icons.swap_vert_rounded,
+                  tint: tint,
+                  child: Column(
+                    children: [
+                      IosInfoRow(
+                        Icons.install_mobile_rounded,
+                        tint,
+                        '安装手环应用',
+                        switch (app) {
+                          WristApp.mi7 => '用兼容的安装工具发送到小米手环 7。课表变动后需重新导出。',
+                          WristApp.vela =>
+                            '需设备固件和安装工具支持 Vela 快应用。课表变动后重新导出。${Platform.isAndroid ? '' : '请在电脑上用小米工具编译工程。'}',
+                          WristApp.zepp => '使用 Zepp 开发者工具安装。课表变动后需重新导出。',
+                        },
+                      ),
+                      IosInfoRow(
+                        Icons.arrow_upward_rounded,
+                        tint,
+                        '上滑看今天和考试',
+                        '今天的课上完后，上滑直接看考试。',
+                      ),
+                      IosInfoRow(
+                        Icons.arrow_downward_rounded,
+                        tint,
+                        '下滑看未来七天',
+                        '从倒计时页下滑，按日期查看课表。反向滑动逐页返回。',
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
@@ -526,7 +573,7 @@ class _WristPreviewState extends State<_WristPreview> {
     final minutes = (remaining.inMilliseconds / 60000).ceil();
     final span = active ? event.end.difference(event.start).inMinutes : 15;
     final fraction = (1 - minutes / span).clamp(0.0, 1.0);
-    final accent = Color(0xff000000 | event.rgb);
+    final accent = wearAccent(event);
     final today = DateTime.utc(wall.year, wall.month, wall.day);
     final days = event.start.difference(today).inDays;
     final day = days == 0
@@ -540,29 +587,95 @@ class _WristPreviewState extends State<_WristPreview> {
         : minutes > 180
         ? '${minutes ~/ 60} 小时${minutes % 60 == 0 ? "" : " ${minutes % 60} 分"}'
         : '$minutes 分钟';
-    return SkyCard(
-      label: Text('距$target $countdown'),
-      title: wearLine(event.title, 18),
-      details: Text(
-        '$day  ${event.span}\n${event.room.isEmpty ? "地点待定" : wearLine(event.room, 18, tail: true)}',
+    final mood = active
+        ? PetMood.work
+        : minutes <= span
+        ? PetMood.wait
+        : days > 0
+        ? PetMood.done
+        : PetMood.listen;
+    final theme = Theme.of(context);
+    final room = event.room.isEmpty
+        ? '地点待定'
+        : wearLine(event.room, 18, tail: true);
+    return Container(
+      margin: const EdgeInsets.symmetric(horizontal: 16),
+      padding: const EdgeInsets.fromLTRB(14, 10, 14, 14),
+      decoration: BoxDecoration(
+        color: theme.brightness == Brightness.dark ? Colors.black : wearSurface,
+        borderRadius: BorderRadius.circular(25),
       ),
-      color: accent,
-      background: Color.alphaBlend(
-        accent.withValues(alpha: .08),
-        Theme.of(context).colorScheme.surfaceContainerLowest,
-      ),
-      footer: active || minutes <= span
-          ? LinearProgressIndicator(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              const SizedBox(width: 10),
+              CustomPaint(size: const Size(56, 50), painter: _WristPet(mood)),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 12, top: 6),
+                  child: Text(
+                    '距$target $countdown',
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w700,
+                      color: accent,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          Container(
+            decoration: BoxDecoration(
               color: accent,
-              backgroundColor: accent.withValues(alpha: .16),
-              borderRadius: BorderRadius.circular(6),
-              minHeight: 6,
-              value: fraction,
-              semanticsLabel: active ? '课程或考试进度' : '开始前 15 分钟',
-            )
-          : null,
+              borderRadius: BorderRadius.circular(19),
+            ),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  wearLine(event.title, 18),
+                  style: theme.textTheme.titleLarge?.copyWith(
+                    color: wearInk,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  '$day  ${event.span}\n$room',
+                  style: theme.textTheme.bodyLarge?.copyWith(color: wearInk),
+                ),
+                if (active || minutes <= span) ...[
+                  const SizedBox(height: 10),
+                  LinearProgressIndicator(
+                    color: wearInk,
+                    backgroundColor: Colors.white.withValues(alpha: .55),
+                    borderRadius: BorderRadius.circular(6),
+                    minHeight: 8,
+                    value: fraction,
+                    semanticsLabel: active ? '课程或考试进度' : '开始前 15 分钟',
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
+}
+
+class _WristPet extends CustomPainter {
+  const _WristPet(this.mood);
+  final PetMood mood;
+  @override
+  void paint(Canvas canvas, Size size) => paintPetFrame(canvas, size, mood);
+  @override
+  bool shouldRepaint(_WristPet oldDelegate) => mood != oldDelegate.mood;
 }
 
 int firstWearDay(List<String> dates, DateTime today) {

@@ -24,9 +24,13 @@ Future<Map<String, Uint8List>> velaFiles(
   LocalTerm term,
   BandModel model, {
   required bool compiled,
+  bool includeSeats = false,
 }) async {
   if (model.app != WristApp.vela) throw const FormatException('请选择 Vela 手环');
-  final (:data, :colors) = packWearEvents(wearEvents(term));
+  final data = packWearEvents(
+    wearEvents(term, includeSeats: includeSeats),
+    term,
+  );
   Future<String> read(String path) =>
       rootBundle.loadString('assets/vela/$path');
   final manifest = jsonDecode(await read('manifest.json'));
@@ -39,7 +43,8 @@ Future<Map<String, Uint8List>> velaFiles(
     model.capsule ? 96 : 42,
   ];
   final ext = compiled ? 'js' : 'ux';
-  final script = await read('index.$ext');
+  final source = await read('index.$ext');
+  final script = compiled ? source : await withWearAgenda(source);
   const marker = '"GUGA_SCHEDULE_V1"';
   if (marker.allMatches(script).length != 1) {
     throw const FormatException('请更新手环模板');
@@ -61,7 +66,8 @@ Future<Map<String, Uint8List>> velaFiles(
     'pages/index/index.$ext': utf8.encode(script.replaceFirst(marker, value)),
     'common/icon.png': await wearIcon(png: true),
     'common/LICENSE.txt': utf8.encode(await rootBundle.loadString('LICENSE')),
-    for (final c in colors) 'common/p$c.png': await wearPlane(c, png: true),
+    for (final entry in (await wearPets(png: true, scale: 4)).entries)
+      'common/${entry.key}': entry.value,
     if (compiled)
       'META-INF/build.txt': utf8.encode('toolkit=2.0.5\ncomponent=true'),
   };
@@ -73,9 +79,15 @@ const _toolkit = {'toolkit': '2.0.5', 'component': true};
 Future<Uint8List> velaPackage(
   LocalTerm term,
   BandModel model,
-  VelaSigner signer,
-) async {
-  final files = await velaFiles(term, model, compiled: true);
+  VelaSigner signer, {
+  bool includeSeats = false,
+}) async {
+  final files = await velaFiles(
+    term,
+    model,
+    compiled: true,
+    includeSeats: includeSeats,
+  );
   return buildVelaRpk(files, signer, jsonEncode(_toolkit));
 }
 
@@ -83,13 +95,22 @@ Future<WearExport> velaExport(
   LocalTerm term,
   BandModel model, {
   bool project = false,
+  bool includeSeats = false,
 }) async {
   final suffix = 'vela-${model.width}x${model.height}';
   if (Platform.isAndroid && !project) {
     final key = await VelaSigner.android();
-    return (await velaPackage(term, model, key), '$suffix.rpk');
+    return (
+      await velaPackage(term, model, key, includeSeats: includeSeats),
+      '$suffix.rpk',
+    );
   }
-  final files = await velaFiles(term, model, compiled: false);
+  final files = await velaFiles(
+    term,
+    model,
+    compiled: false,
+    includeSeats: includeSeats,
+  );
   return (
     _archive({
       'package.json': utf8.encode(
@@ -111,12 +132,18 @@ Future<WearExport> velaExport(
 }
 
 /// 将页面交给 Zeus 的 Page 注册器。Zeus 负责编译和目标机图片转换。
-Future<WearExport> zeppExport(LocalTerm term) async {
-  final (:data, :colors) = packWearEvents(wearEvents(term));
+Future<WearExport> zeppExport(
+  LocalTerm term, {
+  bool includeSeats = false,
+}) async {
+  final data = packWearEvents(
+    wearEvents(term, includeSeats: includeSeats),
+    term,
+  );
   Future<String> read(String path) =>
       rootBundle.loadString('assets/mi_band_7/$path');
   final base = jsonDecode(await read('app.json'));
-  final script = (await read('index.js'))
+  final script = (await withWearAgenda(await read('index.js')))
       .replaceFirst('/* GUGA_AMAZFIT */false', 'true')
       .replaceFirst(
         r'__$$hmAppManager$$__.currentApp.current.module = DeviceRuntimeCore.Page(',
@@ -150,8 +177,8 @@ Future<WearExport> zeppExport(LocalTerm term) async {
       'assets/band/raw/LICENSE.txt': utf8.encode(
         await rootBundle.loadString('LICENSE'),
       ),
-      for (final c in colors)
-        'assets/band/plane-$c.png': await wearPlane(c, png: true),
+      for (final entry in (await wearPets(png: true)).entries)
+        'assets/band/${entry.key}': entry.value,
       'LICENSE': utf8.encode(await rootBundle.loadString('LICENSE')),
       'README.txt': utf8.encode(
         '需要 Zepp 开发者模式。用你在 Zepp 开放平台申请的 appId 替换 app.json 的示例值，再运行 zeus build 或 zeus preview。',

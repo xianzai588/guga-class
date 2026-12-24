@@ -22,7 +22,11 @@ if (!existsSync(join(dir, 'sign/private.pem')) && !existsSync(join(dir, 'sign/ce
 writeFileSync(join(dir,'package.json'), JSON.stringify({name:'guga-wrist',private:true,devDependencies:{'aiot-toolkit':'2.0.5'}}))
 copyFileSync(join(root,'ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-60x60@2x.png'),join(dir,'src/common/icon.png'))
 for (const file of ['app.ux','manifest.json','index.ux']) {
-  copyFileSync(join(source,file),join(dir,'src',file==='index.ux'?'pages/index':'',file))
+  if (file === 'index.ux') {
+    const agenda = readFileSync(join(root,'assets/mi_band_7/agenda.js'),'utf8')
+    const page = readFileSync(join(source,file),'utf8').replace('/* GUGA_AGENDA */', () => agenda)
+    writeFileSync(join(dir,'src/pages/index',file),page)
+  } else copyFileSync(join(source,file),join(dir,'src',file))
 }
 execFileSync(process.execPath,[tool,'release'],opt)
 for (const file of ['app.js','index.js']) {

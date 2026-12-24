@@ -7,7 +7,7 @@
 <p>
   <img src="screenshots/wearable-brands.png" alt="从分享菜单选择品牌" width="260">
   <img src="screenshots/wearable-alerts.png" alt="小米手环 7 的课前提醒和导出入口" width="260">
-  <img src="screenshots/wearable-exam.png" alt="深色模式下的考试进度和手环快捷入口" width="260">
+  <img src="screenshots/wearable-exam.png" alt="深色模式下的安装与手势说明" width="260">
 </p>
 
 ## 只想上课前振动
@@ -39,16 +39,22 @@
 - 小米手环 7 按[专用说明](mi-band-7.md)安装。请停用有重启反馈的 1.3.0。
 - 小米 Vela 设备用「导出快应用 RPK」，把文件交给对应型号支持的安装工具。Android 在本机生成独立签名密钥。卸载手机应用或更换手机后密钥会变化，原应用可能无法覆盖安装。iOS 和桌面导出工程 ZIP，解压后在项目根执行 `npm install` 和 `npm run build`，产物在 `dist`。不要把工程解压到名为 `build` 的目录下。屏幕尺寸依据[小米多屏适配文档](https://iot.mi.com/vela/quickapp/zh/guide/multi-screens/)和 [10 Pro 规格](https://www.mi.com/prod/xiaomi-smart-band-10-pro/specs)。
 - Amazfit Band 7 的 ZIP 需要在电脑解压，使用自己的 Zepp 开发者应用 ID，执行 `zeus build -t band` 生成 ZAB，或按 [Zepp 真机预览说明](https://docs.zepp.com/zh-cn/docs/guides/quick-start/preview/)使用开发者模式。预览流程可能把包交给平台，请先用示例课表测试。
-- 打开后显示倒计时，进度环按课前 15 分钟或上课、考试时长计算。上滑进入今天，每页两项，翻到末页再上滑可看之后的考试。今天没课或最后一节课结束时，若有未结束的考试，列表直接显示「考试日程」。下滑逐页返回。保留系统横滑手势。按分钟刷新，退出后靠手机提醒。离线课表需在变更后重新导出。单份数据上限为 12 KiB 和 128 种不同课程标签，超过上限会提示，不会静默截掉课次。
 
-考试日程按时间排列，显示日期、起止时间、科目和考场。修改考试后，需要重新导出并安装离线包。系统日历同步可独立使用。
+### 离线应用 2.0
 
-以下是 Vela 模拟器截图。从左至右是考试倒计时、今日课表、考试日程和宽屏课前倒计时。左图与上方的手机考试卡片都在 00:16 显示距交卷 19 分钟。三种尺寸都测试了启动、上下滑动、翻页和返回。实体设备的安装限制、横滑退出、续航和通知转发仍要以实际使用为准。
+- 打开即显示当前或下一项。沿用[安卓手表版](../watch/app/src/main/kotlin/app/guga/watch/WatchView.kt)的像素小咕嘎、倒计时气泡、浅色主卡和深色列表。外圈和进度条在课前 15 分钟开始，开课或开考后按实际时长重新计时。考试与课程重叠时优先显示考试。
+- 从首页**上滑**查看剩余课程，每页两节。继续上滑依次看考试。今天的课已上完或当天没有课时，有未结束的考试就直接进入考试页。每场显示倒数天数、日期、起止时间、科目和考场。
+- 从首页**下滑**查看未来七天的日期、周次、课程与考试。反向滑动逐页返回。设备横滑交给系统。手环端按分钟更新，不用点击，也不在后台常驻。振动提醒依靠手机通知。
+- 手机上若已填写考场座位，导出应用前可打开「包含考试座位号」。默认关闭，仅对本次导出有效。通知、ICS、图片和系统日历不写入座位号。
+- 手机「同步到手表」用于安装安卓手表 APK 的设备。手环离线包通过文件更新，修改课表或考试后需重新导出并安装。单份课表数据上限为 12 KiB 和 128 种不同标签，超限会明确提示。
+
+以下是 Vela 模拟器中的考试倒计时、今日课程、考试日程、次日课表和宽屏倒计时。三种分辨率均检查了启动、上下滑动、翻页和返回。实体设备的安装限制、横滑退出、续航和通知转发仍需实测。
 
 <p>
   <img src="screenshots/vela-192-home.png" alt="192 × 490 倒计时" height="310">
   <img src="screenshots/vela-212-list.png" alt="212 × 520 今日课程" height="310">
   <img src="screenshots/vela-212-exams.png" alt="212 × 520 考试日程" height="310">
+  <img src="screenshots/vela-212-tomorrow.png" alt="212 × 520 次日课表" height="310">
   <img src="screenshots/vela-336-home.png" alt="336 × 480 倒计时" height="310">
 </p>
 
@@ -61,7 +67,7 @@
 
 ## 开发与复核
 
-在 Android 只读模拟器上用示例存档覆盖升级，检查了文件保存、通知栏内容和测试提醒。示例学期剩余 159 节课和 1 场考试。打开课程和考试提醒后有 160 个课前闹钟，退到后台再打开后仍有 160 个。选择仅课程后剩 159 个，关闭后为 0 个。手环是否振动需要在实际配对后测试。
+Android 只读模拟器已验证 2.2.0 到 2.3.0 的覆盖安装、示例存档导入、浅色和深色切换、BIN 与 RPK 保存。两种格式的手机导出脚本和课表数据与命令行导出结果一致。通知和手机闹钟可独立使用，手环是否振动需要在实际配对后测试。
 
 `assets/vela` 中的 UX 是源码，两个 JS 文件是使用小米工具编译的手机打包模板。手机端在签名前用 JSON 字符串填入课表和屏幕尺寸。手环通过原生[弧形进度条](https://iot.mi.com/vela/quickapp/zh/components/basic/progress.html)和直线绘制外环，无需解码整屏图片。应用私钥由 Android Keystore 管理。下面的示例构建只使用本机 `output/vela-tool/sign` 中的测试密钥，首次运行需要 OpenSSL。可设置 `OPENSSL` 环境变量指定可执行文件。
 
@@ -74,6 +80,6 @@ node --test tool/mi_band_7.test.cjs tool/vela.test.cjs
 flutter test --no-pub test/wearables_test.dart test/mi_band_7_test.dart test/widget_test.dart test/schedule_validation_test.dart
 ```
 
-修改 UX 后执行 `node tool/build_vela.cjs` 刷新模板。示例导出在 `output/wrist-demo`，可用 `--dart-define=GUGA_DEMO_FONT=本机中文字体路径` 额外生成各尺寸 PNG。签名测试使用同一个测试证书，逐字节比较手机实现和小米工具为示例包生成的签名块。禁止提交私钥和个人数据。
+修改 UX 或共享的 `assets/mi_band_7/agenda.js` 后执行 `node tool/build_vela.cjs` 刷新模板。示例导出在 `output/wrist-demo`，可用 `--dart-define=GUGA_DEMO_FONT=本机中文字体路径` 额外生成各尺寸 PNG。签名测试使用同一个测试证书，逐字节比较手机实现和小米工具为示例包生成的签名块。禁止提交私钥和个人数据。
 
 已验证 Android 模拟器的分享页和手机通知、文件结构、示例编译和脚本交互。实体手环的安装、手势、振动、稳定性和耗电仍待验证。iOS 端尚未在 Xcode 上编译。
