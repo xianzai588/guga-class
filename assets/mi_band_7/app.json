@@ -5,7 +5,7 @@
     "appIdType": 0,
     "appType": "app",
     "appName": "咕嘎课表",
-    "version": { "code": 7, "name": "1.6.0" },
+    "version": { "code": 8, "name": "1.7.0" },
     "icon": "icon.png",
     "vender": "xianzai588",
     "description": "离线倒计时和今日安排"

@@ -225,7 +225,7 @@ class _DeviceState extends State<_DevicePage> {
 
   Future<void> exportApp() async {
     final (data, suffix) = switch (model.app!) {
-      WristApp.mi7 => (await miBand7Package(term), 'band7-1.6.bin'),
+      WristApp.mi7 => (await miBand7Package(term), 'band7-1.7.bin'),
       WristApp.vela => await velaExport(term, model),
       WristApp.zepp => await zeppExport(term),
     };
@@ -415,7 +415,7 @@ class _DeviceState extends State<_DevicePage> {
                 IosRow(
                   icon: Icons.sync_rounded,
                   title: phone.calendarOn() ? '系统日历同步已开启' : '同步到系统日历',
-                  subtitle: '跟随当前课表更新，仅课程，不设闹钟',
+                  subtitle: '同步当前课表的课程和考试，不设闹钟',
                   onTap: phone.calendarOn() ? null : () => run(phone.calendar),
                 ),
               IosRow(

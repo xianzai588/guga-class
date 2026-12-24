@@ -35,8 +35,9 @@
       <text class="hint" style="margin-top: {{wide ? 2 : 16}}px;">上滑看今天</text>
     </div>
     <div class="column" show="{{page > 0}}">
-      <text class="clock">今天 {{page}}/{{pages}}</text>
-      <div class="item" for="{{items}}">
+      <text class="clock">{{listTitle}}</text>
+      <div class="item" for="{{items}}" style="height: {{$item.height}}px;">
+        <text class="examDate" if="{{$item.date}}" style="color: {{$item.color}};">{{$item.date}}</text>
         <text class="period" style="color: {{$item.color}}; font-size: {{$item.timeSize}}px;">{{$item.span}}</text>
         <text class="name" style="font-size: {{$item.size}}px;">{{$item.name}}</text>
         <text class="room">{{$item.place}}</text>
@@ -48,7 +49,8 @@
 <script>
 // Replaced before signing. The schedule and screen geometry are data only.
 const schedule = JSON.parse("GUGA_SCHEDULE_V1")
-const shape = schedule[2] || [192, 490, 96]
+const examRows = schedule[2]
+const shape = schedule[3] || [192, 490, 96]
 const bend = shape[2], straight = shape[0] - 2 * bend, side = shape[1] - 2 * bend
 const arc = Math.PI * (bend - 7) / 2
 const rows = schedule[0], labels = schedule[1], count = rows.length / 11
@@ -81,6 +83,34 @@ function mix(a, b, t) {
   return hex(c)
 }
 
+// Keep today's existing timeline until the last class ends. Then open
+// directly on unexpired exams. The phone supplies sorted exam indices.
+function listPlan(now, begin, limit) {
+  let last = 0
+  for (let i = begin; i < limit; i++) {
+    if (!info(i)[2]) last = Math.max(last, end(i))
+  }
+  const today = now < last
+  let change = today ? last : Infinity
+  const upcoming = []
+  for (let j = 0; j < examRows.length; j++) {
+    const i = examRows[j]
+    if (i < begin) continue
+    if (i < limit) {
+      if (today || end(i) <= now) continue
+      change = Math.min(change, end(i))
+    }
+    upcoming.push(i)
+  }
+  const lessons = today || !upcoming.length ? Math.max(1, Math.ceil((limit - begin) / 2)) : 0
+  const exams = Math.ceil(upcoming.length / 2)
+  return { change, upcoming, lessons, exams }
+}
+function examDate(i) {
+  const date = new Date(start(i) * 60000)
+  return (date.getUTCMonth() + 1) + '/' + date.getUTCDate() + '  周' + '日一二三四五六'[date.getUTCDay()]
+}
+
 export default {
   private: {
     page: 0, pages: 1, clock: '', name: '', nameSize: 22, place: '', span: '', badge: '',
@@ -88,11 +118,12 @@ export default {
     percent: 0,
     wide: straight > 0, bend: bend, radius: bend - 4,
     ne: 0, east: 0, se: 0, south: 0, sw: 0, west: 0, nw: 0, westTop: 0, eastTop: 0, caption: '', number: '', numberSize: 72, unit: '',
-    items: [], hint: '', midnight: -1
+    listTitle: '', items: [], hint: '', midnight: -1
   },
   onShow() {
     this._shown = true
     this._lastPage = -1
+    this._plan = null
     this.tick()
   },
   onHide() {
@@ -133,25 +164,42 @@ export default {
     if (day !== this.midnight) {
       this.midnight = day
       this.page = 0
+      this._plan = null
     }
-    if (this.page && this._lastPage === this.page) return
+    if (this._plan && (now >= this._plan.change || now < this._plannedAt)) {
+      this._plan = null
+      if (this.page) this.page = 1
+    }
+    if (this.page && this._plan && this._lastPage === this.page) return
     this._lastPage = this.page
     const a = first(day), b = first(day + 1440)
-    this.pages = Math.max(1, Math.ceil((b - a) / 2))
     if (this.page) {
+      if (!this._plan) {
+        this._plan = listPlan(now, a, b)
+        this._plannedAt = now
+      }
+      const plan = this._plan
+      this.pages = plan.lessons + plan.exams
+      const exam = this.page > plan.lessons
+      const index = exam ? this.page - plan.lessons : this.page
+      const pages = exam ? plan.exams : plan.lessons
+      this.listTitle = (exam ? '考试日程' : '今天') + (exam && pages === 1 ? '' : ' ' + index + '/' + pages)
       const list = []
-      const base = a + (this.page - 1) * 2
-      for (let i = base; i < Math.min(b, base + 2); i++) {
+      const base = (index - 1) * 2
+      const total = exam ? plan.upcoming.length : b - a
+      for (let j = base; j < Math.min(total, base + 2); j++) {
+        const i = exam ? plan.upcoming[j] : a + j
         const c = info(i)
         list.push({
           name: c[0], size: titleSize(c[0]), place: c[1],
-          span: (c[2] ? '考 ' : '') + span(i), timeSize: c[2] ? 17 : 19,
+          date: exam ? examDate(i) : '', height: exam ? 144 : 122,
+          span: (!exam && c[2] ? '考 ' : '') + span(i), timeSize: !exam && c[2] ? 17 : 19,
           color: mix(c[3], 0xffffff, 0.4)
         })
       }
-      if (!list.length) list.push({ name: '今天没课', size: 22, span: '', timeSize: 19, place: '', color: '#ffffff' })
+      if (!list.length) list.push({ name: '今天没课', height: 122, date: '', size: 22, span: '', timeSize: 19, place: '', color: '#ffffff' })
       this.items = list
-      this.hint = this.page < this.pages ? '上滑看更多' : '下滑返回'
+      this.hint = index < pages ? '上滑看更多' : !exam && plan.exams ? '上滑看考试' : '下滑返回'
       return
     }
     this.clock = time(now)
@@ -227,11 +275,12 @@ text { color: #f6f7ff; text-align: center; }
 .name { lines: 1; text-overflow: ellipsis; font-size: 22px; width: 100%; height: 33px; text-align: left; }
 .room { lines: 1; text-overflow: ellipsis; font-size: 17px; width: 100%; height: 26px; color: #cecfd6; text-align: left; }
 .time { font-size: 17px; text-align: left; height: 28px; }
-.bar { height: 7px; width: 100%; stroke-width: 6px; layer-color: #51545c; margin-top: 5px; }
+.bar { height: 9px; width: 100%; stroke-width: 8px; layer-color: #51545c; margin-top: 5px; }
 .caption { font-size: 21px; color: #d6d1ff; margin-top: 13px; }
 .number { width: 88%; height: 90px; }
 .unit { font-size: 19px; height: 31px; }
 .hint { font-size: 16px; color: #adaeb6; margin-top: 16px; }
 .item { flex-direction: column; width: 86%; height: 122px; margin-top: 10px; padding: 12px; background-color: #1e2126; border-radius: 20px; }
+.examDate { width: 100%; text-align: left; font-size: 16px; height: 25px; }
 .period { width: 100%; text-align: left; font-size: 19px; height: 31px; }
 </style>

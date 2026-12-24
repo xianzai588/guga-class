@@ -109,6 +109,7 @@ void main() {
     final labels = data[1] as List;
     expect(labels.length, 3);
     expect(rows.length, 4 * 11);
+    expect(data[2], [0]);
     final events = <List<Object?>>[];
     for (var i = 0; i < rows.length; i += 11) {
       int field(int a, int b) =>

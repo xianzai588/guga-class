@@ -270,6 +270,7 @@ class SettingsTab extends StatelessWidget {
                 icon: Icons.calendar_month_rounded,
                 tint: const Color(0xFFFF453A),
                 title: '同步到系统日历',
+                subtitle: '课程与考试，不设闹钟',
                 trailing: IosSwitch(
                   key: const ValueKey('guga-calendar-switch'),
                   value: store.book.calendarEnabled,

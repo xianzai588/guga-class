@@ -41,12 +41,41 @@
     return c
   }
 
+  const examRows = data[2]
+  // Keep today's existing timeline until the last class ends. Then open
+  // directly on unexpired exams. The phone supplies sorted exam indices.
+  function listPlan(now, begin, limit) {
+    let last = 0
+    for (let i = begin; i < limit; i++) {
+      if (!label(i)[2]) last = Math.max(last, end(i))
+    }
+    const today = now < last
+    let change = today ? last : Infinity
+    const upcoming = []
+    for (let j = 0; j < examRows.length; j++) {
+      const i = examRows[j]
+      if (i < begin) continue
+      if (i < limit) {
+        if (today || end(i) <= now) continue
+        change = Math.min(change, end(i))
+      }
+      upcoming.push(i)
+    }
+    const lessons = today || !upcoming.length ? Math.max(1, Math.ceil((limit - begin) / 2)) : 0
+    const exams = Math.ceil(upcoming.length / 2)
+    return { change, upcoming, lessons, exams }
+  }
+  function examDate(i) {
+    const date = new Date(start(i) * 60000)
+    return (date.getUTCMonth() + 1) + '/' + date.getUTCDate() + '  周' + '日一二三四五六'[date.getUTCDay()]
+  }
+
   function build() {
     if (screen) return
     const clock = hmSensor.createSensor(hmSensor.id.TIME)
     const widgets = {}, hidden = {}, values = []
-    let drawing = false
-    let page = 0, midnight = -1, begin, limit, pages, previous = -1
+    let drawing = false, datesShown = false
+    let page = 0, midnight = -1, begin, limit, plan, previous = -1
     let nextChange = 0, target = 0, duration = 0, active = false
     let accent, planeColor, lastWidth, lastDistance
     const swipes = typeof hmApp !== 'undefined' && hmApp.gesture &&
@@ -142,35 +171,50 @@
       box('tip', Math.round(x) - 4, Math.round(y) - 4, 8, 8, 4, fraction ? 0xe4e0ff : gray)
     }
 
-    function lesson(i, y, slot) {
-      const info = i < limit ? label(i) : null
+    function lesson(i, y, slot, exam) {
+      const info = i === undefined ? null : label(i)
       const color = info ? info[3] : soft
       const title = info ? info[0] : begin === limit && slot === 1 ? '今天没课' : ''
       const room = info ? info[1] : ''
       box(slot === 1 ? 'chip' : 'dot', 19, y + 9, 12, 12, 6, info ? color : cell)
+      const name = slot === 1 ? 2 : 6
+      if (exam && info) {
+        // Reuse the hidden number and badge slots for the two exam dates.
+        datesShown = true
+        const tint = mix(color, white, 0.4)
+        text(slot === 1 ? 5 : 10, examDate(i), 40, y - 3, 142, 26, 17, tint, true)
+        text(slot, span(i), 40, y + 23, 142, 25, 19, tint, true)
+        text(name, title, 40, y + 48, 142, 32, title.length > 6 ? 19 : 22, white, true)
+        text(name + 1, room, 40, y + 80, 142, 26, 17, soft, true)
+        return
+      }
       text(slot, info ? (info[2] ? '考 ' : '') + span(i) : '', 40, y, 142, 30,
         info && info[2] ? 17 : 20, mix(color, white, 0.4), true)
-      const name = slot === 1 ? 2 : 6
       text(name, title, 40, y + 33, 142, 34, title.length > 6 ? 19 : title.length > 5 ? 22 : 25, white, true)
       text(name + 1, room, 40, y + 71, 142, 28, room.length > 7 ? 17 : 19, soft, true)
     }
 
     function today() {
-      const i = begin + (page - 1) * 2
-      const pair = i + 1 < limit
+      const exam = page > plan.lessons
+      const index = exam ? page - plan.lessons : page
+      const pages = exam ? plan.exams : plan.lessons
+      const offset = (index - 1) * 2
+      const i = exam ? plan.upcoming[offset] : begin + offset
+      const second = exam ? plan.upcoming[offset + 1] : i + 1 < limit ? i + 1 : undefined
+      const pair = second !== undefined
       show('mask', true)
       show('plane', false)
       show('bar', false)
       show('track', false)
       box('card', 6, 73, 180, pair ? 260 : 132, 21, cell)
       box('rail', 24, 104, 2, pair ? 128 : 1, 1, pair ? 0x494b52 : cell)
-      text(0, '今日课程', 29, 23, 134, 38, 25, white)
+      text(0, exam ? '考试日程' : '今日课程', 29, 23, 134, 38, 25, white)
       put(5, '')
       put(10, '')
-      lesson(i, 89, 1)
-      lesson(i + 1, 217, 4)
-      put(8, pages > 1 ? page + ' / ' + pages : '')
-      put(9, page < pages ? '上滑看更多' : '下滑返回')
+      lesson(!exam && i >= limit ? undefined : i, 89, 1, exam)
+      lesson(second, 217, 4, exam)
+      put(8, pages > 1 ? index + ' / ' + pages : '')
+      put(9, index < pages ? '上滑看更多' : !exam && plan.exams ? '上滑看考试' : '下滑返回')
     }
 
     function progress(now) {
@@ -180,7 +224,7 @@
       const width = Math.round(136 * fraction)
       if (width === lastWidth) return
       lastWidth = width
-      if (width) box('bar', 28, 199, width, 6, Math.min(3, width >> 1), accent)
+      if (width) box('bar', 28, 199, width, 8, Math.min(4, width >> 1), accent)
       show('bar', width > 0)
     }
 
@@ -203,8 +247,8 @@
       text(2, info[0], 28, 106, 143, 35, info[0].length > 6 ? 19 : info[0].length > 5 ? 22 : 26, white, true)
       text(3, info[1], 28, 141, 143, 28, info[1].length > 7 ? 17 : 19, soft, true)
       text(1, when, 28, 169, 143, 27, 18, white, true)
-      box('track', 28, 199, 136, 6, 3, mix(cell, accent, 0.18))
-      if (!widgets.bar) box('bar', 28, 199, 1, 6, 0, 0)
+      box('track', 28, 199, 136, 8, 4, mix(cell, accent, 0.18))
+      if (!widgets.bar) box('bar', 28, 199, 1, 8, 0, 0)
       show('track', target > 0)
       if (!target) show('bar', false)
       lastWidth = -1
@@ -271,8 +315,11 @@
       card(info, badge, when)
       text(0, time(now), 35, 20, 122, 39, 27, white)
       text(4, caption, 21, 226, 150, 34, 22, 0xd6d1ff)
-      if (!widgets[5]) {
+      if (!widgets[5] || datesShown) {
         text(5, '', 13, 256, 166, 94, 83, 0xffffff)
+        datesShown = false
+      }
+      if (!widgets[6]) {
         text(6, '', 40, 250, 142, 34, 25, white, true)
         text(7, '', 40, 288, 142, 28, 19, soft, true)
         text(8, '', 16, 350, 160, 34, 21, 0xdcdee5)
@@ -292,17 +339,24 @@
     function refresh() {
       const now = Math.floor(clock.utc / 60000) + 480
       if (previous === now) return
-      if (now < previous) nextChange = 0
+      if (now < previous) { nextChange = 0; plan = null }
       previous = now
       const day = now - now % 1440
       if (day !== midnight) {
         midnight = day
         begin = first(day)
         limit = first(day + 1440)
-        pages = Math.max(1, Math.ceil((limit - begin) / 2))
+        plan = null
         page = 0
       }
-      if (page) return
+      if (page) {
+        if (!plan || now >= plan.change) {
+          plan = listPlan(now, begin, limit)
+          page = 1
+          today()
+        }
+        return
+      }
       if (now >= nextChange) countdown(now)
       else updateTime(now)
     }
@@ -322,8 +376,9 @@
       drawing = true
       try {
         refresh()
+        if (!plan || previous >= plan.change) plan = listPlan(previous, begin, limit)
         const next = page + (up ? 1 : -1)
-        if (next >= 0 && next <= pages) {
+        if (next >= 0 && next <= plan.lessons + plan.exams) {
           page = next
           if (page) today()
           else countdown(previous)

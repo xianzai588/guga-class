@@ -6,14 +6,15 @@ const path = require('node:path')
 const source = fs.readFileSync(path.join(__dirname, '../assets/vela/index.ux'), 'utf8')
 const base = Date.UTC(2026, 11, 31) / 60000
 
-function device(shape = [192,490,96]) {
+function device(shape = [192,490,96], extra = []) {
   const labels = [['数学','A203',false,0x448aff],['英语','B112',true,0xff9800],['物理','C101',false,0x00c853]]
   const enc = (n, i) => n.toString(36).padStart(i, '0')
-  const rows = [[480,100,0],[510,40,1],[920,60,2],[1440+480,90,0]].map(
+  const events = [[480,100,0],[510,40,1],[920,60,2],[1440+480,90,0],...extra]
+  const rows = events.map(
     ([from,len,id]) => enc(base+from,6)+enc(len,3)+enc(id,2)
   ).join('')
   const script = source.split('<script>')[1].split('</script>')[0]
-    .replace('"GUGA_SCHEDULE_V1"',JSON.stringify(JSON.stringify([rows,labels,shape])))
+    .replace('"GUGA_SCHEDULE_V1"',JSON.stringify(JSON.stringify([rows,labels,events.flatMap((e,i)=>labels[e[2]][2]?[i]:[]),shape])))
     .replace('export default', 'api =')
   let now, timer
   const ctx = vm.createContext({
@@ -146,4 +147,31 @@ test('三种尺寸的外环按实际周长线性前进，课表重新计算时�
       assert.equal(a[k],0)
     }
   }
+})
+
+test('Vela 今日末页上滑看考试，最后一节课结束后直接显示，跨年和多页返回',()=>{
+  const d=device([192,490,96],[[1440+900,90,1],[2880+480,60,1],[4320+480,60,1]])
+  const a=d.api
+  d.at(979)
+  a.slide({direction:'up'})
+  a.slide({direction:'up'})
+  assert.equal(a.hint,'上滑看考试')
+  a.slide({direction:'up'})
+  assert.equal(a.listTitle,'考试日程 1/2')
+  assert.equal(a.items[0].date,'1/1  周五')
+  assert.equal(a.items[0].span,'15:00–16:30')
+  a.slide({direction:'down'})
+  d.at(980)
+  assert.equal(a.listTitle,'考试日程 1/2')
+  a.slide({direction:'up'})
+  assert.equal(a.items.length,1)
+  assert.equal(a.items[0].date,'1/3  周日')
+  a.slide({direction:'down'})
+  a.slide({direction:'down'})
+  assert.equal(a.page,0)
+  d.at(2880+490)
+  a.slide({direction:'up'})
+  assert.equal(a.items[0].date,'1/2  周六')
+  d.at(2880+540)
+  assert.equal(a.items[0].date,'1/3  周日')
 })

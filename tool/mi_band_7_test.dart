@@ -55,6 +55,16 @@ LocalTerm demo() {
       location: '一教 203',
     ),
   );
+  term.exams.add(
+    LocalExam(
+      id: 'demo-math',
+      name: '高等数学',
+      date: calendarDate(today.add(const Duration(days: 4))),
+      start: '08:30',
+      end: '10:30',
+      location: '教一-101',
+    ),
+  );
   return term;
 }
 

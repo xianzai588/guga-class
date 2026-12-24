@@ -140,6 +140,11 @@ List<WearEvent> wearEvents(LocalTerm term) {
       for (final (name, room, exam, color) in labels.keys)
         [name, room, exam, color],
     ],
+    // 离线设备按下标查找后续考试，避免每次翻页都扫描整学期。
+    [
+      for (var i = 0; i < lessons.length; i++)
+        if (lessons[i].exam) i,
+    ],
   ]);
   // 应用自身的导出预算。明确拒绝过大的课表，避免静默漏课。
   if (utf8.encode(data).length > 12 * 1024 || labels.length > 128) {

@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:guga_schedule/features/workspaces/workspace.dart';
 import 'package:guga_schedule/features/workspaces/transfer.dart'
     show backupSchedule;
+import 'package:guga_schedule/platform/calendar_sync.dart';
 import 'package:guga_schedule/platform/projection.dart';
 import 'package:flutter/services.dart';
 import 'package:guga_schedule/platform/wear_devices.dart';
@@ -74,6 +75,29 @@ void main() {
     t.reminders = false;
     await projectSchedule(t);
     expect(alarms, isEmpty);
+  });
+
+  test('同步考试时保留同名场次，改期更新原项，删除无残留，座位与备注不外传', () {
+    final term = fixture();
+    final first = term.exams.first;
+    term.exams[1].name = first.name;
+    final before = calendarEvents(term);
+    expect(before.length, 7);
+    final event = before.values.first;
+    expect(event.title, '考试 · ${first.name}');
+    expect(event.start, DateTime.utc(2026, 12, 30, 2).millisecondsSinceEpoch);
+    expect(event.end, DateTime.utc(2026, 12, 30, 3).millisecondsSinceEpoch);
+    expect(event.location, first.location);
+    expect(event.hasAlarm, isFalse);
+    expect(before.toString(), isNot(contains('隐私')));
+    expect(calendarDelta(before, calendarEvents(term)).upsert, isEmpty);
+    first.date = '2027-01-02';
+    first.location = '新考场';
+    term.exams.removeLast();
+    final delta = calendarDelta(before, calendarEvents(term));
+    expect(delta.upsert.keys.single, before.keys.first);
+    expect(delta.upsert.values.single.location, '新考场');
+    expect(delta.delete.single, before.keys.last);
   });
 
   test('手环日历按学校时区编码，支持提醒、转义、UTF-8 折行、同名事件和零提前', () {

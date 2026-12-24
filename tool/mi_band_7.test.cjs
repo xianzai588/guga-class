@@ -103,7 +103,7 @@ function device(events = courses, gestures = true, compact = false, reenter = fa
   })
   vm.runInContext(read('app.js'), context)
   vm.runInContext(read('index.js').replace('/* GUGA_AMAZFIT */false', String(compact)).replace('/* GUGA_DATA */null',
-    () => JSON.stringify([rows, labels])), context)
+    () => JSON.stringify([rows, labels, events.flatMap((e, i) => labels[e[3]][2] ? [i] : [])])), context)
   const page = app.current.module
   return {
     at(hm, day = 0) {
@@ -242,7 +242,7 @@ test('空课日、跨年、零点和重设时间均重算日期与课次', () =>
   d.at('19:20')
   assert.ok(d.has('明天 00:05', '英语', '4', '小时 45 分钟'))
   d.up()
-  assert.ok(d.has('今日课程', '今天没课'))
+  assert.ok(d.has('考试日程', '英语', '1/1  周五', '00:05–01:00'))
   d.at('00:00', 1)
   assert.ok(d.has('距开考', '5'))
   d.up()
@@ -312,9 +312,14 @@ test('节电：分钟事件仅更新时钟、余量和进度，今日页不重�
     const m = 950 + i
     d.at(Math.floor(m / 60) + ':' + String(m % 60).padStart(2, '0'))
   }
-  assert.deepEqual([d.updates(), d.reads()], before)
+  // The final lesson ends at 16:30, triggering a single switch to exams.
+  assert.ok(d.has('考试日程', '英语'))
+  assert.ok(d.updates() > before[0])
+  const after = [d.updates(), d.reads()]
+  d.at('16:51')
+  assert.deepEqual([d.updates(), d.reads()], after)
   d.down()
-  assert.ok(d.has('16:50', '英语', '距开考', '160'))
+  assert.ok(d.has('16:51', '英语', '距开考', '159'))
   const stale = d.callbacks()
   d.close()
   const closed = [d.updates(), d.reads()]
@@ -360,6 +365,8 @@ test('超级岛课前 15 分钟起算，上课重置，教室、纸飞机与课�
   d.at('15:15')
   assert.deepEqual(tip(), [185, 240, 0xe4e0ff])
   assert.equal(bar().w, 34)
+  assert.equal(bar().h, 8)
+  assert.equal(track().h, 8)
   d.at('15:40')
   assert.deepEqual(tip(), [96, 473, 0xe4e0ff])
   assert.equal(bar().w, 68)
@@ -425,4 +432,30 @@ test('长假后的首节课保留三位天数', () => {
   d.at('13:00')
   assert.ok(d.has('123', '天后'))
   d.close()
+})
+
+test('考试日程接在今日列表后，末节下课自动切换，按场次结束时间更新', () => {
+  for (const compact of [false, true]) {
+    const d = device([[0,480,540,2],[0,600,660,1],[1,480,580,1],[3,810,910,1]], true, compact)
+    d.at('08:59')
+    d.up()
+    assert.ok(d.has('今日课程','上滑看考试'))
+    d.up()
+    assert.ok(d.has('考试日程','1/1  周五','08:00–09:40','1/3  周日','13:30–15:10'))
+    d.down()
+    d.at('09:00')
+    assert.ok(d.has('考试日程','12/31  周四','10:00–11:00','1 / 2'))
+    d.up()
+    assert.ok(d.has('2 / 2','1/3  周日','13:30–15:10'))
+    d.at('11:00')
+    assert.ok(d.has('1/1  周五','08:00–09:40'))
+    assert.ok(!d.has('12/31  周四','10:00–11:00'))
+    d.down()
+    assert.ok(d.has('距开考','明天 08:00'))
+    const number = d.widgets.find(w => w.text === '21')
+    assert.equal(number.w,166)
+    assert.equal(number.y,compact ? 196 : 256)
+    assert.equal(d.widgets.length,27)
+    d.close()
+  }
 })
