@@ -5,7 +5,7 @@
     "appIdType": 0,
     "appType": "app",
     "appName": "咕嘎课表",
-    "version": { "code": 9, "name": "2.0.0" },
+    "version": { "code": 10, "name": "2.0.1" },
     "icon": "icon.png",
     "vender": "xianzai588",
     "description": "课程倒计时、考试和七日课表"

@@ -229,7 +229,7 @@ class _DeviceState extends State<_DevicePage> {
     final (data, suffix) = switch (model.app!) {
       WristApp.mi7 => (
         await miBand7Package(term, includeSeats: includeSeats),
-        'band7-2.0.bin',
+        'band7-2.0.1.bin',
       ),
       WristApp.vela => await velaExport(
         term,

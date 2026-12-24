@@ -104,6 +104,20 @@ void main() {
       frames.add(base64Encode(pet));
     }
     expect(frames, hasLength(4));
+    // 导出的 TGA 按 BGRA 排列，每个小咕嘎像素占 2 × 2 个物理像素。
+    final done = zip.findFile('assets/pet-done.png')!.content;
+    List<int> pixel(int x, int y) {
+      final offset = 64 + (y * 56 + x) * 4;
+      return done.sublist(offset, offset + 4);
+    }
+
+    expect(pixel(2, 6), [0x33, 0xcc, 0xff, 0xff]); // 左侧星星
+    expect(pixel(44, 12), [0x45, 0x3b, 0x4a, 0xff]); // 右耳轮廓
+    for (var y = 6; y < 16; y++) {
+      for (var x = 46; x < 56; x++) {
+        expect(pixel(x, y).last, 0, reason: '右耳外应透明 ($x, $y)');
+      }
+    }
     final script = read('page/index.js');
     expect(script, isNot(contains('隐私')));
     expect(script, isNot(contains('JSON.parse(')));

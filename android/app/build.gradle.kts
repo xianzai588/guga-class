@@ -39,8 +39,8 @@ android {
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = 24
         targetSdk = flutter.targetSdkVersion
-        versionCode = if (bandPreview) flutter.versionCode + 2 else flutter.versionCode
-        versionName = if (bandPreview) "2.3.0" else flutter.versionName
+        versionCode = if (bandPreview) flutter.versionCode + 3 else flutter.versionCode
+        versionName = if (bandPreview) "2.3.1" else flutter.versionName
     }
 
     // 正式签名读取 android/key.properties（已被 git 忽略，密钥库放在仓库之外）。
